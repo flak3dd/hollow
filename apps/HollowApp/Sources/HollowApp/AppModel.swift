@@ -65,6 +65,10 @@ final class AppModel {
     var selectedProfileId: String?
     var logRevision: Int = 0
 
+    /// Profile id whose detail draft differs from the saved spec, if any.
+    /// ProfileDetailView reports this so nav/quit can confirm discard.
+    private(set) var dirtyProfileDraftId: String?
+
     var serverState: ServerState { server.state }
 
     var selectedProfile: Profile? {
@@ -135,6 +139,25 @@ final class AppModel {
         selectedProfileId = profile.id
     }
 
+    func noteProfileDraftDirty(profileId: String, dirty: Bool) {
+        if dirty {
+            dirtyProfileDraftId = profileId
+        } else if dirtyProfileDraftId == profileId {
+            dirtyProfileDraftId = nil
+        }
+    }
+
+    var hasDirtyProfileDraft: Bool { dirtyProfileDraftId != nil }
+
+    /// Stops every live browser without stopping the API server.
+    func stopAllLiveBrowsers() async {
+        let count = running.count
+        await stopAllBrowsers()
+        if count > 0 {
+            banner = Banner(level: .info, text: "Stopped \(count) browser\(count == 1 ? "" : "s").")
+        }
+    }
+
     func createProfile() async {
         guard let api = server.api else { return }
         let spec = ProfileSpec(
@@ -165,6 +188,7 @@ final class AppModel {
             let updated = try await api.updateProfile(id: profileId, spec: spec)
             await refresh()
             selectedProfileId = updated.id
+            noteProfileDraftDirty(profileId: profileId, dirty: false)
             banner = Banner(level: .success, text: "Saved \(updated.name).")
         } catch {
             report(error, doing: "save that profile")
@@ -181,6 +205,7 @@ final class AppModel {
                 forgetBrowser(for: id)
             }
             try await api.deleteProfile(id: id)
+            noteProfileDraftDirty(profileId: id, dirty: false)
             await refresh()
             banner = Banner(level: .info, text: "Deleted \(profile.name).")
         } catch {

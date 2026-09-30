@@ -58,6 +58,12 @@ struct ProfileDetailView: View {
         .onChange(of: model.profiles) { _, _ in
             if !isDirty { reload() }
         }
+        .onChange(of: isDirty) { _, dirty in
+            model.noteProfileDraftDirty(profileId: profileId, dirty: dirty)
+        }
+        .onChange(of: profileId) { oldId, _ in
+            model.noteProfileDraftDirty(profileId: oldId, dirty: false)
+        }
     }
 
     private var missing: some View {

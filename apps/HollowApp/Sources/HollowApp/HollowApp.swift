@@ -70,6 +70,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let confirmLive = UserDefaults.standard.object(forKey: HollowPrefs.confirmQuitWhenLive) as? Bool ?? true
+        let liveCount = model.running.count
+        let dirty = model.hasDirtyProfileDraft
+
+        if dirty || (liveCount > 0 && confirmLive) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            if dirty && liveCount > 0 && confirmLive {
+                alert.messageText = "Quit Hollow?"
+                alert.informativeText = "You have unsaved profile edits, and \(liveCount) browser\(liveCount == 1 ? "" : "s") still running. Quitting stops browsers and the local server."
+            } else if dirty {
+                alert.messageText = "Discard unsaved changes and quit?"
+                alert.informativeText = "You have unsaved profile edits. Quitting drops them and stops the local server."
+            } else {
+                alert.messageText = "Quit while browsers are live?"
+                alert.informativeText = "\(liveCount) browser\(liveCount == 1 ? "" : "s") still running. Quitting stops them, then the local server."
+            }
+            alert.addButton(withTitle: "Quit")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() != .alertFirstButtonReturn {
+                return .terminateCancel
+            }
+            if dirty, let id = model.dirtyProfileDraftId {
+                model.noteProfileDraftDirty(profileId: id, dirty: false)
+            }
+        }
+
         let model = model
         let grace = shutdownGrace
         Task { @MainActor in

@@ -29,12 +29,14 @@ struct ContentView: View {
     @Bindable var model: AppModel
     @State private var nav: NavItem? = .server
     @State private var showBanner = true
+    @State private var pendingNav: NavItem?
+    @State private var showDiscardConfirm = false
 
     var body: some View {
         VStack(spacing: 0) {
             StatusBand(model: model, showBanner: $showBanner, banner: model.banner)
             HStack(spacing: 0) {
-                Sidebar(model: model, nav: $nav)
+                Sidebar(model: model, nav: navBinding)
                     .frame(width: 236)
                 Rectangle()
                     .fill(Palette.stroke)
@@ -55,14 +57,70 @@ struct ContentView: View {
             // A profile deleted elsewhere must not stay selected, leaving the
             // detail pane editing something that is gone.
             if case let .profile(id) = nav, !profiles.contains(where: { $0.id == id }) {
-                nav = profiles.first.map { .profile($0.id) } ?? .server
+                applyNav(profiles.first.map { .profile($0.id) } ?? .server)
             }
         }
         .onChange(of: model.selectedProfileId) { _, id in
             // Create / import / select from model should open the profile pane.
             if let id, model.profiles.contains(where: { $0.id == id }) {
-                nav = .profile(id)
+                requestNav(.profile(id))
             }
+        }
+        .confirmationDialog(
+            "Discard unsaved changes?",
+            isPresented: $showDiscardConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Discard", role: .destructive) {
+                if let id = model.dirtyProfileDraftId {
+                    model.noteProfileDraftDirty(profileId: id, dirty: false)
+                }
+                if let pendingNav {
+                    applyNav(pendingNav)
+                }
+                pendingNav = nil
+            }
+            Button("Cancel", role: .cancel) {
+                pendingNav = nil
+            }
+        } message: {
+            Text("You have unsaved edits on this profile. Leaving now drops them.")
+        }
+    }
+
+    private var navBinding: Binding<NavItem?> {
+        Binding(
+            get: { nav },
+            set: { requestNav($0) }
+        )
+    }
+
+    private func requestNav(_ new: NavItem?) {
+        guard let new else {
+            nav = nil
+            return
+        }
+        if shouldConfirmLeaving(for: new) {
+            pendingNav = new
+            showDiscardConfirm = true
+            return
+        }
+        applyNav(new)
+    }
+
+    private func shouldConfirmLeaving(for new: NavItem) -> Bool {
+        guard let dirtyId = model.dirtyProfileDraftId else { return false }
+        // Only when currently viewing the dirty profile and navigating elsewhere.
+        guard case let .profile(current) = nav, current == dirtyId else { return false }
+        if case let .profile(target) = new, target == dirtyId { return false }
+        return true
+    }
+
+    private func applyNav(_ new: NavItem) {
+        nav = new
+        if case let .profile(id) = new,
+           let profile = model.profiles.first(where: { $0.id == id }) {
+            model.select(profile)
         }
     }
 
@@ -334,7 +392,6 @@ private struct Sidebar: View {
         }
         let profile = list[next]
         nav = .profile(profile.id)
-        model.select(profile)
     }
 
     // MARK: Groups and rows
@@ -388,7 +445,6 @@ private struct Sidebar: View {
             accessibilityHint: a11y
         ) {
             nav = .profile(profile.id)
-            model.select(profile)
         }
     }
 

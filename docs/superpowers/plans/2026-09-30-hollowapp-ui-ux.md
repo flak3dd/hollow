@@ -265,10 +265,10 @@ hollow/
 
 ### Steps
 
-- [ ] **Nav change / profile switch** while dirty → confirm discard or save.
-- [ ] **Quit:** if dirty draft, confirm; if live browsers and pref on, confirm.
-- [ ] **Stop server** with live browsers → confirmationDialog.
-- [ ] **Commit:** `feat(app): dirty draft and quit/stop confirms`
+- [x] **Nav change / profile switch** while dirty → confirm discard or save.
+- [x] **Quit:** if dirty draft, confirm; if live browsers and pref on, confirm.
+- [x] **Stop server** with live browsers → confirmationDialog.
+- [x] **Commit:** `feat(app): dirty draft and quit/stop confirms`
 
 **How to test:** Edit name → switch profile → prompted; quit with dirty → prompted.
 

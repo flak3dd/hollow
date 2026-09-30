@@ -9,6 +9,7 @@ import SwiftUI
 
 struct ServerView: View {
     @Bindable var model: AppModel
+    @State private var confirmStopServer = false
 
     var body: some View {
         ScrollView {
@@ -28,12 +29,28 @@ struct ServerView: View {
                             .disabled(model.serverState.isRunning)
 
                             Button {
-                                Task { await model.stopServer() }
+                                if model.running.isEmpty {
+                                    Task { await model.stopServer() }
+                                } else {
+                                    confirmStopServer = true
+                                }
                             } label: {
                                 Label("Stop server & browsers", systemImage: "stop.fill")
                             }
                             .buttonStyle(SlabButtonStyle(tint: Palette.failed))
                             .disabled(!model.serverState.isRunning)
+                            .confirmationDialog(
+                                "Stop server while browsers are live?",
+                                isPresented: $confirmStopServer,
+                                titleVisibility: .visible
+                            ) {
+                                Button("Stop server & browsers", role: .destructive) {
+                                    Task { await model.stopServer() }
+                                }
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("\(model.running.count) browser\(model.running.count == 1 ? "" : "s") will be stopped first, then the API server.")
+                            }
 
                             Rectangle().fill(Palette.stroke).frame(width: 1, height: 20)
 
