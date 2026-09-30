@@ -346,9 +346,9 @@ async fn create_profile(State(s): State<AppState>, Json(spec): Json<ProfileSpec>
 /// Applies a specification to an existing profile.
 ///
 /// `name` is required. `settings` is atomic - send it to replace, send `{}` to
-/// reset to the defaults. `color`, `geometry` and `proxy_id` are merged, so
-/// sending one of them leaves the rest alone. See [`Service::update_profile`]
-/// for why that split is the one worth having.
+/// reset to the defaults. `color` and `geometry` are merged (omit = leave).
+/// Attachment ids use three-state merge: omit = leave, `null` = clear, id =
+/// attach. See [`Service::update_profile`].
 async fn update_profile(
     State(s): State<AppState>,
     Path(id): Path<String>,

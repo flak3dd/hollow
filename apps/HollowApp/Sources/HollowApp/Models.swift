@@ -36,19 +36,67 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
 
 /// What a client sends to create or replace a profile.
 ///
-/// `PATCH` takes the same shape as `POST` and applies it as a whole: there is no
-/// partial-merge body, so an omitted `settings` means "shipped defaults", not
-/// "leave as is". The detail view therefore always submits a complete spec.
+/// `PATCH` merge rules are not uniform: `settings` is atomic (omit = defaults),
+/// while `color` / `geometry` are leave-on-omit. Attachment ids (`proxyId`,
+/// `identityId`, `personaId`) are three-state on the server — omit / null / id —
+/// so this type always encodes those three keys, writing JSON `null` when the
+/// Swift value is nil. That is what lets Profile → Proxy → None actually stick.
 struct ProfileSpec: Codable, Sendable {
     var name: String
     var color: String?
     var geometry: WindowGeometry?
     var settings: BrowserSettings?
     var proxyId: String?
-    /// Attached geo identity. Omitted leaves the current value alone on PATCH.
+    /// Attached geo identity. Encoded as JSON null when nil so PATCH can clear.
     var identityId: String? = nil
-    /// Attached persona. Same merge rules as `identityId`.
+    /// Attached persona. Same clear-via-null rule as `identityId`.
     var personaId: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case name, color, geometry, settings, proxyId, identityId, personaId
+    }
+
+    init(
+        name: String,
+        color: String? = nil,
+        geometry: WindowGeometry? = nil,
+        settings: BrowserSettings? = nil,
+        proxyId: String? = nil,
+        identityId: String? = nil,
+        personaId: String? = nil
+    ) {
+        self.name = name
+        self.color = color
+        self.geometry = geometry
+        self.settings = settings
+        self.proxyId = proxyId
+        self.identityId = identityId
+        self.personaId = personaId
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        color = try c.decodeIfPresent(String.self, forKey: .color)
+        geometry = try c.decodeIfPresent(WindowGeometry.self, forKey: .geometry)
+        settings = try c.decodeIfPresent(BrowserSettings.self, forKey: .settings)
+        proxyId = try c.decodeIfPresent(String.self, forKey: .proxyId)
+        identityId = try c.decodeIfPresent(String.self, forKey: .identityId)
+        personaId = try c.decodeIfPresent(String.self, forKey: .personaId)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(color, forKey: .color)
+        try c.encodeIfPresent(geometry, forKey: .geometry)
+        try c.encodeIfPresent(settings, forKey: .settings)
+        // Always encode attachment keys so nil becomes JSON null (detach), not
+        // an omitted key (leave alone). Matches the server's Option<Option<Id>>.
+        try c.encode(proxyId, forKey: .proxyId)
+        try c.encode(identityId, forKey: .identityId)
+        try c.encode(personaId, forKey: .personaId)
+    }
 }
 
 // MARK: - Geometry

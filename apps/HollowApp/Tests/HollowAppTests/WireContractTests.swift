@@ -104,14 +104,20 @@ struct WireContractTests {
         #expect(json.contains("\"hide_automation\""))
         #expect(json.contains("\"extra_args\""))
 
-        // Nil optionals are omitted rather than sent as `null`, because Swift's
-        // synthesised encoder uses `encodeIfPresent` and the server marks these
-        // `skip_serializing_if = "Option::is_none"`. The two agreeing is what
-        // lets the form treat an untouched field as "leave it alone" without
-        // writing a null over a value.
-        #expect(!json.contains("null"))
-        #expect(!json.contains("proxy_id"))
+        // color/geometry/settings nils stay omitted (leave-on-omit / defaults).
+        // Attachment ids are always encoded: nil → JSON null so PATCH can detach.
+        #expect(json.contains("\"proxy_id\":null"))
+        #expect(json.contains("\"identity_id\":null"))
+        #expect(json.contains("\"persona_id\":null"))
         #expect(!json.contains("min_width"))
+    }
+
+    @Test("a draft that clears the proxy encodes null rather than omitting the key")
+    func encodesProxyClear() throws {
+        var draft = ProfileDraft(profile: try decoder.decode(Profile.self, from: Data(profileJSON.utf8)))
+        draft.proxyId = nil
+        let json = String(decoding: try encoder.encode(draft.spec), as: UTF8.self)
+        #expect(json.contains("\"proxy_id\":null"))
     }
 
     @Test("a launch response decodes")

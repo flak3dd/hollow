@@ -280,7 +280,9 @@ impl Toolset {
     /// Changes a browser profile's name, appearance, or browser settings.
     ///
     /// `settings` replaces the whole set - send `{}` to reset to the defaults -
-    /// while `color`, `geometry` and `proxy_id` leave anything they omit alone.
+    /// while `color` and `geometry` leave anything they omit alone. Attachment
+    /// ids (`proxy_id`, `identity_id`, `persona_id`) are three-state: omit to
+    /// leave alone, `null` to clear, or an id to attach.
     /// Read the profile first with `get_profile` if you intend to change one
     /// field and preserve the rest of `settings`.
     #[tool]
@@ -1586,7 +1588,7 @@ mod launch_tool_tests {
             &profile.id,
             ProfileSpec {
                 name: profile.name.clone(),
-                proxy_id: Some(proxy.id),
+                proxy_id: Some(Some(proxy.id)),
                 ..Default::default()
             },
         )

@@ -52,15 +52,16 @@ pub struct ProfileSpec {
     /// The profile's browser settings. Omitted means the shipped defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<BrowserSettings>,
+    /// Attached proxy. Nested `Option` so PATCH can distinguish three states:
+    /// key absent → leave alone; `null` → detach; id → attach (must exist).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proxy_id: Option<ProxyId>,
-    /// Attached geo identity. Omitted leaves the current value alone; when set,
-    /// the id must exist (same dangling-id rule as `proxy_id`).
+    pub proxy_id: Option<Option<ProxyId>>,
+    /// Attached geo identity. Same three-state merge as `proxy_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity_id: Option<IdentityId>,
-    /// Attached persona. Same merge/existence rules as `identity_id`.
+    pub identity_id: Option<Option<IdentityId>>,
+    /// Attached persona. Same three-state merge as `proxy_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub persona_id: Option<PersonaId>,
+    pub persona_id: Option<Option<PersonaId>>,
 }
 
 /// A proxy as the outside world is allowed to see it.
@@ -521,10 +522,12 @@ impl Service {
     ///   of its own fields, so a partial `settings` object is already a
     ///   complete one and there is no way to tell "leave headless alone" from
     ///   "set headless to false".
-    /// - `color`, `geometry`, `proxy_id`, `identity_id` and `persona_id` are
-    ///   **merge**: absent means leave the current value alone, because each is
-    ///   independently meaningful and a client fixing one of them should not
-    ///   silently discard the others.
+    /// - `color` and `geometry` are **merge**: absent means leave the current
+    ///   value alone.
+    /// - `proxy_id`, `identity_id` and `persona_id` are **three-state merge**:
+    ///   key absent → leave alone; JSON `null` → clear; id → attach. A plain
+    ///   `Option<Id>` cannot express clear, because absent and null both
+    ///   deserialize to `None`.
     pub async fn update_profile(
         &self,
         id: &ProfileId,
@@ -551,7 +554,7 @@ impl Service {
     /// IP, to the real site, believing it is proxied. Failing a form submission
     /// is a much better outcome than a silent leak.
     fn check_proxy_exists(&self, conn: &Connection, spec: &ProfileSpec) -> Result<(), ApiError> {
-        let Some(proxy_id) = spec.proxy_id else {
+        let Some(Some(proxy_id)) = spec.proxy_id else {
             return Ok(());
         };
         let store = ProxyStore::new(conn, &self.secrets);
@@ -560,7 +563,7 @@ impl Service {
     }
 
     fn check_identity_exists(&self, conn: &Connection, spec: &ProfileSpec) -> Result<(), ApiError> {
-        let Some(identity_id) = spec.identity_id else {
+        let Some(Some(identity_id)) = spec.identity_id else {
             return Ok(());
         };
         IdentityStore::new(conn)
@@ -570,7 +573,7 @@ impl Service {
     }
 
     fn check_persona_exists(&self, conn: &Connection, spec: &ProfileSpec) -> Result<(), ApiError> {
-        let Some(persona_id) = spec.persona_id else {
+        let Some(Some(persona_id)) = spec.persona_id else {
             return Ok(());
         };
         PersonaStore::new(conn)
@@ -592,13 +595,13 @@ impl Service {
             profile.geometry = geometry;
         }
         if let Some(proxy_id) = spec.proxy_id {
-            profile.proxy_id = Some(proxy_id);
+            profile.proxy_id = proxy_id;
         }
         if let Some(identity_id) = spec.identity_id {
-            profile.identity_id = Some(identity_id);
+            profile.identity_id = identity_id;
         }
         if let Some(persona_id) = spec.persona_id {
-            profile.persona_id = Some(persona_id);
+            profile.persona_id = persona_id;
         }
         if let Some(settings) = &spec.settings {
             // Validated here, not on launch. A browser that refuses to start
@@ -1019,7 +1022,7 @@ mod tests {
         let s = service();
         let spec = ProfileSpec {
             name: "dangling".into(),
-            proxy_id: Some(ProxyId::new()),
+            proxy_id: Some(Some(ProxyId::new())),
             ..Default::default()
         };
         assert_eq!(s.create_profile_spec(spec).await.unwrap_err().status(), 404);
@@ -1033,7 +1036,7 @@ mod tests {
         let p = s
             .create_profile_spec(ProfileSpec {
                 name: "proxied".into(),
-                proxy_id: Some(proxy.id),
+                proxy_id: Some(Some(proxy.id)),
                 ..Default::default()
             })
             .await
@@ -1067,8 +1070,8 @@ mod tests {
         let p = s
             .create_profile_spec(ProfileSpec {
                 name: "attached".into(),
-                identity_id: Some(identity.id),
-                persona_id: Some(persona.id),
+                identity_id: Some(Some(identity.id)),
+                persona_id: Some(Some(persona.id)),
                 ..Default::default()
             })
             .await
@@ -1086,7 +1089,7 @@ mod tests {
         let s = service();
         let spec = ProfileSpec {
             name: "dangling-identity".into(),
-            identity_id: Some(IdentityId::new()),
+            identity_id: Some(Some(IdentityId::new())),
             ..Default::default()
         };
         assert_eq!(s.create_profile_spec(spec).await.unwrap_err().status(), 404);
@@ -1098,7 +1101,7 @@ mod tests {
         let s = service();
         let spec = ProfileSpec {
             name: "dangling-persona".into(),
-            persona_id: Some(PersonaId::new()),
+            persona_id: Some(Some(PersonaId::new())),
             ..Default::default()
         };
         assert_eq!(s.create_profile_spec(spec).await.unwrap_err().status(), 404);
@@ -1110,7 +1113,7 @@ mod tests {
         let identity = s.create_identity(melbourne_identity()).await.unwrap();
         s.create_profile_spec(ProfileSpec {
             name: "uses-it".into(),
-            identity_id: Some(identity.id),
+            identity_id: Some(Some(identity.id)),
             ..Default::default()
         })
         .await
@@ -1163,6 +1166,99 @@ mod tests {
         );
     }
 
+
+    #[tokio::test]
+    async fn clearing_proxy_id_with_null_detaches() {
+        let s = service();
+        let proxy = s.create_proxy(input(Some("secret"))).await.unwrap();
+        let p = s
+            .create_profile_spec(ProfileSpec {
+                name: "proxied".into(),
+                proxy_id: Some(Some(proxy.id)),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(p.proxy_id, Some(proxy.id));
+
+        let cleared = s
+            .update_profile(
+                &p.id,
+                ProfileSpec {
+                    name: p.name.clone(),
+                    proxy_id: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(cleared.proxy_id, None, "JSON null must detach the proxy");
+
+        // Re-attach, then omit the key — merge must leave the proxy alone.
+        let reattached = s
+            .update_profile(
+                &p.id,
+                ProfileSpec {
+                    name: p.name.clone(),
+                    proxy_id: Some(Some(proxy.id)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(reattached.proxy_id, Some(proxy.id));
+        let renamed = s
+            .update_profile(
+                &p.id,
+                ProfileSpec {
+                    name: "still-proxied".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            renamed.proxy_id,
+            Some(proxy.id),
+            "absent proxy_id must not clear an attached proxy"
+        );
+    }
+
+    #[tokio::test]
+    async fn clearing_identity_and_persona_with_null_detaches() {
+        let s = service();
+        let identity = s.create_identity(melbourne_identity()).await.unwrap();
+        let persona = s
+            .create_persona(PersonaInput {
+                fields: BTreeMap::from([("email".into(), "a@b.co".into())]),
+            })
+            .await
+            .unwrap();
+        let p = s
+            .create_profile_spec(ProfileSpec {
+                name: "attached".into(),
+                identity_id: Some(Some(identity.id)),
+                persona_id: Some(Some(persona.id)),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let cleared = s
+            .update_profile(
+                &p.id,
+                ProfileSpec {
+                    name: p.name.clone(),
+                    identity_id: Some(None),
+                    persona_id: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(cleared.identity_id, None);
+        assert_eq!(cleared.persona_id, None);
+    }
 
     #[tokio::test]
     async fn the_id_survives_a_round_trip_through_the_store() {
