@@ -15,7 +15,9 @@ mod keys;
 mod proxy;
 
 pub use crypto::{CryptoError, MasterKey, SecretBox};
-pub use keys::{resolve_key, EnvKeySource, FileKeySource, KeySource, MemoryKeySource};
+pub use keys::{
+    default_key_sources, resolve_key, EnvKeySource, FileKeySource, KeySource, MemoryKeySource,
+};
 pub use proxy::{ProxyStore, ProxySummary, StoredProxy};
 
 #[cfg(all(target_os = "macos", feature = "keychain"))]

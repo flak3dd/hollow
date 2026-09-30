@@ -298,6 +298,30 @@ pub fn resolve_key(
     Ok(generated)
 }
 
+/// Default master-key sources for the `hollow-api` and `hollow-mcp` bins.
+///
+/// Order on macOS when the login keychain is reachable:
+/// `KeychainKeySource` → file → env. Otherwise file → env.
+///
+/// The file source is always returned separately as the persist target for
+/// first-run generation (and as the headless / portable write path). Env is
+/// never used to persist: it cannot outlive the process.
+pub fn default_key_sources(data_root: &Path) -> (Vec<Box<dyn KeySource>>, FileKeySource) {
+    let persist = FileKeySource::new(data_root.join("master.key"));
+    let mut sources: Vec<Box<dyn KeySource>> = Vec::new();
+
+    #[cfg(all(target_os = "macos", feature = "keychain"))]
+    {
+        if KeychainKeySource::is_available() {
+            sources.push(Box::new(KeychainKeySource::new("hollow", "master-key")));
+        }
+    }
+
+    sources.push(Box::new(FileKeySource::new(persist.path().to_path_buf())));
+    sources.push(Box::new(EnvKeySource::new(EnvKeySource::DEFAULT_VAR)));
+    (sources, persist)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,5 +393,62 @@ mod tests {
         let src = EnvKeySource::new("HOLLOW_KEY_TEST_UNSET");
         assert!(src.load().unwrap().is_none());
         assert!(src.store(&MasterKey::generate()).is_err());
+    }
+
+    /// Documents the intended bin order: a keychain-like first source wins over
+    /// file and env stand-ins. `default_key_sources` builds that sequence for
+    /// real; this proves `resolve_key` first-wins without needing a live keychain.
+    #[test]
+    fn resolve_prefers_keychain_standin_over_file_and_env() {
+        let keychain = MemoryKeySource::with_key(MasterKey::from_bytes([9u8; 32]));
+        let file = MemoryKeySource::with_key(MasterKey::from_bytes([1u8; 32]));
+        let env = MemoryKeySource::with_key(MasterKey::from_bytes([2u8; 32]));
+        let persist = MemoryKeySource::new();
+        let k = resolve_key(&[&keychain, &file, &env], &persist).unwrap();
+        assert_eq!(k.as_bytes(), &[9u8; 32]);
+        assert!(persist.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn default_key_sources_file_then_env_and_file_is_persist() {
+        let dir = std::env::temp_dir().join(format!(
+            "hollow-default-keys-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let (sources, persist) = default_key_sources(&dir);
+        assert_eq!(persist.path(), dir.join("master.key"));
+
+        let names: Vec<&str> = sources.iter().map(|s| s.name()).collect();
+        assert!(
+            names.len() >= 2,
+            "expected at least file + env, got {names:?}"
+        );
+        assert_eq!(names[names.len() - 2], "key file");
+        assert_eq!(names[names.len() - 1], "environment");
+
+        #[cfg(all(target_os = "macos", feature = "keychain"))]
+        {
+            if KeychainKeySource::is_available() {
+                assert_eq!(
+                    names[0], "macOS keychain",
+                    "when the login keychain is reachable it must be first: {names:?}"
+                );
+                assert_eq!(names, vec!["macOS keychain", "key file", "environment"]);
+            } else {
+                assert_eq!(names, vec!["key file", "environment"]);
+            }
+        }
+        #[cfg(not(all(target_os = "macos", feature = "keychain")))]
+        {
+            assert_eq!(names, vec!["key file", "environment"]);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

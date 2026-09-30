@@ -17,7 +17,7 @@ use std::sync::Arc;
 use hollow_api::appearance::Appearance;
 use hollow_api::launch;
 use hollow_api::{mcp, Service};
-use hollow_store::{resolve_key, EnvKeySource, FileKeySource, KeySource};
+use hollow_store::{default_key_sources, resolve_key, EnvKeySource, KeySource};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -37,23 +37,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // first credential read rather than here, so this only catches a missing
     // or unparseable key.
     //
-    // The file is consulted *first*, and the environment second. That order is
-    // the safe one: the file is where `resolve_key` persisted the generated
-    // key, so preferring it means the same key is used on every run. Were the
-    // environment first, a `HOLLOW_MASTER_KEY` left in a shell profile would
-    // silently shadow the real key and make every already-sealed credential
+    // Shared with `hollow-api` via `default_key_sources`: on macOS with an
+    // unlocked login keychain, Keychain → file → env; otherwise file → env.
+    // The file is the persist target. Env stays last on purpose: a
+    // `HOLLOW_MASTER_KEY` left in a shell profile would otherwise silently
+    // shadow the real key and make every already-sealed credential
     // undecryptable - the failure would look like data loss rather than a
     // misconfiguration.
-    let key_file = FileKeySource::new(data_root.join("master.key"));
+    let (sources, key_file) = default_key_sources(&data_root);
+    let source_refs: Vec<&dyn KeySource> = sources.iter().map(|s| s.as_ref()).collect();
+    let key = resolve_key(&source_refs, &key_file)?;
     let env = EnvKeySource::new(EnvKeySource::DEFAULT_VAR);
-    let key = resolve_key(&[&key_file, &env], &key_file)?;
-    if key_file.load()?.is_some() && env.load()?.is_some() {
-        // Both are set and they may differ. Say so, because the symptom
-        // otherwise shows up much later as a decryption failure.
-        tracing::warn!(
-            "both {} and the master key file are set; using the file",
-            EnvKeySource::DEFAULT_VAR
-        );
+    if env.load()?.is_some() {
+        // Env is set but a higher-priority source may have won. Say so, because
+        // the symptom otherwise shows up much later as a decryption failure.
+        let env_shadowed = sources
+            .iter()
+            .any(|s| s.name() != "environment" && s.load().ok().flatten().is_some());
+        if env_shadowed {
+            tracing::warn!(
+                "{} is set but a higher-priority key source also has a key; ignoring the environment",
+                EnvKeySource::DEFAULT_VAR
+            );
+        }
     }
     let secrets = Arc::new(hollow_store::SecretBox::new(&key));
 

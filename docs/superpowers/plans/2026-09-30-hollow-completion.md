@@ -248,12 +248,12 @@ let key = resolve_key(&sources, &file_persist)?;
 
 ### Steps
 
-- [ ] **Write failing test** (store or api bin-level unit): resolution order prefers keychain entry when a fake `KeySource` sequence is `{keychain_hit, file}` — or document test via `resolve_key` with `MemoryKeySource` stand-ins proving first-wins (extend existing `keys.rs` tests).
-- [ ] **Run** `cargo test -p hollow-store` → show current file-first bin comments outdated; implement bin change.
-- [ ] **Implement** shared helper e.g. `hollow_store::default_key_sources(data_root) -> (Vec<Box<dyn KeySource>>, FileKeySource)` used by both bins to avoid drift.
-- [ ] **Update README** Phase 4 / key table: keychain default on macOS when login keychain unlocked; file remains persist + headless fallback; env last.
-- [ ] **Run** `cargo test -p hollow-store` and `cargo build -p hollow-api --bins` → pass.
-- [ ] **Commit:** `feat(store/api): prefer macOS keychain for master key in bins`
+- [x] **Write failing test** (store or api bin-level unit): resolution order prefers keychain entry when a fake `KeySource` sequence is `{keychain_hit, file}` — or document test via `resolve_key` with `MemoryKeySource` stand-ins proving first-wins (extend existing `keys.rs` tests).
+- [x] **Run** `cargo test -p hollow-store` → show current file-first bin comments outdated; implement bin change.
+- [x] **Implement** shared helper e.g. `hollow_store::default_key_sources(data_root) -> (Vec<Box<dyn KeySource>>, FileKeySource)` used by both bins to avoid drift.
+- [x] **Update README** Phase 4 / key table: keychain default on macOS when login keychain unlocked; file remains persist + headless fallback; env last.
+- [x] **Run** `cargo test -p hollow-store` and `cargo build -p hollow-api --bins` → pass.
+- [x] **Commit:** `feat(store/api): prefer macOS keychain for master key in bins`
 
 **How to test:** On Mac with unlocked keychain, delete env override, launch once — key appears in keychain service `hollow`; headless CI still uses file/env.
 

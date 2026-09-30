@@ -54,7 +54,7 @@ TestFlight, or notarization product path.
 ```
 <data_root>/
   hollow.db
-  master.key          0600; bins use file then env today (keychain type exists; wiring pending)
+  master.key          0600; persist + headless fallback (bins: keychain→file→env on macOS when unlocked)
   api.token           0600; the HTTP API's bearer token
   appearance.json     the panel's skin; absent means defaults
   browser-theme/      generated Chrome theme extension; see Browser theming
@@ -109,7 +109,7 @@ Two modes, neither downloaded implicitly:
 | 1 | Profile lifecycle, archives, engine discovery, supervisor | done |
 | 2 | CDP client, automation verbs | done |
 | 3 | Proxy manager, per-profile local ports, geo resolution | done |
-| 4 | Encryption at rest; `KeychainKeySource` exists | type done; default bin wiring pending |
+| 4 | Encryption at rest; keychain default on macOS when unlocked | done |
 | 5 | Local HTTP API, MCP server, HollowApp | done |
 | 6 | Environment consistency validator | library in use, diagnostic only; CLI pending |
 | 7 | Crash recovery, hardening, threat model | planned |
@@ -379,9 +379,9 @@ detail:
 
 | Source | For | Cost |
 |---|---|---|
-| macOS keychain (`KeychainKeySource`) | implemented in `hollow-store`; not yet the default in `hollow-api` / `hollow-mcp` bins | needs an unlocked login keychain; fails in a headless or SSH session |
-| `0600` key file | **current default** in the bins (file then env) | weaker against anyone who can already read the data directory |
-| `HOLLOW_MASTER_KEY` | CI, scripted installs; consulted after the file today | read-only; a shell profile outlives the process |
+| macOS keychain (`KeychainKeySource`) | **default first** in `hollow-api` / `hollow-mcp` on macOS when the login keychain is unlocked | needs an unlocked login keychain; skipped when unavailable (headless / SSH) |
+| `0600` key file | persist target for first-run generation; headless / portable fallback after keychain | weaker against anyone who can already read the data directory |
+| `HOLLOW_MASTER_KEY` | CI, scripted installs; consulted last | read-only; a shell profile outlives the process |
 
 There is no hidden fallback between them. Generating a *second* key because the
 preferred source was unavailable would strand every existing row as

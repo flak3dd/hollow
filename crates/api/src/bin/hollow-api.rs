@@ -15,7 +15,7 @@ use hollow_api::appearance::Appearance;
 use hollow_api::auth;
 use hollow_api::launch;
 use hollow_api::{http, Service};
-use hollow_store::{resolve_key, EnvKeySource, FileKeySource};
+use hollow_store::{default_key_sources, resolve_key, KeySource};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -28,12 +28,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(std::path::PathBuf::from)
         .ok_or("HOLLOW_DATA_DIR must point at the Hollow data directory")?;
 
-    // The key file is consulted first, for the reason given in `hollow-mcp`:
-    // preferring the environment would let a stray variable shadow the real
-    // key and strand every sealed credential.
-    let key_file = FileKeySource::new(data_root.join("master.key"));
-    let env = EnvKeySource::new(EnvKeySource::DEFAULT_VAR);
-    let key = resolve_key(&[&key_file, &env], &key_file)?;
+    // Shared with `hollow-mcp`: on macOS with an unlocked login keychain,
+    // Keychain → file → env; otherwise file → env. The file is always the
+    // persist target so headless / portable installs keep working. Preferring
+    // env would let a stray shell variable shadow the real key and strand
+    // every sealed credential.
+    let (sources, key_file) = default_key_sources(&data_root);
+    let source_refs: Vec<&dyn KeySource> = sources.iter().map(|s| s.as_ref()).collect();
+    let key = resolve_key(&source_refs, &key_file)?;
     let secrets = Arc::new(hollow_store::SecretBox::new(&key));
 
     let conn = hollow_store::open(&data_root.join("hollow.db"), &secrets)?;
