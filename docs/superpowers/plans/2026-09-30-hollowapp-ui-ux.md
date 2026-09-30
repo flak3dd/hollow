@@ -134,11 +134,11 @@ hollow/
 
 ### Steps
 
-- [ ] **Add** `EmptyState`, `SearchField` (MonoField-styled), `PillBadge`, `SubnavTabBar` (or equivalent).
-- [ ] **Document** in file header that Preferences.effects gates motion (hook later).
-- [ ] **Sweep** AgentsView for raw `Color.white` / system fonts that break the room.
-- [ ] **Run** `swift test` (Harmonica + WireContract still green).
-- [ ] **Commit:** `feat(app): DesignSystem empty/search/subnav atoms`
+- [x] **Add** `EmptyState`, `SearchField` (MonoField-styled), `PillBadge`, `SubnavTabBar` (or equivalent).
+- [x] **Document** in file header that Preferences.effects gates motion (hook later).
+- [x] **Sweep** AgentsView for raw `Color.white` / system fonts that break the room.
+- [x] **Run** `swift test` (Harmonica + WireContract still green).
+- [x] **Commit:** `feat(app): DesignSystem empty/search/subnav atoms`
 
 **How to test:** Build HollowApp; visual smoke on Agents + empty sidebar.
 

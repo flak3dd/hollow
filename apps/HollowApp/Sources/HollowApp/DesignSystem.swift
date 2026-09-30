@@ -10,6 +10,10 @@
 //  site, because that is what makes a dark UI stay consistent instead of
 //  drifting to slightly-off blacks.
 //
+//  Motion: Preferences → Effects (`HollowPrefs.visualEffects`) and system
+//  Reduce Motion gate MatrixRain / Harmonica. StatusDot glow and button press
+//  springs stay subtle; heavier chrome animation should check the same prefs.
+//
 
 import SwiftUI
 
@@ -234,6 +238,182 @@ struct SecureMonoField: View {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .strokeBorder(Palette.strokeStrong, lineWidth: 1)
             )
+    }
+}
+
+
+// MARK: - Empty state
+
+/// Centred empty / first-run / gated surface with an optional primary action.
+///
+/// Use for no-profiles, server-down detail panes, cookies-not-running, and
+/// library empties so the copy and CTA layout stay consistent.
+struct EmptyState: View {
+    let icon: String
+    let title: String
+    let message: String
+    var primaryTitle: String? = nil
+    var primaryAction: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 26))
+                .foregroundStyle(Palette.textFaint)
+            Text(title)
+                .font(Typo.title)
+                .foregroundStyle(Palette.textDim)
+            Text(message)
+                .font(Typo.small)
+                .foregroundStyle(Palette.textFaint)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 360)
+            if let primaryTitle, let primaryAction {
+                Button(action: primaryAction) {
+                    Text(primaryTitle)
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+    }
+}
+
+// MARK: - Search field
+
+/// MonoField-styled filter field with a leading magnifying glass.
+struct SearchField: View {
+    let placeholder: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.textFaint)
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(Typo.mono)
+                .foregroundStyle(Palette.text)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.textFaint)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Palette.inset)
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+        )
+    }
+}
+
+// MARK: - Pill badge
+
+/// Compact status / count chip used in section headers and lists.
+struct PillBadge: View {
+    let text: String
+    var tint: Color = Palette.textDim
+
+    var body: some View {
+        Text(text)
+            .font(Typo.monoSmall)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(tint.opacity(0.16))
+            .foregroundStyle(tint)
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+    }
+}
+
+// MARK: - Subnav tab bar
+
+/// Horizontal segmented subnav for profile detail (and similar panes).
+struct SubnavTabBar<Tab: Hashable>: View {
+    let tabs: [(Tab, String)]
+    @Binding var selection: Tab
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(tabs.enumerated()), id: \.offset) { _, pair in
+                let tab = pair.0
+                let title = pair.1
+                let isOn = selection == tab
+                Button {
+                    selection = tab
+                } label: {
+                    Text(title)
+                        .font(Typo.small.weight(.medium))
+                        .foregroundStyle(isOn ? Palette.text : Palette.textDim)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(isOn ? Color.white.opacity(0.08) : Color.clear)
+                        )
+                        .overlay(alignment: .bottom) {
+                            Rectangle()
+                                .fill(Palette.accent)
+                                .frame(height: 2)
+                                .opacity(isOn ? 1 : 0)
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(isOn ? [.isSelected] : [])
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(Palette.panel)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Palette.stroke).frame(height: 1)
+        }
+    }
+}
+
+// MARK: - Inline error
+
+/// Card-level failure with an optional retry control.
+struct InlineError: View {
+    let message: String
+    var retryTitle: String = "Retry"
+    var retry: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.failed)
+            Text(message)
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if let retry {
+                Button(retryTitle, action: retry)
+                    .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+            }
+        }
+        .padding(10)
+        .background(Palette.failed.opacity(0.08))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Palette.failed.opacity(0.28), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }
 

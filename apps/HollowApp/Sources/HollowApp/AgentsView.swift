@@ -139,11 +139,11 @@ struct AgentsView: View {
     private var headline: some View {
         HStack(spacing: 12) {
             Image(systemName: "brain.head.profile")
-                .font(.system(size: 24))
+                .font(.system(size: 22))
                 .foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Agent Integrations")
-                    .font(.system(size: 19, weight: .semibold))
+                    .font(Typo.title)
                     .foregroundStyle(Palette.text)
                 Text("Configure AI agent integrations, Browser Use Cloud (bu-ultra), MCP tools, and local CDP bridges.")
                     .font(Typo.small)
@@ -189,7 +189,7 @@ struct AgentsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "brain.head.profile")
-                            .font(.system(size: 18))
+                            .font(.system(size: 16))
                             .foregroundStyle(Palette.accent)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Hollow Agent")
@@ -474,7 +474,7 @@ struct AgentsView: View {
                     // Title and badge
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "sparkles.rectangle.stack")
-                            .font(.system(size: 18))
+                            .font(.system(size: 16))
                             .foregroundStyle(Palette.live)
 
                         VStack(alignment: .leading, spacing: 3) {
