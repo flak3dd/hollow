@@ -33,6 +33,10 @@ final class AppModel {
 
     private(set) var profiles: [Profile] = []
     private(set) var proxies: [ProxyView] = []
+    private(set) var identities: [GeoIdentity] = []
+    private(set) var personas: [Persona] = []
+    /// Recent archive export paths from this session (and persisted lightly).
+    private(set) var recentArchives: [ArchiveExport] = []
     private(set) var skin: Skin = .default
 
     /// Profiles this app has running, mapped to the CDP port they came up on.
@@ -100,13 +104,19 @@ final class AppModel {
         guard let api = server.api else {
             profiles = []
             proxies = []
+            identities = []
+            personas = []
             return
         }
         do {
             async let fetchedProfiles = api.listProfiles()
             async let fetchedProxies = api.listProxies()
+            async let fetchedIdentities = api.listIdentities()
+            async let fetchedPersonas = api.listPersonas()
             profiles = try await fetchedProfiles
             proxies = try await fetchedProxies
+            identities = (try? await fetchedIdentities) ?? identities
+            personas = (try? await fetchedPersonas) ?? personas
             if let skin = try? await api.getSkin() { self.skin = skin }
             syncSelection()
         } catch {
@@ -238,6 +248,139 @@ final class AppModel {
     /// connection, so the editor asks first.
     func proxyInUse(_ id: String) -> [Profile] {
         profiles.filter { $0.proxyId == id }
+    }
+
+    // MARK: - Identities
+
+    @discardableResult
+    func saveIdentity(_ draft: IdentityDraft) async -> GeoIdentity? {
+        guard let api = server.api else { return nil }
+        guard let input = draft.input else {
+            banner = Banner(level: .failure, text: draft.validationMessage ?? "That identity is not complete yet.")
+            return nil
+        }
+        let busyKey = draft.id ?? "new-identity"
+        busy.insert(busyKey)
+        defer { busy.remove(busyKey) }
+        do {
+            let saved: GeoIdentity
+            if let id = draft.id {
+                saved = try await api.updateIdentity(id: id, input: input)
+            } else {
+                saved = try await api.createIdentity(input)
+            }
+            await refresh()
+            banner = Banner(level: .success, text: "Saved identity \(saved.timezone).")
+            return saved
+        } catch {
+            report(error, doing: "save that identity")
+            return nil
+        }
+    }
+
+    func deleteIdentity(id: String) async {
+        guard let api = server.api else { return }
+        busy.insert(id)
+        defer { busy.remove(id) }
+        do {
+            try await api.deleteIdentity(id: id)
+            await refresh()
+            banner = Banner(level: .info, text: "Deleted identity.")
+        } catch {
+            report(error, doing: "delete that identity")
+        }
+    }
+
+    func identityInUse(_ id: String) -> [Profile] {
+        profiles.filter { $0.identityId == id }
+    }
+
+    // MARK: - Personas
+
+    @discardableResult
+    func savePersona(_ draft: PersonaDraft) async -> Persona? {
+        guard let api = server.api else { return nil }
+        let input = draft.input
+        let busyKey = draft.id ?? "new-persona"
+        busy.insert(busyKey)
+        defer { busy.remove(busyKey) }
+        do {
+            let saved: Persona
+            if let id = draft.id {
+                saved = try await api.updatePersona(id: id, input: input)
+            } else {
+                saved = try await api.createPersona(input)
+            }
+            await refresh()
+            banner = Banner(level: .success, text: "Saved persona.")
+            return saved
+        } catch {
+            report(error, doing: "save that persona")
+            return nil
+        }
+    }
+
+    func deletePersona(id: String) async {
+        guard let api = server.api else { return }
+        busy.insert(id)
+        defer { busy.remove(id) }
+        do {
+            try await api.deletePersona(id: id)
+            await refresh()
+            banner = Banner(level: .info, text: "Deleted persona.")
+        } catch {
+            report(error, doing: "delete that persona")
+        }
+    }
+
+    func personaInUse(_ id: String) -> [Profile] {
+        profiles.filter { $0.personaId == id }
+    }
+
+    // MARK: - Archives
+
+    @discardableResult
+    func exportArchive(profileId: String) async -> ArchiveExport? {
+        guard let api = server.api else { return nil }
+        busy.insert(profileId)
+        defer { busy.remove(profileId) }
+        do {
+            let result = try await api.exportProfileArchive(profileId: profileId)
+            recentArchives.insert(result, at: 0)
+            if recentArchives.count > 20 { recentArchives = Array(recentArchives.prefix(20)) }
+            banner = Banner(level: .success, text: "Exported archive (\(result.bytes) bytes).")
+            return result
+        } catch {
+            report(error, doing: "export that archive")
+            return nil
+        }
+    }
+
+    func inspectArchive(path: String) async -> ArchiveInspectView? {
+        guard let api = server.api else { return nil }
+        do {
+            return try await api.inspectArchive(path: path)
+        } catch {
+            report(error, doing: "inspect that archive")
+            return nil
+        }
+    }
+
+    @discardableResult
+    func importArchive(path: String) async -> Profile? {
+        guard let api = server.api else { return nil }
+        busy.insert("archive-import")
+        defer { busy.remove("archive-import") }
+        do {
+            let profile = try await api.importArchive(path: path)
+            await refresh()
+            selectedProfileId = profile.id
+            banner = Banner(level: .success, text: "Imported \(profile.name). Attachments were cleared.")
+            return profile
+        } catch {
+            report(error, doing: "import that archive")
+            return nil
+        }
     }
 
     // MARK: - Launch
@@ -593,10 +736,9 @@ struct ProfileDraft: Equatable {
 
     /// The `ProfileSpec` the API expects.
     ///
-    /// Everything is sent, not just what changed: the server applies a spec as
-    /// a replacement, so omitting a field would reset it to the default rather
-    /// than leave it alone. Attachment ids are merge-on-absent on the server;
-    /// including them here keeps Save from silently dropping a picker change.
+    /// Everything is sent, not just what changed: the server applies settings
+    /// as a replacement. Attachment ids are always encoded (nil → JSON null) so
+    /// selecting Proxy/Identity/Persona → None actually clears on the server.
     var spec: ProfileSpec {
         ProfileSpec(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -714,5 +856,111 @@ struct ProxyDraft: Equatable {
     private func optional(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+
+/// Editable copy of a geo identity.
+struct IdentityDraft: Equatable {
+    var id: String?
+    var timezone: String = "Australia/Melbourne"
+    var timezoneOffsetMinutes: String = "600"
+    var language: String = "en-AU"
+    var languagesCSV: String = "en-AU, en"
+    var latitude: String = "-37.8136"
+    var longitude: String = "144.9631"
+    var accuracyMetres: String = "100"
+    var claimedOs: ClaimedOs = .macos
+
+    init() {}
+
+    init(identity: GeoIdentity) {
+        id = identity.id
+        timezone = identity.timezone
+        timezoneOffsetMinutes = String(identity.timezoneOffsetMinutes)
+        language = identity.language
+        languagesCSV = identity.languages.joined(separator: ", ")
+        latitude = String(identity.latitude)
+        longitude = String(identity.longitude)
+        accuracyMetres = String(identity.accuracyMetres)
+        claimedOs = identity.claimedOs
+    }
+
+    var input: IdentityInput? {
+        let tz = timezone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lang = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !tz.isEmpty, !lang.isEmpty else { return nil }
+        guard let offset = Int(timezoneOffsetMinutes.trimmingCharacters(in: .whitespaces)),
+              let lat = Double(latitude.trimmingCharacters(in: .whitespaces)),
+              let lon = Double(longitude.trimmingCharacters(in: .whitespaces)),
+              let accuracy = UInt32(accuracyMetres.trimmingCharacters(in: .whitespaces))
+        else { return nil }
+        let langs = languagesCSV
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return IdentityInput(
+            timezone: tz,
+            timezoneOffsetMinutes: offset,
+            language: lang,
+            languages: langs,
+            latitude: lat,
+            longitude: lon,
+            accuracyMetres: accuracy,
+            claimedOs: claimedOs
+        )
+    }
+
+    var validationMessage: String? {
+        if timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Timezone is required." }
+        if language.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Language is required." }
+        if Int(timezoneOffsetMinutes.trimmingCharacters(in: .whitespaces)) == nil { return "Offset must be an integer (minutes)." }
+        if Double(latitude.trimmingCharacters(in: .whitespaces)) == nil { return "Latitude must be a number." }
+        if Double(longitude.trimmingCharacters(in: .whitespaces)) == nil { return "Longitude must be a number." }
+        if UInt32(accuracyMetres.trimmingCharacters(in: .whitespaces)) == nil { return "Accuracy must be a whole number." }
+        return nil
+    }
+
+    var title: String {
+        let tz = timezone.trimmingCharacters(in: .whitespacesAndNewlines)
+        return tz.isEmpty ? "Identity" : tz
+    }
+}
+
+/// Editable copy of a persona (key/value PII fields).
+struct PersonaDraft: Equatable {
+    var id: String?
+    /// Parallel arrays keep the editor simple; empty keys are dropped on save.
+    var keys: [String] = [""]
+    var values: [String] = [""]
+
+    init() {}
+
+    init(persona: Persona) {
+        id = persona.id
+        let pairs = persona.fields.sorted { $0.key < $1.key }
+        if pairs.isEmpty {
+            keys = [""]
+            values = [""]
+        } else {
+            keys = pairs.map { $0.key }
+            values = pairs.map { $0.value }
+        }
+    }
+
+    var input: PersonaInput {
+        var fields: [String: String] = [:]
+        for (key, value) in zip(keys, values) {
+            let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !k.isEmpty else { continue }
+            fields[k] = value
+        }
+        return PersonaInput(fields: fields)
+    }
+
+    var summary: String {
+        let filled = zip(keys, values).filter { !$0.0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if filled.isEmpty { return "Empty persona" }
+        return filled.prefix(3).map { "\($0.0)=\($0.1)" }.joined(separator: " · ")
     }
 }

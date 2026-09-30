@@ -82,6 +82,7 @@ struct ProfileDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     identityCard(draft: draft)
+                    attachmentsCard(draft: draft)
                     userAgentCard(draft: draft)
                     windowCard(draft: draft)
                     browserCard(draft: draft)
@@ -125,6 +126,7 @@ struct ProfileDetailView: View {
                         report: model.fingerprints[profileId],
                         onCheck: { Task { await model.inspectFingerprint(profileId: profileId) } }
                     )
+                    advancedCard(profile: profile)
                 }
                 .padding(18)
             }
@@ -147,7 +149,7 @@ struct ProfileDetailView: View {
 
     private func identityCard(draft: Binding<ProfileDraft>) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Identity")
+            SectionLabel(text: "Profile")
             Card {
                 VStack(alignment: .leading, spacing: 11) {
                     FieldRow(label: "Name") {
@@ -170,6 +172,78 @@ struct ProfileDetailView: View {
                                 .font(Typo.mono)
                                 .foregroundStyle(Palette.textDim)
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    private func attachmentsCard(draft: Binding<ProfileDraft>) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Attachments")
+            Card {
+                VStack(alignment: .leading, spacing: 11) {
+                    FieldRow(label: "Identity") {
+                        Picker("Identity", selection: draft.identityId) {
+                            Text("None").tag(String?.none)
+                            ForEach(model.identities) { identity in
+                                Text("\(identity.timezone) · \(identity.language)").tag(String?.some(identity.id))
+                            }
+                        }
+                        .labelsHidden()
+                        .tint(Palette.accent)
+                        .frame(maxWidth: 320)
+                    }
+                    FieldRow(label: "Persona") {
+                        Picker("Persona", selection: draft.personaId) {
+                            Text("None").tag(String?.none)
+                            ForEach(model.personas) { persona in
+                                Text(PersonaDraft(persona: persona).summary).tag(String?.some(persona.id))
+                            }
+                        }
+                        .labelsHidden()
+                        .tint(Palette.accent)
+                        .frame(maxWidth: 320)
+                    }
+
+                    if let identityId = draft.wrappedValue.identityId,
+                       let identity = model.identities.first(where: { $0.id == identityId }) {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 10))
+                            Text("Inherited geo: \(identity.timezone), \(identity.language), \(String(format: "%.4f", identity.latitude)), \(String(format: "%.4f", identity.longitude)). Overrides free-form timezone / languages at launch.")
+                                .font(Typo.small)
+                        }
+                        .foregroundStyle(Palette.textDim)
+                    } else {
+                        Text("Create identities and personas under Library, then attach them here.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textFaint)
+                    }
+                }
+            }
+        }
+    }
+
+    private func advancedCard(profile: Profile) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Advanced")
+            Card {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Export a portable archive of this profile’s data directory. Archives are unsigned.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textFaint)
+                    Button {
+                        Task { _ = await model.exportArchive(profileId: profile.id) }
+                    } label: {
+                        Label("Export archive", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                    .disabled(!model.serverState.isRunning || model.busy.contains(profile.id) || isRunning)
+                    if isRunning {
+                        Text("Stop the browser before exporting.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textFaint)
                     }
                 }
             }

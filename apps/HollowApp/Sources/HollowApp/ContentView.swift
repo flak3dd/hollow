@@ -16,6 +16,9 @@ enum NavItem: Hashable {
     case server
     case profile(String)
     case proxies
+    case identities
+    case personas
+    case archives
     case agents
     case appearance
     case log
@@ -66,6 +69,12 @@ struct ContentView: View {
             ProfileDetailView(model: model, profileId: id)
         case .proxies:
             ProxiesView(model: model)
+        case .identities:
+            IdentitiesView(model: model)
+        case .personas:
+            PersonasView(model: model)
+        case .archives:
+            ArchivesView(model: model)
         case .agents:
             AgentsView(model: model)
         case .appearance:
@@ -239,6 +248,9 @@ private struct Sidebar: View {
 
                     group("Library") {
                         row(.proxies, "Proxies", "network")
+                        row(.identities, "Identities", "globe")
+                        row(.personas, "Personas", "person.text.rectangle")
+                        row(.archives, "Archives", "archivebox")
                         agentRow
                         row(.appearance, "Appearance", "paintpalette")
                         row(.log, "Server log", "text.alignleft")
