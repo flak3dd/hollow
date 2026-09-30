@@ -190,13 +190,13 @@ Swift already calls:
 
 ### Steps
 
-- [ ] **Write failing HTTP test** (axum oneshot or existing api test style): import body with one Netscape line against a mock/stub launcher returns 409 NotRunning when profile stopped — proves route exists.
-- [ ] **Run** targeted api test → fail (no route).
-- [ ] **Implement** cookie module: resolve debug port from `Launcher` (reap-aware, like `fingerprint::inspect`); on missing → `NotRunning`; else CDP helpers; import uses `hollow_core::cookie::parse` + set each accepted cookie; return `CookieImportResult`.
-- [ ] **Wire** `http.rs` router entries next to fingerprint route (~line 80).
-- [ ] **Wire** MCP tools; fix tool-list completeness test and README MCP count in same commit or follow-up in T13.
-- [ ] **Run** `cargo test -p hollow-api` → pass.
-- [ ] **Commit:** `feat(api): cookie list/import/delete/clear/export over HTTP and MCP`
+- [x] **Write failing HTTP test** (axum oneshot or existing api test style): import body with one Netscape line against a mock/stub launcher returns 409 NotRunning when profile stopped — proves route exists.
+- [x] **Run** targeted api test → fail (no route).
+- [x] **Implement** cookie module: resolve debug port from `Launcher` (reap-aware, like `fingerprint::inspect`); on missing → `NotRunning`; else CDP helpers; import uses `hollow_core::cookie::parse` + set each accepted cookie; return `CookieImportResult`.
+- [x] **Wire** `http.rs` router entries next to fingerprint route (~line 80).
+- [x] **Wire** MCP tools; fix tool-list completeness test and README MCP count in same commit or follow-up in T13.
+- [x] **Run** `cargo test -p hollow-api` → pass.
+- [x] **Commit:** `feat(api): cookie list/import/delete/clear/export over HTTP and MCP`
 
 **How to test:** `cargo test -p hollow-api`; curl against local `serve-api` with a launched profile (manual smoke).
 

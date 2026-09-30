@@ -24,7 +24,7 @@ use crate::agent::{AgentConfigInput, AgentError, AgentRunner, TaskId, TaskSpec};
 use crate::auth::Auth;
 use crate::launch::{LaunchError, Launcher};
 use crate::service::{ApiError, ProfileSpec, ProxyInput, Service};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -78,6 +78,13 @@ pub fn router(
         .route("/profiles/{id}/launch", post(launch_profile))
         .route("/profiles/{id}/stop", post(stop_profile))
         .route("/profiles/{id}/fingerprint", post(fingerprint_profile))
+        .route(
+            "/profiles/{id}/cookies",
+            get(list_cookies).delete(clear_cookies),
+        )
+        .route("/profiles/{id}/cookies/import", post(import_cookies))
+        .route("/profiles/{id}/cookies/delete", post(delete_cookie))
+        .route("/profiles/{id}/cookies/export", get(export_cookies))
         .route("/profiles/{id}/task", post(start_task))
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(get_task))
@@ -335,6 +342,143 @@ async fn fingerprint_profile(State(s): State<AppState>, Path(id): Path<String>) 
         )
             .into_response(),
     }
+}
+
+/// Lists cookies in a running profile's browser jar.
+async fn list_cookies(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.service.get_profile(&id).await {
+        return e.into_response();
+    }
+    match crate::cookies::list(&s.launcher, &id).await {
+        Ok(cookies) => (StatusCode::OK, Json(cookies)).into_response(),
+        Err(e) => cookie_error_response(e),
+    }
+}
+
+/// Imports a Netscape or JSON cookie file into a running profile.
+///
+/// The body is raw text; format is detected from content. Content-Type is
+/// ignored so a client that always sends `application/json` (HollowApp) still
+/// works for a `cookies.txt` upload.
+async fn import_cookies(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: String,
+) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.service.get_profile(&id).await {
+        return e.into_response();
+    }
+    match crate::cookies::import(&s.launcher, &id, body.as_bytes()).await {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
+        Err(e) => cookie_error_response(e),
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DeleteCookieBody {
+    name: String,
+    domain: String,
+}
+
+/// Removes one cookie by name and domain from a running profile.
+async fn delete_cookie(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<DeleteCookieBody>,
+) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.service.get_profile(&id).await {
+        return e.into_response();
+    }
+    match crate::cookies::delete(&s.launcher, &id, &body.name, &body.domain).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => cookie_error_response(e),
+    }
+}
+
+/// Clears every cookie in a running profile's jar.
+async fn clear_cookies(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.service.get_profile(&id).await {
+        return e.into_response();
+    }
+    match crate::cookies::clear(&s.launcher, &id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => cookie_error_response(e),
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ExportCookiesQuery {
+    /// `netscape` or `json`. Defaults to `json`.
+    #[serde(default = "default_export_format")]
+    format: String,
+}
+
+fn default_export_format() -> String {
+    "json".into()
+}
+
+/// Exports the jar as Netscape text or a JSON array.
+async fn export_cookies(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<ExportCookiesQuery>,
+) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.service.get_profile(&id).await {
+        return e.into_response();
+    }
+    let format = match crate::cookies::parse_export_format(&q.format) {
+        Ok(f) => f,
+        Err(e) => return cookie_error_response(e),
+    };
+    match crate::cookies::export(&s.launcher, &id, format).await {
+        Ok(body) => {
+            let content_type = match format {
+                hollow_core::cookie::CookieFormat::Netscape => "text/plain; charset=utf-8",
+                hollow_core::cookie::CookieFormat::Json => "application/json",
+            };
+            (
+                StatusCode::OK,
+                [(axum::http::header::CONTENT_TYPE, content_type)],
+                body,
+            )
+                .into_response()
+        }
+        Err(e) => cookie_error_response(e),
+    }
+}
+
+/// Maps a cookie operation failure onto a status code.
+///
+/// Same split as fingerprint: 409 for not-running, 400 for bad input, 502 for
+/// attach/CDP failures against a supposedly running browser.
+fn cookie_error_response(e: crate::cookies::CookieOpError) -> Response {
+    use crate::cookies::CookieOpError as E;
+    let status = match &e {
+        E::NotRunning => StatusCode::CONFLICT,
+        E::BadRequest(_) => StatusCode::BAD_REQUEST,
+        E::Attach(_) | E::Cdp(_) => StatusCode::BAD_GATEWAY,
+    };
+    (status, Json(serde_json::json!({ "error": e.to_string() }))).into_response()
 }
 
 /// Maps a launch failure onto a status code.
@@ -1615,6 +1759,103 @@ mod launch_route_tests {
             assert!(v["debug_port"].as_u64().unwrap() > 0);
             assert!(!v["engine"].as_str().unwrap().is_empty());
         }
+        handle.shutdown().await;
+    }
+}
+
+/// Cookie jar routes: attach to a running profile's CDP, same NotRunning → 409
+/// contract as fingerprint.
+#[cfg(test)]
+mod cookie_route_tests {
+    use super::tests::*;
+
+    /// Sends a raw (non-JSON) body, for Netscape cookie imports.
+    async fn send_text(
+        addr: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        authorization: &str,
+        body: &str,
+        content_type: &str,
+    ) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: {authorization}\r\nConnection: close\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        (status, body.to_string())
+    }
+
+    /// Cookie routes are auth-gated like everything else.
+    #[tokio::test]
+    async fn a_cookie_request_without_a_token_is_rejected() {
+        let (handle, _, _dir) = boot().await;
+        let svc = handle.service().clone();
+        let profile = svc.create_profile("cookie-guarded".into()).await.unwrap();
+        for (method, path) in [
+            ("GET", format!("/profiles/{}/cookies", profile.id)),
+            ("DELETE", format!("/profiles/{}/cookies", profile.id)),
+            ("POST", format!("/profiles/{}/cookies/import", profile.id)),
+            ("POST", format!("/profiles/{}/cookies/delete", profile.id)),
+            (
+                "GET",
+                format!("/profiles/{}/cookies/export?format=json", profile.id),
+            ),
+        ] {
+            let (status, _) = send(handle.local_addr(), method, &path, "", None).await;
+            assert_eq!(status, 403, "{method} {path} was reachable without a token");
+        }
+        handle.shutdown().await;
+    }
+
+    /// An unknown profile is a 404, not a 409.
+    #[tokio::test]
+    async fn a_cookie_request_for_an_unknown_profile_is_not_found() {
+        let (handle, token, _dir) = boot().await;
+        let missing = uuid::Uuid::new_v4();
+        let (status, _) = send(
+            handle.local_addr(),
+            "GET",
+            &format!("/profiles/{missing}/cookies"),
+            &format!("Bearer {token}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404);
+        handle.shutdown().await;
+    }
+
+    /// A cookie import against a stopped profile is a conflict: the remedy is
+    /// to launch it. This is also the smoke that proves the route exists.
+    #[tokio::test]
+    async fn importing_cookies_for_a_stopped_profile_is_a_conflict() {
+        let (handle, token, _dir) = boot().await;
+        let svc = handle.service().clone();
+        let profile = svc.create_profile("cookie-idle".into()).await.unwrap();
+        let netscape = "example.com\tFALSE\t/\tFALSE\t0\tsid\tsecret\n";
+        let (status, body) = send_text(
+            handle.local_addr(),
+            "POST",
+            &format!("/profiles/{}/cookies/import", profile.id),
+            &format!("Bearer {token}"),
+            netscape,
+            "text/plain",
+        )
+        .await;
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("not running"), "{body}");
         handle.shutdown().await;
     }
 }

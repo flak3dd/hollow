@@ -113,7 +113,7 @@ Two modes, neither downloaded implicitly:
 | 5 | Local HTTP API, MCP server, HollowApp | done |
 | 6 | Environment consistency validator | library in use, diagnostic only; CLI pending |
 | 7 | Crash recovery, hardening, threat model | planned |
-| 8 | Per-profile cookie import, export and pruning | planned |
+| 8 | Per-profile cookie import, export and pruning | API/MCP done; Swift+e2e next |
 
 Fingerprint **spoofing** is out of scope. The validator (phase 6) is
 diagnostic: it reports whether an environment leaks its real OS, GPU, geo, or
@@ -150,6 +150,11 @@ The listener is loopback-only and the bind address is not caller-configurable.
 | `POST` | `/profiles/{id}/launch` | bearer | start a browser for it |
 | `POST` | `/profiles/{id}/stop` | bearer | stop that browser |
 | `POST` | `/profiles/{id}/fingerprint` | bearer | probe a running browser |
+| `GET` | `/profiles/{id}/cookies` | bearer | list cookies in a running profile |
+| `POST` | `/profiles/{id}/cookies/import` | bearer | import Netscape/JSON cookie file |
+| `POST` | `/profiles/{id}/cookies/delete` | bearer | delete one cookie by name+domain |
+| `DELETE` | `/profiles/{id}/cookies` | bearer | clear the jar |
+| `GET` | `/profiles/{id}/cookies/export` | bearer | export `?format=netscape\|json` |
 | `GET` `PUT` | `/appearance` | bearer | read, set the panel skin |
 | `POST` | `/profiles/{id}/task` | bearer | start an agent task |
 | `GET` | `/tasks` | bearer | list every task |
@@ -158,9 +163,9 @@ The listener is loopback-only and the bind address is not caller-configurable.
 | `GET` `PUT` | `/agent/config` | bearer | read, set the agent's model provider |
 
 
-Cookie jar routes (`GET/POST/DELETE /profiles/{id}/cookies…`) are not shipped yet;
-they land with Phase 8 / the completion plan's cookie slice. HollowApp hides the
-Cookies UI until those routes exist.
+Cookie jar routes require a **running** profile (same 409-when-stopped contract as
+fingerprint). HollowApp still hides the Cookies UI until the Swift re-enable slice;
+the HTTP and MCP surfaces are live.
 
 Every request needs `Authorization: Bearer <token>`, where the token is a random
 64 hex characters in `<data_root>/api.token`, mode `0600`. `GET /` is the one
@@ -299,11 +304,12 @@ ships, treat Phase 6 as diagnostic-only via the API, not a separate binary.
 HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
 ```
 
-Nineteen tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
+Twenty-four tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
 `delete_proxy`, `list_profiles`, `create_profile`, `update_profile`,
 `delete_profile`, `get_appearance`, `set_appearance`, `launch_profile`,
-`stop_profile`, `fingerprint_profile`, `run_task`, `get_task`, `cancel_task`,
-`get_agent_config`, `set_agent_config`.
+`stop_profile`, `fingerprint_profile`, `list_cookies`, `import_cookies`,
+`delete_cookie`, `clear_cookies`, `export_cookies`, `run_task`, `get_task`,
+`cancel_task`, `get_agent_config`, `set_agent_config`.
 
 ### Agentic automation
 

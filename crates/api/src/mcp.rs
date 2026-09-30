@@ -270,6 +270,83 @@ impl Toolset {
         }
     }
 
+    /// Lists cookies in a running profile's browser jar.
+    ///
+    /// The profile must be launched first; a stopped profile is reported as
+    /// not running rather than as an empty jar.
+    #[tool]
+    pub async fn list_cookies(
+        &self,
+        Parameters(args): Parameters<ByProfileId>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = profile_id(&args.id)?;
+        self.service.get_profile(&id).await.map_err(lookup)?;
+        match crate::cookies::list(&self.launcher, &id).await {
+            Ok(cookies) => ok(json!(cookies)),
+            Err(e) => Err(cookie_mcp_error(e)),
+        }
+    }
+
+    /// Imports a Netscape or JSON cookie file into a running profile.
+    ///
+    /// Format is detected from `content`. The result lists which cookies were
+    /// set and which lines or entries were refused, with a reason each.
+    #[tool]
+    pub async fn import_cookies(
+        &self,
+        Parameters(args): Parameters<ImportCookies>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = profile_id(&args.id)?;
+        self.service.get_profile(&id).await.map_err(lookup)?;
+        match crate::cookies::import(&self.launcher, &id, args.content.as_bytes()).await {
+            Ok(result) => ok(json!(result)),
+            Err(e) => Err(cookie_mcp_error(e)),
+        }
+    }
+
+    /// Removes one cookie by name and domain from a running profile.
+    #[tool]
+    pub async fn delete_cookie(
+        &self,
+        Parameters(args): Parameters<DeleteCookie>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = profile_id(&args.id)?;
+        self.service.get_profile(&id).await.map_err(lookup)?;
+        match crate::cookies::delete(&self.launcher, &id, &args.name, &args.domain).await {
+            Ok(()) => ok(json!({ "deleted": true })),
+            Err(e) => Err(cookie_mcp_error(e)),
+        }
+    }
+
+    /// Clears every cookie in a running profile's jar.
+    #[tool]
+    pub async fn clear_cookies(
+        &self,
+        Parameters(args): Parameters<ByProfileId>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = profile_id(&args.id)?;
+        self.service.get_profile(&id).await.map_err(lookup)?;
+        match crate::cookies::clear(&self.launcher, &id).await {
+            Ok(()) => ok(json!({ "cleared": true })),
+            Err(e) => Err(cookie_mcp_error(e)),
+        }
+    }
+
+    /// Exports a running profile's cookie jar as Netscape text or JSON.
+    #[tool]
+    pub async fn export_cookies(
+        &self,
+        Parameters(args): Parameters<ExportCookies>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = profile_id(&args.id)?;
+        self.service.get_profile(&id).await.map_err(lookup)?;
+        let format = crate::cookies::parse_export_format(&args.format).map_err(cookie_mcp_error)?;
+        match crate::cookies::export(&self.launcher, &id, format).await {
+            Ok(body) => ok(json!({ "format": args.format, "content": body })),
+            Err(e) => Err(cookie_mcp_error(e)),
+        }
+    }
+
     /// Replaces the control panel's skin.
     ///
     /// A replacement, not a merge. Omitted fields take their defaults rather
@@ -379,6 +456,40 @@ async fn wait_for_task(
         }
     }
     view
+}
+
+/// Cookie file content to import into a profile.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ImportCookies {
+    /// The profile's id, as returned by `list_profiles`.
+    pub id: String,
+    /// Raw Netscape `cookies.txt` or JSON cookie-array text.
+    pub content: String,
+}
+
+/// One cookie to remove, identified by name and domain.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct DeleteCookie {
+    /// The profile's id, as returned by `list_profiles`.
+    pub id: String,
+    /// Cookie name.
+    pub name: String,
+    /// Cookie host, without a leading dot.
+    pub domain: String,
+}
+
+/// Export a profile's cookie jar.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ExportCookies {
+    /// The profile's id, as returned by `list_profiles`.
+    pub id: String,
+    /// `netscape` or `json`.
+    #[serde(default = "default_cookie_export_format")]
+    pub format: String,
+}
+
+fn default_cookie_export_format() -> String {
+    "json".into()
 }
 
 /// Arguments naming a proxy. A struct rather than a bare `String` so the schema
@@ -506,6 +617,17 @@ fn agent_error(e: crate::agent::AgentError) -> McpError {
             ErrorData::invalid_params(e.to_string(), None)
         }
         E::ConfigStore(_) => internal(e),
+    }
+}
+
+fn cookie_mcp_error(e: crate::cookies::CookieOpError) -> McpError {
+    // NotRunning and BadRequest are the caller's to fix; attach/CDP failures
+    // against a supposedly running browser are ours.
+    use crate::cookies::CookieOpError as E;
+    let message = e.to_string();
+    match e {
+        E::NotRunning | E::BadRequest(_) => ErrorData::invalid_params(message, None),
+        E::Attach(_) | E::Cdp(_) => internal(message),
     }
 }
 
@@ -675,6 +797,11 @@ mod tests {
             "launch_profile",
             "stop_profile",
             "fingerprint_profile",
+            "list_cookies",
+            "import_cookies",
+            "delete_cookie",
+            "clear_cookies",
+            "export_cookies",
         ] {
             assert!(
                 names.contains(&expected),
@@ -1106,6 +1233,30 @@ mod launch_tool_tests {
             "themed must be optional: {schema}"
         );
         assert!(schema["properties"]["themed"].is_object(), "{schema}");
+    }
+
+    /// Cookie tools against a stopped profile must refuse rather than claim an
+    /// empty jar — same contract as fingerprint.
+    #[tokio::test]
+    async fn listing_cookies_of_a_stopped_profile_says_it_is_not_running() {
+        let svc = service();
+        let t = Toolset::new(
+            svc.clone(),
+            test_launcher(),
+            test_runner(svc.clone(), test_launcher()),
+        );
+        let profile = svc.create_profile("mcp-cookies".into()).await.unwrap();
+        let err = t
+            .list_cookies(Parameters(ByProfileId {
+                id: profile.id.to_string(),
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.0, -32602, "got {err}");
+        assert!(
+            err.message.contains("not running"),
+            "message should say not running: {err}"
+        );
     }
 
     /// A fingerprint request for a profile that was never launched must say so

@@ -6,6 +6,7 @@
 pub mod agent;
 pub mod appearance;
 pub mod auth;
+pub mod cookies;
 pub mod fingerprint;
 pub mod http;
 pub mod launch;
@@ -18,6 +19,7 @@ pub use agent::{
     AgentConfig, AgentConfigInput, AgentConfigView, AgentError, AgentRunner, SiteCredential,
     TaskId, TaskSpec, TaskState, TaskView,
 };
+pub use cookies::{CookieImportResult, CookieOpError};
 pub use fingerprint::{FingerprintError, FingerprintReport};
 
 pub use http::{serve, ServerHandle};
