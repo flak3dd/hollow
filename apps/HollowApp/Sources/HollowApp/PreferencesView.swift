@@ -29,6 +29,7 @@ enum HollowPrefs {
     static let autoStartServer = "hollow.autoStartServer"
     static let visualEffects = "hollow.visualEffects"
     static let confirmQuitWhenLive = "hollow.confirmQuitWhenLive"
+    static let hasSeenFirstRunTour = "hollow.hasSeenFirstRunTour"
 }
 
 struct PreferencesView: View {
@@ -89,6 +90,12 @@ struct PreferencesView: View {
                             Text("Off pauses the Matrix rain background. Reduce Motion in System Settings also damps motion.")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textFaint)
+
+                            Button("Show getting-started tour again") {
+                                UserDefaults.standard.set(false, forKey: HollowPrefs.hasSeenFirstRunTour)
+                            }
+                            .buttonStyle(SlabButtonStyle())
+                            .help("Clears the dismissed flag so the tour appears on next launch")
                         }
                     }
                 }
