@@ -23,6 +23,7 @@ enum NavItem: Hashable {
     case appearance
     case preferences
     case log
+    case help
 }
 
 struct ContentView: View {
@@ -147,6 +148,8 @@ struct ContentView: View {
             PreferencesView()
         case .log:
             LogView(model: model)
+        case .help:
+            HelpView()
         }
     }
 }
@@ -348,6 +351,7 @@ private struct Sidebar: View {
                         row(.appearance, "Appearance", "paintpalette")
                         row(.preferences, "Preferences", "gearshape")
                         row(.log, "Server log", "text.alignleft")
+                        row(.help, "Help", "questionmark.circle")
                     }
                 }
                 .padding(.horizontal, 10)
@@ -446,6 +450,24 @@ private struct Sidebar: View {
         ) {
             nav = .profile(profile.id)
         }
+        .contextMenu {
+            Button(isRunning ? "Stop" : "Launch") {
+                model.select(profile)
+                if isRunning {
+                    Task { await model.stopSelected() }
+                } else {
+                    let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
+                    Task { await model.launchSelected(themed: themed) }
+                }
+            }
+            Button("Duplicate") {
+                Task { await model.duplicateProfile(id: profile.id) }
+            }
+            Button("Export archive") {
+                Task { _ = await model.exportArchive(profileId: profile.id) }
+            }
+            .disabled(isRunning)
+        }
     }
 
     // MARK: Footer
@@ -467,6 +489,15 @@ private struct Sidebar: View {
                 .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
                 .disabled(model.serverState.isStarting)
                 .accessibilityLabel(model.serverState.isStarting ? "Starting server" : "Start server")
+            } else if !model.running.isEmpty {
+                Button {
+                    Task { await model.stopAllLiveBrowsers() }
+                } label: {
+                    Label("Stop all browsers", systemImage: "stop.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.starting))
+                .accessibilityLabel("Stop all browsers")
             }
 
             HStack(spacing: 6) {

@@ -52,6 +52,16 @@ struct ServerView: View {
                                 Text("\(model.running.count) browser\(model.running.count == 1 ? "" : "s") will be stopped first, then the API server.")
                             }
 
+                            Button {
+                                Task { await model.stopAllLiveBrowsers() }
+                            } label: {
+                                Label("Stop all browsers", systemImage: "stop.circle")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.starting))
+                            .disabled(model.running.isEmpty)
+                            .help("Stop every live browser without stopping the API")
+                            .accessibilityLabel("Stop all browsers")
+
                             Rectangle().fill(Palette.stroke).frame(width: 1, height: 20)
 
                             Button {

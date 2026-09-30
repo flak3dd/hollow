@@ -281,10 +281,10 @@ hollow/
 
 ### Steps
 
-- [ ] **Stop all browsers** control (Server and/or Profiles toolbar) without stopping API.
-- [ ] **Multi-select** (shift/cmd) optional MVP: batch stop / batch delete with confirm.
-- [ ] If multi-select slips schedule, ship stop-all alone and leave batch as follow-up checkbox.
-- [ ] **Commit:** `feat(app): stop-all browsers (+ batch if ready)`
+- [x] **Stop all browsers** control (Server and/or Profiles toolbar) without stopping API.
+- [ ] **Multi-select** (shift/cmd) optional MVP: batch stop / batch delete with confirm. *(deferred — stop-all shipped)*
+- [x] If multi-select slips schedule, ship stop-all alone and leave batch as follow-up checkbox.
+- [x] **Commit:** `feat(app): stop-all browsers (+ batch if ready)`
 
 **How to test:** Two live profiles → stop-all → `running` empty; server still ONLINE.
 
@@ -297,11 +297,11 @@ hollow/
 
 ### Steps
 
-- [ ] **Log** search/filter; Reveal log file button.
-- [ ] **Help** nav or menu: getting started, keyboard cheatsheet, unsigned archives note.
-- [ ] **Duplicate profile** (client-side: GET spec → create with new name) — or wait for API clone if added.
-- [ ] **Proxy** SearchField.
-- [ ] **Commit:** `feat(app): help, log filter, duplicate, proxy search`
+- [x] **Log** search/filter; Reveal log file button.
+- [x] **Help** nav or menu: getting started, keyboard cheatsheet, unsigned archives note.
+- [x] **Duplicate profile** (client-side: GET spec → create with new name) — or wait for API clone if added.
+- [x] **Proxy** SearchField.
+- [x] **Commit:** `feat(app): help, log filter, duplicate, proxy search`
 
 **How to test:** Manual smoke checklist from design Should criteria.
 
