@@ -11,10 +11,12 @@ use std::path::Path;
 use time::OffsetDateTime;
 
 mod crypto;
+mod identity;
 mod keys;
 mod proxy;
 
 pub use crypto::{CryptoError, MasterKey, SecretBox};
+pub use identity::{IdentityStore, PersonaStore};
 pub use keys::{
     default_key_sources, resolve_key, EnvKeySource, FileKeySource, KeySource, MemoryKeySource,
 };
@@ -50,6 +52,19 @@ pub enum StoreError {
 
     #[error("proxy {id}: {message}")]
     Proxy { id: String, message: String },
+
+    /// A non-profile row whose stored bytes cannot be decoded. Prefer this over
+    /// abusing `Proxy` for identity/persona corruption.
+    #[error("corrupt row {id}: {message}")]
+    CorruptRow { id: String, message: String },
+
+    /// Delete refused because profiles still point at this row.
+    #[error("{kind} {id} is still referenced by {count} profile(s)")]
+    StillReferenced {
+        kind: &'static str,
+        id: String,
+        count: usize,
+    },
 }
 
 /// The Rust half of a migration: reads and rewrites rows that SQL cannot
