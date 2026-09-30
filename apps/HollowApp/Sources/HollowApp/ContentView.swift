@@ -232,6 +232,14 @@ private struct BannerStrip: View {
 private struct Sidebar: View {
     @Bindable var model: AppModel
     @Binding var nav: NavItem?
+    @State private var profileQuery = ""
+    @FocusState private var sidebarFocused: Bool
+
+    private var filteredProfiles: [Profile] {
+        let q = profileQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return model.profiles }
+        return model.profiles.filter { $0.name.localizedCaseInsensitiveContains(q) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -241,8 +249,12 @@ private struct Sidebar: View {
                         row(.server, "Server", "server.rack")
                     }
 
-                    group("Profiles", trailing: "\(model.profiles.count)") {
-                        ForEach(model.profiles) { profile in
+                    group("Profiles", trailing: "\(filteredProfiles.count)\(profileQuery.isEmpty ? "" : "/\(model.profiles.count)")") {
+                        SearchField(placeholder: "Filter profiles", text: $profileQuery)
+                            .padding(.bottom, 4)
+                            .accessibilityLabel("Filter profiles")
+
+                        ForEach(filteredProfiles) { profile in
                             profileRow(profile)
                         }
                         if model.profiles.isEmpty {
@@ -260,6 +272,12 @@ private struct Sidebar: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
+                        } else if filteredProfiles.isEmpty {
+                            Text("No matches")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textFaint)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
                         }
                     }
 
@@ -283,6 +301,40 @@ private struct Sidebar: View {
             footer
         }
         .background(Palette.panel)
+        .focusable()
+        .focused($sidebarFocused)
+        .onAppear { sidebarFocused = true }
+        .onMoveCommand(perform: moveSelection)
+        .onExitCommand {
+            // Escape clears the filter when the sidebar owns focus.
+            if !profileQuery.isEmpty { profileQuery = "" }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Sidebar")
+    }
+
+    // MARK: Keyboard
+
+    private func moveSelection(_ direction: MoveCommandDirection) {
+        let list = filteredProfiles
+        guard !list.isEmpty else { return }
+        let currentId: String? = {
+            if case let .profile(id) = nav { return id }
+            return model.selectedProfileId
+        }()
+        let idx = currentId.flatMap { id in list.firstIndex(where: { $0.id == id }) } ?? -1
+        let next: Int
+        switch direction {
+        case .up, .left:
+            next = max(0, idx <= 0 ? 0 : idx - 1)
+        case .down, .right:
+            next = min(list.count - 1, idx < 0 ? 0 : idx + 1)
+        default:
+            return
+        }
+        let profile = list[next]
+        nav = .profile(profile.id)
+        model.select(profile)
     }
 
     // MARK: Groups and rows
@@ -304,7 +356,8 @@ private struct Sidebar: View {
             title: title,
             icon: icon,
             lamp: nil,
-            isSelected: nav == item
+            isSelected: nav == item,
+            accessibilityHint: title
         ) {
             nav = item
         }
@@ -312,11 +365,13 @@ private struct Sidebar: View {
 
     private var agentRow: some View {
         let agentLive = model.agentTasks.filter { $0.isLive }.count
+        let title = agentLive > 0 ? "Agents · \(agentLive)" : "Agents"
         return SidebarRow(
-            title: agentLive > 0 ? "Agents · \(agentLive)" : "Agents",
+            title: title,
             icon: "brain.head.profile",
             lamp: nil,
-            isSelected: nav == .agents
+            isSelected: nav == .agents,
+            accessibilityHint: "Agents"
         ) {
             nav = .agents
         }
@@ -324,11 +379,13 @@ private struct Sidebar: View {
 
     private func profileRow(_ profile: Profile) -> some View {
         let isRunning = model.running[profile.id] != nil
+        let a11y = isRunning ? "\(profile.name), running" : profile.name
         return SidebarRow(
             title: profile.name,
             icon: nil,
             lamp: profileLamp(profile.color, running: isRunning),
-            isSelected: nav == .profile(profile.id)
+            isSelected: nav == .profile(profile.id),
+            accessibilityHint: a11y
         ) {
             nav = .profile(profile.id)
             model.select(profile)
@@ -353,6 +410,7 @@ private struct Sidebar: View {
                 }
                 .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
                 .disabled(model.serverState.isStarting)
+                .accessibilityLabel(model.serverState.isStarting ? "Starting server" : "Start server")
             }
 
             HStack(spacing: 6) {
@@ -362,8 +420,9 @@ private struct Sidebar: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .buttonStyle(SlabButtonStyle())
-                .help("Refresh")
+                .help("Refresh (⌘R)")
                 .disabled(!model.serverState.isRunning)
+                .accessibilityLabel("Refresh")
 
                 Button {
                     model.server.openPanel()
@@ -373,6 +432,7 @@ private struct Sidebar: View {
                 .buttonStyle(SlabButtonStyle())
                 .help("Open the web panel")
                 .disabled(!model.serverState.isRunning)
+                .accessibilityLabel("Open web panel")
 
                 Button {
                     Task { await model.createProfile() }
@@ -380,8 +440,9 @@ private struct Sidebar: View {
                     Image(systemName: "plus")
                 }
                 .buttonStyle(SlabButtonStyle())
-                .help("New profile")
+                .help("New profile (⌘N)")
                 .disabled(!model.serverState.isRunning)
+                .accessibilityLabel("New profile")
             }
         }
         .padding(.horizontal, 10)
@@ -396,6 +457,7 @@ private struct SidebarRow: View {
     let icon: String?
     let lamp: AnyView?
     let isSelected: Bool
+    let accessibilityHint: String
     let action: () -> Void
 
     @State private var hovering = false
@@ -405,12 +467,14 @@ private struct SidebarRow: View {
         icon: String,
         lamp: AnyView? = nil,
         isSelected: Bool,
+        accessibilityHint: String? = nil,
         action: @escaping () -> Void
     ) {
         self.title = title
         self.icon = icon
         self.lamp = lamp.map { AnyView($0) }
         self.isSelected = isSelected
+        self.accessibilityHint = accessibilityHint ?? title
         self.action = action
     }
 
@@ -419,12 +483,14 @@ private struct SidebarRow: View {
         icon: String? = nil,
         lamp: (some View)? = nil,
         isSelected: Bool,
+        accessibilityHint: String? = nil,
         action: @escaping () -> Void
     ) {
         self.title = title
         self.icon = icon
         self.lamp = lamp.map { AnyView($0) }
         self.isSelected = isSelected
+        self.accessibilityHint = accessibilityHint ?? title
         self.action = action
     }
 
@@ -464,6 +530,8 @@ private struct SidebarRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityHint)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .onHover { hovering = $0 }
         .scaleEffect(hovering && !isSelected ? 1.01 : 1.0)
         .animation(.spring(response: 0.25, dampingFraction: 0.7), value: hovering)

@@ -35,7 +35,20 @@ struct HollowApp: App {
         // the window could not be moved at all.
         .windowStyle(.hiddenTitleBar)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .newItem) {
+                Button("New Profile") {
+                    Task { await delegate.model.createProfile() }
+                }
+                .keyboardShortcut("n", modifiers: .command)
+                .disabled(!delegate.model.serverState.isRunning)
+            }
+            CommandGroup(after: .newItem) {
+                Button("Refresh") {
+                    Task { await delegate.model.refresh() }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(!delegate.model.serverState.isRunning)
+            }
         }
     }
 }

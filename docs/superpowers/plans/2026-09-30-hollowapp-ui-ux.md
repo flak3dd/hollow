@@ -248,11 +248,11 @@ hollow/
 
 ### Steps
 
-- [ ] **Filter** profiles by name (SearchField).
-- [ ] **Keyboard:** up/down move selection; Enter opens; typeahead optional P2.
-- [ ] **Restore** useful commands: ⌘N new profile, ⌘R refresh; keep ⌘S save.
-- [ ] **accessibilityLabel** on SidebarRow and footer buttons.
-- [ ] **Commit:** `feat(app): sidebar search, keyboard, a11y labels`
+- [x] **Filter** profiles by name (SearchField).
+- [x] **Keyboard:** up/down move selection; Enter opens; typeahead optional P2.
+- [x] **Restore** useful commands: ⌘N new profile, ⌘R refresh; keep ⌘S save.
+- [x] **accessibilityLabel** on SidebarRow and footer buttons.
+- [x] **Commit:** `feat(app): sidebar search, keyboard, a11y labels`
 
 **How to test:** VoiceOver reads rows; arrows move selection with many profiles; filter shrinks list.
 
