@@ -70,6 +70,11 @@ serve-api:
 serve-mcp:
     cargo run -p hollow-api --bin hollow-mcp
 
+# Thin hollow CLI passthrough (API must already be running).
+# Example: `just hollow profiles list`
+hollow *args:
+    cargo run -p hollow-api --bin hollow -- {{args}}
+
 # Show dependency tree for a crate, e.g. `just tree hollow-core`.
 tree crate="":
     cargo tree -p {{crate}}

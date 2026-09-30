@@ -8,8 +8,8 @@ supervision, a CDP client with automation verbs, per-profile proxying,
 encryption of credentials at rest, and four front ends over one service layer:
 a token-authenticated loopback HTTP API, an MCP stdio server, a browser
 control panel for profiles, proxies, and panel appearance, and **HollowApp**
-(`apps/HollowApp`) — the native macOS shell. There is no CLI yet (a thin
-`hollow` HTTP client is planned). See [Roadmap](#roadmap).
+(`apps/HollowApp`) — the native macOS shell, and a thin `hollow` HTTP
+client CLI for common ops. See [Roadmap](#roadmap).
 
 ## What this is
 
@@ -103,6 +103,20 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p hollow-e2e -- --ignored --test-threads=1
 ```
+
+## Thin CLI (`hollow`)
+
+A small argv front end over the same loopback HTTP API. It does not embed service
+rules: it reads `HOLLOW_DATA_DIR` + `api.token`, and issues bearer requests.
+
+```bash
+HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow -- health
+HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow -- profiles list
+HOLLOW_DATA_DIR=~/.local/share/hollow just hollow profiles launch <id> --themed
+```
+
+Subcommands: `health`, `profiles list|launch|stop`, `cookies list`. The API must
+already be running (`just serve-api`). Exit status is non-zero on HTTP errors.
 
 ## Engine
 
