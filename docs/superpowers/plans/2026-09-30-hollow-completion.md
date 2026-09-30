@@ -141,11 +141,11 @@ fn cookie_to_set_params(c: &Cookie) -> serde_json::Value; // uses c.cdp_domain()
 
 ### Steps
 
-- [ ] **Write failing unit test** that `cookie_to_set_params` emits dotted domain for non-host-only cookies and `sameSite` only when `SameSite::cdp()` is `Some`.
-- [ ] **Run** `cargo test -p hollow-cdp cookie_to_set_params -- --nocapture` → expect fail (module missing).
-- [ ] **Implement** `cookies.rs`: map CDP `Network.Cookie` JSON ↔ `hollow_core::cookie::Cookie` (camelCase fields already on `Cookie`). Call `client.send("Network.enable", …)`, `Network.getAllCookies`, `Network.setCookie`, `Network.deleteCookies`.
-- [ ] **Run** `cargo test -p hollow-cdp` → pass.
-- [ ] **Commit:** `feat(cdp): Network cookie get/set/delete helpers`
+- [x] **Write failing unit test** that `cookie_to_set_params` emits dotted domain for non-host-only cookies and `sameSite` only when `SameSite::cdp()` is `Some`.
+- [x] **Run** `cargo test -p hollow-cdp cookie_to_set_params -- --nocapture` → expect fail (module missing).
+- [x] **Implement** `cookies.rs`: map CDP `Network.Cookie` JSON ↔ `hollow_core::cookie::Cookie` (camelCase fields already on `Cookie`). Call `client.send("Network.enable", …)`, `Network.getAllCookies`, `Network.setCookie`, `Network.deleteCookies`.
+- [x] **Run** `cargo test -p hollow-cdp` → pass.
+- [x] **Commit:** `feat(cdp): Network cookie get/set/delete helpers`
 
 **How to test:** `cargo test -p hollow-cdp`; optional manual attach later in T4 e2e.
 

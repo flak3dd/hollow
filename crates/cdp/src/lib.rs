@@ -21,6 +21,7 @@
 //! hang forever behind it.
 
 mod client;
+mod cookies;
 mod dialog;
 mod error;
 mod history;
@@ -34,6 +35,7 @@ mod verbs;
 mod wait;
 
 pub use client::{list_targets, CdpClient, CdpEvent, EventHandler};
+pub use cookies::{clear_cookies, delete_cookie, enable_network, get_all_cookies, set_cookie};
 pub use dialog::{Dialog, DialogPolicy, DialogRecord, DialogWatcher};
 pub use error::{CdpError, Code, Result};
 pub use history::{Direction, HistoryEntry};
