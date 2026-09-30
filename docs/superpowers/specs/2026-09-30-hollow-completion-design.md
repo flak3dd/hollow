@@ -105,19 +105,19 @@ Slices 2–4 are one vertical (Phase 8) split for review size. Slice 11 may ship
 
 ### Must (completion gate)
 
-- [ ] `main` has an initial commit; `e2e-*-run.log`, `.DS_Store`, `target/`, `.build/`, and secrets are not in history.
-- [ ] README lists `apps/HollowApp`, gateway, validator, spark; API table includes `PATCH /profiles/{id}` and cookie routes; MCP tool count matches `mcp.rs`; no claim of App Store / TestFlight / notarization.
-- [ ] Cookie list/import/delete/clear work against a running profile from HollowApp without 404.
-- [ ] Cookie export (Netscape and/or JSON via `core::cookie::{to_netscape,to_json}`) available over HTTP (and MCP if list/import are).
-- [ ] Keychain is in the bin resolution chain on macOS; README no longer contradicts bins.
-- [ ] `just app-test` and `just bundle` work locally; CI runs Swift tests on macOS.
-- [ ] Phase 6 documented as diagnostic; spoofing still OOS; validator CLI claim resolved (binary exists).
-- [ ] Phase 7 threat-model markdown exists; stale-lock / dead-browser reclaim covered by tests.
-- [ ] Identity and Persona CRUD + attach on profiles work end-to-end in API and Swift.
-- [ ] Archive export/import exposed over API and reachable from HollowApp.
-- [ ] `hollow` CLI can at least health-check / list profiles / launch / stop (thin HTTP client).
-- [ ] `hollow-spark` either has an approved mini-design and a first implementation slice, or is removed from the workspace with README updated.
-- [ ] `just check` green; Swift tests green; local `just e2e` still green after cookie e2e addition.
+- [x] `main` has an initial commit; `e2e-*-run.log`, `.DS_Store`, `target/`, `.build/`, and secrets are not in history.
+- [x] README lists `apps/HollowApp`, gateway, validator, spark; API table includes `PATCH /profiles/{id}` and cookie routes; MCP tool count matches `mcp.rs`; no claim of App Store / TestFlight / notarization.
+- [x] Cookie list/import/delete/clear work against a running profile from HollowApp without 404.
+- [x] Cookie export (Netscape and/or JSON via `core::cookie::{to_netscape,to_json}`) available over HTTP (and MCP if list/import are).
+- [x] Keychain is in the bin resolution chain on macOS; README no longer contradicts bins.
+- [x] `just app-test` and `just bundle` work locally; CI runs Swift tests on macOS.
+- [x] Phase 6 documented as diagnostic; spoofing still OOS; validator CLI claim resolved (binary exists).
+- [x] Phase 7 threat-model markdown exists; stale-lock / dead-browser reclaim covered by tests.
+- [x] Identity and Persona CRUD + attach on profiles work end-to-end in API and Swift.
+- [x] Archive export/import exposed over API and reachable from HollowApp.
+- [x] `hollow` CLI can at least health-check / list profiles / launch / stop (thin HTTP client).
+- [x] `hollow-spark` either has an approved mini-design and a first implementation slice, or is removed from the workspace with README updated.
+- [x] `just check` green; Swift tests green; local `just e2e` still green after cookie e2e addition.
 
 ### Explicitly not required
 
