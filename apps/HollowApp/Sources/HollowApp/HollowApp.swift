@@ -37,7 +37,7 @@ struct HollowApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Profile") {
-                    Task { await delegate.model.createProfile() }
+                    delegate.model.requestCreateProfile()
                 }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(!delegate.model.serverState.isRunning)

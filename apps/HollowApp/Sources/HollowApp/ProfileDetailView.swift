@@ -72,7 +72,7 @@ struct ProfileDetailView: View {
             title: "Profile not found",
             message: "It may have been deleted. Pick another profile from the sidebar, or create a new one.",
             primaryTitle: model.serverState.isRunning ? "Create profile" : nil,
-            primaryAction: model.serverState.isRunning ? { Task { await model.createProfile() } } : nil
+            primaryAction: model.serverState.isRunning ? { model.requestCreateProfile() } : nil
         )
     }
 
