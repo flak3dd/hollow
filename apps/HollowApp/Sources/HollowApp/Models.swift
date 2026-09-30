@@ -45,6 +45,10 @@ struct ProfileSpec: Codable, Sendable {
     var geometry: WindowGeometry?
     var settings: BrowserSettings?
     var proxyId: String?
+    /// Attached geo identity. Omitted leaves the current value alone on PATCH.
+    var identityId: String? = nil
+    /// Attached persona. Same merge rules as `identityId`.
+    var personaId: String? = nil
 }
 
 // MARK: - Geometry
@@ -230,6 +234,120 @@ enum Severity: String, Codable, Sendable, CaseIterable {
         case .fatal: "Fatal"
         case .warning: "Warning"
         case .info: "Info"
+        }
+    }
+}
+
+// MARK: - Identity / Persona
+
+/// A reusable geo identity as the server stores it.
+struct GeoIdentity: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    var timezone: String
+    var timezoneOffsetMinutes: Int
+    var language: String
+    var languages: [String]
+    var latitude: Double
+    var longitude: Double
+    var accuracyMetres: UInt32
+    var claimedOs: ClaimedOs
+}
+
+enum ClaimedOs: String, Codable, Hashable, Sendable, CaseIterable {
+    case macos
+    case windows
+    case linux
+
+    var label: String {
+        switch self {
+        case .macos: "macOS"
+        case .windows: "Windows"
+        case .linux: "Linux"
+        }
+    }
+}
+
+/// Body for creating or replacing an identity.
+struct IdentityInput: Codable, Sendable {
+    var timezone: String
+    var timezoneOffsetMinutes: Int
+    var language: String
+    var languages: [String]
+    var latitude: Double
+    var longitude: Double
+    var accuracyMetres: UInt32
+    var claimedOs: ClaimedOs
+
+    init(
+        timezone: String,
+        timezoneOffsetMinutes: Int = 0,
+        language: String,
+        languages: [String] = [],
+        latitude: Double,
+        longitude: Double,
+        accuracyMetres: UInt32 = 100,
+        claimedOs: ClaimedOs = .macos
+    ) {
+        self.timezone = timezone
+        self.timezoneOffsetMinutes = timezoneOffsetMinutes
+        self.language = language
+        self.languages = languages.isEmpty ? [language] : languages
+        self.latitude = latitude
+        self.longitude = longitude
+        self.accuracyMetres = accuracyMetres
+        self.claimedOs = claimedOs
+    }
+}
+
+/// A persona: synthetic PII fields presented to sites.
+struct Persona: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    var fields: [String: String]
+}
+
+struct PersonaInput: Codable, Sendable {
+    var fields: [String: String]
+}
+
+// MARK: - Archives
+
+/// Result of `POST /profiles/{id}/export`. CamelCase on the wire.
+struct ArchiveExport: Codable, Sendable {
+    var path: String
+    var bytes: UInt64
+    var sourceProfileId: String
+}
+
+/// Summary from `POST /archives/inspect`. CamelCase on the wire.
+struct ArchiveInspectView: Codable, Sendable {
+    var manifestVersion: UInt32
+    var profileName: String
+    var sourceProfileId: String
+    var fileCount: Int
+    var hasIdentity: Bool
+    var hasPersona: Bool
+}
+
+struct ArchivePathBody: Codable, Sendable {
+    var path: String
+}
+
+/// Cookie jar export format matching `GET …/cookies/export?format=`.
+enum CookieExportFormat: String, Sendable, CaseIterable {
+    case netscape
+    case json
+
+    var fileExtension: String {
+        switch self {
+        case .netscape: "txt"
+        case .json: "json"
+        }
+    }
+
+    var contentTypeHint: String {
+        switch self {
+        case .netscape: "Netscape cookies.txt"
+        case .json: "JSON cookie array"
         }
     }
 }

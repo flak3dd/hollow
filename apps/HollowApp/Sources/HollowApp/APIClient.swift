@@ -205,6 +205,86 @@ struct APIClient: Sendable {
         )
     }
 
+    /// Exports the jar as Netscape text or a JSON array (`GET …/cookies/export`).
+    func exportCookies(profileId: String, format: CookieExportFormat) async throws -> Data {
+        try await raw(
+            path: "/profiles/\(profileId)/cookies/export",
+            method: "GET",
+            body: nil,
+            query: [URLQueryItem(name: "format", value: format.rawValue)]
+        )
+    }
+
+    // MARK: - Identities
+
+    func listIdentities() async throws -> [GeoIdentity] {
+        try await send(path: "/identities", method: "GET", body: Optional<Data>.none)
+    }
+
+    func getIdentity(id: String) async throws -> GeoIdentity {
+        try await send(path: "/identities/\(id)", method: "GET", body: Optional<Data>.none)
+    }
+
+    func createIdentity(_ input: IdentityInput) async throws -> GeoIdentity {
+        try await send(path: "/identities", method: "POST", body: try encoder.encode(input))
+    }
+
+    func updateIdentity(id: String, input: IdentityInput) async throws -> GeoIdentity {
+        try await send(path: "/identities/\(id)", method: "PUT", body: try encoder.encode(input))
+    }
+
+    func deleteIdentity(id: String) async throws {
+        _ = try await raw(path: "/identities/\(id)", method: "DELETE", body: nil)
+    }
+
+    // MARK: - Personas
+
+    func listPersonas() async throws -> [Persona] {
+        try await send(path: "/personas", method: "GET", body: Optional<Data>.none)
+    }
+
+    func getPersona(id: String) async throws -> Persona {
+        try await send(path: "/personas/\(id)", method: "GET", body: Optional<Data>.none)
+    }
+
+    func createPersona(_ input: PersonaInput) async throws -> Persona {
+        try await send(path: "/personas", method: "POST", body: try encoder.encode(input))
+    }
+
+    func updatePersona(id: String, input: PersonaInput) async throws -> Persona {
+        try await send(path: "/personas/\(id)", method: "PUT", body: try encoder.encode(input))
+    }
+
+    func deletePersona(id: String) async throws {
+        _ = try await raw(path: "/personas/\(id)", method: "DELETE", body: nil)
+    }
+
+    // MARK: - Archives
+
+    func exportProfileArchive(profileId: String) async throws -> ArchiveExport {
+        try await send(
+            path: "/profiles/\(profileId)/export",
+            method: "POST",
+            body: Optional<Data>.none
+        )
+    }
+
+    func inspectArchive(path: String) async throws -> ArchiveInspectView {
+        try await send(
+            path: "/archives/inspect",
+            method: "POST",
+            body: try encoder.encode(ArchivePathBody(path: path))
+        )
+    }
+
+    func importArchive(path: String) async throws -> Profile {
+        try await send(
+            path: "/archives/import",
+            method: "POST",
+            body: try encoder.encode(ArchivePathBody(path: path))
+        )
+    }
+
     // MARK: - Agent
 
     func startTask(profileId: String, spec: AgentTaskSpec) async throws -> AgentTaskView {
@@ -245,9 +325,10 @@ struct APIClient: Sendable {
     private func send<T: Decodable>(
         path: String,
         method: String,
-        body: Data?
+        body: Data?,
+        query: [URLQueryItem] = []
     ) async throws -> T {
-        let data = try await raw(path: path, method: method, body: body)
+        let data = try await raw(path: path, method: method, body: body, query: query)
         if T.self == Empty.self {
             return Empty() as! T
         }
@@ -258,8 +339,21 @@ struct APIClient: Sendable {
         }
     }
 
-    private func raw(path: String, method: String, body: Data?) async throws -> Data {
-        let url = baseURL.appending(path: path)
+    private func raw(
+        path: String,
+        method: String,
+        body: Data?,
+        query: [URLQueryItem] = []
+    ) async throws -> Data {
+        // `appending(path:)` percent-encodes `?` and `&`, so query strings must
+        // go through URLComponents rather than being glued onto the path.
+        var components = URLComponents(url: baseURL.appending(path: path), resolvingAgainstBaseURL: false)!
+        if !query.isEmpty {
+            components.queryItems = query
+        }
+        guard let url = components.url else {
+            throw HollowAPIError.transport("Could not build a request URL.")
+        }
         var request = URLRequest(url: url)
         request.httpMethod = method
         if let body {

@@ -523,4 +523,95 @@ struct WireContractTests {
         #expect(!APIKeyValidator.validateBrowserUseKey("").isValid)
         #expect(!APIKeyValidator.validateBrowserUseKey("short").isValid)
     }
+
+
+    // MARK: - Identity / Persona / Archives (U0–U2 API parity)
+
+    @Test("a geo identity decodes from snake_case server JSON")
+    func decodesGeoIdentity() throws {
+        let json = """
+        {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "timezone": "Australia/Melbourne",
+          "timezone_offset_minutes": 600,
+          "language": "en-AU",
+          "languages": ["en-AU", "en"],
+          "latitude": -37.8136,
+          "longitude": 144.9631,
+          "accuracy_metres": 100,
+          "claimed_os": "macos"
+        }
+        """
+        let identity = try decoder.decode(GeoIdentity.self, from: Data(json.utf8))
+        #expect(identity.timezone == "Australia/Melbourne")
+        #expect(identity.timezoneOffsetMinutes == 600)
+        #expect(identity.claimedOs == .macos)
+        #expect(identity.languages == ["en-AU", "en"])
+    }
+
+    @Test("a persona decodes with free-form fields")
+    func decodesPersona() throws {
+        let json = #"{"id":"22222222-2222-4222-8222-222222222222","fields":{"email":"a@b.c"}}"#
+        let persona = try decoder.decode(Persona.self, from: Data(json.utf8))
+        #expect(persona.fields["email"] == "a@b.c")
+    }
+
+    @Test("a profile spec can attach identity and persona ids")
+    func encodesAttachedIds() throws {
+        let spec = ProfileSpec(
+            name: "Work",
+            color: "#4f8ef7",
+            geometry: nil,
+            settings: nil,
+            proxyId: nil,
+            identityId: "11111111-1111-4111-8111-111111111111",
+            personaId: "22222222-2222-4222-8222-222222222222"
+        )
+        let json = String(decoding: try encoder.encode(spec), as: UTF8.self)
+        #expect(json.contains("\"identity_id\""))
+        #expect(json.contains("\"persona_id\""))
+        #expect(json.contains("11111111-1111-4111-8111-111111111111"))
+    }
+
+    @Test("an archive export result decodes camelCase wire keys")
+    func decodesArchiveExport() throws {
+        let json = """
+        {
+          "path": "archives/abc.zip",
+          "bytes": 4096,
+          "sourceProfileId": "cbf061a8-5f42-45db-8b28-f29cbf343a86"
+        }
+        """
+        let exported = try decoder.decode(ArchiveExport.self, from: Data(json.utf8))
+        #expect(exported.path == "archives/abc.zip")
+        #expect(exported.bytes == 4096)
+        #expect(exported.sourceProfileId == "cbf061a8-5f42-45db-8b28-f29cbf343a86")
+    }
+
+    @Test("an archive inspect view decodes camelCase wire keys")
+    func decodesArchiveInspect() throws {
+        let json = """
+        {
+          "manifestVersion": 1,
+          "profileName": "Work",
+          "sourceProfileId": "cbf061a8-5f42-45db-8b28-f29cbf343a86",
+          "fileCount": 12,
+          "hasIdentity": false,
+          "hasPersona": true
+        }
+        """
+        let view = try decoder.decode(ArchiveInspectView.self, from: Data(json.utf8))
+        #expect(view.profileName == "Work")
+        #expect(view.fileCount == 12)
+        #expect(!view.hasIdentity)
+        #expect(view.hasPersona)
+    }
+
+    @Test("cookie export formats match the server query alphabet")
+    func cookieExportFormats() {
+        #expect(CookieExportFormat.netscape.rawValue == "netscape")
+        #expect(CookieExportFormat.json.rawValue == "json")
+        #expect(CookieExportFormat.netscape.fileExtension == "txt")
+    }
+
 }
