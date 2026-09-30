@@ -35,7 +35,7 @@ crates/
   api/          the shared service layer, the HTTP listener, the panel, the MCP server
   gateway/      live session orchestration (CDP + proxy + supervisor ordering)
   validator/    environment consistency checks + hollow-validator CLI
-  spark/        reserved workspace member (empty; design decision pending)
+  spark/        Browser Use Cloud config contract (see docs/adr/2026-09-30-hollow-spark.md)
   e2e/          tests that drive a real Chrome
 apps/
   HollowApp/    native macOS shell (SwiftUI) over the same HTTP API
