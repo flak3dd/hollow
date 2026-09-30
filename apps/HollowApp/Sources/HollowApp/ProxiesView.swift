@@ -366,6 +366,34 @@ struct ProxiesView: View {
                     }
                     .buttonStyle(SlabButtonStyle(tint: Palette.failed))
                     .disabled(model.busy.contains(id))
+
+                    Button {
+                        Task { await model.testProxy(id: id) }
+                    } label: {
+                        Label("Test", systemImage: "network.badge.shield.half.filled")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                    .disabled(model.busy.contains(id) || model.busy.contains("proxy-test"))
+                    .help("TCP connect to host:port (does not verify credentials)")
+                    .accessibilityLabel("Test proxy connectivity")
+                } else if draft.id == nil, let port = draft.parsedPort {
+                    // Unsaved draft: probe the typed endpoint without requiring a save.
+                    Button {
+                        Task {
+                            await model.testProxyEndpoint(
+                                name: draft.name.isEmpty ? "draft" : draft.name,
+                                host: draft.host,
+                                port: port,
+                                kind: draft.kind
+                            )
+                        }
+                    } label: {
+                        Label("Test", systemImage: "network.badge.shield.half.filled")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                    .disabled(model.busy.contains("proxy-test") || draft.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("TCP connect to host:port (does not verify credentials)")
+                    .accessibilityLabel("Test proxy connectivity")
                 }
             }
 
