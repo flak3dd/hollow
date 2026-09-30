@@ -10,6 +10,7 @@ import SwiftUI
 struct ServerView: View {
     @Bindable var model: AppModel
     @State private var confirmStopServer = false
+    @State private var confirmRestartServer = false
 
     var body: some View {
         ScrollView {
@@ -61,6 +62,32 @@ struct ServerView: View {
                             .disabled(model.running.isEmpty)
                             .help("Stop every live browser without stopping the API")
                             .accessibilityLabel("Stop all browsers")
+
+                            Button {
+                                if model.running.isEmpty {
+                                    Task { await model.restartServer() }
+                                } else {
+                                    confirmRestartServer = true
+                                }
+                            } label: {
+                                Label("Restart", systemImage: "arrow.clockwise.circle")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                            .disabled(model.serverState.isStarting)
+                            .help("Stop then start the local API")
+                            .accessibilityLabel("Restart server")
+                            .confirmationDialog(
+                                "Restart server while browsers are live?",
+                                isPresented: $confirmRestartServer,
+                                titleVisibility: .visible
+                            ) {
+                                Button("Restart (stop browsers first)", role: .destructive) {
+                                    Task { await model.restartServer() }
+                                }
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("\(model.running.count) browser\(model.running.count == 1 ? "" : "s") will be stopped, then the API will restart.")
+                            }
 
                             Rectangle().fill(Palette.stroke).frame(width: 1, height: 20)
 
