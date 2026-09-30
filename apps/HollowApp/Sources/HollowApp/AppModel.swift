@@ -21,9 +21,17 @@ struct Banner: Identifiable, Equatable {
         case info, success, failure
     }
 
+    /// Optional trailing action (e.g. Launch after a 409 not-running).
+    struct Action: Equatable {
+        let title: String
+        /// Opaque token the UI maps to a handler (keeps Banner value-typed).
+        let id: String
+    }
+
     let id = UUID()
     let level: Level
     let text: String
+    var action: Action? = nil
 }
 
 @MainActor
@@ -756,7 +764,14 @@ final class AppModel {
 
     private func report(_ error: any Error, doing verb: String) {
         let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        banner = Banner(level: .failure, text: "Could not \(verb): \(message)")
+        var action: Banner.Action? = nil
+        if let apiErr = error as? HollowAPIError, apiErr.isConflict {
+            let lower = message.lowercased()
+            if lower.contains("not running") || lower.contains("stopped") {
+                action = Banner.Action(title: "Launch", id: "launchSelected")
+            }
+        }
+        banner = Banner(level: .failure, text: "Could not \(verb): \(message)", action: action)
     }
 }
 

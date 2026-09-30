@@ -25,11 +25,15 @@ import SwiftUI
 /// behind the panel's dark chrome without competing for attention.
 struct MatrixRainView: View {
     @State private var engine = RainEngine()
+    /// Pause stepping when the window is not key (U14 perf).
+    var isActive: Bool = true
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.05)) { _ in
+        TimelineView(.animation(minimumInterval: isActive ? 0.05 : 3600)) { _ in
             Canvas { ctx, size in
-                engine.step(size: size)
+                if isActive {
+                    engine.step(size: size)
+                }
                 engine.render(in: &ctx, size: size)
             }
         }
@@ -232,13 +236,15 @@ private final class RainEngine {
 struct MatrixRainBackground: View {
     @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.full.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActiveState
 
     var body: some View {
         let pref = VisualEffectsPref(rawValue: visualEffectsRaw) ?? .full
+        let active = controlActiveState == .key
         if pref == .off {
             Color.clear
         } else {
-            MatrixRainView()
+            MatrixRainView(isActive: active)
                 .opacity(pref == .reduce || reduceMotion ? 0.18 : 0.35)
         }
     }

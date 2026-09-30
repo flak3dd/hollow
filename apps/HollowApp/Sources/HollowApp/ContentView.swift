@@ -189,7 +189,12 @@ private struct StatusBand: View {
             .padding(.vertical, 9)
 
             if let banner, showBanner {
-                BannerStrip(banner: banner) { showBanner = false }
+                BannerStrip(banner: banner, dismiss: { showBanner = false }) { action in
+                    if action.id == "launchSelected" {
+                        let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
+                        Task { await model.launchSelected(themed: themed) }
+                    }
+                }
             }
         }
         .background(Palette.panel)
@@ -247,6 +252,7 @@ private struct StatusBand: View {
 private struct BannerStrip: View {
     let banner: Banner
     let dismiss: () -> Void
+    var onAction: ((Banner.Action) -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 8) {
@@ -258,12 +264,19 @@ private struct BannerStrip: View {
                 .foregroundStyle(Palette.text)
                 .textSelection(.enabled)
             Spacer(minLength: 8)
+            if let action = banner.action {
+                Button(action.title) {
+                    onAction?(action)
+                }
+                .buttonStyle(SlabButtonStyle(tint: tint, filled: true))
+            }
             Button(action: dismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(Palette.textFaint)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss banner")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)

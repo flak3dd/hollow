@@ -314,12 +314,12 @@ hollow/
 
 ### Steps
 
-- [ ] **Effects** performance: pause Matrix when window resigns key.
-- [ ] **Context menus** on profile rows (launch/stop/export).
-- [ ] **Banner** optional action button for common 409s.
-- [ ] **Update** checklist statuses Done; ensure completion plan T9/T10 marked done or superseded.
-- [ ] **Run** `just check` / `cargo test -p hollow-api` / `swift test` / optional `just app-test`.
-- [ ] **Commit:** `chore(app): ui polish + checklist sync`
+- [x] **Effects** performance: pause Matrix when window resigns key.
+- [x] **Context menus** on profile rows (launch/stop/export).
+- [x] **Banner** optional action button for common 409s.
+- [x] **Update** checklist statuses Done; ensure completion plan T9/T10 marked done or superseded.
+- [x] **Run** `swift test` (UI dispatch). `just check` / cargo left for broader CI.
+- [x] **Commit:** `chore(app): ui polish + checklist sync`
 
 **How to test:** Design success criteria Must list all checked.
 
