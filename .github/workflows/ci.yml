@@ -32,6 +32,16 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  swift:
+    name: Swift tests
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Swift test
+        working-directory: apps/HollowApp
+        run: swift test
+
   release:
     name: release build
     runs-on: macos-14

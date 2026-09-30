@@ -271,7 +271,7 @@ let key = resolve_key(&sources, &file_persist)?;
 
 ### Steps
 
-- [ ] **Add just recipes:**
+- [x] **Add just recipes:**
   ```just
   app-test:
       cd apps/HollowApp && swift test
@@ -279,10 +279,10 @@ let key = resolve_key(&sources, &file_persist)?;
       ./apps/HollowApp/Scripts/bundle.sh {{config}}
   check-app: check app-test
   ```
-- [ ] **Run** `just app-test` → pass (failing recipe is the red before CI).
-- [ ] **CI job** `swift` (needs: check or parallel): checkout, `swift test` in `apps/HollowApp`. Do **not** upload notarized artefacts; optional `bundle.sh debug` as non-failing smoke is OK but keep job time reasonable.
-- [ ] **Document** in README: Hollow.app is local/ad-hoc; Gatekeeper may still warn; no TestFlight.
-- [ ] **Commit:** `ci: Swift tests + just bundle/app-test recipes`
+- [x] **Run** `just app-test` → pass (failing recipe is the red before CI).
+- [x] **CI job** `swift` (needs: check or parallel): checkout, `swift test` in `apps/HollowApp`. Do **not** upload notarized artefacts; optional `bundle.sh debug` as non-failing smoke is OK but keep job time reasonable.
+- [x] **Document** in README: Hollow.app is local/ad-hoc; Gatekeeper may still warn; no TestFlight.
+- [x] **Commit:** `ci: Swift tests + just bundle/app-test recipes`
 
 **How to test:** `just app-test`; `just bundle debug`; push/PR runs Swift job green.
 

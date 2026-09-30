@@ -45,9 +45,18 @@ apps/
 
 `apps/HollowApp` is the first-class native macOS UI. It talks to the same
 loopback HTTP API as the control panel and MCP tools. Build and run it with
-Swift Package Manager from that directory (`swift build`, `swift test`).
-Distribution in this project is local/ad-hoc only — there is no App Store,
-TestFlight, or notarization product path.
+Swift Package Manager from that directory (`swift build`, `swift test`), or
+assemble a double-clickable app:
+
+```bash
+just app-test                 # Swift tests
+just bundle                   # release Hollow.app (ad-hoc codesign)
+just bundle debug             # faster local smoke
+open apps/HollowApp/build/Hollow.app
+```
+
+The bundle is **local/ad-hoc only** (`codesign -`). Gatekeeper may still warn
+on first open. There is no App Store, TestFlight, or notarization product path.
 
 ### On-disk layout
 
@@ -72,6 +81,9 @@ gets corrupted.
 ```bash
 just            # list tasks
 just check      # fmt + clippy + test (the pre-commit gate)
+just app-test   # Swift HollowApp tests
+just check-app  # check + app-test
+just bundle     # ad-hoc Hollow.app (release); `just bundle debug` for smoke
 just e2e        # drive a real Chrome
 just check-all  # both
 just test

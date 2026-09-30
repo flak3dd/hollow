@@ -73,3 +73,15 @@ serve-mcp:
 # Show dependency tree for a crate, e.g. `just tree hollow-core`.
 tree crate="":
     cargo tree -p {{crate}}
+
+# Swift unit/integration tests for HollowApp.
+app-test:
+    cd apps/HollowApp && swift test
+
+# Assemble a double-clickable Hollow.app (ad-hoc codesign). Default: release.
+# Pass `debug` for a faster local smoke: `just bundle debug`.
+bundle config="release":
+    ./apps/HollowApp/Scripts/bundle.sh {{config}}
+
+# Rust pre-commit gate plus Swift app tests.
+check-app: check app-test
