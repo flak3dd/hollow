@@ -1,12 +1,14 @@
 //! Profile archive export, inspect, and import.
 //!
 //! Wraps [`hollow_profile::archive`] with the API rules that library does not
-//! know about: paths must stay under the data root, a running profile cannot be
-//! exported (its lock files are live), and an import lands as a **new** store
-//! row rather than overwriting an existing id.
+//! know about: export destinations must stay under the data root, a running
+//! profile cannot be exported (its lock files are live), and an import lands as
+//! a **new** store row rather than overwriting an existing id.
 //!
-//! User-supplied paths are resolved under `data_root`. Absolute paths outside
-//! that root, and any path containing `..`, are refused.
+//! **Export** destinations are always under `data_root`. **Inspect** and
+//! **import** accept relative paths under that root, or absolute paths to an
+//! existing regular file anywhere on disk (so an Open panel can pick a zip from
+//! Desktop/Downloads). Any path containing `..` or NUL is refused.
 
 use hollow_core::{Profile, ProfileId};
 use hollow_profile::{export, inspect, unpack, ArchiveError, Inspected, Manifest};
@@ -99,19 +101,15 @@ impl ArchiveInspectView {
     }
 }
 
-/// Body for inspect / import: a path that must resolve under the data root.
+/// Body for inspect / import: a path under the data root, or an absolute
+/// path to an existing archive file anywhere on disk.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ArchivePathBody {
-    /// Relative to the data root (preferred), or an absolute path under it.
+    /// Relative to the data root, or an absolute path to an existing regular file.
     pub path: String,
 }
 
-/// Resolves `user_path` so the result is under `data_root`.
-///
-/// Relative paths are joined to the root. Absolute paths are allowed only when
-/// they land inside the root. Any `..` component is refused up front so a
-/// missing target cannot be used to probe outside the tree.
-pub fn resolve_under_root(data_root: &Path, user_path: &str) -> Result<PathBuf, ArchiveOpError> {
+fn validate_user_path(user_path: &str) -> Result<&str, ArchiveOpError> {
     let raw = user_path.trim();
     if raw.is_empty() {
         return Err(ArchiveOpError::BadRequest(
@@ -123,31 +121,44 @@ pub fn resolve_under_root(data_root: &Path, user_path: &str) -> Result<PathBuf, 
             "archive path must not contain NUL".into(),
         ));
     }
-
     let path = Path::new(raw);
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(ArchiveOpError::BadRequest(
             "archive path must not contain '..'".into(),
         ));
     }
+    Ok(raw)
+}
 
+fn join_under_root(root: &Path, relative: &Path) -> PathBuf {
+    let mut out = root.to_path_buf();
+    for comp in relative.components() {
+        match comp {
+            Component::Normal(c) => out.push(c),
+            Component::CurDir => {}
+            Component::RootDir | Component::Prefix(_) | Component::ParentDir => {
+                unreachable!("absolute/parent rejected or relative-only join")
+            }
+        }
+    }
+    out
+}
+
+/// Resolves `user_path` so the result is under `data_root`.
+///
+/// Used for **export** destinations. Relative paths are joined to the root.
+/// Absolute paths are allowed only when they land inside the root. Any `..`
+/// component is refused up front so a missing target cannot be used to probe
+/// outside the tree.
+pub fn resolve_under_root(data_root: &Path, user_path: &str) -> Result<PathBuf, ArchiveOpError> {
+    let raw = validate_user_path(user_path)?;
+    let path = Path::new(raw);
     let root = std::fs::canonicalize(data_root).unwrap_or_else(|_| data_root.to_path_buf());
 
     let candidate = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        // Join normal/curdir components onto the canonical root.
-        let mut out = root.clone();
-        for comp in path.components() {
-            match comp {
-                Component::Normal(c) => out.push(c),
-                Component::CurDir => {}
-                Component::RootDir | Component::Prefix(_) | Component::ParentDir => {
-                    unreachable!("absolute/parent rejected or relative-only join")
-                }
-            }
-        }
-        out
+        join_under_root(&root, path)
     };
 
     let resolved = if candidate.exists() {
@@ -164,6 +175,34 @@ pub fn resolve_under_root(data_root: &Path, user_path: &str) -> Result<PathBuf, 
         ));
     }
     Ok(resolved)
+}
+
+/// Resolves a path for **inspect** / **import**.
+///
+/// Relative paths stay under `data_root` (same rules as [`resolve_under_root`]).
+/// Absolute paths may point anywhere on disk, but must canonicalize to an
+/// existing regular file. `..` and NUL are still refused.
+pub fn resolve_archive_source(data_root: &Path, user_path: &str) -> Result<PathBuf, ArchiveOpError> {
+    let raw = validate_user_path(user_path)?;
+    let path = Path::new(raw);
+
+    if path.is_absolute() {
+        let resolved = std::fs::canonicalize(path).map_err(|source| {
+            if source.kind() == std::io::ErrorKind::NotFound {
+                ArchiveOpError::NotFound(format!("archive at {raw}"))
+            } else {
+                ArchiveOpError::Archive(format!("resolving {raw}: {source}"))
+            }
+        })?;
+        if !resolved.is_file() {
+            return Err(ArchiveOpError::BadRequest(format!(
+                "archive path is not a regular file: {raw}"
+            )));
+        }
+        return Ok(resolved);
+    }
+
+    resolve_under_root(data_root, raw)
 }
 
 fn profile_dir(data_root: &Path, id: &ProfileId) -> PathBuf {
@@ -236,7 +275,7 @@ pub fn inspect_archive(
     data_root: &Path,
     user_path: &str,
 ) -> Result<ArchiveInspectView, ArchiveOpError> {
-    let path = resolve_under_root(data_root, user_path)?;
+    let path = resolve_archive_source(data_root, user_path)?;
     if !path.is_file() {
         return Err(ArchiveOpError::NotFound(format!(
             "archive at {}",
@@ -258,7 +297,7 @@ pub async fn import_archive(
     user_path: &str,
 ) -> Result<Profile, ArchiveOpError> {
     let data_root = launcher.data_root();
-    let path = resolve_under_root(data_root, user_path)?;
+    let path = resolve_archive_source(data_root, user_path)?;
     if !path.is_file() {
         return Err(ArchiveOpError::NotFound(format!(
             "archive at {}",
@@ -379,13 +418,46 @@ mod tests {
     }
 
     #[test]
-    fn absolute_path_outside_root_is_refused() {
+    fn absolute_path_outside_root_is_refused_for_export() {
         let t = Tmp::new();
         let outside = std::env::temp_dir().join(format!("hollow-outside-{}", uuid::Uuid::new_v4()));
         std::fs::write(&outside, b"nope").unwrap();
         let err = resolve_under_root(t.path(), outside.to_str().unwrap()).unwrap_err();
         let _ = std::fs::remove_file(&outside);
         assert!(matches!(err, ArchiveOpError::BadRequest(_)), "got {err}");
+        assert!(
+            format!("{err}").contains("data directory"),
+            "got {err}"
+        );
+    }
+
+    #[test]
+    fn absolute_existing_file_outside_root_is_allowed_for_source() {
+        let t = Tmp::new();
+        let outside = std::env::temp_dir().join(format!("hollow-outside-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&outside, b"zip-bytes").unwrap();
+        let got = resolve_archive_source(t.path(), outside.to_str().unwrap()).unwrap();
+        assert_eq!(got, std::fs::canonicalize(&outside).unwrap());
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn absolute_source_still_rejects_parent_dir() {
+        let t = Tmp::new();
+        let err = resolve_archive_source(t.path(), "/tmp/foo/../bar.zip").unwrap_err();
+        assert!(matches!(err, ArchiveOpError::BadRequest(_)), "got {err}");
+        assert!(format!("{err}").contains(".."), "got {err}");
+    }
+
+    #[test]
+    fn absolute_missing_source_is_not_found() {
+        let t = Tmp::new();
+        let missing = std::env::temp_dir().join(format!(
+            "hollow-missing-{}.zip",
+            uuid::Uuid::new_v4()
+        ));
+        let err = resolve_archive_source(t.path(), missing.to_str().unwrap()).unwrap_err();
+        assert!(matches!(err, ArchiveOpError::NotFound(_)), "got {err}");
     }
 
     #[tokio::test]
@@ -425,6 +497,40 @@ mod tests {
 
         let listed = service.list_profiles().await.unwrap();
         assert_eq!(listed.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn inspect_import_accept_absolute_path_outside_data_root() {
+        let t = Tmp::new();
+        let (service, launcher) = service_and_launcher(t.path());
+
+        let profile = service.create_profile("beta".into()).await.unwrap();
+        let data = user_data_dir(t.path(), &profile.id);
+        std::fs::create_dir_all(data.join("Default")).unwrap();
+        std::fs::write(data.join("Cookies"), b"cookie-outside").unwrap();
+
+        let exported = export_profile(&service, &launcher, &profile.id)
+            .await
+            .unwrap();
+        let under_root = t.path().join(&exported.path);
+        let outside = std::env::temp_dir().join(format!(
+            "hollow-import-{}.zip",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::copy(&under_root, &outside).unwrap();
+
+        let abs = outside.to_str().unwrap();
+        let view = inspect_archive(t.path(), abs).unwrap();
+        assert_eq!(view.profile_name, "beta");
+        assert_eq!(view.source_profile_id, profile.id);
+
+        let imported = import_archive(&service, &launcher, abs).await.unwrap();
+        assert_ne!(imported.id, profile.id);
+        assert_eq!(imported.name, "beta");
+        let cookies = std::fs::read(user_data_dir(t.path(), &imported.id).join("Cookies")).unwrap();
+        assert_eq!(cookies, b"cookie-outside");
+
+        let _ = std::fs::remove_file(&outside);
     }
 
     #[tokio::test]

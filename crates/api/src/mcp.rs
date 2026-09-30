@@ -488,8 +488,9 @@ impl Toolset {
 
     /// Reads an archive's manifest without unpacking it.
     ///
-    /// `path` must resolve under the data root; `..` and absolute paths outside
-    /// it are refused.
+    /// Relative `path` values must stay under the data root. Absolute paths to
+    /// an existing regular file are allowed (e.g. a zip chosen via Open panel).
+    /// `..` and NUL are refused.
     #[tool]
     pub async fn inspect_archive(
         &self,
@@ -503,8 +504,10 @@ impl Toolset {
 
     /// Imports an archive as a new profile with a fresh id.
     ///
-    /// Proxy, identity, and persona attachments are cleared on import so a
-    /// transfer cannot leave dangling foreign keys.
+    /// Relative `path` values must stay under the data root; absolute paths to
+    /// an existing regular file are allowed. Proxy, identity, and persona
+    /// attachments are cleared on import so a transfer cannot leave dangling
+    /// foreign keys.
     #[tool]
     pub async fn import_archive(
         &self,
