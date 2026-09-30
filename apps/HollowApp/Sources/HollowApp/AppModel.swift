@@ -71,6 +71,14 @@ final class AppModel {
 
     var banner: Banner?
     var selectedProfileId: String?
+    /// Cmd/shift multi-select in the sidebar (batch stop/delete).
+    var batchSelectedIds: Set<String> = []
+    /// Anchor for shift-click range selection.
+    var batchAnchorId: String?
+    /// ContentView presents the create-profile sheet when true.
+    var presentCreateProfile = false
+    /// ContentView presents the first-run tour when true (set once if never dismissed).
+    var presentFirstRunTour = false
     var logRevision: Int = 0
 
     /// Profile id whose detail draft differs from the saved spec, if any.
@@ -108,6 +116,27 @@ final class AppModel {
         await server.stop()
         running.removeAll()
         banner = Banner(level: .info, text: "Server stopped.")
+    }
+
+    /// Ordered stop then start — for binary/token swaps without quitting the app.
+    func restartServer() async {
+        let wasRunning = serverState.isRunning
+        if wasRunning {
+            await stopAllBrowsers()
+            cleanupAgentTasks()
+            await server.stop()
+            running.removeAll()
+        }
+        await server.start()
+        switch server.state {
+        case .running:
+            banner = Banner(level: .success, text: wasRunning ? "Server restarted." : "Server running.")
+            await refresh()
+        case let .failed(reason):
+            banner = Banner(level: .failure, text: reason)
+        default:
+            break
+        }
     }
 
     // MARK: - Refreshing
@@ -166,22 +195,114 @@ final class AppModel {
         }
     }
 
+    /// Opens the create-profile dialog (C10). Prefer this over inventing a name silently.
+    func requestCreateProfile() {
+        guard serverState.isRunning else { return }
+        presentCreateProfile = true
+    }
+
+    /// Instant create with a unique default name (kept for empty-state fallbacks).
     func createProfile() async {
-        guard let api = server.api else { return }
-        let spec = ProfileSpec(
+        await createProfile(
             name: uniqueName(basedOn: "New profile"),
             color: nil,
+            proxyId: nil
+        )
+    }
+
+    func createProfile(name: String, color: String?, proxyId: String?) async {
+        guard let api = server.api else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmed.isEmpty ? uniqueName(basedOn: "New profile") : uniqueName(basedOn: trimmed)
+        let spec = ProfileSpec(
+            name: finalName,
+            color: color,
             geometry: nil,
             settings: .default,
-            proxyId: nil
+            proxyId: proxyId
         )
         do {
             let created = try await api.createProfile(spec)
             await refresh()
             selectedProfileId = created.id
+            clearBatchSelection()
             banner = Banner(level: .success, text: "Created \(created.name).")
         } catch {
             report(error, doing: "create that profile")
+        }
+    }
+
+    // MARK: - Batch selection
+
+    func clearBatchSelection() {
+        batchSelectedIds = []
+        batchAnchorId = nil
+    }
+
+    func setBatchSelection(_ ids: Set<String>, anchor: String?) {
+        batchSelectedIds = ids
+        batchAnchorId = anchor
+    }
+
+    func toggleBatchSelection(id: String) {
+        if batchSelectedIds.contains(id) {
+            batchSelectedIds.remove(id)
+        } else {
+            batchSelectedIds.insert(id)
+        }
+        batchAnchorId = id
+    }
+
+    /// Stops only the given profile ids that are currently live.
+    func stopProfiles(ids: Set<String>) async {
+        guard let api = server.api else { return }
+        let live = ids.filter { running[$0] != nil }
+        guard !live.isEmpty else {
+            banner = Banner(level: .info, text: "None of the selected profiles are running.")
+            return
+        }
+        for id in live {
+            busy.insert(id)
+            _ = try? await api.stop(profileId: id)
+            forgetBrowser(for: id)
+            busy.remove(id)
+        }
+        banner = Banner(
+            level: .info,
+            text: "Stopped \(live.count) browser\(live.count == 1 ? "" : "s")."
+        )
+    }
+
+    /// Deletes the given profiles (stops live ones first). Caller confirms.
+    func deleteProfiles(ids: Set<String>) async {
+        guard let api = server.api else { return }
+        var deleted = 0
+        for id in ids {
+            guard let profile = profiles.first(where: { $0.id == id }) else { continue }
+            busy.insert(id)
+            defer { busy.remove(id) }
+            if running[id] != nil {
+                _ = try? await api.stop(profileId: id)
+                forgetBrowser(for: id)
+            }
+            do {
+                try await api.deleteProfile(id: id)
+                noteProfileDraftDirty(profileId: id, dirty: false)
+                deleted += 1
+                _ = profile
+            } catch {
+                report(error, doing: "delete \(profile.name)")
+                await refresh()
+                return
+            }
+        }
+        clearBatchSelection()
+        await refresh()
+        if deleted > 0 {
+            banner = Banner(
+                level: .info,
+                text: "Deleted \(deleted) profile\(deleted == 1 ? "" : "s")."
+            )
         }
     }
 
@@ -307,6 +428,38 @@ final class AppModel {
     /// connection, so the editor asks first.
     func proxyInUse(_ id: String) -> [Profile] {
         profiles.filter { $0.proxyId == id }
+    }
+
+
+    /// TCP reachability check against the proxy host:port (not a full CONNECT/auth probe).
+    /// WireGuard rows still get a TCP check on the configured endpoint only.
+    func testProxy(id: String) async {
+        guard let proxy = proxies.first(where: { $0.id == id }) else { return }
+        await testProxyEndpoint(name: proxy.name, host: proxy.host, port: proxy.port, kind: proxy.kind)
+    }
+
+    func testProxyEndpoint(name: String, host: String, port: Int, kind: ProxyKind) async {
+        let key = "proxy-test"
+        busy.insert(key)
+        defer { busy.remove(key) }
+        banner = Banner(level: .info, text: "Testing \(name)…")
+        let result = await ProxyReachability.checkTCP(host: host, port: port)
+        switch result {
+        case let .success(ms):
+            let kindNote = kind == .wireGuard
+                ? " TCP to endpoint only — not a tunnel check."
+                : " Reachable over TCP (does not verify credentials or CONNECT)."
+            banner = Banner(
+                level: .success,
+                text: "\(name) answered in \(ms) ms.\(kindNote)"
+            )
+        case let .failure(reason):
+            banner = Banner(
+                level: .failure,
+                text: "Could not reach \(name) (\(host):\(port)): \(reason)",
+                action: Banner.Action(title: "Edit", id: "openProxies")
+            )
+        }
     }
 
     // MARK: - Identities
@@ -764,14 +917,68 @@ final class AppModel {
 
     private func report(_ error: any Error, doing verb: String) {
         let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let lower = message.lowercased()
         var action: Banner.Action? = nil
-        if let apiErr = error as? HollowAPIError, apiErr.isConflict {
-            let lower = message.lowercased()
-            if lower.contains("not running") || lower.contains("stopped") {
-                action = Banner.Action(title: "Launch", id: "launchSelected")
+        if let apiErr = error as? HollowAPIError {
+            switch apiErr {
+            case let .server(status, _) where status == 409:
+                if lower.contains("not running") || lower.contains("stopped") {
+                    action = Banner.Action(title: "Launch", id: "launchSelected")
+                } else if lower.contains("already") && lower.contains("running") {
+                    action = Banner.Action(title: "Stop", id: "stopSelected")
+                } else if lower.contains("proxy") {
+                    action = Banner.Action(title: "Proxies", id: "openProxies")
+                }
+            case .transport(_):
+                if !serverState.isRunning {
+                    action = Banner.Action(title: "Start server", id: "startServer")
+                } else {
+                    action = Banner.Action(title: "Refresh", id: "refresh")
+                }
+            default:
+                if lower.contains("engine") || lower.contains("chromium") || lower.contains("binary") {
+                    action = Banner.Action(title: "Help", id: "openHelp")
+                } else if lower.contains("preference") || lower.contains("themed") {
+                    action = Banner.Action(title: "Preferences", id: "openPreferences")
+                }
             }
+        } else if !serverState.isRunning {
+            action = Banner.Action(title: "Start server", id: "startServer")
         }
         banner = Banner(level: .failure, text: "Could not \(verb): \(message)", action: action)
+    }
+
+    /// Destination keys the shell maps onto `NavItem` for banner actions.
+    enum BannerNav: String, Sendable {
+        case proxies, preferences, help
+    }
+
+    /// Maps banner action ids to behaviour. Returns a nav hint the shell may apply.
+    @discardableResult
+    func handleBannerAction(_ action: Banner.Action) -> BannerNav? {
+        switch action.id {
+        case "launchSelected":
+            let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
+            Task { await launchSelected(themed: themed) }
+            return nil
+        case "stopSelected":
+            Task { await stopSelected() }
+            return nil
+        case "startServer":
+            Task { await startServer() }
+            return nil
+        case "refresh":
+            Task { await refresh() }
+            return nil
+        case "openProxies":
+            return .proxies
+        case "openPreferences":
+            return .preferences
+        case "openHelp":
+            return .help
+        default:
+            return nil
+        }
     }
 }
 

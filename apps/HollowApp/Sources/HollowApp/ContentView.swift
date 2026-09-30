@@ -11,6 +11,7 @@
 //
 
 import SwiftUI
+import AppKit
 
 enum NavItem: Hashable {
     case server
@@ -32,12 +33,24 @@ struct ContentView: View {
     @State private var showBanner = true
     @State private var pendingNav: NavItem?
     @State private var showDiscardConfirm = false
+    @State private var showBatchDeleteConfirm = false
+    @AppStorage(HollowPrefs.hasSeenFirstRunTour) private var hasSeenFirstRunTour = false
 
     var body: some View {
         VStack(spacing: 0) {
-            StatusBand(model: model, showBanner: $showBanner, banner: model.banner)
+            StatusBand(model: model, showBanner: $showBanner, banner: model.banner) { action in
+                if let dest = model.handleBannerAction(action) {
+                    switch dest {
+                    case .proxies: requestNav(.proxies)
+                    case .preferences: requestNav(.preferences)
+                    case .help: requestNav(.help)
+                    }
+                }
+            }
             HStack(spacing: 0) {
-                Sidebar(model: model, nav: navBinding)
+                Sidebar(model: model, nav: navBinding, onRequestBatchDelete: {
+                    showBatchDeleteConfirm = true
+                })
                     .frame(width: 236)
                 Rectangle()
                     .fill(Palette.stroke)
@@ -86,6 +99,44 @@ struct ContentView: View {
             }
         } message: {
             Text("You have unsaved edits on this profile. Leaving now drops them.")
+        }
+        .confirmationDialog(
+            "Delete \(model.batchSelectedIds.count) profiles?",
+            isPresented: $showBatchDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Delete \(model.batchSelectedIds.count) profiles", role: .destructive) {
+                let ids = model.batchSelectedIds
+                Task { await model.deleteProfiles(ids: ids) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Running browsers among the selection will be stopped first. This cannot be undone.")
+        }
+        .sheet(isPresented: Binding(
+            get: { model.presentCreateProfile },
+            set: { model.presentCreateProfile = $0 }
+        )) {
+            CreateProfileSheet(model: model) {
+                model.presentCreateProfile = false
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { model.presentFirstRunTour },
+            set: { model.presentFirstRunTour = $0 }
+        )) {
+            FirstRunTourView {
+                hasSeenFirstRunTour = true
+                model.presentFirstRunTour = false
+            }
+        }
+        .onAppear {
+            if !hasSeenFirstRunTour {
+                model.presentFirstRunTour = true
+            }
+        }
+        .onChange(of: model.banner?.id) { _, _ in
+            showBanner = true
         }
     }
 
@@ -164,6 +215,7 @@ private struct StatusBand: View {
     @Bindable var model: AppModel
     @Binding var showBanner: Bool
     let banner: Banner?
+    var onBannerAction: ((Banner.Action) -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -189,12 +241,7 @@ private struct StatusBand: View {
             .padding(.vertical, 9)
 
             if let banner, showBanner {
-                BannerStrip(banner: banner, dismiss: { showBanner = false }) { action in
-                    if action.id == "launchSelected" {
-                        let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
-                        Task { await model.launchSelected(themed: themed) }
-                    }
-                }
+                BannerStrip(banner: banner, dismiss: { showBanner = false }, onAction: onBannerAction)
             }
         }
         .background(Palette.panel)
@@ -306,6 +353,7 @@ private struct BannerStrip: View {
 private struct Sidebar: View {
     @Bindable var model: AppModel
     @Binding var nav: NavItem?
+    var onRequestBatchDelete: () -> Void = {}
     @State private var profileQuery = ""
     @FocusState private var sidebarFocused: Bool
 
@@ -338,7 +386,7 @@ private struct Sidebar: View {
                                     .foregroundStyle(Palette.textFaint)
                                 if model.serverState.isRunning {
                                     Button("Create profile") {
-                                        Task { await model.createProfile() }
+                                        model.requestCreateProfile()
                                     }
                                     .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
                                     .accessibilityLabel("Create profile")
@@ -453,15 +501,17 @@ private struct Sidebar: View {
 
     private func profileRow(_ profile: Profile) -> some View {
         let isRunning = model.running[profile.id] != nil
+        let inBatch = model.batchSelectedIds.contains(profile.id)
         let a11y = isRunning ? "\(profile.name), running" : profile.name
         return SidebarRow(
             title: profile.name,
             icon: nil,
             lamp: profileLamp(profile.color, running: isRunning),
             isSelected: nav == .profile(profile.id),
+            isBatchSelected: inBatch,
             accessibilityHint: a11y
         ) {
-            nav = .profile(profile.id)
+            handleProfileClick(profile)
         }
         .contextMenu {
             Button(isRunning ? "Stop" : "Launch") {
@@ -480,14 +530,85 @@ private struct Sidebar: View {
                 Task { _ = await model.exportArchive(profileId: profile.id) }
             }
             .disabled(isRunning)
+            Divider()
+            Button(inBatch ? "Deselect" : "Add to selection") {
+                model.toggleBatchSelection(id: profile.id)
+            }
+        }
+    }
+
+    private func handleProfileClick(_ profile: Profile) {
+        let flags = NSEvent.modifierFlags
+        let list = filteredProfiles
+        if flags.contains(.shift), let anchor = model.batchAnchorId ?? {
+            if case let .profile(id) = nav { return id }
+            return model.selectedProfileId
+        }() {
+            guard let a = list.firstIndex(where: { $0.id == anchor }),
+                  let b = list.firstIndex(where: { $0.id == profile.id }) else {
+                model.setBatchSelection([profile.id], anchor: profile.id)
+                nav = .profile(profile.id)
+                return
+            }
+            let lo = min(a, b), hi = max(a, b)
+            let ids = Set(list[lo...hi].map(\.id))
+            model.setBatchSelection(ids, anchor: anchor)
+            nav = .profile(profile.id)
+        } else if flags.contains(.command) {
+            model.toggleBatchSelection(id: profile.id)
+            nav = .profile(profile.id)
+        } else {
+            model.clearBatchSelection()
+            nav = .profile(profile.id)
         }
     }
 
     // MARK: Footer
 
+    private var batchBar: some View {
+        let ids = model.batchSelectedIds
+        let live = ids.filter { model.running[$0] != nil }.count
+        return VStack(spacing: 6) {
+            Text("\(ids.count) selected")
+                .font(Typo.monoSmall)
+                .foregroundStyle(Palette.textDim)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 6) {
+                Button {
+                    Task { await model.stopProfiles(ids: ids) }
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.starting))
+                .disabled(live == 0)
+                .accessibilityLabel("Stop selected browsers")
+
+                Button {
+                    onRequestBatchDelete()
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                .accessibilityLabel("Delete selected profiles")
+            }
+            Button("Clear selection") {
+                model.clearBatchSelection()
+            }
+            .buttonStyle(SlabButtonStyle())
+            .frame(maxWidth: .infinity)
+            .accessibilityLabel("Clear profile selection")
+        }
+    }
+
     private var footer: some View {
         VStack(spacing: 7) {
             Rectangle().fill(Palette.stroke).frame(height: 1)
+
+            if !model.batchSelectedIds.isEmpty {
+                batchBar
+            }
 
             if !model.serverState.isRunning {
                 Button {
@@ -535,7 +656,7 @@ private struct Sidebar: View {
                 .accessibilityLabel("Open web panel")
 
                 Button {
-                    Task { await model.createProfile() }
+                    model.requestCreateProfile()
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -557,6 +678,7 @@ private struct SidebarRow: View {
     let icon: String?
     let lamp: AnyView?
     let isSelected: Bool
+    var isBatchSelected: Bool = false
     let accessibilityHint: String
     let action: () -> Void
 
@@ -567,6 +689,7 @@ private struct SidebarRow: View {
         icon: String,
         lamp: AnyView? = nil,
         isSelected: Bool,
+        isBatchSelected: Bool = false,
         accessibilityHint: String? = nil,
         action: @escaping () -> Void
     ) {
@@ -574,6 +697,7 @@ private struct SidebarRow: View {
         self.icon = icon
         self.lamp = lamp.map { AnyView($0) }
         self.isSelected = isSelected
+        self.isBatchSelected = isBatchSelected
         self.accessibilityHint = accessibilityHint ?? title
         self.action = action
     }
@@ -583,6 +707,7 @@ private struct SidebarRow: View {
         icon: String? = nil,
         lamp: (some View)? = nil,
         isSelected: Bool,
+        isBatchSelected: Bool = false,
         accessibilityHint: String? = nil,
         action: @escaping () -> Void
     ) {
@@ -590,6 +715,7 @@ private struct SidebarRow: View {
         self.icon = icon
         self.lamp = lamp.map { AnyView($0) }
         self.isSelected = isSelected
+        self.isBatchSelected = isBatchSelected
         self.accessibilityHint = accessibilityHint ?? title
         self.action = action
     }
@@ -610,6 +736,11 @@ private struct SidebarRow: View {
                     .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                if isBatchSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.accent)
+                }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
@@ -639,6 +770,7 @@ private struct SidebarRow: View {
 
     private var background: Color {
         if isSelected { Color.white.opacity(0.07) }
+        else if isBatchSelected { Palette.accent.opacity(0.12) }
         else if hovering { Color.white.opacity(0.035) }
         else { .clear }
     }
