@@ -19,9 +19,10 @@ hollow-cdp.workspace = true
 hollow-proxy.workspace = true
 hollow-gateway = { workspace = true, features = ["test-support"] }
 hollow-validator.workspace = true
+hollow-api.workspace = true
 serde_json.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
 uuid.workspace = true
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }

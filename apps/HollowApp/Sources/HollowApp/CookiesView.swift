@@ -18,10 +18,10 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Cookie HTTP/MCP routes are not wired yet (completion plan T3/T4).
-/// Keep this false until the backend exists so the UI never 404s.
+/// Cookie HTTP/MCP routes are live (completion plan T3/T4).
+/// Flip to false only if the backend is temporarily unavailable.
 enum CookiesBackend {
-    static let ready = false
+    static let ready = true
 }
 
 struct CookiesView: View {

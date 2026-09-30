@@ -215,12 +215,12 @@ Swift already calls:
 
 ### Steps
 
-- [ ] **Write failing e2e** (`#[ignore]`): launch profile fixture → import one host-only cookie via HTTP → list contains it → delete → list empty → clear is idempotent. Use `--test-threads=1` pattern from `just e2e`.
-- [ ] **Run** `cargo test -p hollow-e2e --test cookies -- --ignored --test-threads=1` → fail until T3 complete (if T3 done, may fail on assert until helpers correct).
-- [ ] **Re-enable** Swift Cookies UI; ensure `AppModel` load/import/delete/clear paths unchanged.
-- [ ] **Run** `cd apps/HollowApp && swift test` → 34+ tests pass (WireContract still decodes cookie types).
-- [ ] **Run** ignored cookie e2e → pass.
-- [ ] **Commit:** `feat(app): re-enable Cookies UI; add live cookie jar e2e`
+- [x] **Write failing e2e** (`#[ignore]`): launch profile fixture → import one host-only cookie via HTTP → list contains it → delete → list empty → clear is idempotent. Use `--test-threads=1` pattern from `just e2e`.
+- [x] **Run** `cargo test -p hollow-e2e --test cookies -- --ignored --test-threads=1` → fail until T3 complete (if T3 done, may fail on assert until helpers correct).
+- [x] **Re-enable** Swift Cookies UI; ensure `AppModel` load/import/delete/clear paths unchanged.
+- [x] **Run** `cd apps/HollowApp && swift test` → 34+ tests pass (WireContract still decodes cookie types).
+- [x] **Run** ignored cookie e2e → pass.
+- [x] **Commit:** `feat(app): re-enable Cookies UI; add live cookie jar e2e`
 
 **How to test:** `swift test`; `just e2e` (includes new file) or targeted ignored test; manual Hollow.app import of a small `cookies.txt`.
 

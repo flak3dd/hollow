@@ -87,9 +87,8 @@ struct ProfileDetailView: View {
                     browserCard(draft: draft)
                     extensionsCard(draft: draft)
                     networkCard(draft: draft)
-                    // When CookiesBackend.ready is false the view is a static
-                    // banner and these closures are never invoked. Pass no-ops
-                    // so a future accidental call cannot hit APIClient either.
+                    // Closures remain gated on CookiesBackend.ready so a
+                    // temporary flip to false cannot fire network calls.
                     CookiesView(
                         profileId: profileId,
                         isRunning: isRunning,

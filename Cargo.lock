@@ -700,6 +700,7 @@ dependencies = [
 name = "hollow-e2e"
 version = "0.1.0"
 dependencies = [
+ "hollow-api",
  "hollow-cdp",
  "hollow-core",
  "hollow-gateway",

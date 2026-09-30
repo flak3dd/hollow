@@ -165,6 +165,84 @@ struct WireContractTests {
         #expect(body.error == "profile name must not be empty")
     }
 
+
+    // MARK: - Cookies
+
+    /// Captured shape from `GET /profiles/{id}/cookies` / import result items.
+    /// Rust `Cookie` uses `#[serde(rename_all = "camelCase")]`; SameSite stays
+    /// snake_case (`no_restriction`). The app decoder uses convertFromSnakeCase,
+    /// which leaves already-camelCase keys alone.
+    @Test("a cookie item decodes from the server's camelCase JSON")
+    func decodesCookieItem() throws {
+        let json = """
+        {
+          "name": "hollow_e2e",
+          "value": "jar-probe",
+          "domain": "example.com",
+          "path": "/",
+          "expirationDate": 4102444800,
+          "session": false,
+          "hostOnly": true,
+          "httpOnly": false,
+          "secure": false,
+          "sameSite": "unspecified"
+        }
+        """
+        let cookie = try decoder.decode(CookieItem.self, from: Data(json.utf8))
+        #expect(cookie.name == "hollow_e2e")
+        #expect(cookie.value == "jar-probe")
+        #expect(cookie.domain == "example.com")
+        #expect(cookie.path == "/")
+        #expect(cookie.expirationDate == 4102444800)
+        #expect(!cookie.session)
+        #expect(cookie.hostOnly)
+        #expect(!cookie.httpOnly)
+        #expect(!cookie.secure)
+        #expect(cookie.sameSite == .unspecified)
+    }
+
+    @Test("a cookie import result decodes accepted and skipped entries")
+    func decodesCookieImportResult() throws {
+        let json = """
+        {
+          "cookies": [
+            {
+              "name": "sid",
+              "value": "abc",
+              "domain": "example.com",
+              "path": "/",
+              "expirationDate": 1735689600,
+              "session": false,
+              "hostOnly": false,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "no_restriction"
+            }
+          ],
+          "skipped": [
+            { "line": 2, "name": "bad", "reason": "cookie name is empty" }
+          ]
+        }
+        """
+        let result = try decoder.decode(CookieImportResult.self, from: Data(json.utf8))
+        #expect(result.cookies.count == 1)
+        #expect(result.cookies[0].sameSite == .noRestriction)
+        #expect(result.cookies[0].httpOnly)
+        #expect(result.skipped.count == 1)
+        #expect(result.skipped[0].line == 2)
+        #expect(result.skipped[0].name == "bad")
+        #expect(result.skipped[0].reason == "cookie name is empty")
+    }
+
+    @Test("a not-running cookie error body matches the shared error shape")
+    func decodesCookieNotRunningError() throws {
+        let body = try decoder.decode(
+            ServerErrorBody.self,
+            from: Data(#"{"error":"this profile is not running; launch it first"}"#.utf8)
+        )
+        #expect(body.error.contains("not running"))
+    }
+
     // MARK: - Proxy editing
 
     @Test("a proxy input encodes to the shape the server parses")
