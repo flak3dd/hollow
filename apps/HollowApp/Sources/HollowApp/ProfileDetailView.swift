@@ -13,12 +13,28 @@
 
 import SwiftUI
 
+enum ProfileDetailTab: String, Hashable, CaseIterable {
+    case overview, browser, network, cookies, fingerprint, advanced
+
+    var title: String {
+        switch self {
+        case .overview: "Overview"
+        case .browser: "Browser"
+        case .network: "Network"
+        case .cookies: "Cookies"
+        case .fingerprint: "Fingerprint"
+        case .advanced: "Advanced"
+        }
+    }
+}
+
 struct ProfileDetailView: View {
     @Bindable var model: AppModel
     let profileId: String
 
     @State private var draft: ProfileDraft?
     @State private var showingDeleteConfirm = false
+    @State private var tab: ProfileDetailTab = .overview
 
     private var profile: Profile? { model.profiles.first { $0.id == profileId } }
     private var isRunning: Bool { model.running[profileId] != nil }
@@ -36,7 +52,7 @@ struct ProfileDetailView: View {
                 missing
             }
         }
-        .task(id: profileId) { reload() }
+        .task(id: profileId) { tab = .overview; reload() }
         // A refresh that changed this profile must be reflected, but not while
         // the user is mid-edit — that would wipe what they were typing.
         .onChange(of: model.profiles) { _, _ in
@@ -45,15 +61,13 @@ struct ProfileDetailView: View {
     }
 
     private var missing: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "person.slash")
-                .font(.system(size: 26))
-                .foregroundStyle(Palette.textFaint)
-            Text("Profile not found")
-                .font(Typo.title)
-                .foregroundStyle(Palette.textDim)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        EmptyState(
+            icon: "person.slash",
+            title: "Profile not found",
+            message: "It may have been deleted. Pick another profile from the sidebar, or create a new one.",
+            primaryTitle: model.serverState.isRunning ? "Create profile" : nil,
+            primaryAction: model.serverState.isRunning ? { Task { await model.createProfile() } } : nil
+        )
     }
 
     private func reload() {
@@ -79,54 +93,67 @@ struct ProfileDetailView: View {
                 onDelete: { showingDeleteConfirm = true }
             )
 
+            SubnavTabBar(
+                tabs: ProfileDetailTab.allCases.map { ($0, $0.title) },
+                selection: $tab
+            )
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    identityCard(draft: draft)
-                    attachmentsCard(draft: draft)
-                    userAgentCard(draft: draft)
-                    windowCard(draft: draft)
-                    browserCard(draft: draft)
-                    extensionsCard(draft: draft)
-                    networkCard(draft: draft)
-                    // Closures remain gated on CookiesBackend.ready so a
-                    // temporary flip to false cannot fire network calls.
-                    CookiesView(
-                        profileId: profileId,
-                        isRunning: isRunning,
-                        isLoading: CookiesBackend.ready && model.loadingCookies.contains(profileId),
-                        isImporting: CookiesBackend.ready && model.importingCookies.contains(profileId),
-                        cookies: CookiesBackend.ready ? (model.cookies[profileId] ?? []) : [],
-                        importResult: CookiesBackend.ready ? model.lastImportResult[profileId] : nil,
-                        onLoad: {
-                            guard CookiesBackend.ready else { return }
-                            Task { await model.loadCookies(profileId: profileId) }
-                        },
-                        onImport: { data in
-                            guard CookiesBackend.ready else { return }
-                            Task { await model.importCookies(profileId: profileId, fileData: data) }
-                        },
-                        onDelete: { name, domain in
-                            guard CookiesBackend.ready else { return }
-                            Task { await model.deleteCookie(profileId: profileId, name: name, domain: domain) }
-                        },
-                        onClear: {
-                            guard CookiesBackend.ready else { return }
-                            Task { await model.clearCookies(profileId: profileId) }
-                        },
-                        onExport: { format in
-                            guard CookiesBackend.ready else { return nil }
-                            return await model.exportCookies(profileId: profileId, format: format)
-                        }
-                    )
-                    identifiersCard(profile: profile)
-                    FingerprintView(
-                        profileId: profileId,
-                        isRunning: isRunning,
-                        isChecking: model.checkingFingerprint.contains(profileId),
-                        report: model.fingerprints[profileId],
-                        onCheck: { Task { await model.inspectFingerprint(profileId: profileId) } }
-                    )
-                    advancedCard(profile: profile)
+                    switch tab {
+                    case .overview:
+                        identityCard(draft: draft)
+                        attachmentsCard(draft: draft)
+                    case .browser:
+                        userAgentCard(draft: draft)
+                        windowCard(draft: draft)
+                        browserCard(draft: draft)
+                        extensionsCard(draft: draft)
+                    case .network:
+                        networkCard(draft: draft)
+                    case .cookies:
+                        // Closures remain gated on CookiesBackend.ready so a
+                        // temporary flip to false cannot fire network calls.
+                        CookiesView(
+                            profileId: profileId,
+                            isRunning: isRunning,
+                            isLoading: CookiesBackend.ready && model.loadingCookies.contains(profileId),
+                            isImporting: CookiesBackend.ready && model.importingCookies.contains(profileId),
+                            cookies: CookiesBackend.ready ? (model.cookies[profileId] ?? []) : [],
+                            importResult: CookiesBackend.ready ? model.lastImportResult[profileId] : nil,
+                            onLoad: {
+                                guard CookiesBackend.ready else { return }
+                                Task { await model.loadCookies(profileId: profileId) }
+                            },
+                            onImport: { data in
+                                guard CookiesBackend.ready else { return }
+                                Task { await model.importCookies(profileId: profileId, fileData: data) }
+                            },
+                            onDelete: { name, domain in
+                                guard CookiesBackend.ready else { return }
+                                Task { await model.deleteCookie(profileId: profileId, name: name, domain: domain) }
+                            },
+                            onClear: {
+                                guard CookiesBackend.ready else { return }
+                                Task { await model.clearCookies(profileId: profileId) }
+                            },
+                            onExport: { format in
+                                guard CookiesBackend.ready else { return nil }
+                                return await model.exportCookies(profileId: profileId, format: format)
+                            }
+                        )
+                    case .fingerprint:
+                        FingerprintView(
+                            profileId: profileId,
+                            isRunning: isRunning,
+                            isChecking: model.checkingFingerprint.contains(profileId),
+                            report: model.fingerprints[profileId],
+                            onCheck: { Task { await model.inspectFingerprint(profileId: profileId) } }
+                        )
+                    case .advanced:
+                        identifiersCard(profile: profile)
+                        advancedCard(profile: profile)
+                    }
                 }
                 .padding(18)
             }
@@ -256,21 +283,9 @@ struct ProfileDetailView: View {
                 SectionLabel(text: "User Agent")
                 Spacer()
                 if let ua = draft.wrappedValue.settings.userAgent, !ua.isEmpty {
-                    Text("OVERRIDDEN (\(ua.count) CHARS)")
-                        .font(Typo.monoSmall)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Palette.accent.opacity(0.18))
-                        .foregroundStyle(Palette.accent)
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    PillBadge(text: "OVERRIDDEN (\(ua.count) CHARS)", tint: Palette.accent)
                 } else {
-                    Text("ENGINE DEFAULT")
-                        .font(Typo.monoSmall)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Palette.textDim.opacity(0.14))
-                        .foregroundStyle(Palette.textDim)
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    PillBadge(text: "ENGINE DEFAULT", tint: Palette.textDim)
                 }
             }
             Card {

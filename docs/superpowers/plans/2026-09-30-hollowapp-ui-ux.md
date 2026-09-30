@@ -232,10 +232,10 @@ hollow/
 
 ### Steps
 
-- [ ] **Subnav tabs:** Overview | Browser | Network | Cookies | Fingerprint | Advanced.
-- [ ] **Empty profiles** EmptyState with primary “Create profile”.
-- [ ] **Optional create dialog** (name, color, proxy) — or keep instant create + focus name field.
-- [ ] **Commit:** `feat(app): profile subnav + empty CTAs`
+- [x] **Subnav tabs:** Overview | Browser | Network | Cookies | Fingerprint | Advanced.
+- [x] **Empty profiles** EmptyState with primary “Create profile”.
+- [x] **Optional create dialog** (name, color, proxy) — or keep instant create + focus name field.
+- [x] **Commit:** `feat(app): profile subnav + empty CTAs`
 
 **How to test:** Manual navigation; cookies/fingerprint reachable without deep scroll.
 

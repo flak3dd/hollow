@@ -58,6 +58,12 @@ struct ContentView: View {
                 nav = profiles.first.map { .profile($0.id) } ?? .server
             }
         }
+        .onChange(of: model.selectedProfileId) { _, id in
+            // Create / import / select from model should open the profile pane.
+            if let id, model.profiles.contains(where: { $0.id == id }) {
+                nav = .profile(id)
+            }
+        }
     }
 
     @ViewBuilder
@@ -240,11 +246,20 @@ private struct Sidebar: View {
                             profileRow(profile)
                         }
                         if model.profiles.isEmpty {
-                            Text("No profiles yet")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("No profiles yet")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textFaint)
+                                if model.serverState.isRunning {
+                                    Button("Create profile") {
+                                        Task { await model.createProfile() }
+                                    }
+                                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                                    .accessibilityLabel("Create profile")
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
                         }
                     }
 
