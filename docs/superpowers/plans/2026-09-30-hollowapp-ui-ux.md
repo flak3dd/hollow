@@ -74,11 +74,11 @@ hollow/
 
 ### Steps
 
-- [ ] **Read** untracked `identity.rs`; align error types with `StoreError` (avoid permanent Proxy-error abuse).
-- [ ] **Write failing tests** in `crates/store` for IdentityStore + PersonaStore CRUD + referencing_profiles gate.
-- [ ] **Run** `cargo test -p hollow-store` → fail.
-- [ ] **Wire** `mod identity` and exports; implement until green.
-- [ ] **Commit:** `feat(store): identity and persona CRUD`
+- [x] **Read** untracked `identity.rs`; align error types with `StoreError` (avoid permanent Proxy-error abuse).
+- [x] **Write failing tests** in `crates/store` for IdentityStore + PersonaStore CRUD + referencing_profiles gate.
+- [x] **Run** `cargo test -p hollow-store` → fail.
+- [x] **Wire** `mod identity` and exports; implement until green.
+- [x] **Commit:** `feat(store): identity and persona CRUD`
 
 **How to test:** `cargo test -p hollow-store`
 
