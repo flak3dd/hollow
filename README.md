@@ -34,7 +34,7 @@ crates/
   proxy/        local SOCKS5 endpoint, upstream clients, geo resolution
   api/          the shared service layer, the HTTP listener, the panel, the MCP server
   gateway/      live session orchestration (CDP + proxy + supervisor ordering)
-  validator/    environment consistency checks (library today; CLI in progress)
+  validator/    environment consistency checks + hollow-validator CLI
   spark/        reserved workspace member (empty; design decision pending)
   e2e/          tests that drive a real Chrome
 apps/
@@ -123,7 +123,7 @@ Two modes, neither downloaded implicitly:
 | 3 | Proxy manager, per-profile local ports, geo resolution | done |
 | 4 | Encryption at rest; keychain default on macOS when unlocked | done |
 | 5 | Local HTTP API, MCP server, HollowApp | done |
-| 6 | Environment consistency validator | library in use, diagnostic only; CLI pending |
+| 6 | Environment consistency validator | done (diagnostic); `hollow-validator` CLI |
 | 7 | Crash recovery, hardening, threat model | planned |
 | 8 | Per-profile cookie import, export and pruning | API/MCP done; Swift+e2e next |
 
@@ -306,9 +306,18 @@ reached a browser. The control panel shows "not checked yet" until a report
 exists, and discards a report when the profile stops, so a stale green is not
 possible.
 
-`crates/validator` is a library today: the HTTP fingerprint route and tests call
-`collect` + `check`. A standalone `hollow-validator` CLI is planned; until it
-ships, treat Phase 6 as diagnostic-only via the API, not a separate binary.
+`crates/validator` provides both the library (`collect` + `check`) used by the
+HTTP fingerprint route and a standalone CLI:
+
+```sh
+cargo run -p hollow-validator -- --port <cdp> --expect expectation.json
+```
+
+Attach to a running profile's debug port, print the `Report` JSON on stdout, and
+exit `0` if coherent (no findings) else `1`. Expectation JSON fields:
+`host_os`, `headless_expected`, `software_gpu_expected`. Stable check ids and
+severities are catalogued in [`docs/validator-checks.md`](docs/validator-checks.md).
+Phase 6 remains diagnostic only — the CLI reports; it does not patch or spoof.
 
 ### MCP
 

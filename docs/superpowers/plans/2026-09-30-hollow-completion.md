@@ -308,12 +308,12 @@ hollow-validator --port <cdp> --expect expectation.json
 
 ### Steps
 
-- [ ] **Write failing smoke:** `cargo run -p hollow-validator -- --help` fails (no bin).
-- [ ] **Implement** CLI: parse args; `attach_first_page`; `collect` + `check`; print report; exit codes documented.
-- [ ] **Write** `docs/validator-checks.md` from current check ids in `crates/validator/src/lib.rs` (~276–305).
-- [ ] **Update README** Phase 6 / validator section to the real invocation.
-- [ ] **Run** `cargo test -p hollow-validator`; `cargo build -p hollow-validator --bins`.
-- [ ] **Commit:** `feat(validator): hollow-validator CLI + check catalog doc`
+- [x] **Write failing smoke:** `cargo run -p hollow-validator -- --help` fails (no bin).
+- [x] **Implement** CLI: parse args; `attach_first_page`; `collect` + `check`; print report; exit codes documented.
+- [x] **Write** `docs/validator-checks.md` from current check ids in `crates/validator/src/lib.rs` (~276–305).
+- [x] **Update README** Phase 6 / validator section to the real invocation.
+- [x] **Run** `cargo test -p hollow-validator`; `cargo build -p hollow-validator --bins`.
+- [x] **Commit:** `feat(validator): hollow-validator CLI + check catalog doc`
 
 **How to test:** Against a launched profile’s debug port, CLI exits 0/1 consistently with `POST /fingerprint`.
 

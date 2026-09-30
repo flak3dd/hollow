@@ -177,7 +177,7 @@ pub struct Snapshot {
 }
 
 /// What the browser ought to look like, for this host.
-#[derive(Debug, Clone, PartialEq, Eq, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Expectation {
     /// The host OS, e.g. `macos`. Used to check that platform and user agent
     /// agree, which is the one OS check possible without a reference browser.
