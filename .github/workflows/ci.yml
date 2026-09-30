@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -51,3 +52,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --release
+
+  # Real-browser tier: manual only (needs Chrome, slow/flaky). Not required green on every PR.
+  e2e-manual:
+    name: e2e (workflow_dispatch)
+    runs-on: macos-14
+    if: github.event_name == 'workflow_dispatch'
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Ignored e2e
+        run: cargo test -p hollow-e2e -- --ignored --test-threads=1
+

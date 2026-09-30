@@ -24,9 +24,9 @@ use hollow_core::{
     ProxyConfig, ProxyId, ProxyKind, Skin, WindowColor, WindowGeometry,
 };
 use hollow_store::{IdentityStore, PersonaStore, ProxyStore, SecretBox, StoreError};
-use std::collections::BTreeMap;
 use rusqlite::Connection;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -429,9 +429,7 @@ impl Service {
 
     pub async fn delete_identity(&self, id: &IdentityId) -> Result<(), ApiError> {
         let conn = self.conn.lock().await;
-        IdentityStore::new(&conn)
-            .delete(id)
-            .map_err(ApiError::from)
+        IdentityStore::new(&conn).delete(id).map_err(ApiError::from)
     }
 
     // ---- personas ----
@@ -470,9 +468,7 @@ impl Service {
 
     pub async fn delete_persona(&self, id: &PersonaId) -> Result<(), ApiError> {
         let conn = self.conn.lock().await;
-        PersonaStore::new(&conn)
-            .delete(id)
-            .map_err(ApiError::from)
+        PersonaStore::new(&conn).delete(id).map_err(ApiError::from)
     }
 
     // ---- profiles ----
@@ -1157,7 +1153,10 @@ mod tests {
             .unwrap();
         assert_eq!(s.list_personas().await.unwrap().len(), 1);
         s.delete_persona(&persona.id).await.unwrap();
-        assert_eq!(s.delete_persona(&persona.id).await.unwrap_err().status(), 404);
+        assert_eq!(
+            s.delete_persona(&persona.id).await.unwrap_err().status(),
+            404
+        );
 
         s.delete_identity(&identity.id).await.unwrap();
         assert_eq!(
@@ -1165,7 +1164,6 @@ mod tests {
             404
         );
     }
-
 
     #[tokio::test]
     async fn clearing_proxy_id_with_null_detaches() {

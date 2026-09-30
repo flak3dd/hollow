@@ -283,7 +283,14 @@ impl KeySource for EnvKeySource {
 ///
 /// `sources` is consulted in order and the first hit wins. Generation happens
 /// only after every source has come back empty, and is written back to
-/// `persist_to` - the source a future run should find it in.
+/// `persist_to` - the file source a future portable / headless run should find
+/// it in.
+///
+/// When a macOS keychain source is present in `sources` but empty (first run
+/// on a machine with an unlocked login keychain), the new key is **also**
+/// seeded into that keychain after the file write. Load order still prefers
+/// keychain on the next launch; a keychain store failure is ignored so a
+/// locked or transient keychain cannot block first-run file persistence.
 pub fn resolve_key(
     sources: &[&dyn KeySource],
     persist_to: &dyn KeySource,
@@ -295,6 +302,12 @@ pub fn resolve_key(
     }
     let generated = MasterKey::generate();
     persist_to.store(&generated)?;
+    for s in sources {
+        if s.name() == "macOS keychain" {
+            // Best-effort: file already holds the key.
+            let _ = s.store(&generated);
+        }
+    }
     Ok(generated)
 }
 
@@ -304,8 +317,10 @@ pub fn resolve_key(
 /// `KeychainKeySource` → file → env. Otherwise file → env.
 ///
 /// The file source is always returned separately as the persist target for
-/// first-run generation (and as the headless / portable write path). Env is
-/// never used to persist: it cannot outlive the process.
+/// first-run generation (and as the headless / portable write path). When a
+/// keychain source is in the list, [`resolve_key`] also seeds it on first run
+/// so the next launch prefers keychain. Env is never used to persist: it cannot
+/// outlive the process.
 pub fn default_key_sources(data_root: &Path) -> (Vec<Box<dyn KeySource>>, FileKeySource) {
     let persist = FileKeySource::new(data_root.join("master.key"));
     let mut sources: Vec<Box<dyn KeySource>> = Vec::new();
@@ -407,6 +422,45 @@ mod tests {
         let k = resolve_key(&[&keychain, &file, &env], &persist).unwrap();
         assert_eq!(k.as_bytes(), &[9u8; 32]);
         assert!(persist.load().unwrap().is_none());
+    }
+
+    /// First-run generation writes the file persist target and also seeds any
+    /// source named like the macOS keychain, so the next launch prefers it.
+    #[test]
+    fn resolve_seeds_keychain_named_source_on_first_run() {
+        struct FakeKeychain {
+            inner: MemoryKeySource,
+        }
+        impl KeySource for FakeKeychain {
+            fn name(&self) -> &str {
+                "macOS keychain"
+            }
+            fn load(&self) -> Result<Option<MasterKey>, StoreError> {
+                self.inner.load()
+            }
+            fn store(&self, key: &MasterKey) -> Result<(), StoreError> {
+                self.inner.store(key)
+            }
+        }
+
+        let keychain = FakeKeychain {
+            inner: MemoryKeySource::new(),
+        };
+        let file = MemoryKeySource::new();
+        let env = MemoryKeySource::new();
+        let persist = MemoryKeySource::new();
+
+        let k = resolve_key(&[&keychain, &file, &env], &persist).unwrap();
+        assert_eq!(
+            persist.load().unwrap().unwrap().as_bytes(),
+            k.as_bytes(),
+            "file persist target must receive the new key"
+        );
+        assert_eq!(
+            keychain.load().unwrap().unwrap().as_bytes(),
+            k.as_bytes(),
+            "keychain-named source must be seeded on first run"
+        );
     }
 
     #[test]

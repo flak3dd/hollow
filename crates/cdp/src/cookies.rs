@@ -82,7 +82,9 @@ pub async fn delete_cookie(
 
 /// Clears every cookie in the browser cookie store for this profile.
 pub async fn clear_cookies(client: &CdpClient) -> Result<()> {
-    client.send("Network.clearBrowserCookies", json!({})).await?;
+    client
+        .send("Network.clearBrowserCookies", json!({}))
+        .await?;
     Ok(())
 }
 
@@ -117,11 +119,9 @@ fn cookie_from_cdp(v: &Value) -> Result<Cookie> {
         .unwrap_or("/")
         .to_string();
 
-    let expires_raw = v.get("expires").and_then(|x| {
-        x.as_f64()
-            .map(|f| f as i64)
-            .or_else(|| x.as_i64())
-    });
+    let expires_raw = v
+        .get("expires")
+        .and_then(|x| x.as_f64().map(|f| f as i64).or_else(|| x.as_i64()));
     let session_flag = v.get("session").and_then(|x| x.as_bool()).unwrap_or(false);
     let (expiration_date, session) = match (session_flag, expires_raw) {
         (true, _) => (None, true),

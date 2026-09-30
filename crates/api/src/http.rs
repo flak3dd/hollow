@@ -29,7 +29,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hollow_core::{ProfileId, ProxyId, Skin, IdentityId, PersonaId};
+use hollow_core::{IdentityId, PersonaId, ProfileId, ProxyId, Skin};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
@@ -70,7 +70,9 @@ pub fn router(
         .route("/identities", get(list_identities).post(create_identity))
         .route(
             "/identities/{id}",
-            get(get_identity).put(update_identity).delete(delete_identity),
+            get(get_identity)
+                .put(update_identity)
+                .delete(delete_identity),
         )
         .route("/personas", get(list_personas).post(create_persona))
         .route(
@@ -615,7 +617,6 @@ fn launch_error_response(e: &LaunchError) -> Response {
     };
     (status, Json(Launcher::error_json(e))).into_response()
 }
-
 
 // ---- profile archives ----
 
@@ -2270,7 +2271,6 @@ mod agent_route_tests {
     }
 }
 
-
 /// Profile archive export / inspect / import over HTTP.
 #[cfg(test)]
 mod archive_route_tests {
@@ -2379,11 +2379,7 @@ mod archive_route_tests {
         let svc = handle.service().clone();
         let profile = svc.create_profile("guarded".into()).await.unwrap();
         for (method, path, body) in [
-            (
-                "POST",
-                format!("/profiles/{}/export", profile.id),
-                None,
-            ),
+            ("POST", format!("/profiles/{}/export", profile.id), None),
             (
                 "POST",
                 "/archives/inspect".into(),
@@ -2395,14 +2391,7 @@ mod archive_route_tests {
                 Some(serde_json::json!({ "path": "archives/x.zip" })),
             ),
         ] {
-            let (status, _) = send(
-                handle.local_addr(),
-                method,
-                &path,
-                "",
-                body.as_ref(),
-            )
-            .await;
+            let (status, _) = send(handle.local_addr(), method, &path, "", body.as_ref()).await;
             assert_eq!(status, 403, "{method} {path} reachable without a token");
         }
         handle.shutdown().await;

@@ -1296,9 +1296,7 @@ async fn run_task<D: Decider + Send>(
                         shared
                             .finish(
                                 TaskState::Failed,
-                                Some(format!(
-                                    "the profile's identity could not be resolved: {e}"
-                                )),
+                                Some(format!("the profile's identity could not be resolved: {e}")),
                             )
                             .await;
                         return;

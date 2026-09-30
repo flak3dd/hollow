@@ -3,13 +3,14 @@
 Profile-isolated browser automation with per-profile proxying, a local API, and
 an environment consistency validator.
 
-Status: **Phases 0–5 complete.** Profiles, persistence, archives, process
-supervision, a CDP client with automation verbs, per-profile proxying,
-encryption of credentials at rest, and four front ends over one service layer:
-a token-authenticated loopback HTTP API, an MCP stdio server, a browser
-control panel for profiles, proxies, and panel appearance, and **HollowApp**
-(`apps/HollowApp`) — the native macOS shell, and a thin `hollow` HTTP
-client CLI for common ops. See [Roadmap](#roadmap).
+Status: **Phases 0–8 complete as documented.** Profiles, persistence,
+archives, process supervision, CDP automation, per-profile proxying,
+encryption at rest (macOS keychain preferred when unlocked), validator CLI,
+threat ADR, cookie jar HTTP/MCP/Swift/e2e, identity/persona/archives API+UI,
+and five front ends over one service layer: loopback HTTP API, MCP stdio, HTML
+control panel, **HollowApp** (`apps/HollowApp`), and the thin `hollow` HTTP
+CLI. Fingerprint **spoofing** remains out of scope. No App Store / TestFlight /
+notarization product path. See [Roadmap](#roadmap).
 
 ## What this is
 
@@ -139,7 +140,7 @@ Two modes, neither downloaded implicitly:
 | 5 | Local HTTP API, MCP server, HollowApp | done |
 | 6 | Environment consistency validator | done (diagnostic); `hollow-validator` CLI |
 | 7 | Crash recovery, hardening, threat model | done-as-documented (lite); [threat ADR](docs/adr/2026-09-30-threat-model.md) |
-| 8 | Per-profile cookie import, export and pruning | API/MCP done; Swift+e2e next |
+| 8 | Per-profile cookie import, export and pruning | done (HTTP/MCP/Swift/e2e) |
 
 Fingerprint **spoofing** is out of scope. The validator (phase 6) is
 diagnostic: it reports whether an environment leaks its real OS, GPU, geo, or
@@ -181,6 +182,13 @@ The listener is loopback-only and the bind address is not caller-configurable.
 | `POST` | `/profiles/{id}/cookies/delete` | bearer | delete one cookie by name+domain |
 | `DELETE` | `/profiles/{id}/cookies` | bearer | clear the jar |
 | `GET` | `/profiles/{id}/cookies/export` | bearer | export `?format=netscape\|json` |
+| `GET` `POST` | `/identities` | bearer | list, create geo identities |
+| `GET` `PUT` `DELETE` | `/identities/{id}` | bearer | read, replace, delete |
+| `GET` `POST` | `/personas` | bearer | list, create personas |
+| `GET` `PUT` `DELETE` | `/personas/{id}` | bearer | read, replace, delete |
+| `POST` | `/profiles/{id}/export` | bearer | export profile archive zip |
+| `POST` | `/archives/inspect` | bearer | read archive manifest |
+| `POST` | `/archives/import` | bearer | import archive as new profile |
 | `GET` `PUT` | `/appearance` | bearer | read, set the panel skin |
 | `POST` | `/profiles/{id}/task` | bearer | start an agent task |
 | `GET` | `/tasks` | bearer | list every task |
@@ -190,8 +198,8 @@ The listener is loopback-only and the bind address is not caller-configurable.
 
 
 Cookie jar routes require a **running** profile (same 409-when-stopped contract as
-fingerprint). HollowApp still hides the Cookies UI until the Swift re-enable slice;
-the HTTP and MCP surfaces are live.
+fingerprint). HollowApp exposes the Cookies UI on a live profile (list / import /
+delete / clear / export).
 
 Every request needs `Authorization: Bearer <token>`, where the token is a random
 64 hex characters in `<data_root>/api.token`, mode `0600`. `GET /` is the one
@@ -246,7 +254,9 @@ works with any engine.
 Install one with:
 
 ```sh
-HOLLOW_DATA_DIR=~/.local/share/hollow ./scripts/fetch-engine.sh
+HOLLOW_DATA_DIR=~/.local/share/hollow just fetch-engine
+# same script: ./scripts/fetch-engine.sh
+# HollowApp themed launch needs this pin under the app's data root too.
 ```
 
 It resolves the current stable Chrome for Testing, unpacks it under
@@ -339,14 +349,15 @@ Phase 6 remains diagnostic only — the CLI reports; it does not patch or spoof.
 HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
 ```
 
-Thirty-four tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
+Thirty-seven tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
 `delete_proxy`, `list_identities`, `get_identity`, `create_identity`,
 `update_identity`, `delete_identity`, `list_personas`, `get_persona`,
 `create_persona`, `update_persona`, `delete_persona`, `list_profiles`,
 `create_profile`, `update_profile`, `delete_profile`, `get_appearance`,
 `set_appearance`, `launch_profile`, `stop_profile`, `fingerprint_profile`,
 `list_cookies`, `import_cookies`, `delete_cookie`, `clear_cookies`,
-`export_cookies`, `run_task`, `get_task`, `cancel_task`, `get_agent_config`,
+`export_cookies`, `export_profile`, `inspect_archive`, `import_archive`,
+`run_task`, `get_task`, `cancel_task`, `get_agent_config`,
 `set_agent_config`.
 
 ### Agentic automation
@@ -417,7 +428,7 @@ detail:
 
 | Source | For | Cost |
 |---|---|---|
-| macOS keychain (`KeychainKeySource`) | **default first** in `hollow-api` / `hollow-mcp` on macOS when the login keychain is unlocked | needs an unlocked login keychain; skipped when unavailable (headless / SSH) |
+| macOS keychain (`KeychainKeySource`) | **default first** in `hollow-api` / `hollow-mcp` on macOS when the login keychain is unlocked; **seeded on first-run** alongside `master.key` | needs an unlocked login keychain; skipped when unavailable (headless / SSH); seed failure falls back to file-only |
 | `0600` key file | persist target for first-run generation; headless / portable fallback after keychain | weaker against anyone who can already read the data directory |
 | `HOLLOW_MASTER_KEY` | CI, scripted installs; consulted last | read-only; a shell profile outlives the process |
 

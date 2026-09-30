@@ -536,7 +536,10 @@ fn a_killed_browser_releases_its_port_and_can_be_relaunched() {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        assert!(reaped, "browser pid {pid} still alive after stop reaped the Child");
+        assert!(
+            reaped,
+            "browser pid {pid} still alive after stop reaped the Child"
+        );
 
         assert!(
             std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),

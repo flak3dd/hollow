@@ -6,9 +6,7 @@
 //! id would silently drop geo/persona state at launch.
 
 use crate::StoreError;
-use hollow_core::{
-    ClaimedOs, GeoIdentity, IdentityId, Persona, PersonaId, ProfileId,
-};
+use hollow_core::{ClaimedOs, GeoIdentity, IdentityId, Persona, PersonaId, ProfileId};
 use rusqlite::{params, Connection};
 use serde_json::Value as JsonValue;
 
@@ -129,10 +127,11 @@ impl<'a> PersonaStore<'a> {
 
     pub fn upsert(&self, persona: &Persona) -> Result<(), StoreError> {
         persona.validate()?;
-        let fields = serde_json::to_string(&persona.fields).map_err(|e| StoreError::CorruptRow {
-            id: persona.id.to_string(),
-            message: format!("could not serialise persona fields: {e}"),
-        })?;
+        let fields =
+            serde_json::to_string(&persona.fields).map_err(|e| StoreError::CorruptRow {
+                id: persona.id.to_string(),
+                message: format!("could not serialise persona fields: {e}"),
+            })?;
         self.conn.execute(
             "INSERT INTO personas (id, fields) VALUES (?1,?2)
              ON CONFLICT(id) DO UPDATE SET fields=excluded.fields",
@@ -295,10 +294,7 @@ mod tests {
         assert_eq!(listed[0], id);
 
         store.delete(&id.id).unwrap();
-        assert!(matches!(
-            store.get(&id.id),
-            Err(StoreError::RowNotFound(_))
-        ));
+        assert!(matches!(store.get(&id.id), Err(StoreError::RowNotFound(_))));
     }
 
     #[test]
@@ -346,10 +342,7 @@ mod tests {
         assert_eq!(got, p);
         assert_eq!(store.list().unwrap().len(), 1);
         store.delete(&p.id).unwrap();
-        assert!(matches!(
-            store.get(&p.id),
-            Err(StoreError::RowNotFound(_))
-        ));
+        assert!(matches!(store.get(&p.id), Err(StoreError::RowNotFound(_))));
     }
 
     #[test]

@@ -6,10 +6,11 @@
 //! hollow-validator --port <cdp> --expect expectation.json
 //! ```
 //!
-//! Attaches to the first page on the debug port, runs [`hollow_validator::collect`]
-//! + [`hollow_validator::check`], prints the [`Report`] as JSON on stdout, and
-//! exits `0` when the report is clean (coherent) or `1` otherwise. Attach,
-//! collect, or argument failures also exit `1` with a message on stderr.
+//! Attaches to the first page on the debug port, runs
+//! [`hollow_validator::collect`] then [`hollow_validator::check`], prints the
+//! [`Report`] as JSON on stdout, and exits `0` when the report is clean
+//! (coherent) or `1` otherwise. Attach, collect, or argument failures also exit
+//! `1` with a message on stderr.
 //!
 //! The expectation file is JSON matching [`hollow_validator::Expectation`]:
 //! `host_os`, `headless_expected`, `software_gpu_expected`.
@@ -89,8 +90,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
 fn load_expectation(path: &PathBuf) -> Result<Expectation, String> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    serde_json::from_str(&raw)
-        .map_err(|e| format!("failed to parse {}: {e}", path.display()))
+    serde_json::from_str(&raw).map_err(|e| format!("failed to parse {}: {e}", path.display()))
 }
 
 #[tokio::main]

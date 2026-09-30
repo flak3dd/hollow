@@ -125,10 +125,7 @@ pub fn resolve_under_root(data_root: &Path, user_path: &str) -> Result<PathBuf, 
     }
 
     let path = Path::new(raw);
-    if path
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(ArchiveOpError::BadRequest(
             "archive path must not contain '..'".into(),
         ));
@@ -184,9 +181,8 @@ fn archives_dir(data_root: &Path) -> PathBuf {
 fn write_manifest(data_root: &Path, manifest: &Manifest) -> Result<(), ArchiveOpError> {
     let path = profile_dir(data_root, &manifest.profile.id).join("manifest.json");
     let tmp = path.with_extension("json.tmp");
-    let json = serde_json::to_vec_pretty(manifest).map_err(|e| {
-        ArchiveOpError::Internal(format!("serialising imported manifest: {e}"))
-    })?;
+    let json = serde_json::to_vec_pretty(manifest)
+        .map_err(|e| ArchiveOpError::Internal(format!("serialising imported manifest: {e}")))?;
     std::fs::write(&tmp, &json).map_err(|source| {
         ArchiveOpError::Internal(format!("writing {}: {source}", tmp.display()))
     })?;
@@ -217,9 +213,8 @@ pub async fn export_profile(
     let data_dir = user_data_dir(data_root, id);
     let manifest = Manifest::new(profile.clone(), None, None);
 
-    std::fs::create_dir_all(archives_dir(data_root)).map_err(|source| {
-        ArchiveOpError::Internal(format!("creating archives dir: {source}"))
-    })?;
+    std::fs::create_dir_all(archives_dir(data_root))
+        .map_err(|source| ArchiveOpError::Internal(format!("creating archives dir: {source}")))?;
 
     let file_name = format!("{id}-{}.zip", uuid::Uuid::new_v4());
     let relative = format!("archives/{file_name}");
@@ -327,7 +322,6 @@ pub async fn import_archive(
     Ok(profile)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,10 +374,7 @@ mod tests {
     fn parent_dir_component_is_refused() {
         let t = Tmp::new();
         let err = resolve_under_root(t.path(), "archives/../secrets").unwrap_err();
-        assert!(
-            matches!(err, ArchiveOpError::BadRequest(_)),
-            "got {err}"
-        );
+        assert!(matches!(err, ArchiveOpError::BadRequest(_)), "got {err}");
         assert!(format!("{err}").contains(".."), "got {err}");
     }
 
@@ -394,10 +385,7 @@ mod tests {
         std::fs::write(&outside, b"nope").unwrap();
         let err = resolve_under_root(t.path(), outside.to_str().unwrap()).unwrap_err();
         let _ = std::fs::remove_file(&outside);
-        assert!(
-            matches!(err, ArchiveOpError::BadRequest(_)),
-            "got {err}"
-        );
+        assert!(matches!(err, ArchiveOpError::BadRequest(_)), "got {err}");
     }
 
     #[tokio::test]
@@ -432,8 +420,7 @@ mod tests {
         assert!(imported.proxy_id.is_none());
         assert!(imported.identity_id.is_none());
 
-        let cookies =
-            std::fs::read(user_data_dir(t.path(), &imported.id).join("Cookies")).unwrap();
+        let cookies = std::fs::read(user_data_dir(t.path(), &imported.id).join("Cookies")).unwrap();
         assert_eq!(cookies, b"cookie-bytes");
 
         let listed = service.list_profiles().await.unwrap();

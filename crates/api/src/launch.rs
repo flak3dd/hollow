@@ -20,7 +20,9 @@
 //! rule that Hollow treats it as opaque holds for the theme as much as for
 //! anything else.
 
-use hollow_core::{BrowserSettings, GeoIdentity, GeolocationOverride, PostLaunchOverrides, Profile, ProfileId};
+use hollow_core::{
+    BrowserSettings, GeoIdentity, GeolocationOverride, PostLaunchOverrides, Profile, ProfileId,
+};
 use hollow_profile::{Engine, EngineError};
 use hollow_proxy::{ProxyHandle, ProxyManager, StartOptions};
 use hollow_supervisor::{LaunchRequest, RunningInstance, Supervisor};
@@ -1075,7 +1077,9 @@ mod proxy_lifetime_tests {
         let upstream = upstream_config(live_upstream());
         let l = Launcher::new(&r);
         let profile = Profile::new("proxied".into()).unwrap();
-        l.launch(&profile, Some(&upstream), None, false).await.unwrap();
+        l.launch(&profile, Some(&upstream), None, false)
+            .await
+            .unwrap();
 
         // The browser was told to use a port. That port must still answer.
         // The registry is the oracle here, not a socket. A dropped handle stops
@@ -1111,7 +1115,9 @@ mod proxy_lifetime_tests {
         let upstream = upstream_config(live_upstream());
         let l = Launcher::new(&r);
         let profile = Profile::new("proxied".into()).unwrap();
-        l.launch(&profile, Some(&upstream), None, false).await.unwrap();
+        l.launch(&profile, Some(&upstream), None, false)
+            .await
+            .unwrap();
 
         let addr = local_proxy_addr(&args_of(&log));
 

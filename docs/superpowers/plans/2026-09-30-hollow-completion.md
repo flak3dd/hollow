@@ -432,10 +432,10 @@ Reads `HOLLOW_DATA_DIR`, token from `api.token`, talks to loopback HTTP (do not 
 
 ### Steps
 
-- [ ] **Write failing** `cargo run -p hollow-api --bin hollow -- health` (bin missing).
-- [ ] **Implement** clap/argv router + HTTP client; exit non-zero on API errors.
-- [ ] **Smoke test** against `serve-api` in docs or a `#[ignore]` test.
-- [ ] **Commit:** `feat(cli): hollow thin HTTP client CLI`
+- [x] **Write failing** `cargo run -p hollow-api --bin hollow -- health` (bin missing).
+- [x] **Implement** clap/argv router + HTTP client; exit non-zero on API errors.
+- [x] **Smoke test** against `serve-api` in docs or a `#[ignore]` test.
+- [x] **Commit:** `feat(cli): hollow thin HTTP client CLI`
 
 **How to test:** With API up, `hollow profiles list` matches `GET /profiles`.
 
@@ -454,10 +454,10 @@ Reads `HOLLOW_DATA_DIR`, token from `api.token`, talks to loopback HTTP (do not 
 
 ### Steps
 
-- [ ] **Draft ADR** with chosen option (a/b/c/d from design) and consequences for `AgentsView` / Browser Use.
-- [ ] **If implement:** failing test for the chosen surface → implement → pass → commit `feat(spark): …`.
-- [ ] **If remove:** remove member, update README layout/roadmap, commit `chore: remove empty hollow-spark reservation`.
-- [ ] Do **not** leave the empty “Reserved for future use” crate without an ADR expiry.
+- [x] **Draft ADR** with chosen option (a/b/c/d from design) and consequences for `AgentsView` / Browser Use.
+- [x] **If implement:** failing test for the chosen surface → implement → pass → commit `feat(spark): …`.
+- [x] **If remove:** N/A — implemented config surface instead of remove.
+- [x] Do **not** leave the empty “Reserved for future use” crate without an ADR expiry.
 
 **How to test:** Workspace builds; README mentions spark only if it exists.
 
@@ -478,11 +478,11 @@ Reads `HOLLOW_DATA_DIR`, token from `api.token`, talks to loopback HTTP (do not 
 
 ### Steps
 
-- [ ] **Checklist pass** against design Success criteria “Must” list; fix gaps.
-- [ ] **Themed launch:** UI toggle + README note that themed requires `just fetch-engine` / vendored engine.
-- [ ] **Copyright / plist hygiene.**
-- [ ] **Run** `just check-app` (or `just check` + `just app-test`); run `just e2e` once on the Mac.
-- [ ] **Commit:** `chore: hollow completion polish`
+- [x] **Checklist pass** against design Success criteria “Must” list; fix gaps.
+- [x] **Themed launch:** UI toggle + README note that themed requires `just fetch-engine` / vendored engine.
+- [x] **Copyright / plist hygiene.**
+- [x] **Run** `just check-app` (or `just check` + `just app-test`); run `just e2e` once on the Mac.
+- [x] **Commit:** `chore: hollow completion polish`
 
 **How to test:** Design success-criteria checkboxes all satisfiable; grep confirms no App Store/TestFlight/notarization product claims; spoofing still documented OOS.
 

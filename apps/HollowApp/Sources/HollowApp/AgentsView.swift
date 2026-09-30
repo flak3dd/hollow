@@ -1304,7 +1304,7 @@ struct AgentsView: View {
                         Text("Capabilities")
                             .font(Typo.heading)
                             .foregroundStyle(Palette.text)
-                        Text("Advisory — record what this agent is allowed to do. The server trusts any holder of the token; enforcement is the client's responsibility.")
+                        Text("Advisory — record what this agent is allowed to do. The server trusts any holder of the token; enforcement is the client's responsibility. Cookie routes need a running profile (same as the Cookies UI).")
                             .font(Typo.small)
                             .foregroundStyle(Palette.textFaint)
                             .fixedSize(horizontal: false, vertical: true)

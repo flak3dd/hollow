@@ -4,8 +4,8 @@
 //! module only assembles the two front ends onto that shared layer.
 
 pub mod agent;
-pub mod archives;
 pub mod appearance;
+pub mod archives;
 pub mod auth;
 pub mod cookies;
 pub mod fingerprint;

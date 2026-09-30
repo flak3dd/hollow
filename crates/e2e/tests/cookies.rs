@@ -208,9 +208,7 @@ fn cookie_jar_import_list_delete_clear_via_http() {
             .await;
         assert_eq!(status, 200, "import: {body}");
         let imported: Value = serde_json::from_str(&body).expect("import json");
-        let accepted = imported["cookies"]
-            .as_array()
-            .expect("cookies array");
+        let accepted = imported["cookies"].as_array().expect("cookies array");
         assert_eq!(accepted.len(), 1, "expected one accepted cookie: {body}");
         assert_eq!(accepted[0]["name"], "hollow_e2e");
         assert_eq!(accepted[0]["domain"], "example.com");
