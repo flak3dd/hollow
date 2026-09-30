@@ -115,11 +115,11 @@ hollow/
 
 ### Steps
 
-- [ ] **Write failing API tests** export stopped profile; inspect; import → new id; `../` rejected.
-- [ ] **Implement** routes (e.g. `POST /profiles/{id}/export`, `POST /archives/inspect`, `POST /archives/import`).
-- [ ] **MCP** `export_profile` / `import_archive` / `inspect_archive`.
-- [ ] **Run** `cargo test -p hollow-api`.
-- [ ] **Commit:** `feat(api): profile archive export/import`
+- [x] **Write failing API tests** export stopped profile; inspect; import → new id; `../` rejected.
+- [x] **Implement** routes (e.g. `POST /profiles/{id}/export`, `POST /archives/inspect`, `POST /archives/import`).
+- [x] **MCP** `export_profile` / `import_archive` / `inspect_archive`.
+- [x] **Run** `cargo test -p hollow-api`.
+- [x] **Commit:** `feat(api): profile archive export/import`
 
 **How to test:** Export → import yields second profile; traversal fails.
 

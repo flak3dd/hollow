@@ -615,6 +615,25 @@ impl Service {
         hollow_store::delete_profile(&conn, id).map_err(ApiError::from)
     }
 
+    /// Inserts a profile that was unpacked from an archive.
+    ///
+    /// Unlike [`Self::create_profile_spec`], the id is taken from the archive
+    /// (already reassigned by `hollow_profile::archive::unpack`) rather than
+    /// minted here. Attachments must already have been cleared by the caller.
+    pub async fn insert_imported_profile(&self, profile: Profile) -> Result<Profile, ApiError> {
+        if profile.proxy_id.is_some()
+            || profile.identity_id.is_some()
+            || profile.persona_id.is_some()
+        {
+            return Err(ApiError::BadRequest(
+                "imported profiles must not carry proxy, identity, or persona attachments".into(),
+            ));
+        }
+        let conn = self.conn.lock().await;
+        hollow_store::upsert_profile(&conn, &profile)?;
+        Ok(profile)
+    }
+
     // ---- appearance ----
 
     /// The proxy a profile is configured to use, with credentials resolved.

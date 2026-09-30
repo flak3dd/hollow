@@ -4,6 +4,7 @@
 //! module only assembles the two front ends onto that shared layer.
 
 pub mod agent;
+pub mod archives;
 pub mod appearance;
 pub mod auth;
 pub mod cookies;
@@ -19,6 +20,7 @@ pub use agent::{
     AgentConfig, AgentConfigInput, AgentConfigView, AgentError, AgentRunner, SiteCredential,
     TaskId, TaskSpec, TaskState, TaskView,
 };
+pub use archives::{ArchiveExport, ArchiveInspectView, ArchiveOpError, ArchivePathBody};
 pub use cookies::{CookieImportResult, CookieOpError};
 pub use fingerprint::{FingerprintError, FingerprintReport};
 

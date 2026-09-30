@@ -1,0 +1,460 @@
+//! Profile archive export, inspect, and import.
+//!
+//! Wraps [`hollow_profile::archive`] with the API rules that library does not
+//! know about: paths must stay under the data root, a running profile cannot be
+//! exported (its lock files are live), and an import lands as a **new** store
+//! row rather than overwriting an existing id.
+//!
+//! User-supplied paths are resolved under `data_root`. Absolute paths outside
+//! that root, and any path containing `..`, are refused.
+
+use hollow_core::{Profile, ProfileId};
+use hollow_profile::{export, inspect, unpack, ArchiveError, Inspected, Manifest};
+use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf};
+
+use crate::launch::Launcher;
+use crate::service::{ApiError, Service};
+
+/// Why an archive operation could not complete.
+#[derive(Debug, thiserror::Error)]
+pub enum ArchiveOpError {
+    #[error("{0}")]
+    BadRequest(String),
+
+    #[error("{0} not found")]
+    NotFound(String),
+
+    #[error("{0}")]
+    Conflict(String),
+
+    #[error("archive error: {0}")]
+    Archive(String),
+
+    #[error("internal error: {0}")]
+    Internal(String),
+}
+
+impl From<ArchiveError> for ArchiveOpError {
+    fn from(e: ArchiveError) -> Self {
+        match e {
+            ArchiveError::Exists(p) => {
+                ArchiveOpError::Conflict(format!("archive already exists at {}", p.display()))
+            }
+            ArchiveError::MissingManifest(_)
+            | ArchiveError::VersionMismatch { .. }
+            | ArchiveError::Zip(_) => ArchiveOpError::BadRequest(e.to_string()),
+            ArchiveError::Io { .. } => ArchiveOpError::Archive(e.to_string()),
+        }
+    }
+}
+
+impl From<ArchiveOpError> for ApiError {
+    fn from(e: ArchiveOpError) -> Self {
+        match e {
+            ArchiveOpError::BadRequest(m) => ApiError::BadRequest(m),
+            ArchiveOpError::NotFound(m) => ApiError::NotFound(m),
+            ArchiveOpError::Conflict(m) => ApiError::Conflict(m),
+            ArchiveOpError::Archive(m) | ArchiveOpError::Internal(m) => ApiError::Internal(m),
+        }
+    }
+}
+
+/// Result of exporting a profile to a zip under the data root.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveExport {
+    /// Path relative to the data root, e.g. `archives/<id>.zip`.
+    pub path: String,
+    /// Size of the written archive in bytes.
+    pub bytes: u64,
+    /// The profile that was exported (unchanged).
+    pub source_profile_id: ProfileId,
+}
+
+/// Summary of an archive without unpacking its data directory.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveInspectView {
+    pub manifest_version: u32,
+    pub profile_name: String,
+    pub source_profile_id: ProfileId,
+    pub file_count: usize,
+    /// True when the archive carries an embedded identity section.
+    pub has_identity: bool,
+    /// True when the archive carries an embedded persona section.
+    pub has_persona: bool,
+}
+
+impl ArchiveInspectView {
+    fn from_inspected(inspected: &Inspected) -> Self {
+        Self {
+            manifest_version: inspected.manifest.manifest_version,
+            profile_name: inspected.manifest.profile.name.clone(),
+            source_profile_id: inspected.manifest.profile.id,
+            file_count: inspected.file_count,
+            has_identity: inspected.manifest.identity.is_some(),
+            has_persona: inspected.manifest.persona.is_some(),
+        }
+    }
+}
+
+/// Body for inspect / import: a path that must resolve under the data root.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ArchivePathBody {
+    /// Relative to the data root (preferred), or an absolute path under it.
+    pub path: String,
+}
+
+/// Resolves `user_path` so the result is under `data_root`.
+///
+/// Relative paths are joined to the root. Absolute paths are allowed only when
+/// they land inside the root. Any `..` component is refused up front so a
+/// missing target cannot be used to probe outside the tree.
+pub fn resolve_under_root(data_root: &Path, user_path: &str) -> Result<PathBuf, ArchiveOpError> {
+    let raw = user_path.trim();
+    if raw.is_empty() {
+        return Err(ArchiveOpError::BadRequest(
+            "archive path is required".into(),
+        ));
+    }
+    if raw.contains('\0') {
+        return Err(ArchiveOpError::BadRequest(
+            "archive path must not contain NUL".into(),
+        ));
+    }
+
+    let path = Path::new(raw);
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(ArchiveOpError::BadRequest(
+            "archive path must not contain '..'".into(),
+        ));
+    }
+
+    let root = std::fs::canonicalize(data_root).unwrap_or_else(|_| data_root.to_path_buf());
+
+    let candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        // Join normal/curdir components onto the canonical root.
+        let mut out = root.clone();
+        for comp in path.components() {
+            match comp {
+                Component::Normal(c) => out.push(c),
+                Component::CurDir => {}
+                Component::RootDir | Component::Prefix(_) | Component::ParentDir => {
+                    unreachable!("absolute/parent rejected or relative-only join")
+                }
+            }
+        }
+        out
+    };
+
+    let resolved = if candidate.exists() {
+        std::fs::canonicalize(&candidate).map_err(|source| {
+            ArchiveOpError::Archive(format!("resolving {}: {source}", candidate.display()))
+        })?
+    } else {
+        candidate
+    };
+
+    if !resolved.starts_with(&root) {
+        return Err(ArchiveOpError::BadRequest(
+            "archive path must stay under the data directory".into(),
+        ));
+    }
+    Ok(resolved)
+}
+
+fn profile_dir(data_root: &Path, id: &ProfileId) -> PathBuf {
+    data_root.join("profiles").join(id.to_string())
+}
+
+fn user_data_dir(data_root: &Path, id: &ProfileId) -> PathBuf {
+    profile_dir(data_root, id).join("data")
+}
+
+fn archives_dir(data_root: &Path) -> PathBuf {
+    data_root.join("archives")
+}
+
+fn write_manifest(data_root: &Path, manifest: &Manifest) -> Result<(), ArchiveOpError> {
+    let path = profile_dir(data_root, &manifest.profile.id).join("manifest.json");
+    let tmp = path.with_extension("json.tmp");
+    let json = serde_json::to_vec_pretty(manifest).map_err(|e| {
+        ArchiveOpError::Internal(format!("serialising imported manifest: {e}"))
+    })?;
+    std::fs::write(&tmp, &json).map_err(|source| {
+        ArchiveOpError::Internal(format!("writing {}: {source}", tmp.display()))
+    })?;
+    std::fs::rename(&tmp, &path).map_err(|source| {
+        ArchiveOpError::Internal(format!("renaming manifest into place: {source}"))
+    })?;
+    Ok(())
+}
+
+/// Exports a stopped profile to `archives/<id>-<uuid>.zip` under the data root.
+pub async fn export_profile(
+    service: &Service,
+    launcher: &Launcher,
+    id: &ProfileId,
+) -> Result<ArchiveExport, ArchiveOpError> {
+    let profile = service.get_profile(id).await.map_err(|e| match e {
+        ApiError::NotFound(m) => ArchiveOpError::NotFound(m),
+        other => ArchiveOpError::Internal(other.to_string()),
+    })?;
+
+    if launcher.is_running(id).await == Some(true) {
+        return Err(ArchiveOpError::Conflict(
+            "this profile is running; stop it before exporting".into(),
+        ));
+    }
+
+    let data_root = launcher.data_root();
+    let data_dir = user_data_dir(data_root, id);
+    let manifest = Manifest::new(profile.clone(), None, None);
+
+    std::fs::create_dir_all(archives_dir(data_root)).map_err(|source| {
+        ArchiveOpError::Internal(format!("creating archives dir: {source}"))
+    })?;
+
+    let file_name = format!("{id}-{}.zip", uuid::Uuid::new_v4());
+    let relative = format!("archives/{file_name}");
+    let abs = resolve_under_root(data_root, &relative)?;
+
+    export(&manifest, &data_dir, &abs)?;
+
+    let bytes = std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
+
+    Ok(ArchiveExport {
+        path: relative,
+        bytes,
+        source_profile_id: profile.id,
+    })
+}
+
+/// Reads an archive's manifest without unpacking it.
+pub fn inspect_archive(
+    data_root: &Path,
+    user_path: &str,
+) -> Result<ArchiveInspectView, ArchiveOpError> {
+    let path = resolve_under_root(data_root, user_path)?;
+    if !path.is_file() {
+        return Err(ArchiveOpError::NotFound(format!(
+            "archive at {}",
+            user_path.trim()
+        )));
+    }
+    let inspected = inspect(&path)?;
+    Ok(ArchiveInspectView::from_inspected(&inspected))
+}
+
+/// Unpacks an archive into a new profile directory and inserts the store row.
+///
+/// The imported profile always gets a fresh id (library rule). Proxy, identity,
+/// and persona attachments are cleared so a transfer cannot leave dangling
+/// foreign keys on the destination machine.
+pub async fn import_archive(
+    service: &Service,
+    launcher: &Launcher,
+    user_path: &str,
+) -> Result<Profile, ArchiveOpError> {
+    let data_root = launcher.data_root();
+    let path = resolve_under_root(data_root, user_path)?;
+    if !path.is_file() {
+        return Err(ArchiveOpError::NotFound(format!(
+            "archive at {}",
+            user_path.trim()
+        )));
+    }
+
+    let inspected = inspect(&path)?;
+
+    // Stage under archives/, then rename into profiles/<new_id> once the
+    // library has assigned the fresh id.
+    let staging = data_root.join(format!("archives/.import-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&staging).map_err(|source| {
+        ArchiveOpError::Internal(format!("creating import staging dir: {source}"))
+    })?;
+
+    let manifest = match unpack(&inspected, &path, &staging) {
+        Ok(mut manifest) => {
+            manifest.profile.identity_id = None;
+            manifest.profile.persona_id = None;
+            manifest.profile.proxy_id = None;
+            manifest.profile.observed_egress_ip = None;
+            manifest
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e.into());
+        }
+    };
+
+    let dest = profile_dir(data_root, &manifest.profile.id);
+    if dest.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(ArchiveOpError::Conflict(format!(
+            "profile directory already exists at {}",
+            dest.display()
+        )));
+    }
+
+    if let Err(source) = std::fs::rename(&staging, &dest) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(ArchiveOpError::Internal(format!(
+            "moving imported profile into place: {source}"
+        )));
+    }
+
+    if let Err(e) = write_manifest(data_root, &manifest) {
+        let _ = std::fs::remove_dir_all(&dest);
+        return Err(e);
+    }
+
+    let profile = service
+        .insert_imported_profile(manifest.profile.clone())
+        .await
+        .map_err(|e| match e {
+            ApiError::BadRequest(m) => ArchiveOpError::BadRequest(m),
+            ApiError::Conflict(m) => ArchiveOpError::Conflict(m),
+            other => ArchiveOpError::Internal(other.to_string()),
+        })?;
+
+    Ok(profile)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hollow_store::{MasterKey, SecretBox};
+    use std::sync::Arc;
+
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new() -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "hollow-api-arc-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4()
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn service_and_launcher(root: &Path) -> (Service, Launcher) {
+        let secrets = Arc::new(SecretBox::new(&MasterKey::from_bytes([9u8; 32])));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        let appearance = Arc::new(crate::appearance::Appearance::load(root));
+        let service = Service::new(conn, secrets, appearance);
+        let launcher = Launcher::new(root);
+        (service, launcher)
+    }
+
+    #[test]
+    fn relative_path_under_root_resolves() {
+        let t = Tmp::new();
+        let archives = t.path().join("archives");
+        std::fs::create_dir_all(&archives).unwrap();
+        let file = archives.join("a.zip");
+        std::fs::write(&file, b"x").unwrap();
+
+        let got = resolve_under_root(t.path(), "archives/a.zip").unwrap();
+        assert_eq!(got, std::fs::canonicalize(&file).unwrap());
+    }
+
+    #[test]
+    fn parent_dir_component_is_refused() {
+        let t = Tmp::new();
+        let err = resolve_under_root(t.path(), "archives/../secrets").unwrap_err();
+        assert!(
+            matches!(err, ArchiveOpError::BadRequest(_)),
+            "got {err}"
+        );
+        assert!(format!("{err}").contains(".."), "got {err}");
+    }
+
+    #[test]
+    fn absolute_path_outside_root_is_refused() {
+        let t = Tmp::new();
+        let outside = std::env::temp_dir().join(format!("hollow-outside-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&outside, b"nope").unwrap();
+        let err = resolve_under_root(t.path(), outside.to_str().unwrap()).unwrap_err();
+        let _ = std::fs::remove_file(&outside);
+        assert!(
+            matches!(err, ArchiveOpError::BadRequest(_)),
+            "got {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn export_inspect_import_round_trip() {
+        let t = Tmp::new();
+        let (service, launcher) = service_and_launcher(t.path());
+
+        let profile = service.create_profile("alpha".into()).await.unwrap();
+        let data = user_data_dir(t.path(), &profile.id);
+        std::fs::create_dir_all(data.join("Default")).unwrap();
+        std::fs::write(data.join("Cookies"), b"cookie-bytes").unwrap();
+        std::fs::write(data.join("Default/History"), b"history").unwrap();
+
+        let exported = export_profile(&service, &launcher, &profile.id)
+            .await
+            .unwrap();
+        assert!(exported.path.starts_with("archives/"));
+        assert!(exported.bytes > 0);
+        assert_eq!(exported.source_profile_id, profile.id);
+        assert!(t.path().join(&exported.path).is_file());
+
+        let view = inspect_archive(t.path(), &exported.path).unwrap();
+        assert_eq!(view.profile_name, "alpha");
+        assert_eq!(view.source_profile_id, profile.id);
+        assert_eq!(view.file_count, 2);
+
+        let imported = import_archive(&service, &launcher, &exported.path)
+            .await
+            .unwrap();
+        assert_ne!(imported.id, profile.id);
+        assert_eq!(imported.name, "alpha");
+        assert!(imported.proxy_id.is_none());
+        assert!(imported.identity_id.is_none());
+
+        let cookies =
+            std::fs::read(user_data_dir(t.path(), &imported.id).join("Cookies")).unwrap();
+        assert_eq!(cookies, b"cookie-bytes");
+
+        let listed = service.list_profiles().await.unwrap();
+        assert_eq!(listed.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn export_of_unknown_profile_is_not_found() {
+        let t = Tmp::new();
+        let (service, launcher) = service_and_launcher(t.path());
+        let err = export_profile(&service, &launcher, &ProfileId::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ArchiveOpError::NotFound(_)), "got {err}");
+    }
+
+    #[test]
+    fn inspect_missing_file_is_not_found() {
+        let t = Tmp::new();
+        std::fs::create_dir_all(t.path().join("archives")).unwrap();
+        let err = inspect_archive(t.path(), "archives/missing.zip").unwrap_err();
+        assert!(matches!(err, ArchiveOpError::NotFound(_)), "got {err}");
+    }
+}

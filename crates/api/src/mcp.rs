@@ -467,6 +467,53 @@ impl Toolset {
         }
     }
 
+    /// Exports a stopped profile to a zip under `archives/` in the data root.
+    ///
+    /// The archive is unsigned. The result names the relative path so a later
+    /// `inspect_archive` or `import_archive` call can find it without the
+    /// client choosing a destination outside the data directory.
+    #[tool]
+    pub async fn export_profile(
+        &self,
+        Parameters(args): Parameters<ByProfileId>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = profile_id(&args.id)?;
+        match crate::archives::export_profile(&self.service, &self.launcher, &id).await {
+            Ok(exp) => ok(serde_json::to_value(exp).map_err(internal)?),
+            Err(e) => Err(archive_mcp_error(e)),
+        }
+    }
+
+    /// Reads an archive's manifest without unpacking it.
+    ///
+    /// `path` must resolve under the data root; `..` and absolute paths outside
+    /// it are refused.
+    #[tool]
+    pub async fn inspect_archive(
+        &self,
+        Parameters(args): Parameters<crate::archives::ArchivePathBody>,
+    ) -> Result<CallToolResult, McpError> {
+        match crate::archives::inspect_archive(self.launcher.data_root(), &args.path) {
+            Ok(view) => ok(serde_json::to_value(view).map_err(internal)?),
+            Err(e) => Err(archive_mcp_error(e)),
+        }
+    }
+
+    /// Imports an archive as a new profile with a fresh id.
+    ///
+    /// Proxy, identity, and persona attachments are cleared on import so a
+    /// transfer cannot leave dangling foreign keys.
+    #[tool]
+    pub async fn import_archive(
+        &self,
+        Parameters(args): Parameters<crate::archives::ArchivePathBody>,
+    ) -> Result<CallToolResult, McpError> {
+        match crate::archives::import_archive(&self.service, &self.launcher, &args.path).await {
+            Ok(profile) => ok(serde_json::to_value(profile).map_err(internal)?),
+            Err(e) => Err(archive_mcp_error(e)),
+        }
+    }
+
     /// Replaces the control panel's skin.
     ///
     /// A replacement, not a merge. Omitted fields take their defaults rather
@@ -781,6 +828,14 @@ fn agent_error(e: crate::agent::AgentError) -> McpError {
     }
 }
 
+fn archive_mcp_error(e: crate::archives::ArchiveOpError) -> McpError {
+    use crate::archives::ArchiveOpError as E;
+    match e {
+        E::BadRequest(m) | E::NotFound(m) | E::Conflict(m) => ErrorData::invalid_params(m, None),
+        other => internal(other),
+    }
+}
+
 fn cookie_mcp_error(e: crate::cookies::CookieOpError) -> McpError {
     // NotRunning and BadRequest are the caller's to fix; attach/CDP failures
     // against a supposedly running browser are ours.
@@ -973,6 +1028,9 @@ mod tests {
             "delete_cookie",
             "clear_cookies",
             "export_cookies",
+            "export_profile",
+            "inspect_archive",
+            "import_archive",
         ] {
             assert!(
                 names.contains(&expected),

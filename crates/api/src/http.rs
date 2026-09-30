@@ -95,6 +95,9 @@ pub fn router(
         .route("/profiles/{id}/cookies/import", post(import_cookies))
         .route("/profiles/{id}/cookies/delete", post(delete_cookie))
         .route("/profiles/{id}/cookies/export", get(export_cookies))
+        .route("/profiles/{id}/export", post(export_profile_archive))
+        .route("/archives/inspect", post(inspect_archive))
+        .route("/archives/import", post(import_archive))
         .route("/profiles/{id}/task", post(start_task))
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(get_task))
@@ -611,6 +614,65 @@ fn launch_error_response(e: &LaunchError) -> Response {
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, Json(Launcher::error_json(e))).into_response()
+}
+
+
+// ---- profile archives ----
+
+/// Exports a stopped profile to a zip under `archives/` in the data root.
+///
+/// The response names the relative path so a client (or MCP tool) can inspect
+/// or re-import it without the API ever accepting a caller-chosen destination
+/// outside the data root.
+async fn export_profile_archive(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    match crate::archives::export_profile(&s.service, &s.launcher, &id).await {
+        Ok(exp) => (StatusCode::OK, Json(exp)).into_response(),
+        Err(e) => archive_error_response(e),
+    }
+}
+
+/// Reads an archive's manifest without unpacking it.
+async fn inspect_archive(
+    State(s): State<AppState>,
+    Json(body): Json<crate::archives::ArchivePathBody>,
+) -> Response {
+    match crate::archives::inspect_archive(s.launcher.data_root(), &body.path) {
+        Ok(view) => (StatusCode::OK, Json(view)).into_response(),
+        Err(e) => archive_error_response(e),
+    }
+}
+
+/// Imports an archive as a new profile (fresh id).
+async fn import_archive(
+    State(s): State<AppState>,
+    Json(body): Json<crate::archives::ArchivePathBody>,
+) -> Response {
+    match crate::archives::import_archive(&s.service, &s.launcher, &body.path).await {
+        Ok(profile) => (StatusCode::CREATED, Json(profile)).into_response(),
+        Err(e) => archive_error_response(e),
+    }
+}
+
+fn archive_error_response(e: crate::archives::ArchiveOpError) -> Response {
+    use crate::archives::ArchiveOpError as E;
+    let status = match &e {
+        E::BadRequest(_) => StatusCode::BAD_REQUEST,
+        E::NotFound(_) => StatusCode::NOT_FOUND,
+        E::Conflict(_) => StatusCode::CONFLICT,
+        E::Archive(_) | E::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    if status.is_server_error() {
+        tracing::error!(error = %e, "archive request failed");
+    }
+    let message = match &e {
+        E::Internal(_) => "internal error".to_string(),
+        other => other.to_string(),
+    };
+    (status, Json(serde_json::json!({ "error": message }))).into_response()
 }
 
 // ---- agent tasks ----
@@ -2204,6 +2266,145 @@ mod agent_route_tests {
         .await;
         assert_eq!(status, 200, "{body}");
         assert!(body.contains("\"failed\""), "{body}");
+        handle.shutdown().await;
+    }
+}
+
+
+/// Profile archive export / inspect / import over HTTP.
+#[cfg(test)]
+mod archive_route_tests {
+    use super::tests::*;
+
+    #[tokio::test]
+    async fn export_inspect_import_round_trip_over_http() {
+        let (handle, token, dir) = boot().await;
+        let addr = handle.local_addr();
+        let auth = format!("Bearer {token}");
+        let svc = handle.service().clone();
+
+        let profile = svc.create_profile("alpha".into()).await.unwrap();
+        let data = dir
+            .path()
+            .join("profiles")
+            .join(profile.id.to_string())
+            .join("data");
+        std::fs::create_dir_all(data.join("Default")).unwrap();
+        std::fs::write(data.join("Cookies"), b"cookie-bytes").unwrap();
+        std::fs::write(data.join("Default/History"), b"history").unwrap();
+
+        let (status, body) = send(
+            addr,
+            "POST",
+            &format!("/profiles/{}/export", profile.id),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let exported: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let path = exported["path"].as_str().unwrap();
+        assert!(path.starts_with("archives/"), "{body}");
+        assert!(exported["bytes"].as_u64().unwrap() > 0);
+        assert!(dir.path().join(path).is_file());
+
+        let (status, body) = send(
+            addr,
+            "POST",
+            "/archives/inspect",
+            &auth,
+            Some(&serde_json::json!({ "path": path })),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let view: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(view["profileName"], "alpha");
+        assert_eq!(view["sourceProfileId"], profile.id.to_string());
+        assert_eq!(view["fileCount"], 2);
+
+        let (status, body) = send(
+            addr,
+            "POST",
+            "/archives/import",
+            &auth,
+            Some(&serde_json::json!({ "path": path })),
+        )
+        .await;
+        assert_eq!(status, 201, "{body}");
+        let imported: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let new_id = imported["id"].as_str().unwrap();
+        assert_ne!(new_id, profile.id.to_string());
+        assert_eq!(imported["name"], "alpha");
+
+        let listed = svc.list_profiles().await.unwrap();
+        assert_eq!(listed.len(), 2);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn path_traversal_on_inspect_is_rejected() {
+        let (handle, token, _dir) = boot().await;
+        let (status, body) = send(
+            handle.local_addr(),
+            "POST",
+            "/archives/inspect",
+            &format!("Bearer {token}"),
+            Some(&serde_json::json!({ "path": "archives/../../etc/passwd" })),
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("..") || body.contains("path"), "{body}");
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn path_traversal_on_import_is_rejected() {
+        let (handle, token, _dir) = boot().await;
+        let (status, body) = send(
+            handle.local_addr(),
+            "POST",
+            "/archives/import",
+            &format!("Bearer {token}"),
+            Some(&serde_json::json!({ "path": "../secrets/master.key" })),
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn archive_routes_need_the_token() {
+        let (handle, _, _dir) = boot().await;
+        let svc = handle.service().clone();
+        let profile = svc.create_profile("guarded".into()).await.unwrap();
+        for (method, path, body) in [
+            (
+                "POST",
+                format!("/profiles/{}/export", profile.id),
+                None,
+            ),
+            (
+                "POST",
+                "/archives/inspect".into(),
+                Some(serde_json::json!({ "path": "archives/x.zip" })),
+            ),
+            (
+                "POST",
+                "/archives/import".into(),
+                Some(serde_json::json!({ "path": "archives/x.zip" })),
+            ),
+        ] {
+            let (status, _) = send(
+                handle.local_addr(),
+                method,
+                &path,
+                "",
+                body.as_ref(),
+            )
+            .await;
+            assert_eq!(status, 403, "{method} {path} reachable without a token");
+        }
         handle.shutdown().await;
     }
 }
