@@ -96,6 +96,7 @@ struct ProfileDetailView: View {
                 onLaunch: { themed in Task { await model.launchSelected(themed: themed) } },
                 onStop: { Task { await model.stopSelected() } },
                 onSave: { Task { await model.save(profileId: profileId, spec: draft.wrappedValue.spec) } },
+                onDuplicate: { Task { await model.duplicateProfile(id: profileId) } },
                 onDelete: { showingDeleteConfirm = true }
             )
 
@@ -540,6 +541,7 @@ private struct ProfileHeader: View {
     let onLaunch: (Bool) -> Void
     let onStop: () -> Void
     let onSave: () -> Void
+    let onDuplicate: () -> Void
     let onDelete: () -> Void
 
     @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
@@ -611,6 +613,14 @@ private struct ProfileHeader: View {
             .buttonStyle(SlabButtonStyle(tint: isDirty ? Palette.accent : Palette.textDim, filled: isDirty))
             .keyboardShortcut("s")
             .disabled(!isDirty || !serverUp)
+
+            Button(action: onDuplicate) {
+                Image(systemName: "plus.square.on.square")
+            }
+            .buttonStyle(SlabButtonStyle())
+            .help("Duplicate profile")
+            .disabled(isBusy || !serverUp)
+            .accessibilityLabel("Duplicate profile")
 
             Button(action: onDelete) {
                 Image(systemName: "trash")

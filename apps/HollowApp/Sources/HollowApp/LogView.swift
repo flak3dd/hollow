@@ -12,6 +12,7 @@ struct LogView: View {
     @Bindable var model: AppModel
     @State private var lines: [String] = []
     @State private var autoScroll = true
+    @State private var filter = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -29,34 +30,59 @@ struct LogView: View {
         }
     }
 
+    private var filteredLines: [String] {
+        let q = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return lines }
+        return lines.filter { $0.localizedCaseInsensitiveContains(q) }
+    }
+
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                SectionLabel(text: "Server log", trailing: "\(lines.count) lines")
-                if let location = model.server.logBox.location {
-                    Text(location.path)
-                        .font(Typo.monoSmall)
-                        .foregroundStyle(Palette.textFaint)
-                        .lineLimit(1)
-                        .truncationMode(.head)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    SectionLabel(
+                        text: "Server log",
+                        trailing: filter.isEmpty
+                            ? "\(lines.count) lines"
+                            : "\(filteredLines.count)/\(lines.count)"
+                    )
+                    if let location = model.server.logBox.location {
+                        Text(location.path)
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textFaint)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                    }
                 }
+                Spacer()
+                Button {
+                    lines = model.server.logBox.drain()
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(SlabButtonStyle())
+                Button {
+                    if let location = model.server.logBox.location {
+                        NSWorkspace.shared.activateFileViewerSelecting([location])
+                    }
+                } label: {
+                    Label("Reveal", systemImage: "folder")
+                }
+                .buttonStyle(SlabButtonStyle())
+                .disabled(model.server.logBox.location == nil)
+                .help("Reveal log file in Finder")
+                Button {
+                    model.server.logBox.clear()
+                    lines = []
+                } label: {
+                    Label("Clear", systemImage: "trash")
+                }
+                .buttonStyle(SlabButtonStyle())
             }
-            Spacer()
-            Button {
-                lines = model.server.logBox.drain()
-            } label: {
-                Label("Refresh", systemImage: "arrow.clockwise")
-            }
-            .buttonStyle(SlabButtonStyle())
-            Button {
-                model.server.logBox.clear()
-                lines = []
-            } label: {
-                Label("Clear", systemImage: "trash")
-            }
-            .buttonStyle(SlabButtonStyle())
+            SearchField(placeholder: "Filter log", text: $filter)
+                .accessibilityLabel("Filter log")
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 11)
@@ -68,39 +94,37 @@ struct LogView: View {
     @ViewBuilder
     private var body_: some View {
         if lines.isEmpty {
-            VStack(spacing: 8) {
-                Image(systemName: "text.alignleft")
-                    .font(.system(size: 22))
-                    .foregroundStyle(Palette.textFaint)
-                Text("No output yet")
-                    .font(Typo.title)
-                    .foregroundStyle(Palette.textDim)
-                Text("The server's stdout and stderr appear here, and are also written to server.log.")
-                    .font(Typo.small)
-                    .foregroundStyle(Palette.textFaint)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 340)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            EmptyState(
+                icon: "text.alignleft",
+                title: "No output yet",
+                message: "The server's stdout and stderr appear here, and are also written to server.log."
+            )
+        } else if filteredLines.isEmpty {
+            EmptyState(
+                icon: "magnifyingglass",
+                title: "No matches",
+                message: "Nothing in the log matches this filter."
+            )
         } else {
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        ForEach(Array(filteredLines.enumerated()), id: \.offset) { idx, line in
                             Text(line.strippingANSIColour)
                                 .font(Typo.monoSmall)
                                 .foregroundStyle(tint(for: line))
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 18)
+                                .id(idx)
                         }
                     }
                     .padding(.vertical, 10)
                     .background(Palette.inset)
                 }
-                .onChange(of: lines.count) {
-                    guard autoScroll else { return }
-                    scroll.scrollTo(lines.count - 1, anchor: .bottom)
+                .onChange(of: filteredLines.count) {
+                    guard autoScroll, !filteredLines.isEmpty else { return }
+                    scroll.scrollTo(filteredLines.count - 1, anchor: .bottom)
                 }
             }
         }

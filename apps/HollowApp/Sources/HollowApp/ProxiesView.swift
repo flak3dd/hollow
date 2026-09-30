@@ -27,6 +27,7 @@ struct ProxiesView: View {
     @State private var isNew = false
     @State private var confirmingDelete: ProxyView?
     @State private var confirmingCredentialLoss = false
+    @State private var query = ""
 
     var body: some View {
         HStack(spacing: 0) {
@@ -69,12 +70,27 @@ struct ProxiesView: View {
             : "Delete this proxy?"
     }
 
+    private var filteredProxies: [ProxyView] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return model.proxies }
+        return model.proxies.filter {
+            $0.name.localizedCaseInsensitiveContains(q)
+                || $0.host.localizedCaseInsensitiveContains(q)
+                || $0.kind.label.localizedCaseInsensitiveContains(q)
+        }
+    }
+
     // MARK: - List
 
     private var list: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                SectionLabel(text: "Proxies", trailing: "\(model.proxies.count)")
+                SectionLabel(
+                    text: "Proxies",
+                    trailing: query.isEmpty
+                        ? "\(model.proxies.count)"
+                        : "\(filteredProxies.count)/\(model.proxies.count)"
+                )
                 Spacer(minLength: 4)
                 Button {
                     draft = ProxyDraft()
@@ -88,17 +104,25 @@ struct ProxiesView: View {
                 .disabled(!model.serverState.isRunning)
             }
 
+            SearchField(placeholder: "Filter proxies", text: $query)
+                .accessibilityLabel("Filter proxies")
+
             if model.proxies.isEmpty {
                 Text("No proxies configured. A profile with no proxy connects directly.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textFaint)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 4)
+            } else if filteredProxies.isEmpty {
+                Text("No matches")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textFaint)
+                    .padding(.top, 4)
             }
 
             ScrollView {
                 VStack(spacing: 4) {
-                    ForEach(model.proxies) { proxy in
+                    ForEach(filteredProxies) { proxy in
                         row(proxy)
                     }
                 }

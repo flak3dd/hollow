@@ -177,6 +177,32 @@ final class AppModel {
         }
     }
 
+    /// Client-side clone: create a new profile from an existing one's spec.
+    func duplicateProfile(id: String) async {
+        guard let api = server.api, let profile = profiles.first(where: { $0.id == id }) else { return }
+        let draft = ProfileDraft(profile: profile)
+        var spec = draft.spec
+        spec = ProfileSpec(
+            name: uniqueName(basedOn: "\(profile.name) copy"),
+            color: spec.color,
+            geometry: spec.geometry,
+            settings: spec.settings,
+            proxyId: spec.proxyId,
+            identityId: spec.identityId,
+            personaId: spec.personaId
+        )
+        busy.insert(id)
+        defer { busy.remove(id) }
+        do {
+            let created = try await api.createProfile(spec)
+            await refresh()
+            selectedProfileId = created.id
+            banner = Banner(level: .success, text: "Duplicated as \(created.name).")
+        } catch {
+            report(error, doing: "duplicate that profile")
+        }
+    }
+
     /// Writes a spec. Every field is sent, because the server replaces rather
     /// than merges: an omitted key would come back as the default, not as what
     /// it was.
