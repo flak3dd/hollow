@@ -23,7 +23,10 @@ struct HollowApp: App {
             ContentView(model: delegate.model)
                 .frame(minWidth: 980, minHeight: 600)
                 .task {
-                    await delegate.model.startServer()
+                    let autoStart = UserDefaults.standard.object(forKey: HollowPrefs.autoStartServer) as? Bool ?? true
+                    if autoStart {
+                        await delegate.model.startServer()
+                    }
                 }
         }
         .defaultSize(width: 1180, height: 720)

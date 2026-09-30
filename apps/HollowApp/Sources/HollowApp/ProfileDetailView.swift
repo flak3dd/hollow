@@ -521,6 +521,8 @@ private struct ProfileHeader: View {
     let onSave: () -> Void
     let onDelete: () -> Void
 
+    @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
+
     var body: some View {
         HStack(spacing: 12) {
             profileLamp(profile.color, running: isRunning, size: 11)
@@ -556,21 +558,30 @@ private struct ProfileHeader: View {
             } else {
                 Menu {
                     Button {
-                        onLaunch(false)
+                        onLaunch(defaultLaunchThemed)
                     } label: {
-                        Label("Launch", systemImage: "play.fill")
+                        Label(
+                            defaultLaunchThemed ? "Launch themed" : "Launch",
+                            systemImage: defaultLaunchThemed ? "paintpalette.fill" : "play.fill"
+                        )
                     }
                     Button {
-                        onLaunch(true)
+                        onLaunch(!defaultLaunchThemed)
                     } label: {
-                        Label("Launch themed", systemImage: "paintpalette.fill")
+                        Label(
+                            defaultLaunchThemed ? "Launch plain" : "Launch themed",
+                            systemImage: defaultLaunchThemed ? "play.fill" : "paintpalette.fill"
+                        )
                     }
                 } label: {
-                    Label("Launch", systemImage: "play.fill")
+                    Label(
+                        defaultLaunchThemed ? "Launch themed" : "Launch",
+                        systemImage: defaultLaunchThemed ? "paintpalette.fill" : "play.fill"
+                    )
                 }
                 .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
                 .disabled(isBusy || !serverUp)
-                .help("Launch plain, or Launch themed to load the Appearance skin into the browser engine")
+                .help("Default launch follows Preferences → Launch themed by default")
             }
 
             Button(action: onSave) {

@@ -21,6 +21,7 @@ enum NavItem: Hashable {
     case archives
     case agents
     case appearance
+    case preferences
     case log
 }
 
@@ -43,8 +44,7 @@ struct ContentView: View {
                     .background {
                         ZStack {
                             Color.black
-                            MatrixRainView()
-                                .opacity(0.35)
+                            MatrixRainBackground()
                         }
                     }
             }
@@ -79,6 +79,8 @@ struct ContentView: View {
             AgentsView(model: model)
         case .appearance:
             AppearanceView(model: model)
+        case .preferences:
+            PreferencesView()
         case .log:
             LogView(model: model)
         }
@@ -253,6 +255,7 @@ private struct Sidebar: View {
                         row(.archives, "Archives", "archivebox")
                         agentRow
                         row(.appearance, "Appearance", "paintpalette")
+                        row(.preferences, "Preferences", "gearshape")
                         row(.log, "Server log", "text.alignleft")
                     }
                 }
