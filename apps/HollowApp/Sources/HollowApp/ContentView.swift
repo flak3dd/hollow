@@ -1,0 +1,447 @@
+//
+//  ContentView.swift
+//  Hollow
+//
+//  The window shell: a status band, a hand-built sidebar, and a detail pane.
+//
+//  The sidebar is drawn rather than being a `List` because a control room wants
+//  hover states, a running-lamp glow and a tighter row than AppKit's list gives
+//  up without a fight. The trade is that selection and keyboard navigation are
+//  re-implemented by hand below, so they are kept minimal and obvious.
+//
+
+import SwiftUI
+
+enum NavItem: Hashable {
+    case server
+    case profile(String)
+    case proxies
+    case agents
+    case appearance
+    case log
+}
+
+struct ContentView: View {
+    @Bindable var model: AppModel
+    @State private var nav: NavItem? = .server
+    @State private var showBanner = true
+
+    var body: some View {
+        VStack(spacing: 0) {
+            StatusBand(model: model, showBanner: $showBanner, banner: model.banner)
+            HStack(spacing: 0) {
+                Sidebar(model: model, nav: $nav)
+                    .frame(width: 236)
+                Rectangle()
+                    .fill(Palette.stroke)
+                    .frame(width: 1)
+                detail
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background {
+                        ZStack {
+                            Color.black
+                            MatrixRainView()
+                                .opacity(0.35)
+                        }
+                    }
+            }
+        }
+        .background(Palette.void)
+        .environment(\.colorScheme, .dark)
+        .onChange(of: model.profiles) { _, profiles in
+            // A profile deleted elsewhere must not stay selected, leaving the
+            // detail pane editing something that is gone.
+            if case let .profile(id) = nav, !profiles.contains(where: { $0.id == id }) {
+                nav = profiles.first.map { .profile($0.id) } ?? .server
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        switch nav ?? .server {
+        case .server:
+            ServerView(model: model)
+        case let .profile(id):
+            ProfileDetailView(model: model, profileId: id)
+        case .proxies:
+            ProxiesView(model: model)
+        case .agents:
+            AgentsView(model: model)
+        case .appearance:
+            AppearanceView(model: model)
+        case .log:
+            LogView(model: model)
+        }
+    }
+}
+
+// MARK: - Status band
+
+/// The top strip: window title on the left, live server facts on the right.
+///
+/// Leading padding clears the traffic lights, which a hidden title bar leaves
+/// floating over the content.
+private struct StatusBand: View {
+    @Bindable var model: AppModel
+    @Binding var showBanner: Bool
+    let banner: Banner?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                HStack(spacing: 7) {
+                    Image(systemName: "circle.hexagongrid.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.accent)
+                    Text("HOLLOW")
+                        .font(.system(size: 12, weight: .bold))
+                        .tracking(2.2)
+                        .foregroundStyle(Palette.text)
+                }
+
+                Spacer().frame(width: 60)
+
+                Spacer(minLength: 12)
+
+                facts
+            }
+            .padding(.leading, 82)
+            .padding(.trailing, 16)
+            .padding(.vertical, 9)
+
+            if let banner, showBanner {
+                BannerStrip(banner: banner) { showBanner = false }
+            }
+        }
+        .background(Palette.panel)
+        .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
+    }
+
+    private var facts: some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 5) {
+                StatusDot(color: model.serverState.tint, size: 7, glow: model.serverState.isRunning)
+                Text(stateLabel)
+                    .font(Typo.monoSmall)
+                    .foregroundStyle(model.serverState.isRunning ? Palette.live : Palette.textDim)
+            }
+
+            if case let .running(port) = model.serverState {
+                fact("PORT", "\(port)")
+            }
+
+            fact("PROFILES", "\(model.profiles.count)")
+            fact("LIVE", "\(model.running.count)")
+                .foregroundStyle(model.running.isEmpty ? Palette.textFaint : Palette.live)
+            let agentLive = model.agentTasks.filter { $0.isLive }.count
+            if agentLive > 0 {
+                fact("AGENT", "\(agentLive) running")
+                    .foregroundStyle(Palette.starting)
+            }
+        }
+    }
+
+    private func fact(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(Typo.monoSmall)
+                .tracking(0.8)
+                .foregroundStyle(Palette.textFaint)
+            Text(value)
+                .font(Typo.monoSmall)
+                .foregroundStyle(Palette.textDim)
+        }
+    }
+
+    private var stateLabel: String {
+        switch model.serverState {
+        case .running: "ONLINE"
+        case .starting: "STARTING"
+        case .stopped: "OFFLINE"
+        case .failed: "FAULT"
+        }
+    }
+}
+
+// MARK: - Banner
+
+private struct BannerStrip: View {
+    let banner: Banner
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 11))
+                .foregroundStyle(tint)
+            Text(banner.text)
+                .font(Typo.small)
+                .foregroundStyle(Palette.text)
+                .textSelection(.enabled)
+            Spacer(minLength: 8)
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Palette.textFaint)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(tint.opacity(0.10))
+        .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
+    }
+
+    private var tint: Color {
+        switch banner.level {
+        case .info: Palette.accent
+        case .success: Palette.live
+        case .failure: Palette.failed
+        }
+    }
+
+    private var icon: String {
+        switch banner.level {
+        case .info: "info.circle"
+        case .success: "checkmark.circle"
+        case .failure: "exclamationmark.triangle"
+        }
+    }
+}
+
+// MARK: - Sidebar
+
+private struct Sidebar: View {
+    @Bindable var model: AppModel
+    @Binding var nav: NavItem?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    group("Server") {
+                        row(.server, "Server", "server.rack")
+                    }
+
+                    group("Profiles", trailing: "\(model.profiles.count)") {
+                        ForEach(model.profiles) { profile in
+                            profileRow(profile)
+                        }
+                        if model.profiles.isEmpty {
+                            Text("No profiles yet")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textFaint)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                        }
+                    }
+
+                    group("Library") {
+                        row(.proxies, "Proxies", "network")
+                        agentRow
+                        row(.appearance, "Appearance", "paintpalette")
+                        row(.log, "Server log", "text.alignleft")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+            }
+
+            Spacer(minLength: 0)
+            footer
+        }
+        .background(Palette.panel)
+    }
+
+    // MARK: Groups and rows
+
+    private func group<Content: View>(
+        _ title: String,
+        trailing: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            SectionLabel(text: title, trailing: trailing)
+                .padding(.bottom, 2)
+            content()
+        }
+    }
+
+    private func row(_ item: NavItem, _ title: String, _ icon: String) -> some View {
+        SidebarRow(
+            title: title,
+            icon: icon,
+            lamp: nil,
+            isSelected: nav == item
+        ) {
+            nav = item
+        }
+    }
+
+    private var agentRow: some View {
+        let agentLive = model.agentTasks.filter { $0.isLive }.count
+        return SidebarRow(
+            title: agentLive > 0 ? "Agents · \(agentLive)" : "Agents",
+            icon: "brain.head.profile",
+            lamp: nil,
+            isSelected: nav == .agents
+        ) {
+            nav = .agents
+        }
+    }
+
+    private func profileRow(_ profile: Profile) -> some View {
+        let isRunning = model.running[profile.id] != nil
+        return SidebarRow(
+            title: profile.name,
+            icon: nil,
+            lamp: profileLamp(profile.color, running: isRunning),
+            isSelected: nav == .profile(profile.id)
+        ) {
+            nav = .profile(profile.id)
+            model.select(profile)
+        }
+    }
+
+    // MARK: Footer
+
+    private var footer: some View {
+        VStack(spacing: 7) {
+            Rectangle().fill(Palette.stroke).frame(height: 1)
+
+            if !model.serverState.isRunning {
+                Button {
+                    Task { await model.startServer() }
+                } label: {
+                    Label(
+                        model.serverState.isStarting ? "Starting…" : "Start server",
+                        systemImage: "play.fill"
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+                .disabled(model.serverState.isStarting)
+            }
+
+            HStack(spacing: 6) {
+                Button {
+                    Task { await model.refresh() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(SlabButtonStyle())
+                .help("Refresh")
+                .disabled(!model.serverState.isRunning)
+
+                Button {
+                    model.server.openPanel()
+                } label: {
+                    Image(systemName: "safari")
+                }
+                .buttonStyle(SlabButtonStyle())
+                .help("Open the web panel")
+                .disabled(!model.serverState.isRunning)
+
+                Button {
+                    Task { await model.createProfile() }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(SlabButtonStyle())
+                .help("New profile")
+                .disabled(!model.serverState.isRunning)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 9)
+        .padding(.bottom, 10)
+    }
+}
+
+/// One sidebar row, with hover and selection.
+private struct SidebarRow: View {
+    let title: String
+    let icon: String?
+    let lamp: AnyView?
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    init(
+        title: String,
+        icon: String,
+        lamp: AnyView? = nil,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.icon = icon
+        self.lamp = lamp.map { AnyView($0) }
+        self.isSelected = isSelected
+        self.action = action
+    }
+
+    init(
+        title: String,
+        icon: String? = nil,
+        lamp: (some View)? = nil,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.icon = icon
+        self.lamp = lamp.map { AnyView($0) }
+        self.isSelected = isSelected
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let lamp {
+                    lamp.frame(width: 12, height: 12)
+                } else if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 11))
+                        .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
+                        .frame(width: 12)
+                }
+                Text(title)
+                    .font(Typo.body)
+                    .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(background)
+            )
+            .overlay(alignment: .leading) {
+                // A selection bar rather than a fill, so the row's own lamp
+                // keeps its colour.
+                Rectangle()
+                    .fill(Palette.accent)
+                    .frame(width: 2, height: isSelected ? 18 : 0)
+                    .opacity(isSelected ? 1 : 0)
+                    .clipShape(RoundedRectangle(cornerRadius: 1))
+                    .animation(.spring(response: 0.28, dampingFraction: 0.65), value: isSelected)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .scaleEffect(hovering && !isSelected ? 1.01 : 1.0)
+        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: hovering)
+    }
+
+    private var background: Color {
+        if isSelected { Color.white.opacity(0.07) }
+        else if hovering { Color.white.opacity(0.035) }
+        else { .clear }
+    }
+}

@@ -1,0 +1,75 @@
+# Hollow - development tasks
+# Run `just` with no arguments to list everything.
+
+default:
+    @just --list
+
+# Compile the workspace.
+build:
+    cargo build --workspace
+
+# Build optimised. Slow; use for release artefacts.
+release:
+    cargo build --workspace --release
+
+# Run the test suite.
+test:
+    cargo test --workspace
+
+# Drive a real Chrome. Kept out of `test` because these are `#[ignore]`d:
+# they need a real engine, and they are the slow, flaky-prone tier.
+#
+# `--test-threads=1` is not optional. Each test launches its own Chrome, and
+# back-to-back launches have been observed to starve a still-starting instance
+# and fail a test that passes in isolation.
+e2e:
+    cargo test -p hollow-e2e -- --ignored --test-threads=1
+
+# Format, lint, and test. The pre-commit gate.
+check:
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test --workspace
+
+# The pre-commit gate plus the real-browser tier.
+check-all: check e2e
+
+# Apply formatting and autofixes.
+fix:
+    cargo fmt --all
+    cargo clippy --workspace --all-targets --fix --allow-dirty
+
+# Fast type check, no codegen.
+typecheck:
+    cargo check --workspace --all-targets
+
+# Build docs.
+doc:
+    cargo doc --workspace --no-deps
+
+# Fetch a Chrome for Testing build into HOLLOW_DATA_DIR and pin it.
+#
+# Needs the variable for the reason the script gives: the binaries refuse to
+# start without it, so a default here would install somewhere they never look.
+# Pass a version to pin one, e.g. `just fetch-engine 154.0.8037.57`.
+fetch-engine version="":
+    HOLLOW_DATA_DIR="$HOLLOW_DATA_DIR" ./scripts/fetch-engine.sh {{version}}
+
+# Delete build artefacts.
+clean:
+    cargo clean
+
+# Serve the HTTP API on loopback. Needs HOLLOW_DATA_DIR.
+#
+# The control panel is at the printed URL's root. It needs no token pasted into
+# it - see `panel.rs` for why - but every API call still needs one.
+serve-api:
+    cargo run -p hollow-api --bin hollow-api
+
+# Serve the MCP tools over stdio. Needs HOLLOW_DATA_DIR.
+serve-mcp:
+    cargo run -p hollow-api --bin hollow-mcp
+
+# Show dependency tree for a crate, e.g. `just tree hollow-core`.
+tree crate="":
+    cargo tree -p {{crate}}

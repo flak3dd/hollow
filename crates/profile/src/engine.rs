@@ -1,0 +1,858 @@
+//! Engine discovery and launch-argument construction.
+//!
+//! Two engine kinds are supported. `System` drives an already-installed
+//! browser, which keeps the download footprint at zero but drifts as the user
+//! updates. `Vendored` points at a pinned binary under the data root, which is
+//! reproducible but costs disk. Both are opt-in per install; nothing is
+//! downloaded implicitly.
+
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("no browser engine found: looked in {searched:?}")]
+    NotFound { searched: Vec<PathBuf> },
+
+    #[error("engine at {path} is not executable")]
+    NotExecutable { path: PathBuf },
+
+    #[error("vendored engine directory {0} is empty")]
+    EmptyVendoredDir(PathBuf),
+
+    #[error("io error at {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineKind {
+    /// An installed browser on the host.
+    System,
+    /// A pinned binary under `<data_root>/engines/`.
+    Vendored,
+}
+
+impl Engine {
+    /// Where a system browser is found on macOS, in preference order.
+    const SYSTEM_CANDIDATES: &'static [(&'static str, &'static str)] = &[
+        (
+            "Google Chrome",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ),
+        (
+            "Chromium",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ),
+        (
+            "Brave Browser",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        ),
+        (
+            "Microsoft Edge",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        ),
+    ];
+
+    /// Finds an installed browser.
+    ///
+    /// Returns the first candidate that exists and is executable. Searched
+    /// paths are reported in the error so a user on an unusual setup can see
+    /// what was tried.
+    pub fn discover_system() -> Result<Self, EngineError> {
+        let mut searched = Vec::new();
+        for (name, path) in Self::SYSTEM_CANDIDATES {
+            let p = PathBuf::from(path);
+            if p.exists() {
+                if is_executable(&p) {
+                    return Ok(Self {
+                        kind: EngineKind::System,
+                        name: (*name).to_string(),
+                        binary: p,
+                    });
+                }
+                return Err(EngineError::NotExecutable { path: p });
+            }
+            searched.push(p);
+        }
+        Err(EngineError::NotFound { searched })
+    }
+
+    /// Resolves a vendored engine pinned at `version`.
+    ///
+    /// Accepts both layouts a vendored engine arrives in:
+    ///
+    /// * a bare executable directly in the directory,
+    /// * a macOS `.app` bundle, where the real binary is at
+    ///   `Foo.app/Contents/MacOS/Foo`, and
+    /// * that same bundle one level down, as `chrome-mac-arm64/Foo.app`.
+    ///
+    /// The bundle case is not optional on macOS: Chrome cannot be run from a
+    /// copied-out binary, because it resolves its framework and resource paths
+    /// relative to the bundle. So the zip has to be extracted with the `.app`
+    /// intact, which means the binary ends up several directories deep and a
+    /// one-level scan would report the engine directory as empty.
+    ///
+    /// The one-level-deep case is the shape a Chrome-for-Testing archive has
+    /// when it is extracted in place, which is the natural thing to do and so the
+    /// one that will actually be there. The fetch step normalises it, but a
+    /// directory someone unpacked by hand should not silently read as empty.
+    pub fn vendored(data_root: &Path, version: &str) -> Result<Self, EngineError> {
+        let dir = data_root.join("engines").join(version);
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|source| EngineError::Io {
+                path: dir.clone(),
+                source,
+            })?
+            .flatten()
+            .map(|e| e.path())
+            .collect::<Vec<_>>();
+        let found = entries.iter().find_map(|e| vendored_binary(e)).or_else(|| {
+            // Second pass: one level down, for an archive extracted in place.
+            entries
+                .iter()
+                .filter(|p| p.is_dir())
+                .flat_map(|d| std::fs::read_dir(d).ok().into_iter().flatten().flatten())
+                .filter_map(|e| vendored_binary(&e.path()))
+                .next()
+        });
+        match found {
+            Some(binary) => Ok(Self {
+                kind: EngineKind::Vendored,
+                name: format!("hollow-engine {version}"),
+                binary,
+            }),
+            None => Err(EngineError::EmptyVendoredDir(dir)),
+        }
+    }
+
+    /// Builds the command line for a profile.
+    ///
+    /// The flags that matter for isolation:
+    /// - `--user-data-dir` gives each profile its own cookie jar, cache, and
+    ///   local storage. This is the single most important flag: without it
+    ///   profiles share state and the whole model collapses.
+    /// - `--remote-debugging-port` exposes CDP, which the automation layer needs.
+    /// - `--no-first-run` and `--no-default-browser-check` suppress prompts
+    ///   that would otherwise block in a headless context.
+    /// - `--proxy-server` and `--host-resolver-rules` are added only when
+    ///   [`LaunchOptions::proxy_server`] is set; see [`LaunchOptions`] for why
+    ///   the resolver rule matters as much as the proxy flag.
+    pub fn launch_args(&self, opts: &LaunchOptions<'_>) -> Vec<String> {
+        let mut args = vec![
+            format!("--user-data-dir={}", opts.user_data_dir.display()),
+            format!("--remote-debugging-port={}", opts.debug_port),
+            "--no-first-run".into(),
+            "--no-default-browser-check".into(),
+            // Suppress the infobar that would otherwise reveal automation.
+            "--disable-infobars".into(),
+        ];
+        if let Some(proxy) = opts.proxy_server {
+            args.push(format!("--proxy-server={proxy}"));
+            // Delegating resolution to the proxy. Without this, Chrome can
+            // resolve a hostname itself and the query goes to the host's
+            // resolver - which means the real network learns the name being
+            // visited even though the traffic itself is proxied. That is a DNS
+            // leak, and it defeats most of what the proxy is for. Loopback is
+            // excluded so CDP and local dev servers still work.
+            args.push(format!("--host-resolver-rules={HOST_RESOLVER_RULES}"));
+        }
+        if let Some((w, h)) = opts.window {
+            args.push(format!("--window-size={w},{h}"));
+        }
+
+        // User-configurable settings, applied after the isolation flags so a
+        // person can change them without touching anything above. `validate`
+        // has already refused the reserved ones, and they are filtered again
+        // here rather than trusted - this is the last point before a command
+        // line, so it is the right place for the last check.
+        if let Some(settings) = opts.settings {
+            args.extend(self.settings_args(settings));
+        }
+
+        // Comma-separated, not repeated: Chrome reads the last `--load-extension`
+        // it sees and ignores earlier ones, so repeating the flag would silently
+        // drop every extension but the last.
+        if !opts.extensions.is_empty() {
+            let joined = opts
+                .extensions
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            args.push(format!("--load-extension={joined}"));
+        }
+
+        if let Some(url) = opts.initial_url {
+            args.push(url.to_string());
+        }
+        args
+    }
+
+    /// The command-line flags implied by a profile's settings.
+    ///
+    /// Only settings that are genuinely launch-time appear here. A user agent,
+    /// an accept-language, a timezone and the notification permission are
+    /// applied over CDP after attach, via
+    /// [`hollow_core::BrowserSettings::post_launch_overrides`], and are
+    /// deliberately not turned into flags:
+    ///
+    /// - A user agent on the command line is readable by every other process
+    ///   on the machine through the process table.
+    /// - `--lang` does not do the job. It was tried and measured: on Chrome 153
+    ///   it left the `Accept-Language` header exactly as the host had it. A flag
+    ///   that silently does nothing is worse than no flag, because the setting
+    ///   looks like it is working.
+    fn settings_args(&self, settings: &hollow_core::BrowserSettings) -> Vec<String> {
+        let mut out = Vec::new();
+
+        if settings.headless {
+            out.push("--headless=new".into());
+        }
+        if settings.hide_automation {
+            out.push("--disable-blink-features=AutomationControlled".into());
+        }
+
+        for arg in &settings.extra_args {
+            let name = arg
+                .split_once('=')
+                .map(|(n, _)| n)
+                .unwrap_or(arg.as_str())
+                .split_whitespace()
+                .next()
+                .unwrap_or_default();
+            if hollow_core::browser::RESERVED_ARGS
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(name))
+            {
+                tracing::debug!(arg, "dropped a reserved extra argument at launch");
+                continue;
+            }
+            out.push(arg.clone());
+        }
+
+        out
+    }
+}
+
+/// Resolver rules that forbid Chrome from resolving anything itself.
+///
+/// `MAP * ~NOTFOUND` makes every lookup fail locally, so a name is instead
+/// carried in the SOCKS5 CONNECT and resolved by the proxy.
+///
+/// The `EXCLUDE` entries are not optional. Chrome resolves the *proxy server's*
+/// own address through this same resolver, so a rule set that excludes only the
+/// name `localhost` also blocks the literal `127.0.0.1` our local endpoint is
+/// bound to. The result is `net::ERR_PROXY_CONNECTION_FAILED` on every request:
+/// the proxy is up, but the browser cannot reach the thing that proxies for it.
+/// Both spellings of loopback have to be excluded.
+pub const HOST_RESOLVER_RULES: &str =
+    "MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE ::1";
+
+/// What a launch needs to know.
+///
+/// A struct rather than a positional list: this already had five parameters
+/// before the proxy flag was added, and a sixth would make every call site a
+/// row of `None`s with no way to tell which `None` was which.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchOptions<'a> {
+    /// The profile's `--user-data-dir`. Each profile must get its own.
+    pub user_data_dir: &'a Path,
+    /// Port for CDP.
+    pub debug_port: u16,
+    pub initial_url: Option<&'a str>,
+    /// `(width, height)`, when the caller wants a specific window size.
+    pub window: Option<(u32, u32)>,
+    /// A local SOCKS5 endpoint, e.g. `socks5://127.0.0.1:41234`.
+    ///
+    /// This is always a loopback endpoint owned by `hollow-proxy`, never a
+    /// remote upstream. Chrome cannot attach credentials, and putting them in
+    /// a URL here would put them in the process command line where anything able
+    /// to read the process table can see them. The proxy crate holds the real
+    /// upstream and its credentials instead.
+    pub proxy_server: Option<&'a str>,
+    /// Per-profile browser settings. Omitted means the shipped defaults.
+    pub settings: Option<&'a hollow_core::BrowserSettings>,
+    /// Unpacked extensions to load, as absolute directory paths.
+    ///
+    /// Separate from `settings` because these are Hollow's own, and because
+    /// putting a path in a user-settable list would let a profile point
+    /// `--load-extension` at an arbitrary directory, which is a code-execution
+    /// primitive: Chrome executes whatever `manifest.json` it finds there.
+    pub extensions: &'a [PathBuf],
+}
+
+impl<'a> LaunchOptions<'a> {
+    /// The minimum: an isolated data dir and a CDP port.
+    pub fn new(user_data_dir: &'a Path, debug_port: u16) -> Self {
+        Self {
+            user_data_dir,
+            debug_port,
+            initial_url: None,
+            window: None,
+            proxy_server: None,
+            settings: None,
+            extensions: &[],
+        }
+    }
+
+    pub fn initial_url(mut self, url: &'a str) -> Self {
+        self.initial_url = Some(url);
+        self
+    }
+
+    pub fn window(mut self, width: u32, height: u32) -> Self {
+        self.window = Some((width, height));
+        self
+    }
+
+    pub fn proxy_server(mut self, proxy: &'a str) -> Self {
+        self.proxy_server = Some(proxy);
+        self
+    }
+
+    /// Applies a profile's browser settings.
+    pub fn settings(mut self, settings: &'a hollow_core::BrowserSettings) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    /// Loads the given unpacked extension directories.
+    pub fn extensions(mut self, extensions: &'a [PathBuf]) -> Self {
+        self.extensions = extensions;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Engine {
+    pub kind: EngineKind,
+    pub name: String,
+    pub binary: PathBuf,
+}
+
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p)
+        .map(|m| m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+/// The browser binary inside one entry of a vendored engine directory, if that
+/// entry is one.
+///
+/// Two shapes are recognised, and only these two. An unrestricted search would
+/// be simpler, but Chrome bundles contain helper executables and dylibs several
+/// directories deep, and picking one of those by accident would produce an
+/// engine that launches and then immediately exits - which reads exactly like
+/// a broken theme.
+fn vendored_binary(entry: &Path) -> Option<PathBuf> {
+    // A bare executable, the layout a single-file Chromium build uses.
+    if entry.is_file() && is_executable(entry) {
+        return Some(entry.to_path_buf());
+    }
+
+    // A macOS bundle: Foo.app/Contents/MacOS/Foo, where the inner name is the
+    // outer name without the extension. Checked by exact name rather than by
+    // taking whatever is in MacOS/, because a bundle can carry more than one
+    // and only the matching one is the browser.
+    let name = entry.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".app")?;
+    let inner = entry.join("Contents").join("MacOS").join(stem);
+    (inner.is_file() && is_executable(&inner)).then_some(inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine() -> Engine {
+        Engine {
+            kind: EngineKind::System,
+            name: "test".into(),
+            binary: PathBuf::from("/bin/true"),
+        }
+    }
+
+    fn flag<'a>(args: &'a [String], prefix: &str) -> Option<&'a str> {
+        args.iter()
+            .find(|a| a.starts_with(prefix))
+            .map(|s| s.trim_start_matches(prefix))
+    }
+
+    #[test]
+    fn launch_args_isolate_user_data_dir() {
+        let args = engine().launch_args(&LaunchOptions::new(Path::new("/tmp/p1"), 9222));
+        let udd = args
+            .iter()
+            .find(|a| a.starts_with("--user-data-dir"))
+            .unwrap();
+        assert_eq!(udd, "--user-data-dir=/tmp/p1");
+    }
+
+    #[test]
+    fn distinct_profiles_get_distinct_data_dirs() {
+        let a = engine().launch_args(&LaunchOptions::new(Path::new("/tmp/a"), 9222));
+        let b = engine().launch_args(&LaunchOptions::new(Path::new("/tmp/b"), 9223));
+        assert_ne!(a[0], b[0]);
+        assert_ne!(a[1], b[1]);
+    }
+
+    #[test]
+    fn debug_port_is_passed_through() {
+        let args = engine().launch_args(&LaunchOptions::new(Path::new("/tmp/p"), 34567));
+        assert!(args.contains(&"--remote-debugging-port=34567".to_string()));
+    }
+
+    #[test]
+    fn no_extensions_means_no_flag() {
+        let args = engine().launch_args(&LaunchOptions::new(Path::new("/tmp/p"), 9222));
+        assert!(
+            !args.iter().any(|a| a.starts_with("--load-extension")),
+            "an empty extension list must not emit the flag"
+        );
+    }
+
+    #[test]
+    fn extensions_are_passed_as_one_comma_separated_flag() {
+        let dirs = vec![PathBuf::from("/tmp/theme"), PathBuf::from("/tmp/other")];
+        let args =
+            engine().launch_args(&LaunchOptions::new(Path::new("/tmp/p"), 9222).extensions(&dirs));
+        let flags: Vec<_> = args
+            .iter()
+            .filter(|a| a.starts_with("--load-extension"))
+            .collect();
+        assert_eq!(flags.len(), 1, "Chrome honours only the last flag");
+        assert_eq!(flags[0], "--load-extension=/tmp/theme,/tmp/other");
+    }
+
+    #[test]
+    fn url_is_last_arg_so_it_is_not_parsed_as_a_flag() {
+        let opts = LaunchOptions::new(Path::new("/tmp/p"), 9222).initial_url("https://example.com");
+        let args = engine().launch_args(&opts);
+        assert_eq!(args.last().unwrap(), "https://example.com");
+    }
+
+    #[test]
+    fn window_size_is_optional() {
+        let with = LaunchOptions::new(Path::new("/tmp/p"), 9222).window(1200, 800);
+        assert!(engine()
+            .launch_args(&with)
+            .contains(&"--window-size=1200,800".to_string()));
+        let without = LaunchOptions::new(Path::new("/tmp/p"), 9222);
+        let args = engine().launch_args(&without);
+        assert!(!args.iter().any(|a| a.starts_with("--window-size")));
+    }
+
+    /// No proxy configured means no proxy flag. Critically, no resolver rule
+    /// either: the rule only makes sense alongside a proxy to delegate to, and
+    /// applying it alone would break all name resolution.
+    #[test]
+    fn no_proxy_flag_is_emitted_without_a_proxy() {
+        let args = engine().launch_args(&LaunchOptions::new(Path::new("/tmp/p"), 9222));
+        assert_eq!(flag(&args, "--proxy-server="), None);
+        assert_eq!(flag(&args, "--host-resolver-rules="), None);
+    }
+
+    #[test]
+    fn proxy_server_is_passed_through() {
+        let opts =
+            LaunchOptions::new(Path::new("/tmp/p"), 9222).proxy_server("socks5://127.0.0.1:45001");
+        let args = engine().launch_args(&opts);
+        assert_eq!(
+            flag(&args, "--proxy-server="),
+            Some("socks5://127.0.0.1:45001")
+        );
+    }
+
+    /// A proxied profile must not let Chrome resolve names itself. If it did,
+    /// the host's resolver would see every hostname being visited - a DNS leak
+    /// that hands the browsing history to the local network even though the
+    /// traffic is proxied.
+    #[test]
+    fn a_proxied_launch_forbids_local_dns() {
+        let opts =
+            LaunchOptions::new(Path::new("/tmp/p"), 9222).proxy_server("socks5://127.0.0.1:45001");
+        let args = engine().launch_args(&opts);
+        let rules = flag(&args, "--host-resolver-rules=")
+            .expect("a proxied launch must set resolver rules");
+        assert!(
+            rules.contains("~NOTFOUND"),
+            "Chrome must be forbidden from resolving: {rules}"
+        );
+    }
+
+    /// The rules must exempt loopback, and they must exempt the *IP literal* as
+    /// well as the name. Chrome resolves its own proxy server's address through
+    /// this resolver, so excluding only `localhost` makes the browser unable to
+    /// reach the proxy that is bound to `127.0.0.1` - every request fails with
+    /// `ERR_PROXY_CONNECTION_FAILED`. Found by the proxy e2e test, not by
+    /// inspection.
+    #[test]
+    fn the_resolver_rules_exempt_both_spellings_of_loopback() {
+        for spelling in ["localhost", "127.0.0.1", "::1"] {
+            assert!(
+                HOST_RESOLVER_RULES.contains(&format!("EXCLUDE {spelling}")),
+                "{spelling} must be exempt, or Chrome cannot reach its own proxy: {HOST_RESOLVER_RULES}"
+            );
+        }
+    }
+
+    /// The flags must be order-independent for a test to be meaningful: the
+    /// proxy flag appearing before the URL proves neither is mistaken for the
+    /// other.
+    #[test]
+    fn the_url_is_still_last_with_a_proxy_configured() {
+        let opts = LaunchOptions::new(Path::new("/tmp/p"), 9222)
+            .initial_url("https://example.com")
+            .proxy_server("socks5://127.0.0.1:45001");
+        let args = engine().launch_args(&opts);
+        assert_eq!(args.last().unwrap(), "https://example.com");
+    }
+
+    #[test]
+    fn missing_vendored_dir_reports_io_error() {
+        let dir = std::env::temp_dir().join(format!("hollow-none-{}", uuid::Uuid::new_v4()));
+        assert!(matches!(
+            Engine::vendored(&dir, "1.2.3"),
+            Err(EngineError::Io { .. })
+        ));
+    }
+
+    #[test]
+    fn empty_vendored_dir_is_distinct_from_missing() {
+        let dir = std::env::temp_dir().join(format!("hollow-empty-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("engines/1.2.3")).unwrap();
+        assert!(matches!(
+            Engine::vendored(&dir, "1.2.3"),
+            Err(EngineError::EmptyVendoredDir(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn settings_args(settings: &hollow_core::BrowserSettings) -> Vec<String> {
+        engine().settings_args(settings)
+    }
+
+    #[test]
+    fn default_settings_change_nothing_about_the_launch() {
+        let settings = hollow_core::BrowserSettings::default();
+        assert!(settings_args(&settings).is_empty());
+    }
+
+    #[test]
+    fn headless_is_requested_from_the_settings() {
+        let settings = hollow_core::BrowserSettings {
+            headless: true,
+            ..Default::default()
+        };
+        assert_eq!(settings_args(&settings), vec!["--headless=new"]);
+    }
+
+    /// `=new` rather than the old bare `--headless`, which is a different and
+    /// less capable mode. Asserted so the choice is visible.
+    #[test]
+    fn headless_uses_the_new_mode() {
+        let settings = hollow_core::BrowserSettings {
+            headless: true,
+            ..Default::default()
+        };
+        assert!(!settings_args(&settings).contains(&"--headless".to_string()));
+    }
+
+    #[test]
+    fn hiding_automation_takes_its_own_flag() {
+        let settings = hollow_core::BrowserSettings {
+            hide_automation: true,
+            ..Default::default()
+        };
+        assert!(settings_args(&settings)
+            .contains(&"--disable-blink-features=AutomationControlled".to_string()));
+    }
+
+    /// A user agent must never reach the command line: it is visible in the
+    /// process table to every other process on the machine, and the gateway
+    /// can set it over CDP instead.
+    #[test]
+    fn a_user_agent_is_not_exposed_on_the_command_line() {
+        let settings = hollow_core::BrowserSettings {
+            user_agent: Some("Secret/1.0 (private build)".into()),
+            ..Default::default()
+        };
+        let args = settings_args(&settings);
+        assert!(!args.iter().any(|a| a.contains("Secret/1.0")));
+    }
+
+    /// Same reasoning for a timezone, and the accept-language header beyond
+    /// the single tag Chrome accepts.
+    #[test]
+    fn neither_user_agent_nor_timezone_reaches_the_command_line() {
+        let settings = hollow_core::BrowserSettings {
+            timezone: Some("Europe/London".into()),
+            ..Default::default()
+        };
+        let args = settings_args(&settings);
+        assert!(!args.iter().any(|a| a.contains("Europe/London")));
+    }
+
+    /// `--lang` was measured and does nothing to `Accept-Language` on Chrome
+    /// 153, so languages must not become a flag. They travel in the
+    /// post-launch overrides instead.
+    #[test]
+    fn languages_do_not_become_a_launch_flag() {
+        let settings = hollow_core::BrowserSettings {
+            accept_languages: Some("de-DE,de;q=0.9,en;q=0.8".into()),
+            ..Default::default()
+        };
+        assert!(settings_args(&settings).is_empty());
+        assert_eq!(
+            settings.post_launch_overrides().accept_languages.as_deref(),
+            Some("de-DE,de;q=0.9,en;q=0.8"),
+            "the header must survive intact for the CDP override"
+        );
+    }
+
+    /// The permission is a CDP override too, so it must not become a flag
+    /// A timezone is observable from the page, so it is a CDP override for the
+    /// same reason the language is.
+    #[test]
+    fn a_timezone_travels_in_the_overrides() {
+        let settings = hollow_core::BrowserSettings {
+            timezone: Some("Europe/London".into()),
+            ..Default::default()
+        };
+        assert!(settings_args(&settings).is_empty());
+        assert_eq!(
+            settings.post_launch_overrides().timezone.as_deref(),
+            Some("Europe/London")
+        );
+    }
+
+    /// Defaults must produce no overrides either, so a default profile is left
+    /// exactly as a plain launch would leave it.
+    #[test]
+    fn the_defaults_ask_for_no_overrides() {
+        let overrides = hollow_core::BrowserSettings::default().post_launch_overrides();
+        assert_eq!(overrides, hollow_core::PostLaunchOverrides::default());
+    }
+
+    #[test]
+    fn an_ordinary_extra_argument_is_passed_through() {
+        let settings = hollow_core::BrowserSettings {
+            extra_args: vec!["--mute-audio".into()],
+            ..Default::default()
+        };
+        assert_eq!(settings_args(&settings), vec!["--mute-audio"]);
+    }
+
+    /// `validate` refuses these, so this test is about what happens if a
+    /// settings blob is ever constructed without it - the last line before a
+    /// command line should still not hand out the data dir.
+    #[test]
+    fn a_reserved_argument_is_dropped_even_if_validation_was_skipped() {
+        let settings = hollow_core::BrowserSettings {
+            extra_args: vec![
+                "--user-data-dir=/tmp/shared".into(),
+                "--remote-debugging-port 1".into(),
+                "--proxy-server=socks5://evil:1080".into(),
+                "--mute-audio".into(),
+            ],
+            ..Default::default()
+        };
+        let args = settings_args(&settings);
+        assert_eq!(args, vec!["--mute-audio"], "a reserved flag got through");
+    }
+
+    #[test]
+    fn a_prefix_of_a_reserved_flag_is_still_ordinary() {
+        let settings = hollow_core::BrowserSettings {
+            extra_args: vec!["--user-data-directory-cache".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            settings_args(&settings),
+            vec!["--user-data-directory-cache"]
+        );
+    }
+
+    /// The isolation flags come first and the extras last, so a person can
+    /// still tell at a glance which part of a command line is theirs.
+    #[test]
+    fn the_initial_url_stays_last_with_settings_applied() {
+        let settings = hollow_core::BrowserSettings {
+            headless: true,
+            ..Default::default()
+        };
+        let opts = LaunchOptions::new(Path::new("/tmp/p"), 9222)
+            .initial_url("https://example.com")
+            .settings(&settings);
+        let args = engine().launch_args(&opts);
+        assert_eq!(args.last().unwrap(), "https://example.com");
+        assert!(args.contains(&"--headless=new".to_string()));
+    }
+
+    /// An unset `settings` must behave exactly like the defaults rather than
+    /// panicking, so every existing caller keeps working unchanged.
+    #[test]
+    fn omitting_settings_is_the_same_as_the_defaults() {
+        let settings = hollow_core::BrowserSettings::default();
+        let with = engine()
+            .launch_args(&LaunchOptions::new(Path::new("/tmp/p"), 9222).settings(&settings));
+        let without = engine().launch_args(&LaunchOptions::new(Path::new("/tmp/p"), 9222));
+        assert_eq!(
+            with, without,
+            "an unconfigured profile launched differently"
+        );
+    }
+}
+
+#[cfg(test)]
+mod vendored_tests {
+    use super::*;
+
+    fn touch_exec(p: &Path) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn root(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "hollow-vendored-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_bare_executable_is_found() {
+        let r = root("bare");
+        let dir = r.join("engines").join("1.0.0");
+        touch_exec(&dir.join("chrome"));
+        let e = Engine::vendored(&r, "1.0.0").unwrap();
+        assert_eq!(e.binary, dir.join("chrome"));
+        assert_eq!(e.kind, EngineKind::Vendored);
+    }
+
+    /// The macOS layout, which is the one that actually ships. Without this the
+    /// engine directory reads as empty on every Mac.
+    #[test]
+    fn a_macos_bundle_is_found() {
+        let r = root("bundle");
+        let dir = r.join("engines").join("154.0.8037.57");
+        touch_exec(
+            &dir.join("Google Chrome for Testing.app")
+                .join("Contents")
+                .join("MacOS")
+                .join("Google Chrome for Testing"),
+        );
+        let e = Engine::vendored(&r, "154.0.8037.57").unwrap();
+        assert!(e
+            .binary
+            .ends_with("Contents/MacOS/Google Chrome for Testing"));
+    }
+
+    /// The shape a Chrome-for-Testing archive actually has when extracted in
+    /// place: a platform directory containing the bundle. Without this the
+    /// engine reads as empty, which is the default result of unzipping.
+    #[test]
+    fn a_bundle_inside_a_platform_directory_is_found() {
+        let r = root("platform-dir");
+        let dir = r.join("engines").join("154.0.8037.57");
+        touch_exec(
+            &dir.join("chrome-mac-arm64")
+                .join("Google Chrome for Testing.app")
+                .join("Contents")
+                .join("MacOS")
+                .join("Google Chrome for Testing"),
+        );
+        let e = Engine::vendored(&r, "154.0.8037.57").unwrap();
+        assert!(e
+            .binary
+            .ends_with("chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"));
+    }
+
+    /// A helper binary deeper in the bundle must not be mistaken for the
+    /// browser: launching one would exit immediately and look like a broken
+    /// theme rather than a broken engine.
+    #[test]
+    fn a_helper_is_not_mistaken_for_the_browser() {
+        let r = root("helper");
+        let dir = r.join("engines").join("1.0.0");
+        touch_exec(
+            &dir.join("Some.app")
+                .join("Contents")
+                .join("Frameworks")
+                .join("X.framework")
+                .join("Versions")
+                .join("1")
+                .join("helper"),
+        );
+        assert!(Engine::vendored(&r, "1.0.0").is_err());
+    }
+
+    /// A bundle whose inner name does not match the outer one is not a browser
+    /// we can launch, and guessing would be worse than reporting nothing.
+    #[test]
+    fn a_mismatched_bundle_is_refused() {
+        let r = root("mismatch");
+        let dir = r.join("engines").join("1.0.0");
+        touch_exec(
+            &dir.join("Wrong.app")
+                .join("Contents")
+                .join("MacOS")
+                .join("Other"),
+        );
+        assert!(Engine::vendored(&r, "1.0.0").is_err());
+    }
+
+    #[test]
+    fn a_non_executable_file_is_not_an_engine() {
+        let r = root("noexec");
+        let dir = r.join("engines").join("1.0.0");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("README.md"), b"hi").unwrap();
+        assert!(matches!(
+            Engine::vendored(&r, "1.0.0"),
+            Err(EngineError::EmptyVendoredDir(_))
+        ));
+    }
+
+    #[test]
+    fn a_missing_version_reports_io() {
+        let r = root("missing");
+        assert!(matches!(
+            Engine::vendored(&r, "9.9.9"),
+            Err(EngineError::Io { .. })
+        ));
+    }
+
+    /// The real extracted archive must resolve, or the whole feature is dead on
+    /// arrival. Skipped when the archive is not present, so the suite does not
+    /// require a 190MB download to pass.
+    #[test]
+    fn a_real_extracted_archive_resolves() {
+        let Ok(extracted) = std::env::var("HOLLOW_TEST_ENGINE_DIR") else {
+            eprintln!("skipping: set HOLLOW_TEST_ENGINE_DIR to a real extracted engine");
+            return;
+        };
+        let r = root("real");
+        let version = "test";
+        // Recreate the expected data-root layout around the real extraction.
+        let staged = r.join("engines").join(version);
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&extracted, &staged).unwrap();
+        let e = Engine::vendored(&r, version).unwrap();
+        assert!(
+            is_executable(&e.binary),
+            "{} is not executable",
+            e.binary.display()
+        );
+    }
+}

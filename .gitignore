@@ -1,0 +1,34 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# Local data roots: profile data, engines, and databases.
+/data
+*.db
+*.db-wal
+*.db-shm
+
+# Export artefacts.
+*.zip
+
+.DS_Store
+.idea/
+.vscode/
+
+# Bundled sqlite amalgamation, fetched by the `bundled` feature.
+crates/store/sqlite3/
+.aider*
+
+# E2E and Swift local run logs (never commit these).
+e2e-*-run.log
+**/swift-test-run.log
+
+# Swift Package Manager / Xcode products for HollowApp.
+apps/HollowApp/.build/
+apps/HollowApp/build/
+
+# Live secrets that may appear under a data root or a mistaken copy into the tree.
+# Do not broaden these to ignore intentional test fixtures under crates/*/tests.
+*.pem
+api.token
+**/master.key

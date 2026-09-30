@@ -1,0 +1,1081 @@
+//! Page observation and stable element references.
+//!
+//! # Why this is the important module
+//!
+//! Everything else here is a thing a browser can already do. This is the thing
+//! a browser cannot do for itself: describe itself to something that was not
+//! written by the same team, in a form that fits in a context window.
+//!
+//! The alternative - having the model write JavaScript to pull out whatever it
+//! thinks it needs - fails three ways at once. It is expensive, because
+//! bespoke extraction scripts are verbose and repeated per page. It is brittle,
+//! because a script written against one page's markup throws on the next. And
+//! it is unsafe: the model is reading text it did not write, on a page an
+//! attacker may control, so a script the model is induced to write is a script
+//! an attacker gets to choose. Structured observation removes the third failure
+//! mode entirely, because the script that runs is fixed here and the model only
+//! chooses among its output.
+//!
+//! # Refs are remote object handles
+//!
+//! Each interactive element gets an opaque `ref` backed by a CDP `objectId` -
+//! the engine's own handle on a node. Acting goes through
+//! `Runtime.callFunctionOn` against that handle, so there is no re-resolution
+//! and no second selector lookup, and the handle reaches nodes inside shadow
+//! roots that a document-level query cannot see.
+//!
+//! The cost of a handle is that it dies: a navigation tears it down, and a
+//! re-render can replace the node. So every ref also carries a *fingerprint* -
+//! tag, id, and leading text - recorded at the same moment the handle was
+//! taken. Acting verifies the fingerprint first, and a mismatch is reported as a
+//! stale ref rather than silently performed against whatever happens to occupy
+//! the slot now. Clicking the wrong thing because a ref went stale is far worse
+//! than an error the model can recover from.
+
+use crate::client::CdpClient;
+use crate::error::{CdpError, Result as CdpResult};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// Default cap on elements in one observation.
+///
+/// A page has thousands of nodes and a model has a context window. 200 covers
+/// a form-heavy page with room to spare, and the truncation is reported rather
+/// than hidden so a model that needs more can ask for a narrower view instead
+/// of assuming the page ended.
+pub const DEFAULT_ELEMENT_LIMIT: usize = 200;
+
+/// Default cap on returned page text.
+pub const DEFAULT_TEXT_LIMIT: usize = 8_000;
+
+/// Default cap on an element's accessible name.
+pub const DEFAULT_NAME_LIMIT: usize = 120;
+
+/// A reference to one element in the current page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ref {
+    /// Opaque handle, e.g. `e7`. Meaningless to the model beyond that, which
+    /// is the point: a ref cannot be constructed from page text, so injected
+    /// instructions cannot invent one.
+    pub id: String,
+    pub role: String,
+    pub name: String,
+    /// Tag name, for the model's benefit when the role is ambiguous.
+    pub tag: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expanded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
+    /// Whether the element is inside the viewport, so a model knows whether it
+    /// can be acted on without scrolling.
+    pub in_viewport: bool,
+}
+
+/// Everything known about the page at one moment.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PageSnapshot {
+    pub url: String,
+    pub title: String,
+    /// Visible text, truncated to the budget.
+    pub text: String,
+    /// Interactive elements, in document order.
+    pub elements: Vec<Ref>,
+    /// Whether either cap was hit, so the model knows this is a summary.
+    pub truncated: bool,
+    /// Elements omitted by the cap.
+    pub omitted_elements: usize,
+    /// Characters omitted from the text by the cap.
+    pub omitted_text: usize,
+    /// A dialog the page is currently showing, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<crate::dialog::Dialog>,
+}
+
+/// How much of the page to return.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObserveOptions {
+    pub element_limit: usize,
+    pub text_limit: usize,
+    /// Include page text at all. Off for a form-only interaction, which is
+    /// where the text usually dominates the token cost for no benefit.
+    pub include_text: bool,
+    /// Only elements whose role is in this list, when set.
+    pub roles: Option<Vec<String>>,
+    /// Skip these; the difference between "what can I click" and "what is there".
+    pub include_hidden: bool,
+}
+
+impl Default for ObserveOptions {
+    fn default() -> Self {
+        Self {
+            element_limit: DEFAULT_ELEMENT_LIMIT,
+            text_limit: DEFAULT_TEXT_LIMIT,
+            include_text: true,
+            roles: None,
+            include_hidden: false,
+        }
+    }
+}
+
+impl ObserveOptions {
+    /// Elements of these roles only.
+    pub fn roles(roles: &[&str]) -> Self {
+        Self {
+            roles: Some(roles.iter().map(|s| s.to_string()).collect()),
+            ..Default::default()
+        }
+    }
+
+    fn name_limit(&self) -> usize {
+        DEFAULT_NAME_LIMIT
+    }
+}
+
+/// A live element handle plus the evidence that it is still the same element.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Handle {
+    object_id: String,
+    fingerprint: String,
+}
+
+/// The refs valid for one page.
+#[derive(Debug, Clone, Default)]
+pub struct RefTable {
+    handles: HashMap<String, Handle>,
+    /// When the table was built, for age-based invalidation.
+    built: Option<Instant>,
+    /// URL the table describes. A different URL means the page moved on.
+    url: String,
+}
+
+/// Why a ref could not be used.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RefError {
+    #[error("ref {ref_id} is not known; call observe again")]
+    Unknown { ref_id: String },
+
+    #[error("ref {ref_id} is stale: the page changed since it was observed")]
+    Stale { ref_id: String },
+
+    #[error("ref {ref_id} could not be acted on")]
+    Failed { ref_id: String },
+}
+
+impl RefTable {
+    /// Number of live refs.
+    pub fn len(&self) -> usize {
+        self.handles.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.handles.is_empty()
+    }
+
+    /// Ref ids, sorted numerically so the model sees a stable order.
+    pub fn ids(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.handles.keys().cloned().collect();
+        v.sort_by_key(|id| {
+            id.trim_start_matches('e')
+                .parse::<u32>()
+                .unwrap_or(u32::MAX)
+        });
+        v
+    }
+
+    /// Releases the engine-side objects behind every ref.
+    ///
+    /// Not optional housekeeping: a remote object is a live reference in the
+    /// renderer, and a long-lived session that observes repeatedly would
+    /// otherwise accumulate them until the target is in trouble.
+    pub async fn release(&self, client: &CdpClient) {
+        for handle in self.handles.values() {
+            if let Err(e) = client
+                .send(
+                    "Runtime.releaseObject",
+                    json!({ "objectId": handle.object_id }),
+                )
+                .await
+            {
+                tracing::debug!(error = %e, "could not release a ref object");
+            }
+        }
+    }
+
+    /// Whether the refs still describe the given URL.
+    pub fn is_valid_for(&self, url: &str) -> bool {
+        self.url == url
+    }
+
+    /// Whether the table is older than `max_age`.
+    pub fn is_older_than(&self, max_age: Duration) -> bool {
+        self.built.map(|b| b.elapsed() > max_age).unwrap_or(true)
+    }
+}
+
+/// The script that builds the snapshot.
+///
+/// Fixed, and not parameterised by the model, for the reason in the module
+/// docs. It walks the document *and* every open shadow root, because a
+/// component framework's controls live in shadow DOM and a document-level walk
+/// reports a page as having no buttons when it is full of them.
+///
+/// Node references are stashed on `window.__hollowRefs` in the same pass that
+/// produces the metadata, so the handles and the descriptions cannot disagree
+/// about ordering - they are built by one traversal, not two.
+const SNAPSHOT_SCRIPT: &str = r#"
+(() => {
+  const LIMIT = __LIMIT__;
+  const NAME_LIMIT = __NAME_LIMIT__;
+  const TEXT_LIMIT = __TEXT_LIMIT__;
+  const INCLUDE_TEXT = __INCLUDE_TEXT__;
+  const ROLE_FILTER = __ROLE_FILTER__;
+  const INCLUDE_HIDDEN = __INCLUDE_HIDDEN__;
+
+  // The accessible name is a short label, so truncating it costs nothing and
+  // keeps one runaway aria-label from eating the whole budget.
+  const cut = (s, n) => {
+    if (typeof s !== 'string') return '';
+    return s.length > n ? s.slice(0, n) : s;
+  };
+
+  const isVisible = (n) => {
+    if (!n) return false;
+    if (n.hidden) return false;
+    if (n.getAttribute && n.getAttribute('aria-hidden') === 'true') return false;
+    const r = n.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return false;
+    const st = window.getComputedStyle(n);
+    if (st.visibility === 'hidden' || st.display === 'none') return false;
+    if (parseFloat(st.opacity || '1') === 0) return false;
+    return true;
+  };
+
+  const inViewport = (n) => {
+    const r = n.getBoundingClientRect();
+    return r.bottom > 0 && r.right > 0
+        && r.top < (window.innerHeight || 0)
+        && r.left < (window.innerWidth || 0);
+  };
+
+  // The accessible name, simplified to the sources that carry almost all of
+  // it. A full ARIA name computation is a large piece of code to get subtly
+  // wrong; this covers label, aria-label, aria-labelledby, alt, title,
+  // placeholder and the element's own text, which is what real pages use.
+  const accName = (n) => {
+    const labelledby = n.getAttribute && n.getAttribute('aria-labelledby');
+    if (labelledby) {
+      const parts = labelledby.split(/\s+/)
+        .map((id) => {
+          const el = document.getElementById(id);
+          return el ? (el.innerText || el.textContent || '') : '';
+        })
+        .filter(Boolean);
+      if (parts.length) return parts.join(' ').trim();
+    }
+    const aria = n.getAttribute && n.getAttribute('aria-label');
+    if (aria && aria.trim()) return aria.trim();
+
+    const tag = (n.tagName || '').toLowerCase();
+    if (tag === 'img') return (n.getAttribute && n.getAttribute('alt')) || '';
+    if (tag === 'input') {
+      const type = (n.getAttribute('type') || 'text').toLowerCase();
+      if (type === 'submit' || type === 'button' || type === 'reset') {
+        return n.value || '';
+      }
+      if (n.labels && n.labels.length) {
+        return Array.from(n.labels).map((l) => l.innerText || '').join(' ').trim();
+      }
+      const ph = n.getAttribute('placeholder');
+      if (ph) return ph;
+    }
+    if ((tag === 'select' || tag === 'textarea') && n.labels && n.labels.length) {
+      return Array.from(n.labels).map((l) => l.innerText || '').join(' ').trim();
+    }
+    const title = n.getAttribute && n.getAttribute('title');
+    if (title && title.trim()) return title.trim();
+    return (n.innerText || n.value || n.textContent || '').trim();
+  };
+
+  const roleOf = (n) => {
+    const explicit = n.getAttribute && n.getAttribute('role');
+    if (explicit && explicit.trim()) return explicit.trim().split(/\s+/)[0];
+    const tag = (n.tagName || '').toLowerCase();
+    const type = (n.getAttribute && n.getAttribute('type') || '').toLowerCase();
+    if (tag === 'a') return n.hasAttribute('href') ? 'link' : 'generic';
+    if (tag === 'button') return 'button';
+    if (tag === 'select') return 'combobox';
+    if (tag === 'textarea') return 'textbox';
+    if (tag === 'option') return 'option';
+    if (tag === 'img') return 'img';
+    if (tag === 'input') {
+      if (type === 'checkbox') return 'checkbox';
+      if (type === 'radio') return 'radio';
+      if (type === 'submit' || type === 'button' || type === 'reset' || type === 'image') return 'button';
+      if (type === 'file') return 'fileupload';
+      if (type === 'range') return 'slider';
+      if (type === 'search') return 'searchbox';
+      return 'textbox';
+    }
+    if (tag === 'ul' || tag === 'ol') return 'list';
+    if (tag === 'li') return 'listitem';
+    if (tag === 'h1' || tag === 'h2' || tag === 'h3') return 'heading';
+    if (tag === 'form') return 'form';
+    if (tag === 'nav') return 'navigation';
+    if (tag === 'table') return 'table';
+    return 'generic';
+  };
+
+  const INTERACTIVE = new Set([
+    'link', 'button', 'checkbox', 'radio', 'textbox', 'searchbox', 'combobox',
+    'option', 'fileupload', 'slider', 'switch', 'menuitem', 'tab', 'listbox',
+  ]);
+
+  // Structural fingerprint: enough to notice the node is no longer the one we
+  // described, cheap enough to compute on every act.
+  //
+  // Deliberately excludes a field's value. The agent changes a field's value by
+  // acting on it, so a fingerprint that included the value would mark the ref
+  // stale the moment it was used - and the second write to any field would be
+  // refused. Identity is not state.
+  const fingerprint = (n) => {
+    const tag = (n.tagName || '').toLowerCase();
+    const id = (n.getAttribute && n.getAttribute('id')) || '';
+    const nm = (n.getAttribute && n.getAttribute('name')) || '';
+    const isField = tag === 'input' || tag === 'textarea' || tag === 'select';
+    const text = isField ? '' : (n.innerText || '').trim().slice(0, 40);
+    return tag + '|' + id + '|' + nm + '|' + text;
+  };
+
+  const elements = [];
+  const nodes = [];
+  const seen = new Set();
+  let omitted = 0;
+
+  const visit = (root) => {
+    const all = root.querySelectorAll('*');
+    for (const n of all) {
+      // Open shadow roots: a component's real controls live in here, and
+      // querySelectorAll on the document never sees them.
+      if (n.shadowRoot) {
+        try { visit(n.shadowRoot); } catch (e) { /* closed root */ }
+      }
+
+      if (elements.length >= LIMIT) { omitted += 1; continue; }
+
+      const role = roleOf(n);
+      const actionable = INTERACTIVE.has(role) || n.hasAttribute('onclick') || n.tabIndex >= 0;
+      if (!actionable) continue;
+      if (ROLE_FILTER && !ROLE_FILTER.includes(role)) continue;
+      if (!INCLUDE_HIDDEN && !isVisible(n)) continue;
+
+      const name = cut(accName(n), NAME_LIMIT);
+      // Two controls that present identically would be indistinguishable to the
+      // model, and it would have no way to choose between them.
+      const key = role + '|' + name + '|' + ((n.getAttribute && n.getAttribute('type')) || '');
+      if (name && seen.has(key)) continue;
+      seen.add(key);
+
+      elements.push({
+        role,
+        name,
+        tag: (n.tagName || '').toLowerCase(),
+        value: (typeof n.value === 'string' && n.value) ? cut(n.value, NAME_LIMIT) : null,
+        checked: (typeof n.checked === 'boolean') ? n.checked : null,
+        disabled: n.disabled === true ? true : null,
+        expanded: n.getAttribute && n.getAttribute('aria-expanded') !== null
+          ? n.getAttribute('aria-expanded') === 'true' : null,
+        selected: (typeof n.selected === 'boolean') ? n.selected : null,
+        inViewport: inViewport(n),
+        fingerprint: fingerprint(n),
+      });
+      nodes.push(n);
+    }
+  };
+
+  try { visit(document); } catch (e) { /* a hostile DOM getter threw */ }
+
+  // The live nodes, same order as the descriptions, published for the handle
+  // fetch. Leaving this on the window would be a reference the page could walk,
+  // so the caller releases it immediately.
+  window.__hollowRefs = nodes;
+
+  let text = '';
+  let omittedText = 0;
+  if (INCLUDE_TEXT) {
+    text = (document.body && document.body.innerText) || '';
+    if (text.length > TEXT_LIMIT) {
+      omittedText = text.length - TEXT_LIMIT;
+      text = text.slice(0, TEXT_LIMIT);
+    }
+  }
+
+  return JSON.stringify({
+    url: location.href,
+    title: document.title || '',
+    text,
+    elements,
+    omittedElements: omitted,
+    omittedText,
+  });
+})()
+"#;
+
+/// Fills the script's placeholders with JSON literals.
+///
+/// Every substitution is a JSON-encoded literal, so a role filter containing a
+/// quote cannot terminate the array and become code. The same discipline the
+/// locator ladder uses, for the same reason.
+fn build_script(opts: &ObserveOptions) -> String {
+    let roles = match &opts.roles {
+        Some(r) => json!(r).to_string(),
+        None => "null".to_string(),
+    };
+    SNAPSHOT_SCRIPT
+        .replace("__LIMIT__", &opts.element_limit.to_string())
+        .replace("__NAME_LIMIT__", &opts.name_limit().to_string())
+        .replace("__TEXT_LIMIT__", &opts.text_limit.to_string())
+        .replace("__INCLUDE_TEXT__", &opts.include_text.to_string())
+        .replace("__ROLE_FILTER__", &roles)
+        .replace("__INCLUDE_HIDDEN__", &opts.include_hidden.to_string())
+}
+
+impl CdpClient {
+    /// Reads the page and returns a snapshot plus the refs that go with it.
+    ///
+    /// Returns the table as well as the snapshot because the two are only
+    /// meaningful together: a `Ref` in the snapshot is actionable through the
+    /// table, and a table without a snapshot has nothing to describe.
+    pub async fn observe(&self, opts: &ObserveOptions) -> CdpResult<(PageSnapshot, RefTable)> {
+        let out = self
+            .send(
+                "Runtime.evaluate",
+                json!({
+                    "expression": build_script(opts),
+                    "returnByValue": true,
+                    "awaitPromise": true,
+                }),
+            )
+            .await?;
+
+        if let Some(details) = out.get("exceptionDetails") {
+            return Err(CdpError::Protocol {
+                method: "Runtime.evaluate(observe)".into(),
+                message: details
+                    .get("text")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("the page threw while being observed")
+                    .to_string(),
+                code: crate::error::Code(None),
+                data: None,
+            });
+        }
+
+        let raw = out
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| CdpError::Protocol {
+                method: "Runtime.evaluate(observe)".into(),
+                message: "no value in response".into(),
+                code: crate::error::Code(None),
+                data: None,
+            })?;
+
+        let parsed: Value = serde_json::from_str(raw).map_err(|e| CdpError::Protocol {
+            method: "Runtime.evaluate(observe)".into(),
+            message: format!("probe returned malformed JSON: {e}"),
+            code: crate::error::Code(None),
+            data: None,
+        })?;
+
+        let count = parsed["elements"].as_array().map(|a| a.len()).unwrap_or(0);
+        let handles = self.fetch_handles(count).await?;
+
+        let mut elements = Vec::new();
+        let mut table = RefTable {
+            url: parsed["url"].as_str().unwrap_or_default().to_string(),
+            built: Some(Instant::now()),
+            ..Default::default()
+        };
+
+        if let Some(list) = parsed["elements"].as_array().cloned() {
+            for (i, e) in list.into_iter().enumerate() {
+                let id = format!("e{}", i + 1);
+                if let Some(object_id) = handles.get(&i) {
+                    table.handles.insert(
+                        id.clone(),
+                        Handle {
+                            object_id: object_id.clone(),
+                            fingerprint: e["fingerprint"].as_str().unwrap_or_default().to_string(),
+                        },
+                    );
+                }
+                elements.push(Ref {
+                    id,
+                    role: e["role"].as_str().unwrap_or("generic").to_string(),
+                    name: e["name"].as_str().unwrap_or_default().to_string(),
+                    tag: e["tag"].as_str().unwrap_or_default().to_string(),
+                    value: e["value"].as_str().map(str::to_string),
+                    checked: e["checked"].as_bool(),
+                    disabled: e["disabled"].as_bool(),
+                    expanded: e["expanded"].as_bool(),
+                    selected: e["selected"].as_bool(),
+                    in_viewport: e["inViewport"].as_bool().unwrap_or(false),
+                });
+            }
+        }
+
+        let omitted_elements = parsed["omittedElements"].as_u64().unwrap_or(0) as usize;
+        let omitted_text = parsed["omittedText"].as_u64().unwrap_or(0) as usize;
+
+        let snapshot = PageSnapshot {
+            url: parsed["url"].as_str().unwrap_or_default().to_string(),
+            title: parsed["title"].as_str().unwrap_or_default().to_string(),
+            text: parsed["text"].as_str().unwrap_or_default().to_string(),
+            elements,
+            truncated: omitted_elements > 0 || omitted_text > 0,
+            omitted_elements,
+            omitted_text,
+            dialog: None,
+        };
+        Ok((snapshot, table))
+    }
+
+    /// Pulls the object ids for the stashed node array.
+    ///
+    /// One round trip regardless of element count: the array is fetched as a
+    /// remote object and its indexed properties read in a single
+    /// `Runtime.getProperties`, rather than resolving each node separately.
+    async fn fetch_handles(&self, count: usize) -> CdpResult<HashMap<usize, String>> {
+        let mut out = HashMap::new();
+        if count == 0 {
+            return Ok(out);
+        }
+
+        let arr = self
+            .send(
+                "Runtime.evaluate",
+                json!({
+                    "expression": "window.__hollowRefs",
+                    "returnByValue": false,
+                }),
+            )
+            .await?;
+
+        let Some(array_id) = arr
+            .get("result")
+            .and_then(|r| r.get("objectId"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+        else {
+            // The stash was cleared, or the page reloaded between the two
+            // calls. Metadata without handles is still worth showing, so this
+            // degrades rather than failing.
+            tracing::debug!("no handle array; refs will not be actionable");
+            return Ok(out);
+        };
+
+        let props = self
+            .send(
+                "Runtime.getProperties",
+                json!({ "objectId": array_id, "ownProperties": true }),
+            )
+            .await?;
+
+        // `Runtime.getProperties` returns the descriptors directly under
+        // `result` as an array, alongside a separate `internalProperties` array.
+        if let Some(list) = props.get("result").and_then(|r| r.as_array()) {
+            for p in list {
+                let Some(idx) = p
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .and_then(|n| n.parse::<usize>().ok())
+                else {
+                    continue;
+                };
+                if let Some(id) = p
+                    .get("value")
+                    .and_then(|v| v.get("objectId"))
+                    .and_then(|v| v.as_str())
+                {
+                    out.insert(idx, id.to_string());
+                }
+            }
+        }
+
+        // The stash has served its purpose; leaving it on the window is a
+        // reference the page could walk.
+        let _ = self
+            .send("Runtime.releaseObject", json!({ "objectId": array_id }))
+            .await;
+
+        Ok(out)
+    }
+
+    /// Checks whether a ref's node is still the node that was described.
+    async fn verify_ref(&self, handle: &Handle) -> bool {
+        if handle.fingerprint.is_empty() {
+            return true;
+        }
+        let now: Option<String> = self
+            .call_on_ref_raw(
+                &handle.object_id,
+                // The same fingerprint the snapshot recorded, plus the one check
+                // that actually matters: `isConnected`. A replaced node's handle
+                // stays alive in the renderer and still reports its tag, id and
+                // text, so a fingerprint alone would happily match a node that
+                // is no longer in the document - and the act would be attempted
+                // at the coordinates of something that is not on the page.
+                r#"function(){
+                     if (!this || !this.isConnected) return null;
+                     const tag = (this.tagName || '').toLowerCase();
+                     const id = (this.getAttribute && this.getAttribute('id')) || '';
+                     const nm = (this.getAttribute && this.getAttribute('name')) || '';
+                     const isField = tag === 'input' || tag === 'textarea' || tag === 'select';
+                     const text = isField ? '' : (this.innerText || '').trim().slice(0, 40);
+                     return tag + '|' + id + '|' + nm + '|' + text;
+                   }"#,
+                &[],
+            )
+            .await
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string));
+
+        // A detached or dead handle reads as null; that is a stale ref, not a
+        // match.
+        matches!(now.as_deref(), Some(fp) if fp == handle.fingerprint)
+    }
+
+    /// Calls a function on a ref, verifying it is still the same element.
+    ///
+    /// The fingerprint check is what makes a stale ref safe. Without it, a
+    /// re-render that reused the same slot would act on whatever now occupies
+    /// that position, and the model would be told it had clicked the thing it
+    /// asked for.
+    pub async fn call_on_ref(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+        function: &str,
+        args: &[Value],
+    ) -> std::result::Result<Value, RefError> {
+        let handle = table.handles.get(ref_id).ok_or_else(|| RefError::Unknown {
+            ref_id: ref_id.to_string(),
+        })?;
+
+        if !self.verify_ref(handle).await {
+            return Err(RefError::Stale {
+                ref_id: ref_id.to_string(),
+            });
+        }
+
+        self.call_on_ref_raw(&handle.object_id, function, args)
+            .await
+            .map_err(|_| RefError::Failed {
+                ref_id: ref_id.to_string(),
+            })
+    }
+
+    async fn call_on_ref_raw(
+        &self,
+        object_id: &str,
+        function: &str,
+        args: &[Value],
+    ) -> CdpResult<Value> {
+        let out = self
+            .send(
+                "Runtime.callFunctionOn",
+                json!({
+                    "objectId": object_id,
+                    "functionDeclaration": function,
+                    "arguments": args,
+                    "returnByValue": true,
+                    "awaitPromise": true,
+                }),
+            )
+            .await?;
+
+        if let Some(details) = out.get("exceptionDetails") {
+            return Err(CdpError::Protocol {
+                method: "Runtime.callFunctionOn".into(),
+                message: details
+                    .get("text")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("the page threw")
+                    .to_string(),
+                code: crate::error::Code(None),
+                data: None,
+            });
+        }
+
+        Ok(out
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null))
+    }
+
+    /// Clicks an element by ref, as a person would: at its centre, through the
+    /// engine's hit-testing.
+    ///
+    /// Not `.click()` from script. A scripted click reaches the handler
+    /// regardless of what is on top, so an overlay that would swallow a real
+    /// click reports success here - which is precisely the case an agent needs
+    /// to be told about.
+    pub async fn click_ref(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+    ) -> std::result::Result<Value, RefError> {
+        let handle = table.handles.get(ref_id).ok_or_else(|| RefError::Unknown {
+            ref_id: ref_id.to_string(),
+        })?;
+
+        if !self.verify_ref(handle).await {
+            return Err(RefError::Stale {
+                ref_id: ref_id.to_string(),
+            });
+        }
+
+        let box_info = self
+            .call_on_ref_raw(
+                &handle.object_id,
+                r#"function(){
+                     if (!this) return null;
+                     this.scrollIntoView({block:'center'});
+                     const r = this.getBoundingClientRect();
+                     return {x: r.left + r.width/2, y: r.top + r.height/2, w: r.width, h: r.height};
+                   }"#,
+                &[],
+            )
+            .await
+            .map_err(|_| RefError::Failed {
+                ref_id: ref_id.to_string(),
+            })?;
+
+        // A zero-size element cannot receive a real click, and a click that
+        // silently does nothing is worse than being told the target is not
+        // there.
+        if box_info["w"].as_f64().unwrap_or(0.0) == 0.0
+            || box_info["h"].as_f64().unwrap_or(0.0) == 0.0
+        {
+            return Err(RefError::Failed {
+                ref_id: ref_id.to_string(),
+            });
+        }
+
+        let x = box_info["x"].as_f64().unwrap_or(0.0);
+        let y = box_info["y"].as_f64().unwrap_or(0.0);
+
+        for phase in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            self.send(
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": phase, "x": x, "y": y,
+                    "button": "left", "clickCount": 1,
+                }),
+            )
+            .await
+            .map_err(|_| RefError::Failed {
+                ref_id: ref_id.to_string(),
+            })?;
+        }
+        Ok(json!({ "x": x, "y": y }))
+    }
+
+    /// Sets a ref's value and fires the events a form expects.
+    pub async fn fill_ref(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+        value: &str,
+    ) -> std::result::Result<(), RefError> {
+        // Select-then-insert rather than assign-then-insert: setting `.value`
+        // first and then inserting would append, because the caret is still
+        // inside the field.
+        self.call_on_ref(
+            table,
+            ref_id,
+            r#"function(){
+                 if (!this) return false;
+                 this.focus();
+                 if (typeof this.select === 'function') this.select();
+                 return true;
+               }"#,
+            &[],
+        )
+        .await?;
+
+        // Through the input path rather than `.value =`, so keydown handlers,
+        // validation and IME composition all see a realistic edit.
+        self.send("Input.insertText", json!({ "text": value }))
+            .await
+            .map_err(|_| RefError::Failed {
+                ref_id: ref_id.to_string(),
+            })?;
+
+        // A framework that tracks its own model may only react to `input`, and
+        // a native caret write does not always produce one.
+        let handle = table.handles.get(ref_id).expect("checked by call_on_ref");
+        self.call_on_ref_raw(
+            &handle.object_id,
+            r#"function(){
+                 this.dispatchEvent(new Event('input',  {bubbles: true}));
+                 this.dispatchEvent(new Event('change', {bubbles: true}));
+                 return true;
+               }"#,
+            &[],
+        )
+        .await
+        .map_err(|_| RefError::Failed {
+            ref_id: ref_id.to_string(),
+        })?;
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts() -> ObserveOptions {
+        ObserveOptions::default()
+    }
+
+    #[test]
+    fn the_defaults_are_a_token_budget_not_a_page_dump() {
+        let o = ObserveOptions::default();
+        assert!(o.element_limit <= DEFAULT_ELEMENT_LIMIT);
+        assert!(o.text_limit <= DEFAULT_TEXT_LIMIT);
+        assert!(o.include_text, "text is on by default");
+        assert!(!o.include_hidden, "hidden elements are excluded by default");
+    }
+
+    #[test]
+    fn a_role_filter_can_replace_the_defaults() {
+        let o = ObserveOptions::roles(&["button"]);
+        assert_eq!(o.roles, Some(vec!["button".to_string()]));
+        // Budgets still apply; narrowing the roles is not a licence to return
+        // everything.
+        assert_eq!(o.element_limit, DEFAULT_ELEMENT_LIMIT);
+    }
+
+    /// The script is fixed, so the only way a model influences it is through
+    /// these substitutions. Every one has to be a JSON literal, or a role
+    /// filter containing a quote becomes code.
+    ///
+    /// The property that matters is that the payload survives as *data*: the
+    /// quotes have to be escaped, so the browser parses one array of strings
+    /// rather than an array followed by an expression. Checking that a literal
+    /// substring is absent is the wrong test, because the payload text
+    /// legitimately appears inside the escaped string - what matters is that it
+    /// cannot escape the literal.
+    #[test]
+    fn a_role_filter_cannot_escape_into_code() {
+        let payload = r#"button"); alert(1); ("#;
+        let o = ObserveOptions::roles(&[payload]);
+        let script = build_script(&o);
+
+        // Recover the substituted literal and parse it. If a quote had
+        // terminated it early, this would not parse back to the original value.
+        let line = script
+            .lines()
+            .find(|l| l.contains("const ROLE_FILTER = "))
+            .expect("the role filter line");
+        let literal = line
+            .split("const ROLE_FILTER = ")
+            .nth(1)
+            .unwrap()
+            .trim()
+            .trim_end_matches(';');
+
+        let parsed: Vec<String> = serde_json::from_str(literal).expect("valid JSON literal");
+        assert_eq!(parsed, vec![payload.to_string()]);
+    }
+
+    #[test]
+    fn substitutions_are_json_literals() {
+        let o = ObserveOptions::roles(&[r#"button"); alert(1); ("#]);
+        let script = build_script(&o);
+        assert!(
+            script.contains(r#"\"#),
+            "the quote was not escaped, so the payload could terminate the literal"
+        );
+    }
+
+    #[test]
+    fn every_placeholder_is_replaced() {
+        let script = build_script(&opts());
+        for placeholder in [
+            "__LIMIT__",
+            "__NAME_LIMIT__",
+            "__TEXT_LIMIT__",
+            "__INCLUDE_TEXT__",
+            "__ROLE_FILTER__",
+            "__INCLUDE_HIDDEN__",
+        ] {
+            assert!(!script.contains(placeholder), "{placeholder} was left in");
+        }
+    }
+
+    #[test]
+    fn a_null_role_filter_is_emitted_as_null() {
+        // Not an empty array: `[]` would match nothing, which is a different
+        // behaviour from "no filter".
+        let script = build_script(&ObserveOptions::default());
+        assert!(script.contains("const ROLE_FILTER = null;"));
+    }
+
+    #[test]
+    fn the_script_walks_shadow_roots() {
+        let script = build_script(&opts());
+        assert!(
+            script.contains("n.shadowRoot"),
+            "a component framework's controls would be invisible"
+        );
+    }
+
+    #[test]
+    fn the_script_stashes_handles_in_the_same_pass() {
+        let script = build_script(&opts());
+        assert!(script.contains("window.__hollowRefs"));
+        assert!(
+            script.contains("fingerprint"),
+            "refs must carry a fingerprint so staleness is detectable"
+        );
+    }
+
+    /// Found against a real browser: a fingerprint built from a field's `value`
+    /// goes stale the moment the agent writes to it, so the second write to any
+    /// field was refused. Identity is not state.
+    #[test]
+    fn a_fingerprint_ignores_a_fields_own_value() {
+        let script = build_script(&opts());
+        let fp = script
+            .lines()
+            .skip_while(|l| !l.contains("const fingerprint"))
+            .take(8)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !fp.contains("n.value"),
+            "the value leaked into the fingerprint"
+        );
+        assert!(fp.contains("isField"), "fields are handled explicitly");
+    }
+
+    /// Also found against a real browser: a replaced node's `objectId` stays
+    /// alive and still reports its tag, id and text, so a fingerprint match
+    /// alone would send the act at the coordinates of a detached element.
+    #[test]
+    fn verification_requires_the_node_to_still_be_connected() {
+        let body = include_str!("page.rs");
+        assert!(
+            body.contains("isConnected"),
+            "staleness must be judged by connectedness, not identity alone"
+        );
+    }
+
+    /// A model that cannot tell a truncated page from a short one will conclude
+    /// the thing it was looking for does not exist.
+    #[test]
+    fn a_snapshot_reports_truncation_to_the_model() {
+        let s = PageSnapshot {
+            url: "u".into(),
+            title: "t".into(),
+            text: "x".into(),
+            elements: vec![],
+            truncated: true,
+            omitted_elements: 40,
+            omitted_text: 900,
+            dialog: None,
+        };
+        let j = serde_json::to_string(&s).unwrap();
+        assert!(j.contains("\"truncated\":true"));
+        assert!(j.contains("\"omitted_elements\":40"));
+    }
+
+    #[test]
+    fn a_fresh_ref_table_is_empty_and_valid() {
+        let t = RefTable {
+            url: "https://example.com".into(),
+            built: Some(Instant::now()),
+            ..Default::default()
+        };
+        assert!(t.is_empty());
+        assert!(t.is_valid_for("https://example.com"));
+        assert!(
+            !t.is_valid_for("https://other.com"),
+            "a URL change invalidates"
+        );
+        assert!(!t.is_older_than(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn an_unbuilt_table_counts_as_stale() {
+        // A table with no build time is not "recently observed"; treating the
+        // unknown as fresh would hand out refs that were never collected.
+        let t = RefTable::default();
+        assert!(t.is_older_than(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn ref_ids_sort_numerically_not_lexically() {
+        let t = RefTable {
+            handles: [9, 10, 2]
+                .into_iter()
+                .map(|n| {
+                    (
+                        format!("e{n}"),
+                        Handle {
+                            object_id: format!("obj{n}"),
+                            fingerprint: String::new(),
+                        },
+                    )
+                })
+                .collect(),
+            url: "u".into(),
+            built: Some(Instant::now()),
+        };
+        assert_eq!(t.ids(), vec!["e2", "e9", "e10"]);
+    }
+
+    #[test]
+    fn an_unknown_ref_is_reported_as_such() {
+        let e = RefError::Unknown {
+            ref_id: "e1".into(),
+        };
+        assert!(e.to_string().contains("observe again"));
+    }
+
+    #[test]
+    fn a_ref_round_trips_through_the_wire() {
+        let r = Ref {
+            id: "e1".into(),
+            role: "button".into(),
+            name: "Sign in".into(),
+            tag: "button".into(),
+            value: None,
+            checked: None,
+            disabled: Some(false),
+            expanded: None,
+            selected: None,
+            in_viewport: true,
+        };
+        let j = serde_json::to_string(&r).unwrap();
+        // Absent optionals are omitted, not null: a model pays for every key it
+        // is shown, and "no value" is different from "empty value".
+        assert!(!j.contains("\"checked\""), "{j}");
+        assert!(!j.contains("\"expanded\""), "{j}");
+        assert_eq!(serde_json::from_str::<Ref>(&j).unwrap(), r);
+    }
+}

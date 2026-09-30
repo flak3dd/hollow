@@ -1,0 +1,872 @@
+//! The operations the HTTP API and the MCP server both expose.
+//!
+//! Both front ends are thin. Anything they do that is more than
+//! parse-request-and-call-one-of-these belongs in this module instead, because
+//! the alternative is two implementations of the same rule drifting apart -
+//! and a rule that only one front end enforces is a rule the other one leaks.
+//!
+//! # Credentials cannot leave this module
+//!
+//! The read types here have no field for a password. A `ProxyView` can say
+//! *whether* a proxy has credentials, never what they are. That is a structural
+//! guarantee rather than a review checklist: there is nowhere in the type for a
+//! secret to go, so no handler, no serialiser, and no future endpoint can leak
+//! one by forgetting to strip a field.
+//!
+//! Credentials are still *written*, because a proxy cannot be configured
+//! without them. They are taken as input, sealed by the store, and dropped.
+
+use crate::appearance::Appearance;
+use axum::http::StatusCode;
+use axum::Json;
+use hollow_core::{
+    BrowserSettings, Profile, ProfileId, ProxyConfig, ProxyId, ProxyKind, Skin, WindowColor,
+    WindowGeometry,
+};
+use hollow_store::{ProxyStore, SecretBox, StoreError};
+use rusqlite::Connection;
+use serde_json::json;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+/// What a caller may set on a profile.
+///
+/// Two deliberate choices here. There is no `id` and no `running` field, so a
+/// body cannot rename itself onto another profile or claim a session. And every
+/// optional field is `#[serde(default)]`, so an omitted field takes the
+/// documented default rather than failing the request - which is what lets the
+/// same type serve the panel, which sends everything, and an agent, which
+/// usually does not.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct ProfileSpec {
+    /// Required and never defaulted: a profile with no name is not a profile a
+    /// person can pick out of a list.
+    pub name: String,
+    /// A CSS hex colour, e.g. `#adb1eb`. Omitted keeps the palette default
+    /// chosen from the profile id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<WindowGeometry>,
+    /// The profile's browser settings. Omitted means the shipped defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<BrowserSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_id: Option<ProxyId>,
+}
+
+/// A proxy as the outside world is allowed to see it.
+///
+/// Note what is absent: no password, and no generic "extra fields" escape hatch
+/// through which one could arrive later.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
+pub struct ProxyView {
+    pub id: ProxyId,
+    pub name: String,
+    pub kind: ProxyKind,
+    pub host: String,
+    pub port: u16,
+    pub socks_remote_dns: bool,
+    pub expected_country: Option<String>,
+    pub expected_ip: Option<String>,
+    /// Whether credentials are stored, never their contents.
+    pub has_credentials: bool,
+}
+
+impl ProxyView {
+    fn from_summary(p: &hollow_store::ProxySummary, has_credentials: bool) -> Self {
+        Self {
+            id: p.id,
+            name: p.name.clone(),
+            kind: p.kind,
+            host: p.host.clone(),
+            port: p.port,
+            socks_remote_dns: p.socks_remote_dns,
+            expected_country: p.expected_country.clone(),
+            expected_ip: p.expected_ip.clone(),
+            has_credentials,
+        }
+    }
+}
+
+/// A proxy as supplied by a client, credentials included.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ProxyInput {
+    pub name: String,
+    pub kind: ProxyKind,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Write-only. There is deliberately no read counterpart anywhere in this
+    /// crate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub socks_remote_dns: bool,
+    #[serde(default)]
+    pub expected_country: Option<String>,
+    #[serde(default)]
+    pub expected_ip: Option<String>,
+}
+
+impl ProxyInput {
+    fn to_config(&self, id: ProxyId) -> Result<ProxyConfig, ApiError> {
+        // A username without a password is a half-configured proxy that will
+        // fail to authenticate at the far end, where the error will look like a
+        // proxy problem rather than a configuration one.
+        match (&self.username, &self.password) {
+            (Some(_), None) => {
+                return Err(ApiError::BadRequest(
+                    "username was supplied without a password".into(),
+                ))
+            }
+            (None, Some(_)) => {
+                return Err(ApiError::BadRequest(
+                    "password was supplied without a username".into(),
+                ))
+            }
+            _ => {}
+        }
+
+        let mut p = ProxyConfig::new(self.name.clone(), self.kind, self.host.clone(), self.port);
+        p.socks_remote_dns = self.socks_remote_dns;
+        p.expected_country = self.expected_country.clone();
+        p.expected_ip = self.expected_ip.clone();
+        if let (Some(u), Some(pw)) = (&self.username, &self.password) {
+            p = p.with_credentials(u.clone(), pw.clone());
+        }
+        // The store validates; surface that as a 400 rather than a 500, since it
+        // is the client's input that is wrong.
+        p.validate()?;
+        p.id = id;
+        Ok(p)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error("{0}")]
+    BadRequest(String),
+
+    #[error("{0} not found")]
+    NotFound(String),
+
+    #[error("{0}")]
+    Conflict(String),
+
+    #[error("internal error: {0}")]
+    Internal(String),
+}
+
+impl From<hollow_core::DomainError> for ApiError {
+    fn from(d: hollow_core::DomainError) -> Self {
+        ApiError::BadRequest(d.to_string())
+    }
+}
+
+impl From<StoreError> for ApiError {
+    fn from(e: StoreError) -> Self {
+        match e {
+            StoreError::NotFound(id) => ApiError::NotFound(id.to_string()),
+            StoreError::RowNotFound(what) => ApiError::NotFound(what),
+            StoreError::Domain(d) => ApiError::BadRequest(d.to_string()),
+            // A decrypt failure is a real fault - wrong key, damaged data - and
+            // is reported as such rather than dressed up as a client error.
+            other => ApiError::Internal(other.to_string()),
+        }
+    }
+}
+
+impl axum::response::IntoResponse for ApiError {
+    fn into_response(self) -> axum::response::Response {
+        // The client is told the status and a safe message. The full chain is
+        // logged instead, so a store fault is diagnosable without handing an
+        // internal detail to whoever is probing the port.
+        let status =
+            StatusCode::from_u16(self.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        if status.is_server_error() {
+            tracing::error!(error = %self, "api request failed");
+        }
+        let message = match &self {
+            ApiError::BadRequest(m) | ApiError::NotFound(m) | ApiError::Conflict(m) => m.clone(),
+            ApiError::Internal(_) => "internal error".to_string(),
+        };
+        (status, Json(json!({ "error": message }))).into_response()
+    }
+}
+
+impl ApiError {
+    pub fn status(&self) -> u16 {
+        match self {
+            ApiError::BadRequest(_) => 400,
+            ApiError::NotFound(_) => 404,
+            ApiError::Conflict(_) => 409,
+            ApiError::Internal(_) => 500,
+        }
+    }
+}
+
+/// The shared operations.
+pub struct Service {
+    /// `tokio::sync::Mutex` because rusqlite's `Connection` is `Send` but not
+    /// `Sync`, and the handlers are async.
+    ///
+    /// Every query here is a single indexed row lookup on a local file, so
+    /// holding a lock across one is measured in microseconds and there is
+    /// nothing to gain from a connection pool. The first genuinely slow query
+    /// added to this path should be the one that reopens this decision.
+    conn: Mutex<Connection>,
+    /// Needed to seal credentials on write. Held here rather than passed per
+    /// call so no handler can forget it, and never handed back out.
+    #[allow(dead_code)]
+    secrets: Arc<SecretBox>,
+    /// The control panel's skin. Owned here so the HTTP route and the MCP tool
+    /// are one operation on one value rather than two that can disagree.
+    appearance: Arc<Appearance>,
+}
+
+impl Service {
+    pub fn new(conn: Connection, secrets: Arc<SecretBox>, appearance: Arc<Appearance>) -> Self {
+        Self {
+            conn: Mutex::new(conn),
+            secrets,
+            appearance,
+        }
+    }
+
+    // ---- proxies ----
+
+    pub async fn list_proxies(&self) -> Result<Vec<ProxyView>, ApiError> {
+        let conn = self.conn.lock().await;
+        let listed = ProxyStore::new(&conn, &self.secrets)
+            .list_with_credential_flags()
+            .map_err(ApiError::from)?;
+        Ok(listed
+            .iter()
+            .map(|(summary, has)| ProxyView::from_summary(summary, *has))
+            .collect())
+    }
+
+    pub async fn get_proxy(&self, id: &ProxyId) -> Result<ProxyView, ApiError> {
+        let conn = self.conn.lock().await;
+        let store = ProxyStore::new(&conn, &self.secrets);
+        let stored = store.get_with_credentials(id).map_err(ApiError::from)?;
+        Ok(ProxyView::from_summary(
+            &stored.config,
+            stored.has_credentials,
+        ))
+    }
+
+    pub async fn create_proxy(&self, input: ProxyInput) -> Result<ProxyView, ApiError> {
+        let id = ProxyId::new();
+        let config = input.to_config(id)?;
+        let conn = self.conn.lock().await;
+        ProxyStore::new(&conn, &self.secrets)
+            .upsert(&config)
+            .map_err(ApiError::from)?;
+        Ok(ProxyView {
+            id,
+            name: config.name,
+            kind: config.kind,
+            host: config.host,
+            port: config.port,
+            socks_remote_dns: config.socks_remote_dns,
+            expected_country: config.expected_country,
+            expected_ip: config.expected_ip,
+            has_credentials: config.credentials.is_some(),
+        })
+    }
+
+    /// Replaces a proxy. Credentials are replaced wholesale, including with
+    /// nothing: sending no password clears it rather than leaving the old one.
+    pub async fn update_proxy(
+        &self,
+        id: &ProxyId,
+        input: ProxyInput,
+    ) -> Result<ProxyView, ApiError> {
+        let config = input.to_config(*id)?;
+        let conn = self.conn.lock().await;
+        let store = ProxyStore::new(&conn, &self.secrets);
+        store.get_summary(id).map_err(ApiError::from)?;
+        store.upsert(&config).map_err(ApiError::from)?;
+        Ok(ProxyView {
+            id: *id,
+            name: config.name,
+            kind: config.kind,
+            host: config.host,
+            port: config.port,
+            socks_remote_dns: config.socks_remote_dns,
+            expected_country: config.expected_country,
+            expected_ip: config.expected_ip,
+            has_credentials: config.credentials.is_some(),
+        })
+    }
+
+    pub async fn delete_proxy(&self, id: &ProxyId) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        let store = ProxyStore::new(&conn, &self.secrets);
+        // Refuse while profiles still point at it, rather than leaving them
+        // silently broken.
+        let refs = store.referencing_profiles(id).map_err(ApiError::from)?;
+        if !refs.is_empty() {
+            return Err(ApiError::Conflict(format!(
+                "proxy is used by {} profile(s)",
+                refs.len()
+            )));
+        }
+        store.delete(id).map_err(ApiError::from)?;
+        Ok(())
+    }
+
+    // ---- profiles ----
+
+    pub async fn list_profiles(&self) -> Result<Vec<Profile>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::list_profiles(&conn).map_err(ApiError::from)
+    }
+
+    pub async fn get_profile(&self, id: &ProfileId) -> Result<Profile, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::get_profile(&conn, id).map_err(ApiError::from)
+    }
+
+    pub async fn create_profile(&self, name: String) -> Result<Profile, ApiError> {
+        self.create_profile_spec(ProfileSpec {
+            name,
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// Creates a profile from a full specification.
+    ///
+    /// An omitted field takes its documented default, and the response echoes
+    /// the stored profile so the client can see what it actually got rather
+    /// than what it asked for.
+    pub async fn create_profile_spec(&self, spec: ProfileSpec) -> Result<Profile, ApiError> {
+        let mut profile = Profile::new(spec.name.clone())?;
+        Self::apply_spec(&mut profile, &spec)?;
+        let conn = self.conn.lock().await;
+        self.check_proxy_exists(&conn, &spec)?;
+        hollow_store::upsert_profile(&conn, &profile)?;
+        Ok(profile)
+    }
+
+    /// Applies a specification to an existing profile.
+    ///
+    /// Per-field, and the rule is deliberately not uniform:
+    ///
+    /// - `name` is required, so there is no question of it being absent.
+    /// - `settings` is **atomic**: if the key is present the stored settings are
+    ///   replaced wholesale, and `{}` means "reset to the defaults". It could
+    ///   not work any other way, because [`BrowserSettings`] defaults every one
+    ///   of its own fields, so a partial `settings` object is already a
+    ///   complete one and there is no way to tell "leave headless alone" from
+    ///   "set headless to false".
+    /// - `color`, `geometry` and `proxy_id` are **merge**: absent means leave
+    ///   the current value alone, because each is independently meaningful and
+    ///   a client fixing one of them should not silently discard the others.
+    pub async fn update_profile(
+        &self,
+        id: &ProfileId,
+        spec: ProfileSpec,
+    ) -> Result<Profile, ApiError> {
+        let conn = self.conn.lock().await;
+        self.check_proxy_exists(&conn, &spec)?;
+        let mut profile = hollow_store::get_profile(&conn, id)?;
+        profile.name = spec.name.clone();
+        profile.updated_at = hollow_store::now();
+        Self::apply_spec(&mut profile, &spec)?;
+        hollow_store::upsert_profile(&conn, &profile)?;
+        Ok(profile)
+    }
+
+    /// Refuses a proxy id that does not exist.
+    ///
+    /// Worth enforcing here rather than leaving to the launch. `proxy_id` is
+    /// not a preference: it decides whether the browser's traffic leaves through
+    /// someone else's network. A dangling id would resolve to no local
+    /// endpoint, and the result is a launch that browses *directly* - the real
+    /// IP, to the real site, believing it is proxied. Failing a form submission
+    /// is a much better outcome than a silent leak.
+    fn check_proxy_exists(&self, conn: &Connection, spec: &ProfileSpec) -> Result<(), ApiError> {
+        let Some(proxy_id) = spec.proxy_id else {
+            return Ok(());
+        };
+        let store = ProxyStore::new(conn, &self.secrets);
+        store.get_summary(&proxy_id).map_err(ApiError::from)?;
+        Ok(())
+    }
+
+    /// Copies the parts of a specification a caller is allowed to set.
+    ///
+    /// Deliberately not a method on `Profile`: the id and timestamps are the
+    /// store's business, and a method that could set them would be a method
+    /// that could rewrite history.
+    fn apply_spec(profile: &mut Profile, spec: &ProfileSpec) -> Result<(), ApiError> {
+        if let Some(color) = &spec.color {
+            profile.color = WindowColor::parse(color.clone());
+        }
+        if let Some(geometry) = spec.geometry {
+            profile.geometry = geometry;
+        }
+        if let Some(proxy_id) = spec.proxy_id {
+            profile.proxy_id = Some(proxy_id);
+        }
+        if let Some(settings) = &spec.settings {
+            // Validated here, not on launch. A browser that refuses to start
+            // because of a typo in a field the user filled in two weeks ago is
+            // a far worse experience than a form that will not submit.
+            settings.validate()?;
+            profile.settings = settings.clone();
+        }
+        Ok(())
+    }
+
+    pub async fn delete_profile(&self, id: &ProfileId) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::delete_profile(&conn, id).map_err(ApiError::from)
+    }
+
+    // ---- appearance ----
+
+    /// The proxy a profile is configured to use, with credentials resolved.
+    ///
+    /// `None` when the profile has no proxy, which is a valid configuration that
+    /// means "browse directly" rather than an error.
+    ///
+    /// This is the only way a caller can learn a profile's proxy, and it exists
+    /// so a launch cannot be pointed at a different proxy than the profile has.
+    /// Credentials are unsealed here and go no further: they reach
+    /// `hollow-proxy`, which holds them in memory, and are never returned.
+    ///
+    /// A profile that names a proxy which is not there is an error rather than
+    /// `None`. Falling back to "no proxy" would launch the profile onto a direct
+    /// connection, so the DNS and IP leaks the proxy was configured to prevent
+    /// would happen silently, and the browser would look like it was working.
+    pub async fn profile_proxy(&self, id: &ProfileId) -> Result<Option<ProxyConfig>, ApiError> {
+        let Some(proxy_id) = self.get_profile(id).await?.proxy_id else {
+            return Ok(None);
+        };
+        let conn = self.conn.lock().await;
+        let stored = ProxyStore::new(&conn, &self.secrets)
+            .get_with_credentials(&proxy_id)
+            .map_err(ApiError::from)?;
+        Ok(Some(stored.config))
+    }
+
+    /// The control panel's current skin.
+    pub async fn get_skin(&self) -> Skin {
+        self.appearance.get().await
+    }
+
+    /// Replaces the control panel's skin.
+    ///
+    /// A replacement, not a merge, for the same reason `update_proxy` is: a
+    /// partial update to an appearance is a skin the user did not choose and
+    /// cannot reproduce. Fields are optional on the way in, so an omitted field
+    /// takes its default rather than its current value - which is why the panel
+    /// always sends the whole skin.
+    pub async fn set_skin(&self, skin: Skin) -> Result<Skin, ApiError> {
+        self.appearance
+            .set(skin)
+            .await
+            .map_err(|e| ApiError::Internal(format!("could not save the skin: {e}")))?;
+        Ok(skin)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hollow_store::MasterKey;
+
+    fn service() -> Service {
+        let secrets = Arc::new(SecretBox::new(&MasterKey::from_bytes([5u8; 32])));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        Service::new(conn, secrets, Arc::new(Appearance::transient()))
+    }
+
+    fn input(password: Option<&str>) -> ProxyInput {
+        ProxyInput {
+            name: "residential".into(),
+            kind: ProxyKind::Socks5,
+            host: "proxy.example".into(),
+            port: 1080,
+            username: password.map(|_| "alice".to_string()),
+            password: password.map(|p| p.to_string()),
+            socks_remote_dns: true,
+            expected_country: Some("AU".into()),
+            expected_ip: None,
+        }
+    }
+
+    /// The guarantee this module exists for.
+    #[tokio::test]
+    async fn a_created_proxy_never_echoes_its_password() {
+        let s = service();
+        let view = s.create_proxy(input(Some("hunter2"))).await.unwrap();
+        assert!(view.has_credentials);
+
+        let rendered = serde_json::to_string(&view).unwrap();
+        assert!(
+            !rendered.contains("hunter2"),
+            "password in JSON: {rendered}"
+        );
+        assert!(!rendered.contains("alice"), "username in JSON: {rendered}");
+    }
+
+    #[tokio::test]
+    async fn listing_proxies_never_echoes_a_password() {
+        let s = service();
+        s.create_proxy(input(Some("hunter2"))).await.unwrap();
+        let listed = serde_json::to_string(&s.list_proxies().await.unwrap()).unwrap();
+        assert!(!listed.contains("hunter2"), "password in list: {listed}");
+    }
+
+    #[tokio::test]
+    async fn fetching_one_proxy_never_echoes_a_password() {
+        let s = service();
+        let created = s.create_proxy(input(Some("hunter2"))).await.unwrap();
+        let got = s.get_proxy(&created.id).await.unwrap();
+        assert!(got.has_credentials);
+        let rendered = serde_json::to_string(&got).unwrap();
+        assert!(!rendered.contains("hunter2"));
+    }
+
+    #[tokio::test]
+    async fn credentials_are_stored_and_still_work() {
+        // Redaction on the way out must not mean the password was thrown away:
+        // a proxy the API cannot actually use would be worse than a leak.
+        let s = service();
+        let created = s.create_proxy(input(Some("hunter2"))).await.unwrap();
+        let conn = s.conn.lock().await;
+        let stored = ProxyStore::new(&conn, &s.secrets)
+            .get_with_credentials(&created.id)
+            .unwrap();
+        assert_eq!(stored.config.credentials.unwrap().password, "hunter2");
+    }
+
+    #[tokio::test]
+    async fn a_username_without_a_password_is_rejected() {
+        let s = service();
+        let mut i = input(None);
+        i.username = Some("alice".into());
+        assert!(matches!(
+            s.create_proxy(i).await.unwrap_err(),
+            ApiError::BadRequest(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_invalid_proxy_is_a_client_error() {
+        let s = service();
+        let mut i = input(None);
+        i.host = String::new();
+        let err = s.create_proxy(i).await.unwrap_err();
+        assert_eq!(err.status(), 400);
+    }
+
+    #[tokio::test]
+    async fn updating_replaces_rather_than_merges() {
+        let s = service();
+        let created = s.create_proxy(input(Some("hunter2"))).await.unwrap();
+
+        // Same id, different name and no credentials.
+        let mut second = input(None);
+        second.name = "renamed".into();
+        let updated = s.update_proxy(&created.id, second).await.unwrap();
+
+        assert_eq!(updated.name, "renamed");
+        assert!(!updated.has_credentials, "the old credential survived");
+
+        let conn = s.conn.lock().await;
+        let stored = ProxyStore::new(&conn, &s.secrets)
+            .get_with_credentials(&created.id)
+            .unwrap();
+        assert!(stored.config.credentials.is_none());
+    }
+
+    #[tokio::test]
+    async fn updating_a_missing_proxy_is_a_404() {
+        let s = service();
+        let err = s
+            .update_proxy(&ProxyId::new(), input(None))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_proxy_in_use_is_a_conflict() {
+        let s = service();
+        let proxy = s.create_proxy(input(None)).await.unwrap();
+        let mut profile = s.create_profile("uses it".into()).await.unwrap();
+        profile.proxy_id = Some(proxy.id);
+        let conn = s.conn.lock().await;
+        hollow_store::upsert_profile(&conn, &profile).unwrap();
+        drop(conn);
+
+        assert_eq!(s.delete_proxy(&proxy.id).await.unwrap_err().status(), 409);
+        // And it is still there.
+        assert!(s.get_proxy(&proxy.id).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn profiles_round_trip() {
+        let s = service();
+        let p = s.create_profile("alpha".into()).await.unwrap();
+        assert_eq!(s.get_profile(&p.id).await.unwrap().name, "alpha");
+        assert_eq!(s.list_profiles().await.unwrap().len(), 1);
+        s.delete_profile(&p.id).await.unwrap();
+        assert_eq!(s.get_profile(&p.id).await.unwrap_err().status(), 404);
+    }
+
+    /// The plain create must still work, because the existing panel sends only
+    /// a name. This is the regression test for adding a richer body.
+    #[tokio::test]
+    async fn creating_with_only_a_name_still_works() {
+        let s = service();
+        let p = s.create_profile("alpha".into()).await.unwrap();
+        assert_eq!(p.settings, hollow_core::BrowserSettings::default());
+        // The colour is picked from the palette by profile id, so it is not
+        // the default entry. Asserting it is a parseable colour rather than
+        // pinning one value that is derived, not chosen.
+        assert_eq!(WindowColor::parse(p.color.as_str()), p.color);
+    }
+
+    #[tokio::test]
+    async fn settings_can_be_set_at_creation() {
+        let s = service();
+        let spec = ProfileSpec {
+            name: "quiet".into(),
+            settings: Some(hollow_core::BrowserSettings {
+                headless: true,
+                timezone: Some("Europe/London".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let p = s.create_profile_spec(spec).await.unwrap();
+        assert!(p.settings.headless);
+        assert_eq!(p.settings.timezone.as_deref(), Some("Europe/London"));
+    }
+
+    /// Validation belongs at the door. A profile that stores a reserved flag
+    /// would fail at launch, minutes later, with a much worse error.
+    #[tokio::test]
+    async fn a_reserved_argument_is_refused_at_creation() {
+        let s = service();
+        let spec = ProfileSpec {
+            name: "escapee".into(),
+            settings: Some(hollow_core::BrowserSettings {
+                extra_args: vec!["--user-data-dir=/tmp/shared".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let err = s.create_profile_spec(spec).await.unwrap_err();
+        assert_eq!(err.status(), 400);
+        assert!(
+            !s.list_profiles()
+                .await
+                .unwrap()
+                .iter()
+                .any(|p| p.name == "escapee"),
+            "a rejected profile was stored anyway"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_overlong_user_agent_is_refused_at_creation() {
+        let s = service();
+        let spec = ProfileSpec {
+            name: "padded".into(),
+            settings: Some(hollow_core::BrowserSettings {
+                user_agent: Some("x".repeat(4096)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(s.create_profile_spec(spec).await.unwrap_err().status(), 400);
+    }
+
+    #[tokio::test]
+    async fn updating_changes_what_was_sent() {
+        let s = service();
+        let p = s.create_profile("before".into()).await.unwrap();
+        let spec = ProfileSpec {
+            name: "after".into(),
+            settings: Some(hollow_core::BrowserSettings {
+                headless: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let updated = s.update_profile(&p.id, spec).await.unwrap();
+        assert_eq!(updated.name, "after");
+        assert!(updated.settings.headless);
+        assert_eq!(updated.id, p.id, "an update changed the profile's id");
+    }
+
+    /// `settings` is atomic, so an *empty* object is how a client asks for the
+    /// defaults back. Omitting the key is how it asks to leave them alone.
+    #[tokio::test]
+    async fn settings_replace_wholesale_but_omitting_the_key_changes_nothing() {
+        let s = service();
+        let p = s
+            .create_profile_spec(ProfileSpec {
+                name: "was headful".into(),
+                settings: Some(hollow_core::BrowserSettings {
+                    headless: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let untouched = s
+            .update_profile(
+                &p.id,
+                ProfileSpec {
+                    name: p.name.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            untouched.settings.headless,
+            "leaving the key out should not clear a setting"
+        );
+
+        let reset = s
+            .update_profile(
+                &p.id,
+                ProfileSpec {
+                    name: p.name.clone(),
+                    settings: Some(Default::default()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !reset.settings.headless,
+            "an empty object should reset settings"
+        );
+    }
+
+    /// Merge, not replace, for the independently meaningful fields.
+    #[tokio::test]
+    async fn changing_one_field_leaves_the_others_alone() {
+        let s = service();
+        let p = s
+            .create_profile_spec(ProfileSpec {
+                name: "original".into(),
+                color: Some("#112233".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let renamed = s
+            .update_profile(
+                &p.id,
+                ProfileSpec {
+                    name: "renamed".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(renamed.name, "renamed");
+        assert_eq!(
+            renamed.color.as_str(),
+            "#112233",
+            "a rename cleared the colour"
+        );
+    }
+
+    #[tokio::test]
+    async fn updating_something_that_does_not_exist_is_a_404() {
+        let s = service();
+        let spec = ProfileSpec {
+            name: "ghost".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            s.update_profile(&ProfileId::new(), spec)
+                .await
+                .unwrap_err()
+                .status(),
+            404
+        );
+    }
+
+    /// A proxy id that does not exist would launch the browser with no proxy at
+    /// all, thinking it was proxied. That is a silent leak of the real IP, so
+    /// it is refused at the door instead.
+    #[tokio::test]
+    async fn attaching_an_unknown_proxy_is_refused() {
+        let s = service();
+        let spec = ProfileSpec {
+            name: "dangling".into(),
+            proxy_id: Some(ProxyId::new()),
+            ..Default::default()
+        };
+        assert_eq!(s.create_profile_spec(spec).await.unwrap_err().status(), 404);
+        assert!(s.list_profiles().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn attaching_a_real_proxy_is_accepted() {
+        let s = service();
+        let proxy = s.create_proxy(input(Some("secret"))).await.unwrap();
+        let p = s
+            .create_profile_spec(ProfileSpec {
+                name: "proxied".into(),
+                proxy_id: Some(proxy.id),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(p.proxy_id, Some(proxy.id));
+    }
+
+    #[tokio::test]
+    async fn the_id_survives_a_round_trip_through_the_store() {
+        let s = service();
+        let p = s
+            .create_profile_spec(ProfileSpec {
+                name: "kept".into(),
+                color: Some("#112233".into()),
+                settings: Some(hollow_core::BrowserSettings {
+                    extra_args: vec!["--mute-audio".into()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(s.get_profile(&p.id).await.unwrap(), p);
+    }
+
+    /// A colour that cannot be parsed degrades to the palette default rather
+    /// than failing the request, matching how a corrupt stored row is read.
+    #[tokio::test]
+    async fn a_bad_colour_does_not_fail_the_request() {
+        let s = service();
+        let p = s
+            .create_profile_spec(ProfileSpec {
+                name: "odd colour".into(),
+                color: Some("chartreuse".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(p.color, WindowColor::default());
+    }
+}

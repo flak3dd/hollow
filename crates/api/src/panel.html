@@ -1,0 +1,492 @@
+<!doctype html>
+<!--
+  The control panel.
+
+  Two things about this file are load-bearing and should not be "tidied":
+
+  1. No `innerHTML`, anywhere. The panel is served with the API token in its
+     body, so any value that came out of the store and reached an HTML sink
+     would hand that token to whoever ran the script. A profile called
+     `<img src=x onerror=...>` is a stored value, and the store is writable
+     through the same API that serves this page. `textContent` is used instead
+     even where a template would be shorter, because `textContent` cannot
+     interpret a string as markup.
+
+  2. The two markers below are replaced once each by `panel.rs`. They are not
+     user input and the replacement is a straight substitution of a value that
+     the server has already constrained to a closed set of constants.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Hollow</title>
+<style>
+/*__HOLLOW_SKIN__*/
+
+/* Everything below is fixed chrome. Anything a user can change is a custom
+   property above, so that a skin can never change the layout - only how it
+   looks - and a bad value degrades to something readable rather than an
+   unstyled page. */
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: var(--font)/1.5 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.wrap { max-width: 60rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+header { display: flex; align-items: baseline; gap: .75rem; margin-bottom: 1.75rem; }
+h1 { font-size: 1.15rem; font-weight: 600; margin: 0; letter-spacing: -.01em; }
+.sub { color: var(--dim); font-size: .85rem; }
+section {
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
+  border-radius: var(--radius);
+  margin-bottom: 1.25rem;
+  overflow: hidden;
+}
+h2 {
+  font-size: .75rem; font-weight: 600; text-transform: uppercase;
+  letter-spacing: .08em; color: var(--dim);
+  margin: 0; padding: .85rem var(--pad) .5rem;
+}
+.row {
+  display: flex; align-items: center; gap: .75rem;
+  padding: var(--pad);
+  border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+}
+.row:first-of-type { border-top: 0; }
+.grow { flex: 1; min-width: 0; }
+.name { font-weight: 500; overflow-wrap: anywhere; }
+.meta {
+  color: var(--dim); font-size: .8rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+}
+.swatch {
+  width: .7rem; height: .7rem; border-radius: 50%; flex: none;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 20%, transparent);
+}
+.empty { padding: 1.25rem var(--pad); color: var(--dim); }
+form.inline { display: flex; gap: .5rem; }
+input, select, button {
+  font: inherit; color: inherit;
+  padding: .45rem .6rem;
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+  border-radius: calc(var(--radius) * .6);
+}
+input { flex: 1; min-width: 0; }
+button {
+  background: var(--accent); color: var(--on-accent);
+  border-color: transparent; cursor: pointer; font-weight: 500;
+}
+button.ghost { background: transparent; color: var(--dim); border-color: color-mix(in srgb, var(--text) 18%, transparent); }
+button:hover { filter: brightness(1.08); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.skins { display: flex; flex-wrap: wrap; gap: .5rem; padding: 0 var(--pad) var(--pad); }
+.skin-pick {
+  display: flex; align-items: center; gap: .45rem;
+  padding: .35rem .7rem; cursor: pointer;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+  border-radius: 999px;
+}
+.skin-pick[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.skin-pick .swatch { width: .8rem; height: .8rem; }
+.status { min-height: 1.25rem; padding: 0 var(--pad) var(--pad); color: var(--dim); font-size: .85rem; }
+.status.bad { color: #c4577a; }
+.drawer {
+  padding: var(--pad);
+  background: color-mix(in srgb, var(--bg) 45%, var(--surface));
+  border-top: 1px dashed color-mix(in srgb, var(--text) 12%, transparent);
+  display: flex; flex-direction: column; gap: .6rem;
+}
+.drawer-row { display: flex; gap: .5rem; align-items: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Hollow</h1>
+    <span class="sub" id="endpoint"></span>
+  </header>
+
+  <section>
+    <h2>Profiles</h2>
+    <div id="profiles"><p class="empty">Loading&hellip;</p></div>
+    <form id="new-profile" style="padding: var(--pad); display: flex; flex-direction: column; gap: .5rem">
+      <div class="inline">
+        <input name="name" placeholder="New profile name" maxlength="128" autocomplete="off" required>
+        <button type="submit">Create</button>
+      </div>
+      <div class="inline" style="align-items: center">
+        <select name="ua_preset" id="new-profile-ua-preset" style="flex: 0 0 13rem">
+          <option value="">Default engine user agent</option>
+          <option value="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36">Chrome 133 (macOS)</option>
+          <option value="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15">Safari 18.3 (macOS)</option>
+          <option value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36">Chrome 133 (Windows 11)</option>
+          <option value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36 Edg/133.0.0.0">Edge 133 (Windows 11)</option>
+          <option value="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36">Chrome 133 (Linux)</option>
+          <option value="Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1">Safari 18.3 (iPhone 16 Pro)</option>
+          <option value="Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36">Chrome 133 (Pixel 9)</option>
+        </select>
+        <input name="user_agent" id="new-profile-ua" placeholder="User agent string (or pick preset)" autocomplete="off" style="font-family: ui-monospace, monospace; font-size: .8rem">
+      </div>
+    </form>
+    <p class="status" id="profile-status"></p>
+  </section>
+
+  <section>
+    <h2>Proxies</h2>
+    <div id="proxies"><p class="empty">Loading&hellip;</p></div>
+    <form class="inline" id="new-proxy" style="padding: var(--pad)">
+      <input name="name" placeholder="Name" autocomplete="off" required>
+      <input name="host" placeholder="host" autocomplete="off" required style="flex:1.2">
+      <input name="port" placeholder="port" inputmode="numeric" style="flex:0 0 5rem" required>
+      <select name="kind" style="flex:0 0 7rem">
+        <option value="http">http</option>
+        <option value="https">https</option>
+        <option value="socks5">socks5</option>
+      </select>
+      <input name="username" placeholder="user (optional)" autocomplete="off"
+             style="flex:0 0 9rem">
+      <input name="password" placeholder="password" type="password"
+             autocomplete="new-password" style="flex:0 0 9rem">
+      <button type="submit">Create</button>
+    </form>
+    <p class="status" id="proxy-status"></p>
+  </section>
+
+  <section>
+    <h2>Appearance</h2>
+    <div class="skins" id="skins"></div>
+    <p class="status" id="skin-status">Changes apply on save. The panel reloads so the whole page re-renders.</p>
+  </section>
+</div>
+
+<script>
+// Replaced by `panel.rs`. Refused there if it is not lower-case hex, so that a
+// token can never terminate this string literal.
+const TOKEN = "__HOLLOW_TOKEN__";
+
+const SKIN_FIELDS = ["theme", "accent", "radius", "density"];
+const ACCENTS = ["indigo", "teal", "amber", "rose", "moss", "slate"];
+const ACCENT_HEX = {
+  indigo: "#5b5bd6", teal: "#0f8b8d", amber: "#e0a13a",
+  rose: "#c4577a", moss: "#5b8c4a", slate: "#4a5568",
+};
+
+const UA_PRESETS = [
+  { name: "Default engine user agent", value: "" },
+  { name: "Chrome 133 (macOS)", value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36" },
+  { name: "Safari 18.3 (macOS)", value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15" },
+  { name: "Chrome 133 (Windows 11)", value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36" },
+  { name: "Edge 133 (Windows 11)", value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36 Edg/133.0.0.0" },
+  { name: "Chrome 133 (Linux)", value: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36" },
+  { name: "Safari 18.3 (iPhone 16 Pro)", value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1" },
+  { name: "Chrome 133 (Pixel 9)", value: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36" },
+];
+
+// The server rendered the saved skin into the stylesheet. Reading it back out
+// of a custom property avoids a second source of truth for the current value.
+function currentSkin() {
+  const s = getComputedStyle(document.documentElement);
+  const pick = (name) => s.getPropertyValue(name).trim();
+  const accent = ACCENTS.find((a) => ACCENT_HEX[a] === pick("--accent")) || "indigo";
+  const radius = pick("--radius") === "0px" ? "sharp" : pick("--radius") === "999px" ? "pill" : "rounded";
+  const dark = pick("--bg") === "#16161a";
+  return {
+    theme: window.matchMedia("(prefers-color-scheme: dark)").matches ? "auto" : dark ? "dark" : "light",
+    accent, radius,
+    density: pick("--font") === "13px" ? "compact" : "comfortable",
+  };
+}
+
+function el(tag, props, children) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === "class") n.className = v;
+    else n.setAttribute(k, v);
+  }
+  for (const c of children || []) n.append(c);
+  return n;
+}
+
+async function api(method, path, body) {
+  const opts = { method, headers: { Authorization: "Bearer " + TOKEN } };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  const text = await res.text();
+  let parsed = null;
+  try { parsed = text ? JSON.parse(text) : null; } catch (_) { /* not json */ }
+  if (!res.ok) {
+    const msg = parsed && parsed.error ? parsed.error : res.status + " " + res.statusText;
+    throw new Error(msg);
+  }
+  return parsed;
+}
+
+function say(el, message, bad) {
+  el.textContent = message;
+  el.className = bad ? "status bad" : "status";
+}
+
+// A short description of how a profile's browser will launch, so the panel
+// does not quietly hide state the user can set elsewhere. Empty when the
+// profile is configured entirely by default, which is most of them.
+function settingsSummary(p) {
+  const s = p.settings || {};
+  const bits = [];
+  if (s.headless) bits.push("headless");
+  if (s.hide_automation) bits.push("automation hidden");
+  if (s.user_agent) bits.push("custom user agent");
+  if (s.timezone) bits.push(s.timezone);
+  if (s.accept_languages) bits.push("languages set");
+  const extra = (s.extra_args || []).length;
+  if (extra) bits.push(extra + " extra argument" + (extra === 1 ? "" : "s"));
+  return bits.join(" · ");
+}
+
+function renderProfiles(profiles) {
+  const host = document.getElementById("profiles");
+  host.textContent = "";
+  if (!profiles.length) {
+    host.append(el("p", { class: "empty" }, ["No profiles yet."]));
+    return;
+  }
+  for (const p of profiles) {
+    const summary = settingsSummary(p);
+    const metaNodes = [
+      el("div", { class: "name" }, [p.name]),
+      el("div", { class: "meta" }, [p.id]),
+    ];
+    if (summary) metaNodes.push(el("div", { class: "meta" }, [summary]));
+    if (p.settings && p.settings.user_agent) {
+      metaNodes.push(el("div", { class: "meta", style: "color:var(--accent); font-family:ui-monospace,monospace" }, ["UA: " + p.settings.user_agent]));
+    }
+    const row = el("div", { class: "row" }, [
+      el("span", { class: "swatch" }),
+      el("span", { class: "grow" }, metaNodes),
+    ]);
+    row.querySelector(".swatch").style.background = p.color;
+
+    // UA editing drawer
+    const drawer = el("div", { class: "drawer", style: "display:none" });
+    const drawerTitle = el("div", { style: "font-size:.8rem; font-weight:600; color:var(--dim)" }, ["User Agent Override:"]);
+    const presetSelect = el("select", { style: "flex:0 0 13rem" });
+    for (const opt of UA_PRESETS) {
+      const o = el("option", { value: opt.value }, [opt.name]);
+      if (p.settings && p.settings.user_agent === opt.value) o.selected = true;
+      presetSelect.append(o);
+    }
+    const uaInput = el("input", {
+      placeholder: "Custom user agent string",
+      value: (p.settings && p.settings.user_agent) || "",
+      style: "font-family:ui-monospace,monospace; font-size:.8rem",
+    });
+    presetSelect.addEventListener("change", () => {
+      uaInput.value = presetSelect.value;
+    });
+
+    const saveUaBtn = el("button", { type: "button" }, ["Save UA"]);
+    saveUaBtn.addEventListener("click", async () => {
+      saveUaBtn.disabled = true;
+      try {
+        const val = uaInput.value.trim();
+        const settings = Object.assign({}, p.settings || {}, { user_agent: val ? val : null });
+        await api("PATCH", "/profiles/" + encodeURIComponent(p.id), { name: p.name, settings });
+        await refresh();
+      } catch (e) {
+        say(document.getElementById("profile-status"), e.message, true);
+        saveUaBtn.disabled = false;
+      }
+    });
+
+    const resetUaBtn = el("button", { class: "ghost", type: "button" }, ["Reset to Default"]);
+    resetUaBtn.addEventListener("click", async () => {
+      resetUaBtn.disabled = true;
+      try {
+        const settings = Object.assign({}, p.settings || {}, { user_agent: null });
+        await api("PATCH", "/profiles/" + encodeURIComponent(p.id), { name: p.name, settings });
+        await refresh();
+      } catch (e) {
+        say(document.getElementById("profile-status"), e.message, true);
+        resetUaBtn.disabled = false;
+      }
+    });
+
+    const cancelDrawerBtn = el("button", { class: "ghost", type: "button" }, ["Cancel"]);
+    cancelDrawerBtn.addEventListener("click", () => {
+      drawer.style.display = "none";
+    });
+
+    drawer.append(
+      drawerTitle,
+      el("div", { class: "drawer-row" }, [presetSelect, uaInput, saveUaBtn, resetUaBtn, cancelDrawerBtn])
+    );
+
+    const uaBtn = el("button", { class: "ghost", type: "button" }, ["User Agent"]);
+    uaBtn.addEventListener("click", () => {
+      drawer.style.display = drawer.style.display === "none" ? "flex" : "none";
+    });
+
+    const del = el("button", { class: "ghost", type: "button" }, ["Delete"]);
+    del.addEventListener("click", async () => {
+      del.disabled = true;
+      try {
+        await api("DELETE", "/profiles/" + encodeURIComponent(p.id));
+        await refresh();
+      } catch (e) {
+        say(document.getElementById("profile-status"), e.message, true);
+        del.disabled = false;
+      }
+    });
+    row.append(uaBtn, del);
+    host.append(row, drawer);
+  }
+}
+
+function renderProxies(proxies) {
+  const host = document.getElementById("proxies");
+  host.textContent = "";
+  if (!proxies.length) {
+    host.append(el("p", { class: "empty" }, ["No proxies yet."]));
+    return;
+  }
+  for (const p of proxies) {
+    const auth = p.has_credentials ? " · auth" : "";
+    const del = el("button", { class: "ghost", type: "button" }, ["Delete"]);
+    del.addEventListener("click", async () => {
+      del.disabled = true;
+      try {
+        await api("DELETE", "/proxies/" + encodeURIComponent(p.id));
+        await refresh();
+      } catch (e) {
+        say(document.getElementById("proxy-status"), e.message, true);
+        del.disabled = false;
+      }
+    });
+    host.append(el("div", { class: "row" }, [
+      el("span", { class: "grow" }, [
+        el("div", { class: "name" }, [p.name]),
+        el("div", { class: "meta" }, [p.kind + "://" + p.host + ":" + p.port + auth]),
+      ]),
+      del,
+    ]));
+  }
+}
+
+function renderSkins() {
+  const host = document.getElementById("skins");
+  const skin = currentSkin();
+  host.textContent = "";
+  for (const field of SKIN_FIELDS) {
+    const values = field === "accent" ? ACCENTS
+      : field === "theme" ? ["light", "dark", "auto"]
+      : field === "radius" ? ["sharp", "rounded", "pill"]
+      : ["compact", "comfortable"];
+    for (const value of values) {
+      const b = el("button", { class: "skin-pick", type: "button" }, []);
+      b.setAttribute("aria-pressed", String(skin[field] === value));
+      if (field === "accent") {
+        const sw = el("span", { class: "swatch" });
+        sw.style.background = ACCENT_HEX[value];
+        b.append(sw);
+      }
+      b.append(document.createTextNode(value));
+      b.addEventListener("click", async () => {
+        for (const other of host.querySelectorAll("button")) other.setAttribute("aria-pressed", "false");
+        b.setAttribute("aria-pressed", "true");
+        skin[field] = value;
+        const body = {};
+        for (const f of SKIN_FIELDS) body[f] = skin[f];
+        try {
+          await api("PUT", "/appearance", body);
+          location.reload();
+        } catch (e) {
+          say(document.getElementById("skin-status"), e.message, true);
+        }
+      });
+      host.append(b);
+    }
+  }
+}
+
+async function refresh() {
+  const [profiles, proxies] = await Promise.all([
+    api("GET", "/profiles"),
+    api("GET", "/proxies"),
+  ]);
+  renderProfiles(profiles);
+  renderProxies(proxies);
+}
+
+const newProfileUaPreset = document.getElementById("new-profile-ua-preset");
+const newProfileUa = document.getElementById("new-profile-ua");
+if (newProfileUaPreset && newProfileUa) {
+  newProfileUaPreset.addEventListener("change", (e) => {
+    newProfileUa.value = e.target.value;
+  });
+}
+
+document.getElementById("new-profile").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const status = document.getElementById("profile-status");
+  say(status, "Creating…", false);
+  try {
+    const name = form.name.value.trim();
+    const ua = (form.user_agent.value || "").trim();
+    const payload = { name };
+    if (ua) {
+      payload.settings = { user_agent: ua };
+    }
+    await api("POST", "/profiles", payload);
+    form.reset();
+    say(status, "Created.", false);
+    await refresh();
+  } catch (err) {
+    say(status, err.message, true);
+  }
+});
+
+document.getElementById("new-proxy").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const status = document.getElementById("proxy-status");
+  say(status, "Creating…", false);
+  try {
+    await api("POST", "/proxies", {
+      name: f.name.value.trim(),
+      host: f.host.value.trim(),
+      port: Number(f.port.value),
+      kind: f.kind.value,
+      // Sent only when typed, and never read back: the API has no field to
+      // return a password on, which is the whole point of the shape.
+      ...(f.username.value.trim() ? { username: f.username.value.trim() } : {}),
+      ...(f.password.value ? { password: f.password.value } : {}),
+    });
+    f.reset();
+    say(status, "Created.", false);
+    await refresh();
+  } catch (err) {
+    say(status, err.message, true);
+  }
+});
+
+document.getElementById("endpoint").textContent = location.origin;
+renderSkins();
+refresh().catch((e) => {
+  say(document.getElementById("profile-status"), e.message, true);
+});
+</script>
+</body>
+</html>

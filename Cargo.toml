@@ -1,0 +1,58 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/store",
+    "crates/profile",
+    "crates/supervisor",
+    "crates/cdp",
+    "crates/proxy",
+    "crates/api",
+    "crates/validator",
+    "crates/gateway",
+    "crates/e2e",
+    "crates/spark",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/hollow-browser/hollow"
+
+[workspace.dependencies]
+hollow-core = { path = "crates/core" }
+hollow-store = { path = "crates/store" }
+hollow-profile = { path = "crates/profile" }
+hollow-supervisor = { path = "crates/supervisor" }
+hollow-cdp = { path = "crates/cdp" }
+hollow-proxy = { path = "crates/proxy" }
+hollow-api = { path = "crates/api" }
+hollow-validator = { path = "crates/validator" }
+hollow-gateway = { path = "crates/gateway" }
+hollow-e2e = { path = "crates/e2e" }
+hollow-spark = { path = "crates/spark" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Pinned to the same major that rmcp 2.2 re-exports, so the derive a type picks
+# up here is the same trait rmcp's tool schemas are generated from. Two
+# versions in the tree would mean every cross-crate JsonSchema bound is unsatisfied.
+schemars = "1.2"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+time = { version = "0.3", features = ["formatting", "parsing", "serde"] }
+rusqlite = "0.32"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chacha20poly1305 = "0.11"
+zeroize = "1.9"
+keyring = { version = "3.6", features = ["apple-native"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = "debuginfo"
+codegen-units = 1
+panic = "abort"

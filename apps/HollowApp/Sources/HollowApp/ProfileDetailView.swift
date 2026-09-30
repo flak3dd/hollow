@@ -1,0 +1,812 @@
+//
+//  ProfileDetailView.swift
+//  Hollow
+//
+//  The settings form, plus Launch and Stop.
+//
+//  The form edits a local draft and only writes on Save. Two reasons: the
+//  server applies a spec as a whole replacement rather than a merge, so a
+//  half-finished edit would otherwise be flushed field by field; and a text
+//  field mid-sentence should not be able to rename a profile out from under
+//  the sidebar.
+//
+
+import SwiftUI
+
+struct ProfileDetailView: View {
+    @Bindable var model: AppModel
+    let profileId: String
+
+    @State private var draft: ProfileDraft?
+    @State private var showingDeleteConfirm = false
+
+    private var profile: Profile? { model.profiles.first { $0.id == profileId } }
+    private var isRunning: Bool { model.running[profileId] != nil }
+    private var isBusy: Bool { model.busy.contains(profileId) }
+    private var isDirty: Bool {
+        guard let draft, let profile else { return false }
+        return draft != ProfileDraft(profile: profile)
+    }
+
+    var body: some View {
+        Group {
+            if let draft, let profile {
+                content(draft: Binding(get: { draft }, set: { self.draft = $0 }), profile: profile)
+            } else {
+                missing
+            }
+        }
+        .task(id: profileId) { reload() }
+        // A refresh that changed this profile must be reflected, but not while
+        // the user is mid-edit — that would wipe what they were typing.
+        .onChange(of: model.profiles) { _, _ in
+            if !isDirty { reload() }
+        }
+    }
+
+    private var missing: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "person.slash")
+                .font(.system(size: 26))
+                .foregroundStyle(Palette.textFaint)
+            Text("Profile not found")
+                .font(Typo.title)
+                .foregroundStyle(Palette.textDim)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func reload() {
+        if let profile {
+            draft = ProfileDraft(profile: profile)
+        }
+    }
+
+    // MARK: - Layout
+
+    private func content(draft: Binding<ProfileDraft>, profile: Profile) -> some View {
+        VStack(spacing: 0) {
+            ProfileHeader(
+                profile: profile,
+                isRunning: isRunning,
+                debugPort: model.running[profileId],
+                isBusy: isBusy,
+                isDirty: isDirty,
+                serverUp: model.serverState.isRunning,
+                onLaunch: { Task { await model.launchSelected() } },
+                onStop: { Task { await model.stopSelected() } },
+                onSave: { Task { await model.save(profileId: profileId, spec: draft.wrappedValue.spec) } },
+                onDelete: { showingDeleteConfirm = true }
+            )
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    identityCard(draft: draft)
+                    userAgentCard(draft: draft)
+                    windowCard(draft: draft)
+                    browserCard(draft: draft)
+                    extensionsCard(draft: draft)
+                    networkCard(draft: draft)
+                    // When CookiesBackend.ready is false the view is a static
+                    // banner and these closures are never invoked. Pass no-ops
+                    // so a future accidental call cannot hit APIClient either.
+                    CookiesView(
+                        profileId: profileId,
+                        isRunning: isRunning,
+                        isLoading: CookiesBackend.ready && model.loadingCookies.contains(profileId),
+                        isImporting: CookiesBackend.ready && model.importingCookies.contains(profileId),
+                        cookies: CookiesBackend.ready ? (model.cookies[profileId] ?? []) : [],
+                        importResult: CookiesBackend.ready ? model.lastImportResult[profileId] : nil,
+                        onLoad: {
+                            guard CookiesBackend.ready else { return }
+                            Task { await model.loadCookies(profileId: profileId) }
+                        },
+                        onImport: { data in
+                            guard CookiesBackend.ready else { return }
+                            Task { await model.importCookies(profileId: profileId, fileData: data) }
+                        },
+                        onDelete: { name, domain in
+                            guard CookiesBackend.ready else { return }
+                            Task { await model.deleteCookie(profileId: profileId, name: name, domain: domain) }
+                        },
+                        onClear: {
+                            guard CookiesBackend.ready else { return }
+                            Task { await model.clearCookies(profileId: profileId) }
+                        }
+                    )
+                    identifiersCard(profile: profile)
+                    FingerprintView(
+                        profileId: profileId,
+                        isRunning: isRunning,
+                        isChecking: model.checkingFingerprint.contains(profileId),
+                        report: model.fingerprints[profileId],
+                        onCheck: { Task { await model.inspectFingerprint(profileId: profileId) } }
+                    )
+                }
+                .padding(18)
+            }
+        }
+        .confirmationDialog(
+            "Delete \(profile.name)?",
+            isPresented: $showingDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                Task { await model.deleteProfile(id: profileId) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes the profile and its settings. A browser already running keeps going until stopped.")
+        }
+    }
+
+    // MARK: - Cards
+
+    private func identityCard(draft: Binding<ProfileDraft>) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Identity")
+            Card {
+                VStack(alignment: .leading, spacing: 11) {
+                    FieldRow(label: "Name") {
+                        MonoField(placeholder: "Profile name", text: draft.name)
+                            .frame(maxWidth: 280)
+                    }
+                    FieldRow(label: "Colour") {
+                        HStack(spacing: 9) {
+                            ColorPicker(
+                                "",
+                                selection: Binding(
+                                    get: { Color(hex: draft.wrappedValue.color) ?? .accentColor },
+                                    set: { draft.wrappedValue.color = $0.hexString }
+                                ),
+                                supportsOpacity: false
+                            )
+                            .labelsHidden()
+                            .frame(width: 60)
+                            Text(draft.wrappedValue.color.uppercased())
+                                .font(Typo.mono)
+                                .foregroundStyle(Palette.textDim)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func userAgentCard(draft: Binding<ProfileDraft>) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                SectionLabel(text: "User Agent")
+                Spacer()
+                if let ua = draft.wrappedValue.settings.userAgent, !ua.isEmpty {
+                    Text("OVERRIDDEN (\(ua.count) CHARS)")
+                        .font(Typo.monoSmall)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Palette.accent.opacity(0.18))
+                        .foregroundStyle(Palette.accent)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                } else {
+                    Text("ENGINE DEFAULT")
+                        .font(Typo.monoSmall)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Palette.textDim.opacity(0.14))
+                        .foregroundStyle(Palette.textDim)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+            }
+            Card {
+                UserAgentStudio(userAgent: draft.settings.userAgent)
+            }
+        }
+    }
+
+    private func windowCard(draft: Binding<ProfileDraft>) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Window")
+            Card {
+                VStack(alignment: .leading, spacing: 11) {
+                    HStack(spacing: 18) {
+                        FieldRow(label: "Max width") {
+                            IntField(value: draft.geometry.maxWidth).frame(width: 96)
+                        }
+                        FieldRow(label: "Max height") {
+                            IntField(value: draft.geometry.maxHeight).frame(width: 96)
+                        }
+                    }
+                    HStack(spacing: 18) {
+                        FieldRow(label: "Min width") {
+                            IntField(value: draft.geometry.minWidth).frame(width: 96)
+                        }
+                        FieldRow(label: "Min height") {
+                            IntField(value: draft.geometry.minHeight).frame(width: 96)
+                        }
+                    }
+                    Text("Leave blank and the browser picks its own size.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textFaint)
+                }
+            }
+        }
+    }
+
+    private func browserCard(draft: Binding<ProfileDraft>) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Browser")
+            Card {
+                VStack(alignment: .leading, spacing: 11) {
+                    Toggle("Run headless", isOn: draft.settings.headless)
+                        .toggleStyle(.switch)
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.textDim)
+                    Toggle("Hide automation signals", isOn: draft.settings.hideAutomation)
+                        .toggleStyle(.switch)
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.textDim)
+
+                    Rectangle().fill(Palette.stroke).frame(height: 1)
+                    FieldRow(label: "Languages") {
+                        MonoField(placeholder: "en-GB,en", text: optionalBinding(draft, \.acceptLanguages))
+                            .frame(maxWidth: 300)
+                    }
+                    FieldRow(label: "Time zone") {
+                        MonoField(placeholder: "Europe/London", text: optionalBinding(draft, \.timezone))
+                            .frame(maxWidth: 300)
+                    }
+                    FieldRow(label: "Extra arguments") {
+                        TextField(
+                            "One per line",
+                            text: Binding(
+                                get: { draft.wrappedValue.settings.extraArgs.joined(separator: "\n") },
+                                set: {
+                                    draft.wrappedValue.settings.extraArgs = $0
+                                        .split(separator: "\n", omittingEmptySubsequences: true)
+                                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                                        .filter { !$0.isEmpty }
+                                }
+                            ),
+                            axis: .vertical
+                        )
+                        .textFieldStyle(.plain)
+                        .font(Typo.mono)
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(2...5)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Palette.inset)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+                        )
+                        .frame(maxWidth: 300)
+                    }
+
+                    Text("Language and time zone are applied to the browser as it launches.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textFaint)
+                }
+            }
+        }
+    }
+
+    private func extensionsCard(draft: Binding<ProfileDraft>) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Extensions")
+            Card {
+                VStack(alignment: .leading, spacing: 11) {
+                    FieldRow(label: "Extension paths") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            TextField(
+                                "One directory path per line",
+                                text: Binding(
+                                    get: { draft.wrappedValue.settings.extensions.joined(separator: "\n") },
+                                    set: {
+                                        draft.wrappedValue.settings.extensions = $0
+                                            .split(separator: "\n", omittingEmptySubsequences: true)
+                                            .map { $0.trimmingCharacters(in: .whitespaces) }
+                                            .filter { !$0.isEmpty }
+                                    }
+                                ),
+                                axis: .vertical
+                            )
+                            .textFieldStyle(.plain)
+                            .font(Typo.mono)
+                            .foregroundStyle(Palette.text)
+                            .lineLimit(2...6)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Palette.inset)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+                            )
+                            .frame(maxWidth: 360)
+
+                            Button {
+                                let panel = NSOpenPanel()
+                                panel.canChooseFiles = false
+                                panel.canChooseDirectories = true
+                                panel.allowsMultipleSelection = true
+                                panel.message = "Choose unpacked extension directories"
+                                panel.prompt = "Add"
+                                if panel.runModal() == .OK {
+                                    var current = draft.wrappedValue.settings.extensions
+                                    for url in panel.urls {
+                                        let path = url.path(percentEncoded: false)
+                                        if !current.contains(path) {
+                                            current.append(path)
+                                        }
+                                    }
+                                    draft.wrappedValue.settings.extensions = current
+                                }
+                            } label: {
+                                Label("Browse…", systemImage: "folder")
+                            }
+                            .buttonStyle(SlabButtonStyle())
+                        }
+                    }
+
+                    Text("Each path is a directory containing a Chrome extension manifest.json. Chrome loads these as code — only add extensions you trust.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textFaint)
+                }
+            }
+        }
+    }
+
+    private func networkCard(draft: Binding<ProfileDraft>) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Network")
+            Card {
+                FieldRow(label: "Proxy") {
+                    Picker("Proxy", selection: draft.proxyId) {
+                        Text("None — connect directly").tag(String?.none)
+                        ForEach(model.proxies) { proxy in
+                            Text("\(proxy.name) · \(proxy.kind.label)").tag(String?.some(proxy.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .tint(Palette.accent)
+                    .frame(maxWidth: 300)
+                }
+                Text("A profile's proxy is resolved at launch time and cannot be overridden per call.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textFaint)
+                    .padding(.top, 2)
+            }
+        }
+    }
+
+    /// The identifiers a user needs when reporting something, kept monospaced
+    /// so they can be copied without a transcription slip.
+    private func identifiersCard(profile: Profile) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Identifiers")
+            Card {
+                VStack(alignment: .leading, spacing: 8) {
+                    idRow("ID", profile.id)
+                    if let ip = profile.observedEgressIp {
+                        idRow("EGRESS", ip)
+                    }
+                    idRow("CREATED", profile.createdAt)
+                }
+            }
+        }
+    }
+
+    private func idRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label)
+                .font(Typo.monoSmall)
+                .tracking(0.8)
+                .foregroundStyle(Palette.textFaint)
+                .frame(width: 64, alignment: .leading)
+            Text(value)
+                .font(Typo.monoSmall)
+                .foregroundStyle(Palette.textDim)
+                .textSelection(.enabled)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+    }
+
+    /// Wraps an optional string field so the view deals in `String` and the
+    /// nil-ness stays in the model.
+    private func optionalBinding(
+        _ draft: Binding<ProfileDraft>,
+        _ keyPath: WritableKeyPath<BrowserSettings, String?>
+    ) -> Binding<String> {
+        Binding(
+            get: { draft.wrappedValue.settings[keyPath: keyPath] ?? "" },
+            set: { draft.wrappedValue.settings[keyPath: keyPath] = $0.isEmpty ? nil : $0 }
+        )
+    }
+}
+
+// MARK: - Header
+
+private struct ProfileHeader: View {
+    let profile: Profile
+    let isRunning: Bool
+    let debugPort: Int?
+    let isBusy: Bool
+    let isDirty: Bool
+    let serverUp: Bool
+    let onLaunch: () -> Void
+    let onStop: () -> Void
+    let onSave: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            profileLamp(profile.color, running: isRunning, size: 11)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(profile.name)
+                    .font(Typo.title)
+                    .foregroundStyle(Palette.text)
+                HStack(spacing: 6) {
+                    if isRunning, let debugPort {
+                        Text("RUNNING")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.live)
+                        Text("cdp://127.0.0.1:\(debugPort)")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textFaint)
+                    } else {
+                        Text("STOPPED")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textFaint)
+                    }
+                }
+            }
+
+            Spacer(minLength: 12)
+
+            if isRunning {
+                Button(action: onStop) {
+                    Label("Stop", systemImage: "stop.fill")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                .disabled(isBusy)
+            } else {
+                Button(action: onLaunch) {
+                    Label("Launch", systemImage: "play.fill")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+                .disabled(isBusy || !serverUp)
+            }
+
+            Button(action: onSave) {
+                Text(isDirty ? "Save •" : "Save")
+            }
+            .buttonStyle(SlabButtonStyle(tint: isDirty ? Palette.accent : Palette.textDim, filled: isDirty))
+            .keyboardShortcut("s")
+            .disabled(!isDirty || !serverUp)
+
+            Button(action: onDelete) {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+            .disabled(isBusy)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(Palette.panel)
+        .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
+    }
+}
+
+// MARK: - Optional integer field
+
+/// An integer field where empty means "unset".
+///
+/// The value is held as text while focused so a half-typed number is not
+/// pushed through `Int(_:)` and turned into nil behind the user's back; the
+/// parse happens on blur.
+private struct IntField: View {
+    @Binding var value: Int?
+    @State private var text: String = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("—", text: $text)
+            .textFieldStyle(.plain)
+            .font(Typo.mono)
+            .foregroundStyle(Palette.text)
+            .multilineTextAlignment(.trailing)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Palette.inset)
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+            )
+            .focused($focused)
+            .onAppear(perform: syncFromValue)
+            .onChange(of: value) { syncFromValue() }
+            .onChange(of: focused) { _, isFocused in
+                if !isFocused { commit() } else { text = value.map(String.init) ?? "" }
+            }
+    }
+
+    private func syncFromValue() {
+        guard !focused else { return }
+        text = value.map(String.init) ?? ""
+    }
+
+    private func commit() {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            value = nil
+        } else if let parsed = Int(trimmed) {
+            value = parsed
+        } else {
+            // Not a number: restore the last good value rather than silently
+            // clearing the field.
+            syncFromValue()
+        }
+    }
+}
+
+// MARK: - User Agent Switcher
+
+struct UserAgentPreset: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let platform: String
+    let icon: String
+    let userAgent: String
+
+    static let all: [UserAgentPreset] = [
+        UserAgentPreset(
+            id: "macos-chrome",
+            name: "Chrome 133 (macOS)",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+        ),
+        UserAgentPreset(
+            id: "macos-safari",
+            name: "Safari 18.3 (macOS)",
+            platform: "macOS",
+            icon: "safari",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15"
+        ),
+        UserAgentPreset(
+            id: "win-chrome",
+            name: "Chrome 133 (Windows 11)",
+            platform: "Windows",
+            icon: "desktopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+        ),
+        UserAgentPreset(
+            id: "win-edge",
+            name: "Edge 133 (Windows 11)",
+            platform: "Windows",
+            icon: "window.shade.closed",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36 Edg/133.0.0.0"
+        ),
+        UserAgentPreset(
+            id: "linux-chrome",
+            name: "Chrome 133 (Linux)",
+            platform: "Linux",
+            icon: "terminal",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+        ),
+        UserAgentPreset(
+            id: "ios-safari",
+            name: "Safari 18.3 (iPhone 16 Pro)",
+            platform: "iOS",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+        ),
+        UserAgentPreset(
+            id: "android-chrome",
+            name: "Chrome 133 (Pixel 9)",
+            platform: "Android",
+            icon: "phone",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
+        ),
+    ]
+}
+
+struct UserAgentStudio: View {
+    @Binding var userAgent: String?
+    @State private var copied: Bool = false
+
+    private var isOverridden: Binding<Bool> {
+        Binding(
+            get: { userAgent != nil && !(userAgent?.isEmpty ?? true) },
+            set: { enabled in
+                withAnimation(Harmonica.spring()) {
+                    if enabled {
+                        if userAgent == nil || (userAgent?.isEmpty ?? true) {
+                            userAgent = UserAgentPreset.all.first?.userAgent
+                        }
+                    } else {
+                        userAgent = nil
+                    }
+                }
+            }
+        )
+    }
+
+    private var matchingPreset: UserAgentPreset? {
+        guard let ua = userAgent, !ua.isEmpty else { return nil }
+        return UserAgentPreset.all.first { $0.userAgent == ua }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Mode Header Row
+            HStack {
+                Toggle("Override user agent string", isOn: isOverridden)
+                    .toggleStyle(.switch)
+                    .font(Typo.body)
+                    .foregroundStyle(Palette.text)
+
+                Spacer()
+
+                if isOverridden.wrappedValue {
+                    Button {
+                        withAnimation(Harmonica.spring()) {
+                            userAgent = nil
+                        }
+                    } label: {
+                        Label("Reset to Default", systemImage: "arrow.counterclockwise")
+                            .font(Typo.monoSmall)
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
+                }
+            }
+
+            // Presets Bar (always visible for quick one-click switching)
+            VStack(alignment: .leading, spacing: 7) {
+                Text("PRESETS")
+                    .font(Typo.heading)
+                    .foregroundStyle(Palette.textFaint)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        let isDefault = userAgent == nil || (userAgent?.isEmpty ?? true)
+                        Button {
+                            withAnimation(Harmonica.spring()) {
+                                userAgent = nil
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 11))
+                                Text("Default Engine")
+                                    .font(Typo.small)
+                                if isDefault {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 9, weight: .bold))
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                        }
+                        .buttonStyle(SlabButtonStyle(
+                            tint: isDefault ? Palette.accent : Palette.textDim
+                        ))
+
+                        ForEach(UserAgentPreset.all) { preset in
+                            let isSelected = userAgent == preset.userAgent
+                            Button {
+                                withAnimation(Harmonica.spring()) {
+                                    userAgent = preset.userAgent
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: preset.icon)
+                                        .font(.system(size: 11))
+                                    Text("\(preset.platform) · \(preset.name)")
+                                        .font(Typo.small)
+                                    if isSelected {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 9, weight: .bold))
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                            }
+                            .buttonStyle(SlabButtonStyle(
+                                tint: isSelected ? Palette.accent : Palette.textDim
+                            ))
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            // String Inspector / Text Editor
+            if isOverridden.wrappedValue {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        if let preset = matchingPreset {
+                            Text(preset.platform.uppercased() + " · " + preset.name.uppercased())
+                                .font(Typo.monoSmall)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Palette.accent.opacity(0.18))
+                                .foregroundStyle(Palette.accent)
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        } else {
+                            Text("CUSTOM UA")
+                                .font(Typo.monoSmall)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Palette.textDim.opacity(0.18))
+                                .foregroundStyle(Palette.textDim)
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
+
+                        if let count = userAgent?.count {
+                            Text("\(count) characters")
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(Palette.textFaint)
+                        }
+
+                        Spacer()
+
+                        Button {
+                            if let text = userAgent {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(text, forType: .string)
+                                copied = true
+                                Task {
+                                    try? await Task.sleep(for: .seconds(2))
+                                    copied = false
+                                }
+                            }
+                        } label: {
+                            Label(copied ? "Copied" : "Copy UA", systemImage: copied ? "checkmark" : "doc.on.doc")
+                                .font(Typo.monoSmall)
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: copied ? Palette.live : Palette.textDim))
+                    }
+
+                    TextField(
+                        "User agent string",
+                        text: Binding(
+                            get: { userAgent ?? "" },
+                            set: { userAgent = $0.isEmpty ? nil : $0 }
+                        ),
+                        axis: .vertical
+                    )
+                    .textFieldStyle(.plain)
+                    .font(Typo.monoSmall)
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(2...5)
+                    .padding(8)
+                    .background(Palette.inset)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+                    )
+                }
+                .padding(10)
+                .background(Palette.inset.opacity(0.6))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(Palette.textDim)
+                    Text("Chrome default user agent is active. Client hints and architecture signals are matched automatically.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                }
+                .padding(.vertical, 2)
+            }
+
+            Text("Overrides navigator.userAgent and CDP Network/Emulation domains with matching Sec-CH-UA client hints.")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textFaint)
+        }
+    }
+}

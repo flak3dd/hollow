@@ -1,0 +1,19 @@
+[package]
+name = "hollow-validator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Environment consistency checks for a running Hollow profile"
+
+[dependencies]
+hollow-core.workspace = true
+hollow-cdp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

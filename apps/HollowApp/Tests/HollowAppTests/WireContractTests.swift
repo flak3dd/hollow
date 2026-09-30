@@ -1,0 +1,448 @@
+//
+//  WireContractTests.swift
+//  HollowAppTests
+//
+//  Decoding tests against responses captured from a running `hollow-api`.
+//
+//  These exist because the Swift side and the Rust side are separate
+//  compilation units that never check each other. A field the server makes
+//  nullable and the app declares required does not fail to build; it fails on
+//  the first profile without an identity, in front of the user. Every payload
+//  below is verbatim server output.
+//
+
+import Foundation
+import SwiftUI
+import Testing
+
+@testable import HollowApp
+
+private let decoder: JSONDecoder = {
+    let d = JSONDecoder()
+    d.keyDecodingStrategy = .convertFromSnakeCase
+    return d
+}()
+
+private let encoder: JSONEncoder = {
+    let e = JSONEncoder()
+    e.keyEncodingStrategy = .convertToSnakeCase
+    return e
+}()
+
+/// Captured from `POST /profiles` on a profile created with a name, colour,
+/// user agent, language and time zone, and no geometry.
+private let profileJSON = """
+{
+  "id": "cbf061a8-5f42-45db-8b28-f29cbf343a86",
+  "name": "Work",
+  "identity_id": null,
+  "persona_id": null,
+  "proxy_id": null,
+  "color": "#4f8ef7",
+  "geometry": { "max_width": 1512, "max_height": 982, "min_width": null, "min_height": null },
+  "settings": {
+    "headless": false,
+    "user_agent": "Hollow/1.0",
+    "accept_languages": "en-GB",
+    "timezone": "Europe/London",
+    "hide_automation": true,
+    "extra_args": [],
+    "extensions": []
+  },
+  "observed_egress_ip": null,
+  "created_at": "2026-09-28T22:35:38.377482Z",
+  "updated_at": "2026-09-28T22:35:38.377482Z"
+}
+"""
+
+@Suite("Wire contract")
+struct WireContractTests {
+    @Test("a profile decodes with its nullable fields set to null")
+    func decodesProfile() throws {
+        let profile = try decoder.decode(Profile.self, from: Data(profileJSON.utf8))
+        #expect(profile.id == "cbf061a8-5f42-45db-8b28-f29cbf343a86")
+        #expect(profile.name == "Work")
+        #expect(profile.color == "#4f8ef7")
+        #expect(profile.geometry.maxWidth == 1512)
+        #expect(profile.geometry.minWidth == nil)
+        #expect(profile.settings.userAgent == "Hollow/1.0")
+        #expect(profile.settings.hideAutomation)
+        #expect(profile.settings.extraArgs.isEmpty)
+        // The three that made a non-optional declaration wrong.
+        #expect(profile.identityId == nil)
+        #expect(profile.personaId == nil)
+        #expect(profile.observedEgressIp == nil)
+    }
+
+    @Test("an empty list decodes")
+    func decodesEmptyList() throws {
+        #expect(try decoder.decode([Profile].self, from: Data("[]".utf8)).isEmpty)
+    }
+
+    @Test("the default settings match what the server sends when nothing is set")
+    func defaultsRoundTrip() throws {
+        let data = try encoder.encode(BrowserSettings.default)
+        let json = String(decoding: data, as: UTF8.self)
+        #expect(json.contains("\"headless\""))
+        #expect(json.contains("\"hide_automation\""))
+        #expect(json.contains("\"extra_args\""))
+        let back = try decoder.decode(BrowserSettings.self, from: data)
+        #expect(back == .default)
+    }
+
+    @Test("a spec encodes to the snake_case keys the server reads")
+    func encodesSpec() throws {
+        let spec = ProfileSpec(
+            name: "Work",
+            color: "#4f8ef7",
+            geometry: WindowGeometry(maxWidth: 1280, maxHeight: 800, minWidth: nil, minHeight: nil),
+            settings: .default,
+            proxyId: nil
+        )
+        let json = String(decoding: try encoder.encode(spec), as: UTF8.self)
+        #expect(json.contains("\"max_width\""))
+        #expect(json.contains("\"hide_automation\""))
+        #expect(json.contains("\"extra_args\""))
+
+        // Nil optionals are omitted rather than sent as `null`, because Swift's
+        // synthesised encoder uses `encodeIfPresent` and the server marks these
+        // `skip_serializing_if = "Option::is_none"`. The two agreeing is what
+        // lets the form treat an untouched field as "leave it alone" without
+        // writing a null over a value.
+        #expect(!json.contains("null"))
+        #expect(!json.contains("proxy_id"))
+        #expect(!json.contains("min_width"))
+    }
+
+    @Test("a launch response decodes")
+    func decodesLaunched() throws {
+        let json = #"{"profile_id":"abc","engine":"chrome","debug_port":9222,"themed":false}"#
+        let launched = try decoder.decode(Launched.self, from: Data(json.utf8))
+        #expect(launched.profileId == "abc")
+        #expect(launched.engine == "chrome")
+        #expect(launched.debugPort == 9222)
+        #expect(!launched.themed)
+    }
+
+    @Test("a proxy decodes, including the credentials-present flag")
+    func decodesProxy() throws {
+        let json = """
+        {
+          "id": "9b2f1c40-0000-4000-8000-000000000000",
+          "name": "Berlin",
+          "kind": "socks5",
+          "host": "10.0.0.1",
+          "port": 1080,
+          "socks_remote_dns": true,
+          "expected_country": "DE",
+          "expected_ip": null,
+          "has_credentials": true
+        }
+        """
+        let proxy = try decoder.decode(ProxyView.self, from: Data(json.utf8))
+        #expect(proxy.kind == .socks5)
+        #expect(proxy.socksRemoteDns)
+        #expect(proxy.expectedCountry == "DE")
+        #expect(proxy.hasCredentials)
+    }
+
+    @Test("a skin decodes and every enum case is spelled the server's way")
+    func decodesSkin() throws {
+        let json = #"{"theme":"auto","accent":"indigo","radius":"rounded","density":"comfortable"}"#
+        let skin = try decoder.decode(Skin.self, from: Data(json.utf8))
+        #expect(skin == .default)
+
+        // `wire_guard` is the one that a naive camelCase conversion would get
+        // wrong in both directions.
+        #expect(ProxyKind.wireGuard.rawValue == "wire_guard")
+        let kinds = try decoder.decode([ProxyKind].self, from: Data(#"["http","socks5","wire_guard"]"#.utf8))
+        #expect(kinds == [.http, .socks5, .wireGuard])
+    }
+
+    @Test("an error body decodes to the server's message")
+    func decodesError() throws {
+        let body = try decoder.decode(ServerErrorBody.self, from: Data(#"{"error":"profile name must not be empty"}"#.utf8))
+        #expect(body.error == "profile name must not be empty")
+    }
+
+    // MARK: - Proxy editing
+
+    @Test("a proxy input encodes to the shape the server parses")
+    func encodesProxyInput() throws {
+        let input = ProxyInput(
+            name: "Office",
+            kind: .socks5,
+            host: "proxy.example.com",
+            port: 1080,
+            username: "bot",
+            password: "hunter2",
+            socksRemoteDns: true,
+            expectedCountry: "NL",
+            expectedIp: nil
+        )
+        let json = String(decoding: try encoder.encode(input), as: UTF8.self)
+
+        #expect(json.contains(#""kind":"socks5""#))
+        #expect(json.contains(#""socks_remote_dns":true"#))
+        #expect(json.contains(#""expected_country":"NL""#))
+        #expect(json.contains(#""password":"hunter2""#))
+        // Absent, not empty: the server distinguishes a missing password from
+        // a blank one.
+        #expect(!json.contains("expected_ip"))
+    }
+
+    @Test("a lone username is never sendable, stored password or not")
+    func halfConfiguredCredentialsRejected() {
+        var draft = ProxyDraft()
+        draft.name = "Office"
+        draft.host = "proxy.example.com"
+        draft.port = "1080"
+        draft.username = "bot"
+        // `hadStoredCredentials` used to be the escape hatch that let a username
+        // through on its own. The server has no such rule, so neither does this.
+        draft.hadStoredCredentials = true
+
+        #expect(draft.input == nil)
+        #expect(draft.validationMessage == "A username needs a password to go with it.")
+    }
+
+    @Test("a lone password is never sendable")
+    func passwordWithoutUsernameRejected() {
+        var draft = ProxyDraft()
+        draft.name = "Office"
+        draft.host = "proxy.example.com"
+        draft.port = "1080"
+        draft.password = "hunter2"
+
+        #expect(draft.input == nil)
+        #expect(draft.validationMessage == "A password needs a username to go with it.")
+    }
+
+    @Test("a username and a password together are sendable")
+    func pairedCredentialsAccepted() {
+        var draft = ProxyDraft()
+        draft.name = "Office"
+        draft.host = "proxy.example.com"
+        draft.port = "1080"
+        draft.username = "bot"
+        draft.password = "hunter2"
+
+        #expect(draft.input?.username == "bot")
+        #expect(draft.input?.password == "hunter2")
+    }
+
+    @Test("neither username nor password is sendable and clears nothing silently")
+    func noCredentialsAccepted() {
+        var draft = ProxyDraft()
+        draft.name = "Office"
+        draft.host = "proxy.example.com"
+        draft.port = "1080"
+
+        #expect(draft.input?.username == nil)
+        #expect(draft.input?.password == nil)
+        #expect(draft.validationMessage == nil)
+    }
+
+    @Test("editing a credentialed proxy without retyping the password is flagged as destructive")
+    func clearingStoredCredentialIsFlagged() {
+        var draft = ProxyDraft()
+        draft.id = "8a1b0c3d-2e4f-4a6b-8c0d-1e2f3a4b5c6d"
+        draft.name = "Office"
+        draft.host = "new.example.com"
+        draft.port = "1080"
+        draft.hadStoredCredentials = true
+
+        // The host changed, the password did not get retyped, and the server
+        // replaces credentials wholesale — so this save destroys the secret and
+        // the editor has to say so before it happens.
+        #expect(draft.clearsStoredCredentials)
+    }
+
+    @Test("retyping the password means nothing is cleared")
+    func retypedPasswordIsNotDestructive() {
+        var draft = ProxyDraft()
+        draft.name = "Office"
+        draft.host = "new.example.com"
+        draft.port = "1080"
+        draft.hadStoredCredentials = true
+        draft.username = "bot"
+        draft.password = "hunter2"
+
+        #expect(!draft.clearsStoredCredentials)
+    }
+
+    @Test("a new proxy cannot be clearing a credential it never had")
+    func newProxyNeverClears() {
+        var draft = ProxyDraft()
+        draft.name = "Office"
+        draft.host = "proxy.example.com"
+        draft.port = "1080"
+        draft.hadStoredCredentials = true
+
+        #expect(draft.isNew)
+        #expect(!draft.clearsStoredCredentials)
+    }
+
+    @Test("an incomplete draft is not reported as clearing anything")
+    func incompleteDraftIsNotDestructive() {
+        var draft = ProxyDraft()
+        draft.host = "proxy.example.com"
+        draft.port = "1080"
+        draft.hadStoredCredentials = true
+
+        #expect(draft.input == nil)
+        #expect(!draft.clearsStoredCredentials)
+    }
+
+    @Test("an out of range port is not sendable")
+    func rejectsBadPort() {
+        var draft = ProxyDraft()
+        draft.name = "Office"
+        draft.host = "proxy.example.com"
+        draft.port = "70000"
+
+        #expect(draft.parsedPort == nil)
+        #expect(draft.input == nil)
+
+        draft.port = "1080"
+        #expect(draft.parsedPort == 1080)
+    }
+
+    @Test("a blank name or host is not sendable")
+    func rejectsMissingRequiredFields() {
+        var draft = ProxyDraft()
+        draft.name = "   "
+        draft.host = "proxy.example.com"
+        draft.port = "1080"
+        #expect(draft.input == nil)
+
+        draft.name = "Office"
+        draft.host = ""
+        #expect(draft.input == nil)
+
+        draft.host = "proxy.example.com"
+        #expect(draft.input != nil)
+    }
+
+    @Test("whitespace is trimmed out of what gets sent")
+    func trimsOptionalAndRequiredText() {
+        var draft = ProxyDraft()
+        draft.name = "  Office  "
+        draft.host = "  proxy.example.com  "
+        draft.port = " 1080 "
+        draft.expectedCountry = "   "
+        draft.expectedIp = " 203.0.113.7 "
+
+        let input = draft.input
+        #expect(input?.name == "Office")
+        #expect(input?.host == "proxy.example.com")
+        #expect(input?.port == 1080)
+        #expect(input?.expectedCountry == nil)
+        #expect(input?.expectedIp == "203.0.113.7")
+    }
+
+    @Test("editing an existing proxy keeps its id so the save is an update")
+    func draftFromProxyIsAnUpdate() {
+        let json = """
+        {
+          "id": "8a1b0c3d-2e4f-4a6b-8c0d-1e2f3a4b5c6d",
+          "name": "Office",
+          "kind": "socks5",
+          "host": "proxy.example.com",
+          "port": 1080,
+          "socks_remote_dns": true,
+          "expected_country": "DE",
+          "expected_ip": null,
+          "has_credentials": true
+        }
+        """
+        let proxy = try! decoder.decode(ProxyView.self, from: Data(json.utf8))
+        let draft = ProxyDraft(proxy: proxy)
+
+        #expect(!draft.isNew)
+        #expect(draft.id == proxy.id)
+        #expect(draft.kind == .socks5)
+        #expect(draft.port == "1080")
+        #expect(draft.hadStoredCredentials)
+        // The username is readable and comes back empty here because the wire
+        // shape has no username field at all.
+        #expect(draft.username.isEmpty)
+    }
+
+    @Test("hex colours round trip through the display representation")
+    func hexRoundTrip() throws {
+        #expect(SwiftUI.Color(hex: "#4f8ef7") != nil)
+        #expect(SwiftUI.Color(hex: "#abc") != nil)
+        #expect(SwiftUI.Color(hex: "nonsense") == nil)
+        #expect(SwiftUI.Color(hex: "#4f8ef7")?.hexString == "#4f8ef7")
+        // #abc is #aabbcc, so the short form must widen to the long one.
+        #expect(SwiftUI.Color(hex: "#abc")?.hexString == "#aabbcc")
+    }
+
+    @Test("server binary resolution finds hollow-api in the checkout")
+    func serverBinaryResolution() throws {
+        let binary = ServerController.resolveServerBinary()
+        #expect(binary != nil)
+        if let binary {
+            #expect(FileManager.default.isExecutableFile(atPath: binary.path))
+        }
+    }
+
+    @Test("Browser Use Cloud V4 run response decodes cleanly without date errors")
+    func browserUseV4RunDecoding() throws {
+        let createResponseJSON = """
+        {
+          "id": "3c90c3cc-0d44-4b50-8888-8dd25736052a",
+          "status": "queued",
+          "sessionId": "ses_998877",
+          "model": "gpt-5.6-luna",
+          "workspaceId": "ws_1234"
+        }
+        """
+        let run = try JSONDecoder().decode(BrowserUseRun.self, from: Data(createResponseJSON.utf8))
+        #expect(run.id == "3c90c3cc-0d44-4b50-8888-8dd25736052a")
+        #expect(run.status == "queued")
+        #expect(run.isRunning)
+        #expect(!run.isCompleted)
+        #expect(!run.isFailed)
+        #expect(run.sessionId == "ses_998877")
+
+        let getRunJSON = """
+        {
+          "id": "run_completed_123",
+          "task": "Find top Hacker News story",
+          "status": "completed",
+          "result": "Top story is about Swift 6",
+          "createdAt": "2026-02-23T15:00:00Z"
+        }
+        """
+        let completed = try JSONDecoder().decode(BrowserUseRun.self, from: Data(getRunJSON.utf8))
+        #expect(completed.id == "run_completed_123")
+        #expect(completed.isCompleted)
+        #expect(!completed.isRunning)
+        #expect(completed.result == "Top story is about Swift 6")
+        #expect(completed.createdAt == "2026-02-23T15:00:00Z")
+    }
+
+    @Test("Browser Use Config migrates legacy bu-ultra model without error")
+    func browserUseConfigMigration() throws {
+        let legacyJSON = """
+        {
+          "apiKey": "bu_test_secret_key_123",
+          "selectedModel": "bu-ultra",
+          "customCdpUrl": ""
+        }
+        """
+        let config = try JSONDecoder().decode(BrowserUseConfig.self, from: Data(legacyJSON.utf8))
+        #expect(config.apiKey == "bu_test_secret_key_123")
+        #expect(config.selectedModel == .auto)
+    }
+
+    @Test("Browser Use API key validator accepts standard keys")
+    func browserUseKeyValidation() {
+        #expect(APIKeyValidator.validateBrowserUseKey("bu_1234567890abcdef").isValid)
+        #expect(APIKeyValidator.validateBrowserUseKey("custom_key_for_bu").isValid)
+        #expect(!APIKeyValidator.validateBrowserUseKey("").isValid)
+        #expect(!APIKeyValidator.validateBrowserUseKey("short").isValid)
+    }
+}

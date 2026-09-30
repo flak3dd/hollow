@@ -1,0 +1,129 @@
+//! Core domain types.
+//!
+//! The central design decision here is that [`Identity`] is a separate entity
+//! from [`Persona`]. A geo identity (timezone, coordinates, language) is
+//! expensive to invent coherently and reusable across many personas. Personas
+//! are the cheap, variable part. Keeping them split is what lets a caller
+//! attach N personas to one identity without duplicating geo state.
+
+pub mod browser;
+pub mod browser_theme;
+pub mod cookie;
+pub mod identity;
+pub mod persona;
+pub mod profile;
+pub mod proxy;
+pub mod skin;
+
+pub use browser::{BrowserSettings, PostLaunchOverrides};
+pub use browser_theme::{theme_manifest, Rgb, ThemeColors};
+pub use cookie::{Cookie, CookieFormat, CookieParse, SameSite};
+pub use identity::{ClaimedOs, GeoIdentity, IdentityId};
+pub use persona::{Persona, PersonaField, PersonaId};
+pub use profile::{Profile, ProfileId, ProfileSummary, WindowColor, WindowGeometry};
+pub use proxy::{ProxyConfig, ProxyCredentials, ProxyId, ProxyKind};
+pub use skin::{Accent, Density, Radius, Skin, Theme};
+
+/// Errors that can arise from domain-level validation.
+#[derive(Debug, thiserror::Error)]
+pub enum DomainError {
+    #[error("profile name must not be empty")]
+    EmptyProfileName,
+
+    #[error("profile name is too long (max {max} bytes, got {got})")]
+    ProfileNameTooLong { max: usize, got: usize },
+
+    #[error("profile {0} is already running")]
+    ProfileRunning(ProfileId),
+
+    #[error("profile {0} does not exist")]
+    ProfileNotFound(ProfileId),
+
+    #[error("identity {0} does not exist")]
+    IdentityNotFound(IdentityId),
+
+    #[error("persona field `{field}` is invalid: {reason}")]
+    InvalidPersonaField { field: String, reason: String },
+
+    #[error("proxy {id} is not a valid upstream: {reason}")]
+    InvalidProxy { id: ProxyId, reason: String },
+
+    #[error("timezone `{0}` is not a valid IANA identifier")]
+    InvalidTimezone(String),
+
+    #[error("user agent must not contain a line break")]
+    InvalidUserAgent,
+
+    #[error("accept-language must not contain a line break")]
+    InvalidAcceptLanguages,
+
+    #[error("user agent is too long (max {max} bytes, got {got})")]
+    UserAgentTooLong { max: usize, got: usize },
+
+    #[error("too many extra browser arguments (max {max}, got {got})")]
+    TooManyExtraArgs { max: usize, got: usize },
+
+    #[error("browser argument is too long (max {max} bytes, got {got})")]
+    ExtraArgTooLong { max: usize, got: usize },
+
+    #[error("browser argument `{arg}` is invalid: {reason}")]
+    InvalidExtraArg { arg: String, reason: &'static str },
+
+    /// Reserved because setting it would break profile isolation, not because
+    /// it is stylistically disallowed. Said plainly so the message is useful.
+    #[error("`{arg}` is managed by Hollow and cannot be set as an extra browser argument")]
+    ReservedArg { arg: String },
+
+    #[error("too many extension paths (max {max}, got {got})")]
+    TooManyExtensions { max: usize, got: usize },
+
+    #[error("extension path must not be empty")]
+    EmptyExtensionPath,
+
+    #[error("extension path is too long (max {max} bytes, got {got})")]
+    ExtensionPathTooLong { max: usize, got: usize },
+
+    #[error("extension path `{path}` is invalid: {reason}")]
+    InvalidExtensionPath { path: String, reason: &'static str },
+}
+
+/// Maximum length of a profile display name, in bytes.
+pub const MAX_PROFILE_NAME_BYTES: usize = 128;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_profile_name_is_rejected() {
+        assert!(matches!(
+            Profile::new(String::new()).unwrap_err(),
+            DomainError::EmptyProfileName
+        ));
+    }
+
+    #[test]
+    fn overlong_profile_name_is_rejected() {
+        let name = "x".repeat(MAX_PROFILE_NAME_BYTES + 1);
+        assert!(matches!(
+            Profile::new(name).unwrap_err(),
+            DomainError::ProfileNameTooLong { .. }
+        ));
+    }
+
+    #[test]
+    fn multibyte_name_is_measured_in_bytes() {
+        // "é" is 2 bytes in UTF-8, so 65 chars is 130 bytes - over the
+        // 128-byte limit, even though it is well under 128 characters.
+        let name = "é".repeat(65);
+        assert!(matches!(
+            Profile::new(name).unwrap_err(),
+            DomainError::ProfileNameTooLong { got: 130, .. }
+        ));
+    }
+
+    #[test]
+    fn multibyte_name_within_limit_is_accepted() {
+        assert!(Profile::new("é".repeat(64)).is_ok());
+    }
+}

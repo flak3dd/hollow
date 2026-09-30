@@ -1,0 +1,874 @@
+//! SQLite persistence with a forward-only migration harness.
+//!
+//! Migrations are applied in order and recorded in `schema_version`. There is
+//! deliberately no down-migration path: a profile database is a cache of
+//! reconstructible state, so the safe recovery from a bad migration is to
+//! rebuild, not to roll back.
+
+use hollow_core::{Profile, ProfileId};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::Path;
+use time::OffsetDateTime;
+
+mod crypto;
+mod keys;
+mod proxy;
+
+pub use crypto::{CryptoError, MasterKey, SecretBox};
+pub use keys::{resolve_key, EnvKeySource, FileKeySource, KeySource, MemoryKeySource};
+pub use proxy::{ProxyStore, ProxySummary, StoredProxy};
+
+#[cfg(all(target_os = "macos", feature = "keychain"))]
+pub use keys::KeychainKeySource;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("database error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+
+    #[error("migration {index} failed: {message}")]
+    Migration { index: usize, message: String },
+
+    #[error("corrupt row for profile {id}: {message}")]
+    Corrupt { id: ProfileId, message: String },
+
+    #[error("profile {0} not found")]
+    NotFound(ProfileId),
+
+    /// A row named by a string id that is not in the table. Separate from
+    /// `NotFound` so the id survives the round trip without being re-parsed.
+    #[error("row not found: {0}")]
+    RowNotFound(String),
+
+    #[error(transparent)]
+    Domain(#[from] hollow_core::DomainError),
+
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+
+    #[error("proxy {id}: {message}")]
+    Proxy { id: String, message: String },
+}
+
+/// The Rust half of a migration: reads and rewrites rows that SQL cannot
+/// express, such as sealing a credential.
+pub type DataStep = fn(&Connection, &SecretBox) -> Result<(), StoreError>;
+
+/// A migration: a version bump, the SQL to reach it, and optionally a Rust
+/// step that has to run inside the same transaction.
+///
+/// The Rust step exists because sealing a credential is a crypto operation and
+/// crypto cannot be expressed in SQL. It runs between the SQL and the version
+/// bump, so a failure rolls the schema change back with it.
+pub struct Migration {
+    pub version: i64,
+    pub name: &'static str,
+    /// Runs first. Creates whatever the data step needs.
+    pub sql: &'static str,
+    /// Runs between the two SQL blocks. Needed whenever the data has to be read
+    /// out of a column that `sql_after` is about to drop.
+    pub data: Option<DataStep>,
+    /// Runs last. Drops the columns the data step has emptied.
+    pub sql_after: &'static str,
+}
+
+impl Migration {
+    const fn sql_only(version: i64, name: &'static str, sql: &'static str) -> Self {
+        Self {
+            version,
+            name,
+            sql,
+            data: None,
+            sql_after: "",
+        }
+    }
+
+    const fn with_data(
+        version: i64,
+        name: &'static str,
+        sql: &'static str,
+        data: DataStep,
+        sql_after: &'static str,
+    ) -> Self {
+        Self {
+            version,
+            name,
+            sql,
+            data: Some(data),
+            sql_after,
+        }
+    }
+}
+
+/// Opens (creating if absent) the database at `path` and applies migrations.
+///
+/// `secrets` is not optional and not defaulted. Once credentials are sealed, a
+/// database opened under a different key is not "empty", it is unreadable, and
+/// the difference shows up as every proxy failing to authenticate rather than
+/// as an error at the point where the wrong key was supplied. Making the caller
+/// pass the key turns that into a startup failure.
+pub fn open(path: &Path, secrets: &SecretBox) -> Result<Connection, StoreError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| StoreError::Migration {
+            index: 0,
+            message: format!("cannot create {}: {e}", parent.display()),
+        })?;
+    }
+    let conn = Connection::open(path)?;
+    // WAL keeps readers from blocking the supervisor's writes.
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    migrate::apply(&conn, secrets)?;
+    Ok(conn)
+}
+
+/// Opens an in-memory database. Used by tests.
+pub fn open_in_memory(secrets: &SecretBox) -> Result<Connection, StoreError> {
+    let conn = Connection::open_in_memory()?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    migrate::apply(&conn, secrets)?;
+    Ok(conn)
+}
+
+/// A `SecretBox` under a fixed key, for this crate's tests.
+///
+/// Fixed rather than random so a failure is reproducible: with a random key a
+/// broken test tells you nothing about whether the key or the data is at fault.
+#[cfg(test)]
+pub(crate) fn test_secrets() -> SecretBox {
+    SecretBox::new(&MasterKey::from_bytes([42u8; 32]))
+}
+
+/// Current schema version.
+pub fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
+    let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    Ok(v)
+}
+
+// Timestamps are stored as RFC3339 strings rather than unix integers so the
+// value stays readable in `sqlite3` during debugging.
+fn ts(t: OffsetDateTime) -> String {
+    t.format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
+}
+
+fn parse_ts(s: &str) -> OffsetDateTime {
+    OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+        .unwrap_or(OffsetDateTime::UNIX_EPOCH)
+}
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS profiles (
+    id                TEXT PRIMARY KEY NOT NULL,
+    name              TEXT NOT NULL,
+    identity_id       TEXT,
+    persona_id        TEXT,
+    proxy_id          TEXT,
+    color             TEXT NOT NULL,
+    max_width         INTEGER NOT NULL,
+    max_height        INTEGER NOT NULL,
+    min_width         INTEGER,
+    min_height        INTEGER,
+    observed_egress_ip TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_profiles_name ON profiles(name);
+
+CREATE TABLE IF NOT EXISTS identities (
+    id                   TEXT PRIMARY KEY NOT NULL,
+    timezone             TEXT NOT NULL,
+    timezone_offset_minutes INTEGER NOT NULL,
+    language             TEXT NOT NULL,
+    languages            TEXT NOT NULL,
+    latitude             REAL NOT NULL,
+    longitude            REAL NOT NULL,
+    accuracy_metres      INTEGER NOT NULL,
+    claimed_os           TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS personas (
+    id      TEXT PRIMARY KEY NOT NULL,
+    fields  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS proxies (
+    id                TEXT PRIMARY KEY NOT NULL,
+    name              TEXT NOT NULL,
+    kind              TEXT NOT NULL,
+    host              TEXT NOT NULL,
+    port              INTEGER NOT NULL,
+    username          TEXT,
+    password          TEXT,
+    socks_remote_dns  INTEGER NOT NULL DEFAULT 0,
+    expected_country  TEXT,
+    expected_ip       TEXT
+);
+
+CREATE TABLE IF NOT EXISTS profile_locks (
+    profile_id     TEXT PRIMARY KEY NOT NULL,
+    pid            INTEGER NOT NULL,
+    pid_start_time TEXT NOT NULL,
+    acquired_at    TEXT NOT NULL,
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+);
+"#;
+
+/// v2 replaces the plaintext `username`/`password` columns with a single
+/// `credentials` column holding a sealed blob.
+///
+/// Split around the data step on purpose: `V2_ADD` creates the destination,
+/// `seal_existing_credentials` moves the data, and only then does
+/// `V2_DROP` remove the plaintext columns. Reordering those would either read a
+/// column that no longer exists or drop a column whose contents were never
+/// copied.
+const V2_ADD: &str = "ALTER TABLE proxies ADD COLUMN credentials TEXT;";
+
+const V2_DROP: &str = r#"
+ALTER TABLE proxies DROP COLUMN username;
+ALTER TABLE proxies DROP COLUMN password;
+"#;
+
+const MIGRATIONS: &[Migration] = &[
+    Migration::sql_only(1, "initial", SCHEMA),
+    Migration::with_data(
+        2,
+        "seal_proxy_credentials",
+        V2_ADD,
+        seal_existing_credentials,
+        V2_DROP,
+    ),
+    Migration::sql_only(3, "browser_settings", V3_SETTINGS),
+];
+
+/// Adds the per-profile browser settings blob.
+///
+/// A JSON column rather than a column per setting, for the same reason
+/// `personas.fields` is one: the set of knobs a browser grows over time, and
+/// a migration per knob. The cost is that SQLite cannot filter on a setting,
+/// which nothing needs to do.
+const V3_SETTINGS: &str = r#"
+ALTER TABLE profiles ADD COLUMN browser_settings TEXT NOT NULL DEFAULT '{}';
+"#;
+
+/// Moves plaintext credentials already on disk into the sealed column.
+///
+/// Runs as part of the v2 migration, before the old columns are dropped, so
+/// there is no window in which a credential exists in neither place.
+fn seal_existing_credentials(conn: &Connection, secrets: &SecretBox) -> Result<(), StoreError> {
+    // Note this reads the plaintext columns directly. It is the one place in
+    // the crate that is allowed to, and it exists solely to empty them.
+    let mut stmt = conn.prepare(
+        "SELECT id, username, password FROM proxies
+         WHERE username IS NOT NULL OR password IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+
+    let mut pending = Vec::new();
+    for row in rows {
+        pending.push(row?);
+    }
+    drop(stmt);
+
+    for (id, username, password) in pending {
+        let creds = hollow_core::ProxyCredentials {
+            username: username.unwrap_or_default(),
+            password: password.unwrap_or_default(),
+        };
+        let sealed = proxy::seal_credentials(secrets, &id, &creds)?;
+        conn.execute(
+            "UPDATE proxies SET credentials = ?1 WHERE id = ?2",
+            params![sealed, id],
+        )?;
+    }
+    Ok(())
+}
+
+mod migrate {
+    use super::{SecretBox, StoreError};
+    use rusqlite::Connection;
+
+    pub(super) fn apply(conn: &Connection, secrets: &SecretBox) -> Result<(), StoreError> {
+        let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        for (index, m) in super::MIGRATIONS.iter().enumerate() {
+            if m.version <= current {
+                continue;
+            }
+            conn.execute_batch("BEGIN")
+                .and_then(|_| conn.execute_batch(m.sql))
+                .map_err(|e| StoreError::Migration {
+                    index,
+                    message: format!("{} (v{}): {e}", m.name, m.version),
+                })?;
+            // Inside the same transaction as the schema change, so a failure to
+            // seal rolls the column add and drop back with it.
+            if let Some(data) = m.data {
+                data(conn, secrets).map_err(|e| StoreError::Migration {
+                    index,
+                    message: format!("{} (v{}): {e}", m.name, m.version),
+                })?;
+            }
+            if !m.sql_after.is_empty() {
+                conn.execute_batch(m.sql_after)
+                    .map_err(|e| StoreError::Migration {
+                        index,
+                        message: format!("{} (v{}, finalising): {e}", m.name, m.version),
+                    })?;
+            }
+            // PRAGMA cannot be parameterised, and the value is an integer we
+            // control, so interpolation is safe here.
+            conn.execute_batch(&format!("PRAGMA user_version = {}", m.version))
+                .and_then(|_| conn.execute_batch("COMMIT"))
+                .map_err(|e| StoreError::Migration {
+                    index,
+                    message: format!("finalising {}: {e}", m.name),
+                })?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn latest_version() -> i64 {
+        super::MIGRATIONS.last().map(|m| m.version).unwrap_or(0)
+    }
+}
+
+/// Inserts or updates a profile.
+pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO profiles (id, name, identity_id, persona_id, proxy_id, color,
+                               max_width, max_height, min_width, min_height,
+                               observed_egress_ip, created_at, updated_at,
+                               browser_settings)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+         ON CONFLICT(id) DO UPDATE SET
+             name=excluded.name, identity_id=excluded.identity_id,
+             persona_id=excluded.persona_id, proxy_id=excluded.proxy_id,
+             color=excluded.color, max_width=excluded.max_width,
+             max_height=excluded.max_height, min_width=excluded.min_width,
+             min_height=excluded.min_height,
+             observed_egress_ip=excluded.observed_egress_ip,
+             browser_settings=excluded.browser_settings,
+             updated_at=excluded.updated_at",
+        params![
+            p.id.to_string(),
+            p.name,
+            p.identity_id.map(|i| i.to_string()),
+            p.persona_id.map(|i| i.to_string()),
+            p.proxy_id.map(|i| i.to_string()),
+            p.color.as_str(),
+            p.geometry.max_width,
+            p.geometry.max_height,
+            p.geometry.min_width,
+            p.geometry.min_height,
+            p.observed_egress_ip,
+            ts(p.created_at),
+            ts(p.updated_at),
+            // Serialised, not normalised. The settings type owns its own
+            // validation and its own defaults, so storing it verbatim keeps one
+            // definition of what a setting means.
+            serde_json::to_string(&p.settings).unwrap_or_else(|_| "{}".to_string()),
+        ],
+    )?;
+    Ok(())
+}
+
+/// The current time, in the format the store writes timestamps in.
+///
+/// Exposed so a caller that amends a row can stamp `updated_at` without taking
+/// its own dependency on `time`, and so every write in the system agrees on what
+/// "now" means and how it is serialised. Timestamps are storage metadata, so
+/// the layer that persists them is the layer that should hand them out.
+pub fn now() -> time::OffsetDateTime {
+    time::OffsetDateTime::now_utc()
+}
+
+pub fn get_profile(conn: &Connection, id: &ProfileId) -> Result<Profile, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, identity_id, persona_id, proxy_id, color,
+                max_width, max_height, min_width, min_height,
+                observed_egress_ip, created_at, updated_at, browser_settings
+         FROM profiles WHERE id = ?1",
+    )?;
+    let row = stmt
+        .query_row([id.to_string()], row_to_profile)
+        .optional()?;
+    row.ok_or(StoreError::NotFound(*id))
+}
+
+/// Deletes a profile.
+///
+/// Reports a miss rather than succeeding quietly: a caller that deleted the
+/// same id twice has a bug or a stale view, and telling it so is worth more than
+/// the convenience of an idempotent-looking success.
+pub fn delete_profile(conn: &Connection, id: &ProfileId) -> Result<(), StoreError> {
+    let gone = conn.execute("DELETE FROM profiles WHERE id = ?1", [id.to_string()])?;
+    if gone == 0 {
+        return Err(StoreError::NotFound(*id));
+    }
+    Ok(())
+}
+
+/// All profiles, ordered by name for stable presentation.
+pub fn list_profiles(conn: &Connection) -> Result<Vec<Profile>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, identity_id, persona_id, proxy_id, color,
+                max_width, max_height, min_width, min_height,
+                observed_egress_ip, created_at, updated_at, browser_settings
+         FROM profiles ORDER BY name COLLATE NOCASE",
+    )?;
+    let rows = stmt.query_map([], row_to_profile)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub fn count_profiles(conn: &Connection) -> Result<i64, StoreError> {
+    Ok(conn.query_row("SELECT COUNT(*) FROM profiles", [], |r| r.get(0))?)
+}
+
+/// Reads the settings blob, tolerating one this version cannot understand.
+///
+/// A settings blob that fails to parse falls back to the defaults rather than
+/// failing the read. The alternative is that a profile written by a newer
+/// Hollow becomes unreadable, and a profile the user cannot list is a profile
+/// they cannot delete - a downgrade that strands data instead of degrading.
+fn parse_settings(raw: &str) -> rusqlite::Result<hollow_core::BrowserSettings> {
+    if raw.trim().is_empty() {
+        return Ok(hollow_core::BrowserSettings::default());
+    }
+    Ok(serde_json::from_str(raw).unwrap_or_default())
+}
+
+fn row_to_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
+    use hollow_core::profile::WindowColor;
+    use hollow_core::{PersonaId, ProxyId, WindowGeometry};
+
+    let id_str: String = row.get(0)?;
+    let id = ProfileId::from_uuid(uuid::Uuid::parse_str(&id_str).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, e.into())
+    })?);
+
+    let opt_id = |i: usize| -> rusqlite::Result<Option<uuid::Uuid>> {
+        match row.get::<_, Option<String>>(i)? {
+            None => Ok(None),
+            Some(s) => Ok(Some(uuid::Uuid::parse_str(&s).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, e.into())
+            })?)),
+        }
+    };
+
+    Ok(Profile {
+        id,
+        name: row.get(1)?,
+        identity_id: opt_id(2)?.map(hollow_core::IdentityId::from_uuid),
+        persona_id: opt_id(3)?.map(PersonaId::from_uuid),
+        proxy_id: opt_id(4)?.map(ProxyId::from_uuid),
+        color: WindowColor::parse(row.get::<_, String>(5)?),
+        geometry: WindowGeometry {
+            max_width: row.get(6)?,
+            max_height: row.get(7)?,
+            min_width: row.get(8)?,
+            min_height: row.get(9)?,
+        },
+        settings: parse_settings(&row.get::<_, String>(13)?)?,
+        observed_egress_ip: row.get(10)?,
+        created_at: parse_ts(&row.get::<_, String>(11)?),
+        updated_at: parse_ts(&row.get::<_, String>(12)?),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hollow_core::{Profile, ProxyConfig, ProxyKind};
+
+    /// A throwaway directory that cleans itself up.
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "hollow-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4()
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+
+        fn join(&self, n: &str) -> std::path::PathBuf {
+            self.0.join(n)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Every byte on disk for this database, including the WAL.
+    ///
+    /// The WAL matters. A write can sit in `hollow.db-wal` rather than the main
+    /// file, so scanning only the main file would happily pass while the
+    /// plaintext sat in the sidecar.
+    fn bytes_on_disk(db: &std::path::Path) -> Vec<u8> {
+        let mut all = Vec::new();
+        for suffix in ["", "-wal", "-shm"] {
+            let mut p = db.as_os_str().to_os_string();
+            p.push(suffix);
+            if let Ok(b) = std::fs::read(std::path::Path::new(&p)) {
+                all.extend_from_slice(&b);
+            }
+        }
+        all
+    }
+
+    fn proxy_with_password(password: &str) -> ProxyConfig {
+        ProxyConfig::new("residential", ProxyKind::Socks5, "proxy.example", 1080)
+            .with_credentials("alice", password)
+    }
+
+    /// The headline guarantee of this phase: a password written through the
+    /// store does not appear anywhere in the database files.
+    #[test]
+    fn a_password_never_reaches_disk_in_the_clear() {
+        let dir = TempDir::new("sealed");
+        let db = dir.join("hollow.db");
+        let secrets = test_secrets();
+        let conn = open(&db, &secrets).unwrap();
+
+        let secret = "correct-horse-battery-staple";
+        ProxyStore::new(&conn, &secrets)
+            .upsert(&proxy_with_password(secret))
+            .unwrap();
+        drop(conn);
+
+        let on_disk = bytes_on_disk(&db);
+        assert!(
+            !on_disk
+                .windows(secret.len())
+                .any(|w| w == secret.as_bytes()),
+            "the password was found verbatim in the database files"
+        );
+        // The username too: it is half of a shared secret often, and it was
+        // sitting in the same plaintext column.
+        assert!(
+            !on_disk.windows(5).any(|w| w == b"alice"),
+            "the username was found verbatim in the database files"
+        );
+        // Sanity check that the scan can actually find a string when there is
+        // one. Without this, a scan that silently reads nothing would make every
+        // assertion above vacuously true.
+        assert!(on_disk.windows(7).any(|w| w == b"proxies"));
+    }
+
+    /// Builds a v1 database the way an older build would have left it: plaintext
+    /// credential columns, `user_version` at 1.
+    fn write_legacy_v1_db(path: &std::path::Path, id: &str, password: &str) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch("PRAGMA user_version = 1").unwrap();
+        conn.execute(
+            "INSERT INTO proxies (id, name, kind, host, port, username, password,
+                                  socks_remote_dns, expected_country, expected_ip)
+             VALUES (?1,'legacy','socks5','proxy.example',1080,'bob',?2,1,NULL,NULL)",
+            rusqlite::params![id, password],
+        )
+        .unwrap();
+        conn.close().unwrap();
+    }
+
+    /// A database written by the previous schema must come out the other side
+    /// with its credential still readable and its plaintext gone.
+    #[test]
+    fn a_legacy_plaintext_row_is_sealed_on_open() {
+        let dir = TempDir::new("legacy");
+        let db = dir.join("hollow.db");
+        let id = hollow_core::ProxyId::new();
+        let secret = "legacy-secret-value";
+        write_legacy_v1_db(&db, &id.to_string(), secret);
+
+        let before = bytes_on_disk(&db);
+        assert!(
+            before.windows(secret.len()).any(|w| w == secret.as_bytes()),
+            "the fixture must start out genuinely plaintext, or this test proves nothing"
+        );
+
+        let secrets = test_secrets();
+        let conn = open(&db, &secrets).unwrap();
+
+        // Still readable, byte for byte.
+        let got = ProxyStore::new(&conn, &secrets)
+            .get_with_credentials(&id)
+            .unwrap();
+        assert!(got.has_credentials);
+        let creds = got.config.credentials.unwrap();
+        assert_eq!(creds.username, "bob");
+        assert_eq!(creds.password, secret);
+
+        drop(conn);
+        let after = bytes_on_disk(&db);
+        assert!(
+            !after.windows(secret.len()).any(|w| w == secret.as_bytes()),
+            "the migrated database still contains the plaintext password"
+        );
+    }
+
+    /// The plaintext columns are not just unused, they are gone, so nothing can
+    /// write to them by accident later.
+    #[test]
+    fn the_plaintext_columns_are_dropped_after_migration() {
+        let dir = TempDir::new("cols");
+        let db = dir.join("hollow.db");
+        let id = hollow_core::ProxyId::new();
+        write_legacy_v1_db(&db, &id.to_string(), "x");
+
+        let secrets = test_secrets();
+        let conn = open(&db, &secrets).unwrap();
+
+        let has = |col: &str| -> bool {
+            conn.prepare(&format!("SELECT {col} FROM proxies LIMIT 1"))
+                .is_ok()
+        };
+        assert!(has("credentials"), "credentials column must exist");
+        assert!(!has("username"), "username column must be gone");
+        assert!(!has("password"), "password column must be gone");
+    }
+
+    /// A v1 database with no credentials at all must migrate without inventing
+    /// any. Sealing an empty pair would look like a proxy that has a password.
+    #[test]
+    fn a_legacy_row_without_credentials_stays_without() {
+        let dir = TempDir::new("nocreds");
+        let db = dir.join("hollow.db");
+        let id = hollow_core::ProxyId::new();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch("PRAGMA user_version = 1").unwrap();
+        conn.execute(
+            "INSERT INTO proxies (id, name, kind, host, port, username, password,
+                                  socks_remote_dns, expected_country, expected_ip)
+             VALUES (?1,'no-creds','socks5','proxy.example',1080,NULL,NULL,1,NULL,NULL)",
+            [id.to_string()],
+        )
+        .unwrap();
+        conn.close().unwrap();
+
+        let secrets = test_secrets();
+        let conn = open(&db, &secrets).unwrap();
+        let got = ProxyStore::new(&conn, &secrets)
+            .get_with_credentials(&id)
+            .unwrap();
+        assert!(!got.has_credentials);
+        assert!(got.config.credentials.is_none());
+    }
+
+    #[test]
+    fn round_trip_preserves_all_fields() {
+        let conn = open_in_memory(&test_secrets()).unwrap();
+        let mut p = Profile::new("alpha".into()).unwrap();
+        p.observed_egress_ip = Some("203.0.113.9".into());
+        p.geometry.min_width = Some(400);
+        upsert_profile(&conn, &p).unwrap();
+
+        let got = get_profile(&conn, &p.id).unwrap();
+        assert_eq!(got.name, "alpha");
+        assert_eq!(got.color, p.color);
+        assert_eq!(got.observed_egress_ip.as_deref(), Some("203.0.113.9"));
+        assert_eq!(got.geometry.min_width, Some(400));
+        assert_eq!(got.created_at, p.created_at);
+    }
+
+    #[test]
+    fn upsert_updates_in_place() {
+        let conn = open_in_memory(&test_secrets()).unwrap();
+        let mut p = Profile::new("alpha".into()).unwrap();
+        upsert_profile(&conn, &p).unwrap();
+        p.name = "renamed".into();
+        p.touch();
+        upsert_profile(&conn, &p).unwrap();
+
+        assert_eq!(count_profiles(&conn).unwrap(), 1);
+        assert_eq!(get_profile(&conn, &p.id).unwrap().name, "renamed");
+    }
+
+    #[test]
+    fn missing_profile_is_an_error() {
+        let conn = open_in_memory(&test_secrets()).unwrap();
+        assert!(matches!(
+            get_profile(&conn, &ProfileId::new()),
+            Err(StoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn list_is_sorted_case_insensitively() {
+        let conn = open_in_memory(&test_secrets()).unwrap();
+        for n in ["Zebra", "apple", "Mango"] {
+            upsert_profile(&conn, &Profile::new(n.into()).unwrap()).unwrap();
+        }
+        let names: Vec<String> = list_profiles(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(names, vec!["apple", "Mango", "Zebra"]);
+    }
+
+    #[test]
+    fn deleting_a_profile_cascades_to_locks() {
+        let conn = open_in_memory(&test_secrets()).unwrap();
+        let p = Profile::new("alpha".into()).unwrap();
+        upsert_profile(&conn, &p).unwrap();
+        conn.execute(
+            "INSERT INTO profile_locks (profile_id, pid, pid_start_time, acquired_at)
+             VALUES (?1, 1, 'x', 'now')",
+            [p.id.to_string()],
+        )
+        .unwrap();
+        delete_profile(&conn, &p.id).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM profile_locks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn migrations_set_user_version() {
+        let conn = open_in_memory(&test_secrets()).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), migrate::latest_version());
+    }
+
+    #[test]
+    fn reopening_is_idempotent() {
+        let secrets = test_secrets();
+        let conn = open_in_memory(&secrets).unwrap();
+        let p = Profile::new("alpha".into()).unwrap();
+        upsert_profile(&conn, &p).unwrap();
+        migrate::apply(&conn, &secrets).unwrap();
+        assert_eq!(count_profiles(&conn).unwrap(), 1);
+    }
+
+    #[test]
+    fn open_creates_parent_directories() {
+        let dir = std::env::temp_dir().join(format!("hollow-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("nested").join("hollow.db");
+        let conn = open(&path, &test_secrets()).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), migrate::latest_version());
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unparseable_uuid_column_is_an_error() {
+        let conn = open_in_memory(&test_secrets()).unwrap();
+        conn.execute(
+            "INSERT INTO profiles (id, name, color, max_width, max_height, created_at, updated_at)
+             VALUES ('not-a-uuid', 'x', '#fff', 1, 1, 'now', 'now')",
+            [],
+        )
+        .unwrap();
+        // Enumerate rather than look up by id: the stored id is the corrupt one.
+        let err = list_profiles(&conn).unwrap_err();
+        assert!(matches!(err, StoreError::Sqlite(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn corrupt_colour_falls_back_to_default() {
+        let conn = open_in_memory(&test_secrets()).unwrap();
+        conn.execute(
+            "INSERT INTO profiles (id, name, color, max_width, max_height, created_at, updated_at)
+             VALUES (?1, 'x', 'not-a-colour', 1, 1, 'now', 'now')",
+            [ProfileId::new().to_string()],
+        )
+        .unwrap();
+        let p = list_profiles(&conn).unwrap().pop().unwrap();
+        assert_eq!(p.color.as_str(), "#adb1eb");
+    }
+
+    #[test]
+    fn browser_settings_survive_a_write_and_read() {
+        let conn = open_in_memory(&test_secrets()).unwrap();
+        let mut p = Profile::new("configured".into()).unwrap();
+        p.settings = hollow_core::BrowserSettings {
+            headless: true,
+            user_agent: Some("Hollow/1.0".into()),
+            timezone: Some("Europe/London".into()),
+            hide_automation: true,
+            extra_args: vec!["--mute-audio".into()],
+            ..Default::default()
+        };
+        upsert_profile(&conn, &p).unwrap();
+
+        let back = get_profile(&conn, &p.id).unwrap();
+        assert_eq!(back.settings, p.settings, "settings did not round-trip");
+    }
+
+    /// The point of the JSON column: a profile written before this feature has
+    /// no settings, and must come back as the shipped defaults.
+    #[test]
+    fn a_profile_with_no_settings_reads_as_the_defaults() {
+        let conn = open_in_memory(&test_secrets()).unwrap();
+        let p = Profile::new("legacy".into()).unwrap();
+        upsert_profile(&conn, &p).unwrap();
+
+        let back = get_profile(&conn, &p.id).unwrap();
+        assert_eq!(
+            back.settings,
+            hollow_core::BrowserSettings::default(),
+            "an unconfigured profile should not invent settings"
+        );
+    }
+
+    /// A blob this version cannot parse must not make the profile unreadable. A
+    /// profile you cannot list is a profile you cannot delete.
+    #[test]
+    fn an_unparseable_settings_blob_degrades_rather_than_failing() {
+        let conn = open_in_memory(&test_secrets()).unwrap();
+        let p = Profile::new("future".into()).unwrap();
+        upsert_profile(&conn, &p).unwrap();
+        conn.execute(
+            "UPDATE profiles SET browser_settings = ?1 WHERE id = ?2",
+            params!["{\"invented_by_a_newer_version\": true}", p.id.to_string()],
+        )
+        .unwrap();
+
+        let back = get_profile(&conn, &p.id).unwrap();
+        assert_eq!(back.settings, hollow_core::BrowserSettings::default());
+    }
+
+    #[test]
+    fn updating_settings_leaves_the_rest_of_the_profile_alone() {
+        let conn = open_in_memory(&test_secrets()).unwrap();
+        let mut p = Profile::new("edit".into()).unwrap();
+        upsert_profile(&conn, &p).unwrap();
+
+        p.settings.headless = true;
+        p.settings.extra_args = vec!["--lang=de".into()];
+        p.updated_at = time::OffsetDateTime::now_utc();
+        upsert_profile(&conn, &p).unwrap();
+
+        let back = get_profile(&conn, &p.id).unwrap();
+        assert!(back.settings.headless);
+        assert_eq!(back.settings.extra_args, vec!["--lang=de"]);
+        assert_eq!(back.name, "edit", "editing settings renamed the profile");
+    }
+
+    #[test]
+    fn the_schema_advanced_to_the_settings_migration() {
+        let conn = open_in_memory(&test_secrets()).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), migrate::latest_version());
+        assert!(migrate::latest_version() >= 3);
+    }
+}

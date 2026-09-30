@@ -1,0 +1,298 @@
+//
+//  APIClient.swift
+//  Hollow
+//
+//  Typed wrapper over the loopback HTTP API.
+//
+//  Two conventions are worth stating, because they are the only reason the
+//  decoding strategy is safe to use across the board:
+//
+//  1. The server speaks `snake_case` JSON, so both directions convert from and
+//     to snake case. That keeps `CodingKeys` out of the model file.
+//  2. Every call carries the bearer token. `/healthz` is not an exception:
+//     the server's auth layer covers every route except the panel, so a probe
+//     without a token is rejected, not answered.
+//
+
+import Foundation
+
+enum HollowAPIError: LocalizedError, Sendable {
+    /// The server answered, but with a non-success status.
+    case server(status: Int, message: String)
+    /// The server did not answer at all.
+    case transport(String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .server(_, message):
+            message
+        case let .transport(detail):
+            detail
+        }
+    }
+
+    /// True when the failure is a conflict the user can clear themselves, which
+    /// the UI shows differently from a hard fault.
+    var isConflict: Bool {
+        if case let .server(status, _) = self { return status == 409 }
+        return false
+    }
+}
+
+struct APIClient: Sendable {
+    let baseURL: URL
+    let token: String
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        // A loopback call to a process we own should be near-instant. A slow
+        // response means the server is wedged, and waiting a long time for it
+        // just makes the UI feel broken.
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 30
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
+    private let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return d
+    }()
+
+    private let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.keyEncodingStrategy = .convertToSnakeCase
+        return e
+    }()
+
+    // MARK: - Lifecycle
+
+    /// Probes readiness.
+    ///
+    /// Authenticated like everything else except the panel: the server's auth
+    /// layer covers every route, and assuming otherwise produces a probe that
+    /// is rejected forever.
+    func health() async throws {
+        _ = try await raw(path: "/healthz", method: "GET", body: nil)
+    }
+
+    // MARK: - Profiles
+
+    func listProfiles() async throws -> [Profile] {
+        try await send(path: "/profiles", method: "GET", body: Optional<Data>.none)
+    }
+
+    func createProfile(_ spec: ProfileSpec) async throws -> Profile {
+        try await send(path: "/profiles", method: "POST", body: try encoder.encode(spec))
+    }
+
+    func updateProfile(id: String, spec: ProfileSpec) async throws -> Profile {
+        try await send(path: "/profiles/\(id)", method: "PATCH", body: try encoder.encode(spec))
+    }
+
+    func deleteProfile(id: String) async throws {
+        _ = try await raw(path: "/profiles/\(id)", method: "DELETE", body: nil)
+    }
+
+    // MARK: - Launch
+
+    private struct LaunchRequest: Encodable {
+        let themed: Bool
+    }
+
+    func launch(profileId: String, themed: Bool = false) async throws -> Launched {
+        try await send(
+            path: "/profiles/\(profileId)/launch",
+            method: "POST",
+            body: try encoder.encode(LaunchRequest(themed: themed))
+        )
+    }
+
+    func stop(profileId: String) async throws {
+        _ = try await raw(path: "/profiles/\(profileId)/stop", method: "POST", body: nil)
+    }
+
+    // MARK: - Fingerprint
+
+    /// Reports what a running profile's browser gives away about itself.
+    ///
+    /// POST, matching the server: this is not a read of the server's own state.
+    /// It attaches to the browser and evaluates a probe in the page, which is a
+    /// side effect on the target, so a client that retried it as a `GET` would
+    /// re-probe on every prefetch.
+    ///
+    /// Throws `HollowAPIError.server(status: 409, …)` when the profile is not
+    /// running, which is a conflict the user clears by launching it rather than
+    /// a failure.
+    func fingerprint(profileId: String) async throws -> FingerprintReport {
+        try await send(
+            path: "/profiles/\(profileId)/fingerprint",
+            method: "POST",
+            body: Optional<Data>.none
+        )
+    }
+
+    // MARK: - Proxies and appearance
+
+    func listProxies() async throws -> [ProxyView] {
+        try await send(path: "/proxies", method: "GET", body: Optional<Data>.none)
+    }
+
+    func createProxy(_ input: ProxyInput) async throws -> ProxyView {
+        try await send(path: "/proxies", method: "POST", body: try encoder.encode(input))
+    }
+
+    func updateProxy(id: String, input: ProxyInput) async throws -> ProxyView {
+        try await send(path: "/proxies/\(id)", method: "PUT", body: try encoder.encode(input))
+    }
+
+    func deleteProxy(id: String) async throws {
+        _ = try await raw(path: "/proxies/\(id)", method: "DELETE", body: nil)
+    }
+
+    func getSkin() async throws -> Skin {
+        try await send(path: "/appearance", method: "GET", body: Optional<Data>.none)
+    }
+
+    func setSkin(_ skin: Skin) async throws -> Skin {
+        try await send(path: "/appearance", method: "PUT", body: try encoder.encode(skin))
+    }
+
+    // MARK: - Cookies
+
+    /// Lists the cookies the server knows about for a profile.
+    ///
+    /// Returns an empty array when the profile has no cookies, which is a valid
+    /// state rather than an error.
+    func listCookies(profileId: String) async throws -> [CookieItem] {
+        try await send(
+            path: "/profiles/\(profileId)/cookies",
+            method: "GET",
+            body: Optional<Data>.none
+        )
+    }
+
+    /// Imports a cookie file (Netscape or JSON) for a profile.
+    ///
+    /// The server detects the format from the content, matching `core::cookie`'s
+    /// `CookieFormat::detect`. The response tells the caller what was accepted
+    /// and what was refused, with a reason per refusal.
+    func importCookies(profileId: String, fileData: Data) async throws -> CookieImportResult {
+        try await send(
+            path: "/profiles/\(profileId)/cookies/import",
+            method: "POST",
+            body: fileData
+        )
+    }
+
+    /// Removes one cookie by name and domain.
+    func deleteCookie(profileId: String, name: String, domain: String) async throws {
+        let body = try encoder.encode(["name": name, "domain": domain])
+        _ = try await raw(
+            path: "/profiles/\(profileId)/cookies/delete",
+            method: "POST",
+            body: body
+        )
+    }
+
+    /// Clears every cookie for a profile.
+    func clearCookies(profileId: String) async throws {
+        _ = try await raw(
+            path: "/profiles/\(profileId)/cookies",
+            method: "DELETE",
+            body: nil
+        )
+    }
+
+    // MARK: - Agent
+
+    func startTask(profileId: String, spec: AgentTaskSpec) async throws -> AgentTaskView {
+        try await send(
+            path: "/profiles/\(profileId)/task",
+            method: "POST",
+            body: try encoder.encode(spec)
+        )
+    }
+
+    func listTasks() async throws -> [AgentTaskView] {
+        try await send(path: "/tasks", method: "GET", body: Optional<Data>.none)
+    }
+
+    func getTask(id: String) async throws -> AgentTaskView {
+        try await send(path: "/tasks/\(id)", method: "GET", body: Optional<Data>.none)
+    }
+
+    func cancelTask(id: String) async throws -> AgentTaskView {
+        try await send(path: "/tasks/\(id)/cancel", method: "POST", body: Optional<Data>.none)
+    }
+
+    func getAgentConfig() async throws -> AgentConfigView {
+        try await send(path: "/agent/config", method: "GET", body: Optional<Data>.none)
+    }
+
+    func setAgentConfig(_ input: AgentConfigInput) async throws -> AgentConfigView {
+        try await send(path: "/agent/config", method: "PUT", body: try encoder.encode(input))
+    }
+
+    // MARK: - Transport
+
+    /// Performs one request and decodes a success body.
+    ///
+    /// The response is reduced to `Data` plus a status code *inside* this
+    /// nonisolated function, so nothing non-`Sendable` ever crosses back out
+    /// across an actor boundary.
+    private func send<T: Decodable>(
+        path: String,
+        method: String,
+        body: Data?
+    ) async throws -> T {
+        let data = try await raw(path: path, method: method, body: body)
+        if T.self == Empty.self {
+            return Empty() as! T
+        }
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw HollowAPIError.transport("Could not read the server's reply: \(error.localizedDescription)")
+        }
+    }
+
+    private func raw(path: String, method: String, body: Data?) async throws -> Data {
+        let url = baseURL.appending(path: path)
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+        let data: Data
+        let status: Int
+        do {
+            let (responseData, response) = try await Self.session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw HollowAPIError.transport("The server replied in a form this app cannot read.")
+            }
+            data = responseData
+            status = http.statusCode
+        } catch let error as HollowAPIError {
+            throw error
+        } catch {
+            throw HollowAPIError.transport("Could not reach the server: \(error.localizedDescription)")
+        }
+
+        guard (200..<300).contains(status) else {
+            let message = (try? decoder.decode(ServerErrorBody.self, from: data).error)
+                ?? HTTPURLResponse.localizedString(forStatusCode: status)
+            throw HollowAPIError.server(status: status, message: message)
+        }
+        return data
+    }
+
+    /// Stands in for a 204, which carries no body to decode.
+    private struct Empty: Decodable {
+        init() {}
+    }
+}

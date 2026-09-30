@@ -1,0 +1,18 @@
+[package]
+name = "hollow-profile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Profile lifecycle and on-disk layout for Hollow"
+
+[dependencies]
+hollow-core.workspace = true
+hollow-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+rusqlite.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }

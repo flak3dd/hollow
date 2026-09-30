@@ -1,0 +1,37 @@
+[package]
+name = "hollow-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Local HTTP API and MCP server for Hollow"
+
+[dependencies]
+hollow-core.workspace = true
+hollow-store.workspace = true
+hollow-profile.workspace = true
+hollow-supervisor.workspace = true
+hollow-proxy.workspace = true
+hollow-cdp.workspace = true
+hollow-gateway.workspace = true
+hollow-validator.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+time.workspace = true
+rusqlite = { workspace = true, features = ["bundled"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "fs", "io-util"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace"] }
+rmcp = { version = "2.2.0", default-features = false, features = ["server", "transport-io", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[features]
+# Opens the agent runner's scripted-decider constructor, for the e2e tier.
+test-support = []

@@ -1,0 +1,496 @@
+# Hollow
+
+Profile-isolated browser automation with per-profile proxying, a local API, and
+an environment consistency validator.
+
+Status: **Phases 0–5 complete.** Profiles, persistence, archives, process
+supervision, a CDP client with automation verbs, per-profile proxying,
+encryption of credentials at rest, and four front ends over one service layer:
+a token-authenticated loopback HTTP API, an MCP stdio server, a browser
+control panel for profiles, proxies, and panel appearance, and **HollowApp**
+(`apps/HollowApp`) — the native macOS shell. There is no CLI yet (a thin
+`hollow` HTTP client is planned). See [Roadmap](#roadmap).
+
+## What this is
+
+Each profile gets its own browser instance with its own user-data directory, its
+own CDP port, and its own proxy. Profiles share no state.
+
+The design decision that shapes everything else: **identity and persona are
+separate entities.** A geo identity (timezone, coordinates, language) is
+expensive to invent coherently and reusable across many personas. Personas are
+the cheap, variable part. Splitting them is what lets one identity back many
+profiles without duplicating geo state.
+
+## Layout
+
+```
+crates/
+  core/         domain types: Profile, GeoIdentity, Persona, ProxyConfig
+  store/        SQLite persistence, forward-only migrations, secret encryption
+  profile/      profile lifecycle, on-disk layout, archive format, engine discovery
+  supervisor/   process spawn, port allocation, locks, pid liveness
+  cdp/          Chrome DevTools Protocol client and automation verbs
+  proxy/        local SOCKS5 endpoint, upstream clients, geo resolution
+  api/          the shared service layer, the HTTP listener, the panel, the MCP server
+  gateway/      live session orchestration (CDP + proxy + supervisor ordering)
+  validator/    environment consistency checks (library today; CLI in progress)
+  spark/        reserved workspace member (empty; design decision pending)
+  e2e/          tests that drive a real Chrome
+apps/
+  HollowApp/    native macOS shell (SwiftUI) over the same HTTP API
+```
+
+### HollowApp
+
+`apps/HollowApp` is the first-class native macOS UI. It talks to the same
+loopback HTTP API as the control panel and MCP tools. Build and run it with
+Swift Package Manager from that directory (`swift build`, `swift test`).
+Distribution in this project is local/ad-hoc only — there is no App Store,
+TestFlight, or notarization product path.
+
+### On-disk layout
+
+```
+<data_root>/
+  hollow.db
+  master.key          0600; bins use file then env today (keychain type exists; wiring pending)
+  api.token           0600; the HTTP API's bearer token
+  appearance.json     the panel's skin; absent means defaults
+  browser-theme/      generated Chrome theme extension; see Browser theming
+  engines/<version>/  a vendored engine binary, for browser theming
+  profiles/<profile_uuid>/
+    manifest.json     versioned; the only file we own
+    data/             the engine's --user-data-dir, treated as opaque
+```
+
+The engine owns everything inside `data/`. Reaching into it is how profile state
+gets corrupted.
+
+## Development
+
+```bash
+just            # list tasks
+just check      # fmt + clippy + test (the pre-commit gate)
+just e2e        # drive a real Chrome
+just check-all  # both
+just test
+```
+
+`just check` deliberately does not include the browser tests. They are
+`#[ignore]`d because they need a real engine, and they are the slow, flaky tier.
+They are also the tier that matters most: the proxy e2e test is what caught
+Chrome being unable to reach its own proxy because of a host-resolver rule, a
+bug no unit test could see. Run them before believing a proxy change works.
+
+`just` is not installed everywhere. The gates are plain cargo:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test -p hollow-e2e -- --ignored --test-threads=1
+```
+
+## Engine
+
+Two modes, neither downloaded implicitly:
+
+- **System** (default) — drives an installed Chrome, Chromium, Brave, or Edge.
+  Zero download, but drifts as the user updates.
+- **Vendored** — a pinned binary under `<data_root>/engines/<version>`. Reproducible,
+  costs disk.
+
+## Roadmap
+
+| Phase | Scope | State |
+|---|---|---|
+| 0 | Workspace, domain types, store, migrations | done |
+| 1 | Profile lifecycle, archives, engine discovery, supervisor | done |
+| 2 | CDP client, automation verbs | done |
+| 3 | Proxy manager, per-profile local ports, geo resolution | done |
+| 4 | Encryption at rest; `KeychainKeySource` exists | type done; default bin wiring pending |
+| 5 | Local HTTP API, MCP server, HollowApp | done |
+| 6 | Environment consistency validator | library in use, diagnostic only; CLI pending |
+| 7 | Crash recovery, hardening, threat model | planned |
+| 8 | Per-profile cookie import, export and pruning | planned |
+
+Fingerprint **spoofing** is out of scope. The validator (phase 6) is
+diagnostic: it reports whether an environment leaks its real OS, GPU, geo, or
+automation state. Making a browser *lie* well enough to defeat bot detection is
+a separate project with a different threat model, and this one does not attempt
+it.
+
+## The API
+
+Three front ends sit on one service layer (`crates/api/src/service.rs`). None
+contains rules of its own: anything one enforces and the other does not is a
+rule the other leaks, so validation and error mapping live in the service and the
+front ends only parse a request and call one method.
+
+### HTTP
+
+```sh
+HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-api
+```
+
+`HOLLOW_API_PORT` overrides the port, which defaults to 8787.
+
+The listener is loopback-only and the bind address is not caller-configurable.
+
+| Method | Path | Auth | |
+|---|---|---|---|
+| `GET` | `/` | host only | the control panel |
+| `GET` | `/healthz` | bearer | liveness |
+| `GET` `POST` | `/proxies` | bearer | list, create |
+| `GET` `PUT` `DELETE` | `/proxies/{id}` | bearer | read, replace, delete |
+| `GET` `POST` | `/profiles` | bearer | list, create |
+| `GET` `DELETE` | `/profiles/{id}` | bearer | read, delete |
+| `PATCH` | `/profiles/{id}` | bearer | replace settings (partial profile update) |
+| `POST` | `/profiles/{id}/launch` | bearer | start a browser for it |
+| `POST` | `/profiles/{id}/stop` | bearer | stop that browser |
+| `POST` | `/profiles/{id}/fingerprint` | bearer | probe a running browser |
+| `GET` `PUT` | `/appearance` | bearer | read, set the panel skin |
+| `POST` | `/profiles/{id}/task` | bearer | start an agent task |
+| `GET` | `/tasks` | bearer | list every task |
+| `GET` | `/tasks/{id}` | bearer | read one task's steps and result |
+| `POST` | `/tasks/{id}/cancel` | bearer | cancel a task |
+| `GET` `PUT` | `/agent/config` | bearer | read, set the agent's model provider |
+
+
+Cookie jar routes (`GET/POST/DELETE /profiles/{id}/cookies…`) are not shipped yet;
+they land with Phase 8 / the completion plan's cookie slice. HollowApp hides the
+Cookies UI until those routes exist.
+
+Every request needs `Authorization: Bearer <token>`, where the token is a random
+64 hex characters in `<data_root>/api.token`, mode `0600`. `GET /` is the one
+exception and is covered by [The panel is unauthenticated on
+purpose](#the-panel-is-unauthenticated-on-purpose).
+
+### Control panel
+
+`http://127.0.0.1:8787/` is a single self-contained page for creating and
+deleting profiles and proxies and for changing the panel's own appearance. It
+ships no assets, needs no build step, and talks to the API above.
+
+Appearance is four closed enums — `theme`, `accent`, `radius`, `density` — held
+in `<data_root>/appearance.json` and shared with the MCP front end. There is
+nothing free-form: a skin is a set of constants resolved server-side, so there
+is no path by which a stored value becomes a style, a selector, or a script.
+Writing a skin needs the token; the panel can only ask.
+
+The panel themes Hollow's own UI, and the same skin is applied to the browser's
+own UI as well. Nothing is written into a profile's `data/`, and
+`Profile.color` remains an independent list tint for the browser window.
+
+### Browser theming
+
+The same `theme` and `accent` that colour the panel also colour the browser
+itself. Hollow writes them as a generated Chrome theme extension to
+`<data_root>/browser-theme/` and passes that directory to `--load-extension`, so
+a profile picks up the skin at launch with no page CSS and no CDP injection.
+Nothing in a profile's `data/` is touched.
+
+This works by recolouring, not reshaping. Chrome's theming system is a fixed
+table of colour slots, not CSS: `frame`, `toolbar`, tab text, the omnibox, and
+the new-tab page can all be set, and in Chromium's
+`NotOverwritableByUserThemeProperties` the active tab background, tab strokes
+and the window control buttons cannot. So of the four appearance fields:
+
+| field     | panel | browser |
+| --------- | ----- | ------- |
+| `theme`   | yes   | yes     |
+| `accent`  | yes   | yes     |
+| `radius`  | yes   | **no**  |
+| `density` | yes   | **no**  |
+
+`radius` and `density` are dropped for the browser because no manifest can
+express them. Chrome-branded builds also ignore `--load-extension` entirely as
+of Chrome 137, and the `--disable-features=DisableLoadExtensionCommandLineSwitch`
+workaround was removed in 142 — the flag is honoured by unbranded builds such as
+Chrome for Testing, Chromium and Brave. A themed browser therefore has to be
+one of those, pinned under `<data_root>/engines/<version>/`; a themed panel
+works with any engine.
+
+Install one with:
+
+```sh
+HOLLOW_DATA_DIR=~/.local/share/hollow ./scripts/fetch-engine.sh
+```
+
+It resolves the current stable Chrome for Testing, unpacks it under
+`engines/<version>/`, and writes the version to `engines/current`. Pass a version
+to pin a specific one, or `--force` to reinstall. There is no default data
+directory here, deliberately: `hollow-api` and `hollow-mcp` both refuse to start
+without `HOLLOW_DATA_DIR`, and a default in only one of the three places would
+report a successful pin into a directory the app never reads.
+
+A themed launch with nothing pinned fails with `no_vendored_engine` rather than
+starting an unthemed browser, since the two look identical until you notice.
+
+The generated directory is rewritten only when the resolved colours change, and
+`--load-extension` is read at startup, so a skin change takes effect on the
+next launch. Delete `<data_root>/browser-theme/` to uninstall.
+
+### Launching a profile
+
+```
+POST /profiles/{id}/launch   {"themed": true}   → { profile_id, engine, debug_port, themed }
+POST /profiles/{id}/stop                        → 204
+```
+
+`themed` is optional and defaults to `false`, which uses the system browser. Both
+routes need the token like every other, and both report what actually happened:
+`themed` in the response says whether the extension was passed, and a failure
+comes back as a specific cause (`no_vendored_engine`, `already_running`,
+`no_port`, …) rather than a generic error, because those need different fixes.
+
+A launch starts the profile's proxy before the browser, and the endpoint lives
+exactly as long as the process does: stopping the profile stops the proxy, and a
+browser that exits on its own is forgotten on the next launch so the profile can
+be started again.
+
+A CDP override is per-target, so the identity a profile claims has to follow
+targets, not only the page that existed at attach. A launch with overrides
+installed also starts a browser-level watcher that applies the same user agent,
+platform, client hints, locale and timezone to every page and iframe the
+browser opens later — Ctrl+T, a `target="_blank"` link, a `window.open` —
+holding each new target at startup until its overrides have landed. Client
+hints (`userAgentMetadata`) are derived from the override string itself: the
+`Sec-CH-UA-*` headers, `navigator.userAgentData`, `platformVersion` and the
+Android `model` all repeat what the user agent claims rather than what the
+host is, so the two cannot contradict each other. The watcher lives exactly as
+long as the browser it supervises.
+
+### Fingerprinting a running profile
+
+```
+POST /profiles/{id}/fingerprint   → { findings[], worst_severity, fatal_count, warning_count,
+                                     info_count, verified, snapshot }
+```
+
+This attaches to the profile's own running browser over CDP, evaluates one
+read-only probe, and reports which of its signals contradict each other. It is
+`POST` and not `GET` because it is not a read of the server's state: the probe
+runs in the page, and a retried `GET` would re-run it.
+
+Three consequences worth stating plainly:
+
+- The profile must be running. Stopped is a `409`, not an empty report — an
+  empty report and a profile that was never checked must not look alike.
+- It probes *this profile's browser*, not the machine Hollow runs on. That is
+  what makes the answer worth having.
+- It reports. It does not patch, spoof, or hide anything, and the probe
+  navigates nowhere. See [Fingerprint spoofing is out of
+  scope](#engine).
+
+`verified` is the honest part of the response: it says the probe actually
+reached a browser. The control panel shows "not checked yet" until a report
+exists, and discards a report when the profile stops, so a stale green is not
+possible.
+
+`crates/validator` is a library today: the HTTP fingerprint route and tests call
+`collect` + `check`. A standalone `hollow-validator` CLI is planned; until it
+ships, treat Phase 6 as diagnostic-only via the API, not a separate binary.
+
+### MCP
+
+```sh
+HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
+```
+
+Nineteen tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
+`delete_proxy`, `list_profiles`, `create_profile`, `update_profile`,
+`delete_profile`, `get_appearance`, `set_appearance`, `launch_profile`,
+`stop_profile`, `fingerprint_profile`, `run_task`, `get_task`, `cancel_task`,
+`get_agent_config`, `set_agent_config`.
+
+### Agentic automation
+
+The control panel's Agents tab (or the HTTP routes, or the MCP tools) can
+drive a profile's browser with an LLM: a task in words is executed one action
+at a time — observe, decide, act, repeat — until it finishes or its step
+budget runs out. The profile's browser is started if it is not already
+running, so "run this task on that profile" is one call whether the profile
+is stopped or not. Every step is recorded with the model's decision and its
+outcome, and the step list is the whole truth of what the model did.
+
+The agent needs an OpenAI-compatible chat-completions endpoint (any
+provider, any model, local or hosted). Its configuration lives in
+`<data_root>/agent.json` with mode `0600`, or through the `HOLLOW_AGENT_*`
+environment variables for scripted runs. The key is stored and never read
+back: the config view reports only whether one is present, the same shape
+the proxy store uses for its passwords.
+
+```sh
+# Start the HTTP API, which auto-loads the agent configuration.
+hollow-api
+
+# Or use MCP: the same tools over stdio.
+hollow-mcp
+```
+
+The control panel's Agents tab also speaks the same routes: pick a profile,
+type a task, watch the model's decisions appear step by step.
+
+## Security notes
+
+- Proxy passwords are never returned by list or summary endpoints, and `Debug`
+  impls are redacted so credentials cannot reach a log line via derived
+  formatting.
+- The panel's skin is a set of constants, not user CSS. There is no stored value
+  that becomes a selector, a style, or a script; the four appearance fields are
+  closed enums and an unknown field is refused rather than ignored.
+- The generated browser theme is likewise constants only, and the path passed to
+  `--load-extension` is Hollow's own rather than user-settable. That flag is a
+  code-execution primitive — Chrome runs whatever `manifest.json` it finds at
+  the path — so a profile-supplied extension directory is never passed to it.
+- Archives are **untrusted input**. The format is unsigned; a checksum detects
+  truncation, not a malicious author. Path traversal on unpack is refused.
+- Imported profiles get a fresh id. Reusing one would collide on the database
+  row and the lock.
+
+### Credentials at rest
+
+Proxy passwords are sealed with XChaCha20-Poly1305 before they reach SQLite.
+`a_password_never_reaches_disk_in_the_clear` reads every byte of the database
+and its WAL looking for the password, and fails if it finds any.
+
+XChaCha rather than AES-GCM for one specific reason: the store is opened and
+closed repeatedly over a profile's life, so any nonce scheme that depends on a
+counter persisting across process restarts is one restart away from a
+(key, nonce) repeat, and under a single key that leaks plaintext XOR. A 192-bit
+random nonce does not have that failure mode, so nonces are simply generated
+and not stored.
+
+Sealed values are bound to their row by associated data. A password cannot be
+lifted out of one proxy and pasted into another, which is a more likely attack
+than breaking the cipher.
+
+**The key is the weak point, not the cipher.** A database is only as protected
+as the key that opens it, so the key's location is a deliberate choice and not a
+detail:
+
+| Source | For | Cost |
+|---|---|---|
+| macOS keychain (`KeychainKeySource`) | implemented in `hollow-store`; not yet the default in `hollow-api` / `hollow-mcp` bins | needs an unlocked login keychain; fails in a headless or SSH session |
+| `0600` key file | **current default** in the bins (file then env) | weaker against anyone who can already read the data directory |
+| `HOLLOW_MASTER_KEY` | CI, scripted installs; consulted after the file today | read-only; a shell profile outlives the process |
+
+There is no hidden fallback between them. Generating a *second* key because the
+preferred source was unavailable would strand every existing row as
+undecryptable, and the failure would surface much later as "my proxies stopped
+working".
+
+Losing the key loses every stored password. It is not recoverable, and the
+error says so rather than pretending otherwise. There is no re-derivation path
+because the passwords are not derived from anything we hold.
+
+### The local API is the interesting target
+
+The API launches and navigates real browsers, so anything that can reach it can
+drive a browser that may be logged into someone's accounts. The server is on
+loopback, so the attacker is not a stranger on the network — it is **a web page
+in the user's own browser**, and it gets two independent defences:
+
+* **A bearer token** in a `0600` file. The page cannot read it. It is never put
+  in argv (visible in `ps`) and never in the environment (inherited by every
+  child process), because both leak the secret to anything that can list
+  processes or read `/proc`.
+* **A `Host` check** against the two loopback spellings the server can actually
+  be reached by. A page at `evil.com` can arrange for `evil.com` to resolve to
+  `127.0.0.1` (DNS rebinding) and then send a *simple* cross-origin `POST` that
+  triggers no preflight. That request arrives carrying `Host: evil.com` and is
+  rejected before the token is considered.
+
+Neither is sufficient alone: the token is what actually stops the attack, and the
+`Host` check turns a cross-origin attempt into a 403 in the log rather than a
+silent success. Duplicate `Host` or `Authorization` headers are refused outright
+rather than resolved, since which copy wins is a guess about how whatever sits
+in front of the server will parse the same bytes.
+
+Rejections return the bare body `forbidden` and log the reason. Naming which
+check failed hands a prober a map of what to try next.
+
+**What this does not defend:** malware already running as this user can read the
+token file. Nothing here stops that, and claiming otherwise would be worse than
+saying it. The token defends against other local processes and against the
+browser, not against code that already has the user's privileges.
+
+### The panel is unauthenticated on purpose
+
+`GET /` is the one route that runs on the `Host` check alone, and it serves a
+document containing the token. That sounds like handing the credential to
+`evil.com` and deserves the reasoning.
+
+It does not, because the `Host` check is not a formality and the response is not
+readable cross-origin. A page on another origin can *send* a request here, but
+it cannot read the response: there are no CORS headers, so the browser will not
+hand a cross-origin document the body. DNS rebinding is what the `Host` check
+stops, and a rebound request arrives carrying `Host: evil.com` and is rejected
+before the document is rendered. The remaining reader is a user at the keyboard
+on their own machine, which is the case this is for.
+
+The costs are accepted deliberately, and the tests hold the line:
+
+- The token appears in **exactly one** response. If a second one ever carried
+  it, the single-origin argument stops being single-origin.
+- The panel answers `GET` only, and only `/`. There is no fallback route, so
+  `/index.html` and friends are 404s that do not serve the document.
+- The document is a **byte-for-byte constant** given the skin. A stored value —
+  a profile name, a proxy host — never reaches it. Stored text is only ever
+  written with `textContent`; the document is rejected at startup if it
+  contains an HTML sink.
+- It is served `no-store`, `nosniff`, `DENY`, and `no-referrer`, so it is not
+  cached, sniffed into another type, framed, or leaking the URL anywhere.
+
+Rendering fails closed. The token is interpolated into a JS string literal, and
+the handler refuses to render rather than serve a document that terminates the
+literal early — a broken page served as `200` is a page someone will sit and
+stare at.
+
+### Credentials cannot cross the API boundary
+
+Not "are filtered out" — there is nowhere for them to go. `ProxyView`, the only
+read type the HTTP handlers and MCP tools return, has no password field and no
+catch-all for unknown fields. A future endpoint that serialised a stored config
+directly would not compile, let alone ship.
+
+Credentials are still *written*, because a proxy cannot be configured without
+them. They are taken as input, sealed, and dropped. `update_proxy` is a
+**replacement**: omit `username`/`password` and the stored credentials are
+cleared, because patch semantics would leave a proxy silently authenticating
+with a password the caller believed they had removed.
+
+The MCP stdio server gets none of the token machinery, deliberately. A client
+launches it as a child process, so the process boundary is the trust boundary —
+there is nothing to authenticate. The one thing it keeps is the redaction
+guarantee above, and the tests on both sides assert it independently.
+
+### Fail-closed, deliberately
+
+A proxy that cannot reach its upstream **fails the request**. It never falls
+back to a direct connection. A browser that quietly goes direct looks identical
+to one that is proxied, so every leak that feature would permit would be silent
+— and the failure would be discovered by whoever is watching the traffic, not
+by us. `a_refused_destination_fails_rather_than_going_direct` pins this.
+
+For the same reason the local endpoint refuses to proxy to a loopback or
+link-local address. A compromised or misconfigured upstream must not be able to
+walk the browser back onto the host network through the thing that is supposed
+to be isolating it.
+
+### DNS
+
+A proxied profile is launched with `MAP * ~NOTFOUND`, so Chrome resolves
+nothing itself and every hostname is carried in the SOCKS5 CONNECT for the proxy
+to resolve. Without this the host's resolver still sees every hostname visited,
+which hands the browsing history to the local network while the traffic itself
+is proxied — a leak that looks correct from the outside.
+
+The loopback exemptions in that rule are load-bearing, not hygiene. Chrome
+resolves the proxy server's own address through the same resolver, so exempting
+only the name `localhost` also blocks the literal `127.0.0.1` the local endpoint
+is bound to. The symptom is `ERR_PROXY_CONNECTION_FAILED` on every request, with
+the proxy itself healthy. This was found by the browser e2e test, not by
+reading the code.

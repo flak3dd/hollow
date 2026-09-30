@@ -1,0 +1,30 @@
+[package]
+name = "hollow-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "SQLite persistence and migrations for Hollow"
+
+[dependencies]
+hollow-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+time.workspace = true
+rusqlite = { workspace = true, features = ["bundled"] }
+tracing.workspace = true
+chacha20poly1305.workspace = true
+zeroize.workspace = true
+
+# Keychain access shells out to `/usr/bin/security` on macOS. It is only pulled
+# in on that platform, and only as a default: a build that has no usable
+# keychain (a container, a CI runner, an SSH session with no login keychain
+# unlocked) must still compile and run with the file key source.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { workspace = true, optional = true }
+
+[features]
+default = ["keychain"]
+keychain = ["dep:keyring"]

@@ -1,0 +1,404 @@
+//
+//  ServerController.swift
+//  Hollow
+//
+//  Owns the `hollow-api` child process for the lifetime of the app.
+//
+//  Three things here are load-bearing and easy to get wrong:
+//
+//  * The child is started as a real `Process`, not `nohup`. A detached server
+//    outlives the app that owns it, and then two instances fight over the same
+//    SQLite file.
+//  * Shutdown sends **SIGINT**, not SIGTERM. The server's only shutdown path is
+//    `tokio::signal::ctrl_c()`, which on Unix means SIGINT; a SIGTERM would
+//    kill it outright, mid-write.
+//  * Browsers are stopped *before* the server goes away. The server has no
+//    `Drop` that reaps Chrome, so terminating it first would strand a browser
+//    per running profile, still running the logged-in session, with no parent.
+//    `AppModel` stops the profiles; this type only has to make sure the server
+//    is really gone afterwards.
+//
+
+import AppKit
+import Darwin
+import Foundation
+import Observation
+
+enum ServerState: Equatable {
+    case stopped
+    case starting
+    case running(port: Int)
+    case failed(String)
+
+    var isRunning: Bool { if case .running = self { true } else { false } }
+    var isStarting: Bool { if case .starting = self { true } else { false } }
+}
+
+/// A log sink that pipe readers can write to from any thread.
+///
+/// The server writes to a pipe, so reads arrive on a Foundation queue rather
+/// than the main actor. This is the narrow, explicitly-unchecked seam that lets
+/// those threads append without hopping actors on every line.
+///
+/// Lines are also appended to a file, because the usual time to need this log
+/// is *after* a failed launch, and an in-memory buffer is gone by then.
+final class LogBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+    private let limit = 500
+    private let fileURL: URL?
+    private let fileHandle: FileHandle?
+
+    init(fileURL: URL?) {
+        self.fileURL = fileURL
+        guard let fileURL else {
+            self.fileHandle = nil
+            return
+        }
+        // Truncate, so each run starts from a clean slate and a stale file
+        // never gets mistaken for this launch's output.
+        FileManager.default.createFile(atPath: fileURL.path, contents: nil)
+        self.fileHandle = try? FileHandle(forWritingTo: fileURL)
+    }
+
+    func append(_ line: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        storage.append(line)
+        if storage.count > limit {
+            storage.removeFirst(storage.count - limit)
+        }
+        if let fileHandle {
+            fileHandle.write(Data((line + "\n").utf8))
+        }
+    }
+
+    func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        storage.removeAll()
+        if let fileHandle {
+            // Re-open, which is the only way to get a truncated file without
+            // holding the descriptor the server is still writing to.
+            try? fileHandle.truncate(atOffset: 0)
+        }
+    }
+
+    var location: URL? { fileURL }
+
+    func drain() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
+@MainActor
+@Observable
+final class ServerController {
+    private(set) var state: ServerState = .stopped
+    private(set) var logBox = LogBox(fileURL: nil)
+
+    /// Debug ports of browsers this app launched. Kept so shutdown can reap a
+    /// browser that outlived the server.
+    private(set) var browserPorts: Set<Int> = []
+
+    private var process: Process?
+    private var pipes: [Pipe] = []
+    private var client: APIClient?
+    private var port: Int = 0
+
+    // MARK: - Paths
+
+    /// Where profiles, keys, the token and engines live.
+    let dataRoot: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(filePath: NSHomeDirectory()).appending(path: "Library/Application Support")
+        return base.appending(path: "Hollow")
+    }()
+
+    private var tokenURL: URL { dataRoot.appending(path: "api.token") }
+
+    /// The server binary, preferring an explicit override, then the copy inside
+    /// the app bundle, then a debug build in the checkout.
+    nonisolated static func resolveServerBinary() -> URL? {
+        let fm = FileManager.default
+        if let override = ProcessInfo.processInfo.environment["HOLLOW_API_BIN"] {
+            let url = URL(filePath: override)
+            if fm.isExecutableFile(atPath: url.path) { return url }
+        }
+        if let bundled = Bundle.main.url(forResource: "hollow-api", withExtension: nil),
+           fm.isExecutableFile(atPath: bundled.path) {
+            return bundled
+        }
+        // `#filePath` is .../apps/HollowApp/Sources/HollowApp/ServerController.swift
+        // 5 deletions are required to reach the repository root:
+        // 1: ServerController.swift, 2: HollowApp, 3: Sources, 4: HollowApp, 5: apps
+        var checkoutRoot = URL(filePath: #filePath)
+        for _ in 0..<5 {
+            checkoutRoot = checkoutRoot.deletingLastPathComponent()
+        }
+        let cwd = URL(filePath: fm.currentDirectoryPath)
+        let candidates = [
+            checkoutRoot.appending(path: "target/debug/hollow-api"),
+            checkoutRoot.appending(path: "target/release/hollow-api"),
+            cwd.appending(path: "target/debug/hollow-api"),
+            cwd.appending(path: "target/release/hollow-api"),
+            cwd.appending(path: "../../target/debug/hollow-api"),
+            cwd.appending(path: "../../target/release/hollow-api"),
+            checkoutRoot.appending(path: "apps/HollowApp/build/Hollow.app/Contents/Resources/hollow-api"),
+        ]
+        for candidate in candidates {
+            if fm.isExecutableFile(atPath: candidate.path) { return candidate }
+        }
+        return nil
+    }
+
+    // MARK: - Lifecycle
+
+    func start() async {
+        guard !state.isRunning, case .stopped = state else { return }
+
+        guard let binary = Self.resolveServerBinary() else {
+            state = .failed(
+                "Could not find hollow-api. Build it with `cargo build -p hollow-api --bin hollow-api`, "
+                    + "or set HOLLOW_API_BIN to its path."
+            )
+            return
+        }
+
+        state = .starting
+        try? FileManager.default.createDirectory(at: dataRoot, withIntermediateDirectories: true)
+        logBox = LogBox(fileURL: dataRoot.appending(path: "server.log"))
+        logBox.append("— log opened \(logBox.location?.path ?? "in memory") —")
+
+        let chosenPort = Self.freePort()
+        let child = Process()
+        child.executableURL = binary
+        child.currentDirectoryURL = dataRoot
+
+        var environment = ProcessInfo.processInfo.environment
+        environment["HOLLOW_DATA_DIR"] = dataRoot.path
+        environment["HOLLOW_API_PORT"] = String(chosenPort)
+        environment["RUST_LOG"] = environment["RUST_LOG"] ?? "info"
+        child.environment = environment
+
+        // Both streams are drained. A server whose stderr pipe fills up blocks
+        // on the next write, which looks exactly like a hang.
+        let box = logBox
+        let attach: (Pipe) -> Void = { pipe in
+            let handle = pipe.fileHandleForReading
+            handle.readabilityHandler = { readable in
+                let chunk = readable.availableData
+                guard !chunk.isEmpty, let text = String(data: chunk, encoding: .utf8) else { return }
+                for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+                    box.append(String(line))
+                }
+            }
+        }
+        let out = Pipe()
+        let err = Pipe()
+        child.standardOutput = out
+        child.standardError = err
+        attach(out)
+        attach(err)
+        pipes = [out, err]
+
+        do {
+            try child.run()
+        } catch {
+            state = .failed("Could not start the server: \(error.localizedDescription)")
+            return
+        }
+        process = child
+        port = chosenPort
+        logBox.append("— starting server on port \(chosenPort) —")
+
+        // The child may have died on the spot (bad data root, engine missing).
+        try? await Task.sleep(for: .milliseconds(150))
+        if !child.isRunning {
+            state = .failed("The server exited immediately. See the log below.")
+            process = nil
+            return
+        }
+
+        let base = URL(string: "http://127.0.0.1:\(chosenPort)")!
+
+        // The token is read before the readiness probe, not after, because the
+        // server authenticates `/healthz` like every other route. On a first run
+        // the file is created by the child, so this waits briefly for it to
+        // appear rather than failing the whole start.
+        guard let token = await waitForToken() else {
+            shutdownChild()
+            state = .failed("The server is running but its token file never appeared.")
+            return
+        }
+
+        let probe = APIClient(baseURL: base, token: token)
+        guard await waitForHealth(probe) else {
+            let reason = child.isRunning ? "timed out" : "exited before becoming ready"
+            shutdownChild()
+            state = .failed("The server \(reason). See the log below.")
+            return
+        }
+
+        client = APIClient(baseURL: base, token: token)
+        state = .running(port: chosenPort)
+        logBox.append("— server ready on port \(chosenPort) —")
+    }
+
+    func stop() async {
+        guard let child = process else {
+            state = .stopped
+            return
+        }
+        logBox.append("— stopping server —")
+
+        // SIGINT, because that is the signal the server actually listens for.
+        child.interrupt()
+        let exited = await waitForExit(of: child, timeout: 5)
+        if !exited {
+            // It ignored the polite request; escalate rather than leave an
+            // orphan holding the database.
+            child.terminate()
+            _ = await waitForExit(of: child, timeout: 2)
+        }
+        shutdownChild()
+        reapStrandedBrowsers()
+        browserPorts.removeAll()
+        state = .stopped
+    }
+
+    /// Releases the child and its pipes.
+    ///
+    /// The readability handlers are cleared first: a pipe with a live handler
+    /// keeps its file descriptor watched, so without this the app would spin
+    /// forever on a child that is already gone.
+    private func shutdownChild() {
+        if let child = process {
+            child.terminationHandler = nil
+            if child.isRunning { child.interrupt() }
+        }
+        for pipe in pipes {
+            pipe.fileHandleForReading.readabilityHandler = nil
+        }
+        pipes.removeAll()
+        process = nil
+        client = nil
+    }
+
+    // MARK: - Access
+
+    /// The client, or `nil` when the server is not running. Views treat `nil`
+    /// as "not ready" rather than as an error.
+    var api: APIClient? { client }
+
+    func noteBrowserLaunched(onDebugPort port: Int) {
+        browserPorts.insert(port)
+    }
+
+    func noteBrowserStopped(onDebugPort port: Int) {
+        browserPorts.remove(port)
+    }
+
+    /// Opens the HTML panel in the default browser. The panel reads its token
+    /// from the server, so the plain URL is enough and no secret goes into the
+    /// address bar or the browser's history.
+    func openPanel() {
+        guard case let .running(port) = state else { return }
+        NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(port)/")!)
+    }
+
+    func revealDataRoot() {
+        NSWorkspace.shared.activateFileViewerSelecting([dataRoot])
+    }
+
+    // MARK: - Helpers
+
+    private func readToken() -> String? {
+        guard let text = try? String(contentsOf: tokenURL, encoding: .utf8) else { return nil }
+        let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.isEmpty ? nil : token
+    }
+
+    /// Reads the token, allowing a few seconds for a first run's file to appear.
+    private func waitForToken() async -> String? {
+        for _ in 0..<30 {
+            if let token = readToken() { return token }
+            if let child = process, !child.isRunning { return nil }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return nil
+    }
+
+    private func waitForHealth(_ probe: APIClient) async -> Bool {
+        for _ in 0..<80 {  // ~12s at 150ms
+            if let child = process, !child.isRunning { return false }
+            if (try? await probe.health()) != nil { return true }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        return false
+    }
+
+    /// Polls rather than awaiting `terminationHandler`, which is awkward to use
+    /// exactly once from an async context.
+    private func waitForExit(of child: Process, timeout: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if !child.isRunning { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return !child.isRunning
+    }
+
+    /// Kills any browser still holding a debug port this app opened.
+    ///
+    /// Deliberately matched on the specific port rather than on any parentage:
+    /// a session the user opened by other means is not this app's to reap.
+    private func reapStrandedBrowsers() {
+        let ports = browserPorts
+        for port in ports {
+            let pattern = "remote-debugging-port=\(port)"
+            let process = Process()
+            process.executableURL = URL(filePath: "/usr/bin/pkill")
+            process.arguments = ["-f", pattern]
+            process.standardOutput = Pipe()
+            process.standardError = Pipe()
+            try? process.run()
+            process.waitUntilExit()
+        }
+    }
+
+    /// Asks the kernel for an unused loopback port.
+    ///
+    /// A bind-then-close probe, so a relaunch after a crash does not fail on a
+    /// port the previous process has not finished releasing.
+    private static func freePort() -> Int {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return 8787 }
+        defer { close(fd) }
+
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = 0
+        address.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                bind(fd, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
+        guard bound else { return 8787 }
+
+        var assigned = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &assigned) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                getsockname(fd, sockaddrPointer, &length)
+            }
+        }
+        let port = Int(UInt16(bigEndian: assigned.sin_port))
+        return port == 0 ? 8787 : port
+    }
+}

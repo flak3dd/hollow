@@ -1,0 +1,27 @@
+[package]
+name = "hollow-e2e"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "End-to-end tests that drive a real browser. Ignored by default."
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+hollow-core.workspace = true
+hollow-store.workspace = true
+hollow-profile.workspace = true
+hollow-supervisor.workspace = true
+hollow-cdp.workspace = true
+hollow-proxy.workspace = true
+hollow-gateway = { workspace = true, features = ["test-support"] }
+hollow-validator.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

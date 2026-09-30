@@ -1,0 +1,692 @@
+//
+//  AppModel.swift
+//  Hollow
+//
+//  The app's single source of truth.
+//
+//  It owns the server, mirrors the server's profile list, and remembers which
+//  profiles this app launched so it can offer an accurate Stop control and —
+//  more importantly — so it can stop them before the server goes away. The
+//  server does not reap browsers on exit, so that ordering is the difference
+//  between quitting cleanly and leaving a logged-in Chrome running with no
+//  parent.
+//
+
+import Foundation
+import Observation
+
+/// A transient message shown at the top of the window.
+struct Banner: Identifiable, Equatable {
+    enum Level: Equatable {
+        case info, success, failure
+    }
+
+    let id = UUID()
+    let level: Level
+    let text: String
+}
+
+@MainActor
+@Observable
+final class AppModel {
+    let server = ServerController()
+
+    private(set) var profiles: [Profile] = []
+    private(set) var proxies: [ProxyView] = []
+    private(set) var skin: Skin = .default
+
+    /// Profiles this app has running, mapped to the CDP port they came up on.
+    private(set) var running: [String: Int] = [:]
+
+    /// Profiles with a launch or stop in flight, so buttons can be disabled.
+    private(set) var busy: Set<String> = []
+
+    /// The last fingerprint report per profile, and which checks are in flight.
+    ///
+    /// Kept per profile rather than as one report because two profiles can be
+    /// running at once with different proxies, and a single slot would overwrite
+    /// one profile's answer with another's.
+    private(set) var fingerprints: [String: FingerprintReport] = [:]
+    private(set) var checkingFingerprint: Set<String> = []
+
+    /// Cookies loaded from a running profile, and which profiles have a load
+    /// or import in flight.
+    private(set) var cookies: [String: [CookieItem]] = [:]
+    private(set) var loadingCookies: Set<String> = []
+    private(set) var importingCookies: Set<String> = []
+    /// The last import report, so the UI can show what was skipped.
+    private(set) var lastImportResult: [String: CookieImportResult] = [:]
+
+    var banner: Banner?
+    var selectedProfileId: String?
+    var logRevision: Int = 0
+
+    var serverState: ServerState { server.state }
+
+    var selectedProfile: Profile? {
+        profiles.first { $0.id == selectedProfileId }
+    }
+
+    // MARK: - Server
+
+    func startServer() async {
+        await server.start()
+        switch server.state {
+        case .running:
+            banner = Banner(level: .success, text: "Server running.")
+            await refresh()
+        case let .failed(reason):
+            banner = Banner(level: .failure, text: reason)
+        default:
+            break
+        }
+    }
+
+    /// Stops every browser this app launched, then the server.
+    ///
+    /// The order is the whole point: SIGINT-ing the server while a browser is
+    /// still up strands it, and the user has no way back to it.
+    func stopServer() async {
+        await stopAllBrowsers()
+        cleanupAgentTasks()
+        await server.stop()
+        running.removeAll()
+        banner = Banner(level: .info, text: "Server stopped.")
+    }
+
+    // MARK: - Refreshing
+
+    func refresh() async {
+        guard let api = server.api else {
+            profiles = []
+            proxies = []
+            return
+        }
+        do {
+            async let fetchedProfiles = api.listProfiles()
+            async let fetchedProxies = api.listProxies()
+            profiles = try await fetchedProfiles
+            proxies = try await fetchedProxies
+            if let skin = try? await api.getSkin() { self.skin = skin }
+            syncSelection()
+        } catch {
+            report(error, doing: "load your data")
+        }
+    }
+
+    private func syncSelection() {
+        if let selectedProfileId, profiles.contains(where: { $0.id == selectedProfileId }) { return }
+        selectedProfileId = profiles.first?.id
+    }
+
+    // MARK: - Profiles
+
+    func select(_ profile: Profile) {
+        selectedProfileId = profile.id
+    }
+
+    func createProfile() async {
+        guard let api = server.api else { return }
+        let spec = ProfileSpec(
+            name: uniqueName(basedOn: "New profile"),
+            color: nil,
+            geometry: nil,
+            settings: .default,
+            proxyId: nil
+        )
+        do {
+            let created = try await api.createProfile(spec)
+            await refresh()
+            selectedProfileId = created.id
+            banner = Banner(level: .success, text: "Created \(created.name).")
+        } catch {
+            report(error, doing: "create that profile")
+        }
+    }
+
+    /// Writes a spec. Every field is sent, because the server replaces rather
+    /// than merges: an omitted key would come back as the default, not as what
+    /// it was.
+    func save(profileId: String, spec: ProfileSpec) async {
+        guard let api = server.api else { return }
+        busy.insert(profileId)
+        defer { busy.remove(profileId) }
+        do {
+            let updated = try await api.updateProfile(id: profileId, spec: spec)
+            await refresh()
+            selectedProfileId = updated.id
+            banner = Banner(level: .success, text: "Saved \(updated.name).")
+        } catch {
+            report(error, doing: "save that profile")
+        }
+    }
+
+    func deleteProfile(id: String) async {
+        guard let api = server.api, let profile = profiles.first(where: { $0.id == id }) else { return }
+        busy.insert(id)
+        defer { busy.remove(id) }
+        do {
+            if running[id] != nil {
+                _ = try? await api.stop(profileId: id)
+                forgetBrowser(for: id)
+            }
+            try await api.deleteProfile(id: id)
+            await refresh()
+            banner = Banner(level: .info, text: "Deleted \(profile.name).")
+        } catch {
+            report(error, doing: "delete that profile")
+        }
+    }
+
+    private func uniqueName(basedOn base: String) -> String {
+        let existing = Set(profiles.map { $0.name })
+        guard existing.contains(base) else { return base }
+        var n = 2
+        while existing.contains("\(base) \(n)") { n += 1 }
+        return "\(base) \(n)"
+    }
+
+    // MARK: - Proxies
+
+    /// Creates or replaces a proxy from a draft.
+    ///
+    /// The draft decides whether it is an insert or an update, so the editor
+    /// only has to hand over one thing.
+    @discardableResult
+    func save(_ draft: ProxyDraft) async -> ProxyView? {
+        guard let api = server.api else { return nil }
+        guard let input = draft.input else {
+            banner = Banner(
+                level: .failure,
+                text: draft.validationMessage ?? "That proxy is not complete yet."
+            )
+            return nil
+        }
+        busy.insert(draft.id ?? "new-proxy")
+        defer { busy.remove(draft.id ?? "new-proxy") }
+        do {
+            let saved: ProxyView
+            if let id = draft.id {
+                saved = try await api.updateProxy(id: id, input: input)
+            } else {
+                saved = try await api.createProxy(input)
+            }
+            await refresh()
+            banner = Banner(level: .success, text: "Saved \(saved.name).")
+            return saved
+        } catch {
+            report(error, doing: "save that proxy")
+            return nil
+        }
+    }
+
+    func deleteProxy(id: String) async {
+        guard let api = server.api, let proxy = proxies.first(where: { $0.id == id }) else { return }
+        busy.insert(id)
+        defer { busy.remove(id) }
+        do {
+            try await api.deleteProxy(id: id)
+            await refresh()
+            banner = Banner(level: .info, text: "Deleted \(proxy.name).")
+        } catch {
+            report(error, doing: "delete that proxy")
+        }
+    }
+
+    /// True when a profile still points at this proxy. Deleting it would either
+    /// fail on the server or silently drop those profiles onto a direct
+    /// connection, so the editor asks first.
+    func proxyInUse(_ id: String) -> [Profile] {
+        profiles.filter { $0.proxyId == id }
+    }
+
+    // MARK: - Launch
+
+    func launchSelected() async {
+        guard let api = server.api, let profile = selectedProfile else { return }
+        busy.insert(profile.id)
+        defer { busy.remove(profile.id) }
+        do {
+            let result = try await api.launch(profileId: profile.id)
+            running[profile.id] = result.debugPort
+            server.noteBrowserLaunched(onDebugPort: result.debugPort)
+            banner = Banner(
+                level: .success,
+                text: "Launched \(profile.name) on \(result.engine) (port \(result.debugPort))."
+            )
+        } catch {
+            report(error, doing: "launch that profile")
+        }
+    }
+
+    func stopSelected() async {
+        guard let api = server.api, let profile = selectedProfile else { return }
+        busy.insert(profile.id)
+        defer { busy.remove(profile.id) }
+        do {
+            try await api.stop(profileId: profile.id)
+            forgetBrowser(for: profile.id)
+            banner = Banner(level: .info, text: "Stopped \(profile.name).")
+        } catch {
+            // A 409 means the server does not think it is running. That is the
+            // state the user wanted, so clear the local flag and say so rather
+            // than presenting an error.
+            if let error = error as? HollowAPIError, error.isConflict {
+                forgetBrowser(for: profile.id)
+                banner = Banner(level: .info, text: "\(profile.name) was not running.")
+            } else {
+                report(error, doing: "stop that profile")
+            }
+        }
+    }
+
+    private func forgetBrowser(for id: String) {
+        if let port = running.removeValue(forKey: id) {
+            server.noteBrowserStopped(onDebugPort: port)
+            // A report describes one particular browser process. Keeping it
+            // after a stop would leave a stale "all clear" on screen for a
+            // profile that is not running, which is exactly the confident
+            // wrong answer the fingerprint view exists to avoid.
+            fingerprints.removeValue(forKey: id)
+            cookies.removeValue(forKey: id)
+            lastImportResult.removeValue(forKey: id)
+        }
+    }
+
+    private func stopAllBrowsers() async {
+        guard let api = server.api, !running.isEmpty else { return }
+        for id in running.keys {
+            // Best effort: one stubborn profile must not keep the app alive.
+            _ = try? await api.stop(profileId: id)
+            forgetBrowser(for: id)
+        }
+    }
+
+    // MARK: - Fingerprint
+
+    /// Probes a running profile and stores what it found.
+    ///
+    /// Deliberately not automatic on launch. The probe costs a CDP round trip
+    /// and evaluates script in the page, so running it unasked would be a side
+    /// effect of pressing Launch. A user asking "is this browser coherent" is a
+    /// question they should have to ask.
+    func inspectFingerprint(profileId: String) async {
+        guard let api = server.api else { return }
+        guard running[profileId] != nil else {
+            banner = Banner(
+                level: .info,
+                text: "Launch that profile first — there is nothing to inspect until it is running."
+            )
+            return
+        }
+        checkingFingerprint.insert(profileId)
+        defer { checkingFingerprint.remove(profileId) }
+        do {
+            fingerprints[profileId] = try await api.fingerprint(profileId: profileId)
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            banner = Banner(level: .failure, text: "Could not inspect that profile: \(message)")
+        }
+    }
+
+    // MARK: - Cookies
+
+    /// Loads cookies from a running profile's browser.
+    ///
+    /// Like fingerprint, this requires a running browser and a CDP round trip.
+    /// The result is cached per profile and cleared on stop.
+    func loadCookies(profileId: String) async {
+        guard let api = server.api else { return }
+        guard running[profileId] != nil else {
+            banner = Banner(
+                level: .info,
+                text: "Launch that profile first — cookies come from its running browser."
+            )
+            return
+        }
+        loadingCookies.insert(profileId)
+        defer { loadingCookies.remove(profileId) }
+        do {
+            cookies[profileId] = try await api.listCookies(profileId: profileId)
+        } catch {
+            report(error, doing: "load cookies")
+        }
+    }
+
+    /// Imports cookies from a file (Netscape `cookies.txt` or JSON).
+    ///
+    /// The server detects the format. The result includes both what was accepted
+    /// and what was refused, so the UI can explain partial imports.
+    func importCookies(profileId: String, fileData: Data) async {
+        guard let api = server.api else { return }
+        guard running[profileId] != nil else {
+            banner = Banner(
+                level: .info,
+                text: "Launch that profile first — cookies are injected into its running browser."
+            )
+            return
+        }
+        importingCookies.insert(profileId)
+        defer { importingCookies.remove(profileId) }
+        do {
+            let result = try await api.importCookies(profileId: profileId, fileData: fileData)
+            lastImportResult[profileId] = result
+            // Refresh the list to show the newly imported cookies.
+            cookies[profileId] = try await api.listCookies(profileId: profileId)
+            let skippedNote = result.skipped.isEmpty
+                ? ""
+                : " (\(result.skipped.count) skipped)"
+            banner = Banner(
+                level: .success,
+                text: "Imported \(result.cookies.count) cookie\(result.cookies.count == 1 ? "" : "s")\(skippedNote)."
+            )
+        } catch {
+            report(error, doing: "import cookies")
+        }
+    }
+
+    /// Removes one cookie by name and domain.
+    func deleteCookie(profileId: String, name: String, domain: String) async {
+        guard let api = server.api else { return }
+        do {
+            try await api.deleteCookie(profileId: profileId, name: name, domain: domain)
+            cookies[profileId]?.removeAll { $0.name == name && $0.domain == domain }
+        } catch {
+            report(error, doing: "delete that cookie")
+        }
+    }
+
+    /// Clears every cookie for a profile.
+    func clearCookies(profileId: String) async {
+        guard let api = server.api else { return }
+        do {
+            try await api.clearCookies(profileId: profileId)
+            cookies[profileId] = []
+            banner = Banner(level: .info, text: "Cleared all cookies.")
+        } catch {
+            report(error, doing: "clear cookies")
+        }
+    }
+
+    // MARK: - Agent
+
+    private(set) var agentTasks: [AgentTaskView] = []
+    private(set) var agentConfig: AgentConfigView?
+    private(set) var agentBusy: Set<String> = []
+    private(set) var agentPollingTask: Task<Void, Never>?
+
+    func loadAgentConfig() async {
+        guard let api = server.api else { return }
+        do {
+            agentConfig = try await api.getAgentConfig()
+        } catch {
+            agentConfig = AgentConfigView(
+                baseUrl: "http://gx10.local:8002/v1",
+                model: "UI-Venus",
+                hasApiKey: false
+            )
+        }
+    }
+
+    func saveAgentConfig(modelInput: String, baseUrlInput: String, apiKeyInput: String) async {
+        guard let api = server.api else { return }
+        do {
+            let input = AgentConfigInput(
+                baseUrl: baseUrlInput.isEmpty ? nil : baseUrlInput,
+                model: modelInput.isEmpty ? nil : modelInput,
+                apiKey: apiKeyInput.isEmpty ? nil : apiKeyInput
+            )
+            agentConfig = try await api.setAgentConfig(input)
+            banner = Banner(level: .success, text: "Agent configuration saved.")
+        } catch {
+            report(error, doing: "save agent configuration")
+        }
+    }
+
+    func startAgentTask(profileId: String, task: String, url: String?, credentials: [SiteCredentialModel]) async {
+        guard let api = server.api else { return }
+        guard profiles.contains(where: { $0.id == profileId }) else {
+            banner = Banner(level: .failure, text: "That profile does not exist.")
+            return
+        }
+        agentBusy.insert(profileId)
+        defer { agentBusy.remove(profileId) }
+        do {
+            let spec = AgentTaskSpec(task: task, url: url, maxSteps: nil, credentials: credentials)
+            let created = try await api.startTask(profileId: profileId, spec: spec)
+            agentTasks.append(created)
+            banner = Banner(level: .success, text: "Agent task started.")
+            refreshAgentTaskLoop()
+        } catch {
+            report(error, doing: "start that agent task")
+        }
+    }
+
+    func cancelAgentTask(id: String) async {
+        guard let api = server.api else { return }
+        do {
+            let updated = try await api.cancelTask(id: id)
+            if let i = agentTasks.firstIndex(where: { $0.id == id }) {
+                agentTasks[i] = updated
+            }
+            banner = Banner(level: .info, text: "Task cancelled.")
+        } catch {
+            report(error, doing: "cancel that task")
+        }
+    }
+
+    func listAgentTasks() async {
+        guard let api = server.api else { return }
+        do {
+            agentTasks = try await api.listTasks()
+        } catch {
+            report(error, doing: "list agent tasks")
+        }
+    }
+
+    private func refreshAgentTaskLoop() {
+        guard let api = server.api else { return }
+        agentPollingTask?.cancel()
+        agentPollingTask = Task {
+            while true {
+                if Task.isCancelled { return }
+                for task in agentTasks where task.isLive {
+                    if let updated = try? await api.getTask(id: task.id) {
+                        await MainActor.run {
+                            if let i = agentTasks.firstIndex(where: { $0.id == task.id }) {
+                                agentTasks[i] = updated
+                                if !updated.isLive {
+                                    banner = Banner(
+                                        level: updated.isFailed ? .failure : .success,
+                                        text: "Agent task completed: \(updated.summary)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                let hasLive = await MainActor.run { agentTasks.contains { $0.isLive } }
+                if !hasLive { return }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    func cleanupAgentTasks() {
+        agentPollingTask?.cancel()
+        agentPollingTask = nil
+        agentTasks = []
+        agentBusy = []
+    }
+
+    // MARK: - Appearance
+
+
+    func setSkin(_ skin: Skin) async {
+        guard let api = server.api else { return }
+        do {
+            self.skin = try await api.setSkin(skin)
+        } catch {
+            report(error, doing: "save the appearance")
+        }
+    }
+
+    // MARK: - Shutdown
+
+    /// Called when the window closes. Browsers first, then the server.
+    func shutdown() async {
+        await stopAllBrowsers()
+        await server.stop()
+    }
+
+    // MARK: - Reporting
+
+    private func report(_ error: any Error, doing verb: String) {
+        let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        banner = Banner(level: .failure, text: "Could not \(verb): \(message)")
+    }
+}
+
+/// The editable copy of a profile.
+///
+/// A value type, so editing is free of side effects and Cancel is a matter of
+/// dropping the draft rather than refetching.
+struct ProfileDraft: Equatable {
+    var id: String?
+    var name: String = ""
+    var color: String = "#adb1eb"
+    var geometry = WindowGeometry(maxWidth: 1280, maxHeight: 800, minWidth: nil, minHeight: nil)
+    var settings = BrowserSettings.default
+    var proxyId: String?
+
+    init(profile: Profile) {
+        id = profile.id
+        name = profile.name
+        color = profile.color
+        geometry = profile.geometry
+        settings = profile.settings
+        proxyId = profile.proxyId
+    }
+
+    /// The `ProfileSpec` the API expects.
+    ///
+    /// Everything is sent, not just what changed: the server applies a spec as
+    /// a replacement, so omitting a field would reset it to the default rather
+    /// than leave it alone.
+    var spec: ProfileSpec {
+        ProfileSpec(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            color: color.isEmpty ? nil : color,
+            geometry: geometry,
+            settings: settings,
+            proxyId: proxyId
+        )
+    }
+
+    var isValid: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+/// The editable copy of a proxy.
+///
+/// The password is the awkward field, and the server's rule is stricter than it
+/// first looks. `ProxyInput.password` is write-only — `ProxyView` carries only
+/// `has_credentials`, so a sealed secret can never be read back and therefore
+/// never resent. The server's documented contract for an update is that
+/// credentials are replaced wholesale: omitting the password *removes* the
+/// stored one rather than leaving it alone.
+///
+/// So this draft does two things. It refuses to build a half-configuration,
+/// because a username or a password without the other is rejected outright.
+/// And it reports `clearsStoredCredentials`, so the editor can make a
+/// destructive save ask first rather than quietly wiping a secret the user
+/// never saw.
+struct ProxyDraft: Equatable {
+    var id: String?
+    var name: String = ""
+    var kind: ProxyKind = .http
+    var host: String = ""
+    var port: String = ""
+    var username: String = ""
+    var password: String = ""
+    var socksRemoteDns: Bool = false
+    var expectedCountry: String = ""
+    var expectedIp: String = ""
+
+    /// True when the server is holding a sealed password for this proxy. The
+    /// value itself is not available, so the field cannot be prefilled.
+    var hadStoredCredentials: Bool = false
+
+    init() {}
+
+    init(proxy: ProxyView) {
+        id = proxy.id
+        name = proxy.name
+        kind = proxy.kind
+        host = proxy.host
+        port = String(proxy.port)
+        socksRemoteDns = proxy.socksRemoteDns
+        expectedCountry = proxy.expectedCountry ?? ""
+        expectedIp = proxy.expectedIp ?? ""
+        hadStoredCredentials = proxy.hasCredentials
+    }
+
+    var isNew: Bool { id == nil }
+
+    /// Parsed port, or `nil` when the field is not a number in `1...65535`.
+    var parsedPort: Int? {
+        guard let value = Int(port.trimmingCharacters(in: .whitespaces)),
+              (1...65535).contains(value) else { return nil }
+        return value
+    }
+
+    /// True when saving this draft as it stands would destroy a sealed password
+    /// the user cannot see. The editor gates the save on confirming it.
+    var clearsStoredCredentials: Bool {
+        !isNew && hadStoredCredentials && password.isEmpty && input != nil
+    }
+
+    /// The `ProxyInput` the API expects, or `nil` when the draft is not yet
+    /// sendable.
+    var input: ProxyInput? {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, !trimmedHost.isEmpty, let port = parsedPort else {
+            return nil
+        }
+
+        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A username and a password travel together or not at all. The server
+        // rejects either half, so there is no point building the request.
+        guard trimmedUser.isEmpty == password.isEmpty else { return nil }
+
+        return ProxyInput(
+            name: trimmedName,
+            kind: kind,
+            host: trimmedHost,
+            port: port,
+            username: trimmedUser.isEmpty ? nil : trimmedUser,
+            password: password.isEmpty ? nil : password,
+            socksRemoteDns: socksRemoteDns,
+            expectedCountry: optional(expectedCountry),
+            expectedIp: optional(expectedIp)
+        )
+    }
+
+    /// Why the draft cannot be sent, for display next to the disabled button.
+    var validationMessage: String? {
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "A proxy needs a name." }
+        if host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "A proxy needs a host." }
+        if parsedPort == nil { return "The port must be between 1 and 65535." }
+        let hasUser = !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !password.isEmpty && !hasUser { return "A password needs a username to go with it." }
+        if password.isEmpty && hasUser { return "A username needs a password to go with it." }
+        return nil
+    }
+
+    private func optional(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}

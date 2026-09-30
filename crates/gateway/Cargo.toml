@@ -1,0 +1,29 @@
+[package]
+name = "hollow-gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Live browser session lifecycle: launch, attach, act, stop."
+
+[dependencies]
+hollow-core.workspace = true
+hollow-store.workspace = true
+hollow-profile.workspace = true
+hollow-supervisor.workspace = true
+hollow-cdp.workspace = true
+hollow-proxy.workspace = true
+hollow-validator.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+time.workspace = true
+tracing.workspace = true
+rusqlite = { workspace = true, features = ["bundled"] }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+
+[features]
+test-support = []

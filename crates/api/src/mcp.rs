@@ -1,0 +1,1342 @@
+//! The MCP face of the same operations the HTTP API exposes.
+//!
+//! # The transport is the security boundary
+//!
+//! This server speaks stdio, which a client launches as a child process. That
+//! changes the threat model completely compared to [`crate::http`], and it is
+//! worth being explicit about the difference rather than reusing the HTTP
+//! machinery out of habit:
+//!
+//! * There is nothing to authenticate. A process that can write to our stdin is
+//!   our parent, and it could read the database directly. So no bearer token, no
+//!   `Host` check, no loopback bind.
+//! * There is nothing to leak into. Stdout is the protocol channel, so anything
+//!   printed to it corrupts the stream. Every log line must go to stderr.
+//!
+//! The one thing that *is* still defended is the same as over HTTP: no tool can
+//! return a credential. See the note on [`Toolset`].
+
+use std::sync::Arc;
+
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ErrorData, ServerCapabilities, ServerInfo};
+use rmcp::tool_handler;
+use rmcp::{tool, tool_router, ErrorData as McpError, ServerHandler, ServiceExt};
+use serde_json::json;
+
+use crate::service::{ProfileSpec, ProxyInput, Service};
+use hollow_core::Skin;
+
+/// The MCP surface. Holds only a handle to the shared service, so an MCP client
+/// and the HTTP listener operate on exactly the same state.
+#[derive(Clone)]
+pub struct Toolset {
+    service: Arc<Service>,
+    launcher: Arc<crate::launch::Launcher>,
+    agents: Arc<crate::agent::AgentRunner>,
+    tool_router: ToolRouter<Self>,
+}
+
+impl Toolset {
+    pub fn new(
+        service: Arc<Service>,
+        launcher: Arc<crate::launch::Launcher>,
+        agents: Arc<crate::agent::AgentRunner>,
+    ) -> Self {
+        Self {
+            service,
+            launcher,
+            agents,
+            tool_router: Self::tool_router(),
+        }
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for Toolset {
+    fn get_info(&self) -> ServerInfo {
+        let mut info = ServerInfo::default();
+        info.capabilities = ServerCapabilities::builder().enable_tools().build();
+        info
+    }
+}
+
+#[tool_router(router = tool_router)]
+impl Toolset {
+    /// Lists every configured proxy.
+    ///
+    /// Note what the result contains: each proxy reports `has_credentials`, and
+    /// the username and password are simply not in the response. They are not
+    /// withheld by a filter that could be forgotten - the return type has no
+    /// field to put them in.
+    #[tool]
+    pub async fn list_proxies(&self) -> Result<CallToolResult, McpError> {
+        let proxies = self.service.list_proxies().await.map_err(internal)?;
+        ok(serde_json::to_value(proxies).map_err(internal)?)
+    }
+
+    /// Shows one proxy's configuration, minus its credentials.
+    #[tool]
+    pub async fn get_proxy(
+        &self,
+        Parameters(args): Parameters<ByProxyId>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self
+            .service
+            .get_proxy(&proxy_id(&args.id)?)
+            .await
+            .map_err(lookup)?;
+        ok(serde_json::to_value(view).map_err(internal)?)
+    }
+
+    /// Stores a new proxy.
+    ///
+    /// `username` and `password` are write-only. Once the call returns they are
+    /// encrypted at rest and cannot be read back through any tool, so a value
+    /// that is lost is lost - store it in the client's own secret storage if it
+    /// needs to be recoverable.
+    #[tool]
+    pub async fn create_proxy(
+        &self,
+        Parameters(input): Parameters<ProxyInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self.service.create_proxy(input).await.map_err(invalid)?;
+        ok(serde_json::to_value(view).map_err(internal)?)
+    }
+
+    /// Replaces a proxy's configuration.
+    ///
+    /// This is a replacement, not a patch: omitted fields are cleared, including
+    /// the credentials. To keep the existing credentials, read the proxy first
+    /// and pass the values back in.
+    #[tool]
+    pub async fn update_proxy(
+        &self,
+        Parameters(args): Parameters<ReplaceProxy>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self
+            .service
+            .update_proxy(&proxy_id(&args.id)?, args.proxy)
+            .await
+            .map_err(lookup)?;
+        ok(serde_json::to_value(view).map_err(internal)?)
+    }
+
+    /// Deletes a proxy.
+    #[tool]
+    pub async fn delete_proxy(
+        &self,
+        Parameters(args): Parameters<ByProxyId>,
+    ) -> Result<CallToolResult, McpError> {
+        self.service
+            .delete_proxy(&proxy_id(&args.id)?)
+            .await
+            .map_err(lookup)?;
+        ok(json!({ "deleted": true }))
+    }
+
+    /// Lists browser profiles.
+    #[tool]
+    pub async fn list_profiles(&self) -> Result<CallToolResult, McpError> {
+        let profiles = self.service.list_profiles().await.map_err(internal)?;
+        ok(serde_json::to_value(profiles).map_err(internal)?)
+    }
+
+    /// Creates a browser profile.
+    ///
+    /// Takes the same specification as the HTTP route, deliberately: two
+    /// front ends with two write shapes is how one of them ends up accepting
+    /// something the other refuses.
+    #[tool]
+    pub async fn create_profile(
+        &self,
+        Parameters(input): Parameters<ProfileSpec>,
+    ) -> Result<CallToolResult, McpError> {
+        let profile = self
+            .service
+            .create_profile_spec(input)
+            .await
+            .map_err(invalid)?;
+        ok(serde_json::to_value(profile).map_err(internal)?)
+    }
+
+    /// Changes a browser profile's name, appearance, or browser settings.
+    ///
+    /// `settings` replaces the whole set - send `{}` to reset to the defaults -
+    /// while `color`, `geometry` and `proxy_id` leave anything they omit alone.
+    /// Read the profile first with `get_profile` if you intend to change one
+    /// field and preserve the rest of `settings`.
+    #[tool]
+    pub async fn update_profile(
+        &self,
+        Parameters(input): Parameters<UpdateProfile>,
+    ) -> Result<CallToolResult, McpError> {
+        let UpdateProfile { id, spec } = input;
+        let profile = self
+            .service
+            .update_profile(&profile_id(&id)?, spec)
+            .await
+            .map_err(invalid)?;
+        ok(serde_json::to_value(profile).map_err(internal)?)
+    }
+
+    /// Deletes a browser profile and everything in it.
+    #[tool]
+    pub async fn delete_profile(
+        &self,
+        Parameters(args): Parameters<ByProfileId>,
+    ) -> Result<CallToolResult, McpError> {
+        self.service
+            .delete_profile(&profile_id(&args.id)?)
+            .await
+            .map_err(lookup)?;
+        ok(json!({ "deleted": true }))
+    }
+
+    /// Reports the control panel's current skin.
+    ///
+    /// Present because `PUT /appearance` exists: a capability one front end has
+    /// and the other does not is a rule one front end silently enforces, which
+    /// is the thing this crate's two front ends are supposed to avoid.
+    #[tool]
+    pub async fn get_appearance(&self) -> Result<CallToolResult, McpError> {
+        ok(json!(self.service.get_skin().await))
+    }
+
+    /// Starts a profile's browser.
+    ///
+    /// Present because `POST /profiles/{id}/launch` exists, for the same reason
+    /// the appearance tools exist: a capability one front end has and the other
+    /// does not is a rule one front end silently enforces.
+    #[tool]
+    pub async fn launch_profile(
+        &self,
+        Parameters(args): Parameters<ByProfile>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = profile_id(&args.id)?;
+        let profile = self.service.get_profile(&id).await.map_err(lookup)?;
+        let upstream = self.service.profile_proxy(&id).await.map_err(internal)?;
+        let themed = args.themed;
+        match self
+            .launcher
+            .launch(&profile, upstream.as_ref(), themed)
+            .await
+        {
+            Ok(l) => ok(json!(l)),
+            // Surfaced as tool output rather than a protocol error: a missing
+            // engine is a fact about the machine, and a model that receives it
+            // as data can tell the user what to do about it.
+            Err(e) => Err(McpError::invalid_params(
+                crate::launch::Launcher::error_json(&e).to_string(),
+                None,
+            )),
+        }
+    }
+
+    /// Stops a profile's browser.
+    #[tool]
+    pub async fn stop_profile(
+        &self,
+        Parameters(args): Parameters<ByProfileId>,
+    ) -> Result<CallToolResult, McpError> {
+        self.launcher
+            .stop(&profile_id(&args.id)?)
+            .await
+            .map_err(internal)?;
+        ok(json!({ "stopped": true }))
+    }
+
+    /// Reports what a running profile's browser gives away about itself.
+    ///
+    /// Attaches to the running instance and evaluates a local probe, so the
+    /// answer describes the profile's own browser rather than this process's
+    /// host. Every finding carries what was observed, what was expected, and
+    /// what to change.
+    ///
+    /// This reports; it does not patch. Nothing here alters the browser.
+    #[tool]
+    pub async fn fingerprint_profile(
+        &self,
+        Parameters(args): Parameters<ByProfileId>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = profile_id(&args.id)?;
+        // Same order as the HTTP route: an unknown profile is a lookup
+        // failure, and only a known-but-stopped one is "not running".
+        self.service.get_profile(&id).await.map_err(lookup)?;
+        match crate::fingerprint::inspect(&self.launcher, &id).await {
+            Ok(report) => ok(json!(report)),
+            Err(e) => Err(McpError::invalid_params(e.to_string(), None)),
+        }
+    }
+
+    /// Replaces the control panel's skin.
+    ///
+    /// A replacement, not a merge. Omitted fields take their defaults rather
+    /// than their current values, so a caller that sends only `accent` resets
+    /// the theme, radius and density. Send the whole skin.
+    #[tool]
+    pub async fn set_appearance(
+        &self,
+        Parameters(skin): Parameters<Skin>,
+    ) -> Result<CallToolResult, McpError> {
+        let saved = self.service.set_skin(skin).await.map_err(internal)?;
+        ok(json!(saved))
+    }
+
+    // ---- agent tasks ----
+
+    /// Runs a task on a profile's browser, in words.
+    ///
+    /// The browser is started if it is not already running, driven one action
+    /// at a time until the task is done, and every step is recorded in the
+    /// result. A task is minutes long: by default this tool answers when the
+    /// task finishes, and a caller that would rather poll passes `wait: false`
+    /// and follows `get_task`.
+    ///
+    /// The result carries the model provider's answer in `result` when the
+    /// task completed, or the reason it could not in `error` when it did not.
+    #[tool]
+    pub async fn run_task(
+        &self,
+        Parameters(args): Parameters<RunTask>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = profile_id(&args.id)?;
+        let view = self
+            .agents
+            .start(id, args.spec)
+            .await
+            .map_err(agent_error)?;
+        if args.wait.unwrap_or(true) {
+            let view = wait_for_task(self.agents.clone(), view).await;
+            return ok(json!(view));
+        }
+        ok(json!(view))
+    }
+
+    /// Reads a task's current state, step list and result.
+    #[tool]
+    pub async fn get_task(
+        &self,
+        Parameters(args): Parameters<ByTaskId>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = task_id(&args.id)?;
+        let view = self.agents.get(&id).await.map_err(agent_error)?;
+        ok(json!(view))
+    }
+
+    /// Cancels a task. Idempotent: a task already finished is returned with
+    /// its final state rather than an error.
+    #[tool]
+    pub async fn cancel_task(
+        &self,
+        Parameters(args): Parameters<ByTaskId>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = task_id(&args.id)?;
+        let view = self.agents.cancel(&id).await.map_err(agent_error)?;
+        ok(json!(view))
+    }
+
+    /// Reads the agent's model configuration. The API key is reported as
+    /// present-or-absent; its value never leaves the server.
+    #[tool]
+    pub async fn get_agent_config(&self) -> Result<CallToolResult, McpError> {
+        ok(json!(self.agents.config()))
+    }
+
+    /// Changes the agent's model configuration.
+    ///
+    /// A merge, not a replacement: omitted fields keep their values, so a
+    /// caller changing the model does not drop a key it can never read back.
+    /// An explicitly empty `api_key` clears it.
+    #[tool]
+    pub async fn set_agent_config(
+        &self,
+        Parameters(input): Parameters<crate::agent::AgentConfigInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self.agents.set_config(input).await.map_err(agent_error)?;
+        ok(json!(view))
+    }
+}
+
+/// Follows a task until it stops making progress, bounded in wall time.
+///
+/// The task's own step budget bounds its work; this bound is on the *polling*,
+/// so a tool call cannot sit forever behind a task that is somehow wedged. On
+/// the timeout the current view is returned with the state it had - still
+/// `running`, which an attentive caller can keep polling.
+async fn wait_for_task(
+    agents: Arc<crate::agent::AgentRunner>,
+    mut view: crate::agent::TaskView,
+) -> crate::agent::TaskView {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60 * 30);
+    while view.state.is_live() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if let Ok(next) = agents.get(&view.id).await {
+            view = next;
+        } else {
+            break;
+        }
+    }
+    view
+}
+
+/// Arguments naming a proxy. A struct rather than a bare `String` so the schema
+/// has a description for the id, which is the one field a model will otherwise
+/// fill with a proxy's *name*.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ByProxyId {
+    /// The proxy's id, as returned by `list_proxies`.
+    pub id: String,
+}
+
+/// Arguments naming a profile and choosing how it starts.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ByProfile {
+    /// The profile's id, as returned by `list_profiles`.
+    pub id: String,
+    /// Load the generated theme extension. Requires a vendored engine, and
+    /// fails with an explanation rather than launching unthemed when there is
+    /// not one.
+    #[serde(default)]
+    pub themed: bool,
+}
+
+/// Arguments naming a profile.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ByProfileId {
+    /// The profile's id, as returned by `list_profiles`.
+    pub id: String,
+}
+
+/// A task to run on a profile.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct RunTask {
+    /// The profile's id, as returned by `list_profiles`.
+    pub id: String,
+    #[serde(flatten)]
+    pub spec: crate::agent::TaskSpec,
+    /// Wait for the task to finish before answering. Defaults to true; pass
+    /// false to start it and poll `get_task` instead.
+    #[serde(default)]
+    pub wait: Option<bool>,
+}
+
+/// Arguments naming a task.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ByTaskId {
+    /// The task's id, as returned by `run_task`.
+    pub id: String,
+}
+
+/// A full replacement configuration, keyed by id.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ReplaceProxy {
+    /// The proxy to replace.
+    pub id: String,
+    #[serde(flatten)]
+    pub proxy: ProxyInput,
+}
+
+/// A profile to change, identified by id.
+///
+/// Flattened rather than nested, to match `ReplaceProxy`: a model reading the
+/// schema sees `name` and `settings` as fields of the tool's arguments, not as
+/// a field of a sub-object it has to know to unwrap first.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct UpdateProfile {
+    /// The profile to change, as returned by `list_profiles`.
+    pub id: String,
+    #[serde(flatten)]
+    pub spec: ProfileSpec,
+}
+
+fn ok(value: serde_json::Value) -> Result<CallToolResult, McpError> {
+    Ok(CallToolResult::structured(value))
+}
+
+/// A store or service failure is the server's problem, not the caller's.
+fn internal(e: impl std::fmt::Display) -> McpError {
+    ErrorData::internal_error(format!("the store rejected this operation: {e}"), None)
+}
+
+/// Maps a client-supplied-value failure to invalid params, keeping the detail.
+fn invalid(e: crate::service::ApiError) -> McpError {
+    ErrorData::invalid_params(e.to_string(), None)
+}
+
+/// Maps a lookup failure, so a missing row is a params problem and a real
+/// failure is not reported as "not found".
+fn lookup(e: crate::service::ApiError) -> McpError {
+    match e {
+        crate::service::ApiError::NotFound(_) => ErrorData::invalid_params(e.to_string(), None),
+        crate::service::ApiError::BadRequest(_) => ErrorData::invalid_params(e.to_string(), None),
+        other => internal(other),
+    }
+}
+
+/// Parses a proxy id, rejecting a typo here rather than letting it surface as a
+/// database error. Profile and proxy ids are both UUIDs but are different types,
+/// so each is parsed by its own function: a profile id passing as a proxy id
+/// should be a lookup miss, never a silent cross-read.
+fn proxy_id(id: &str) -> Result<hollow_core::ProxyId, McpError> {
+    id.parse::<uuid::Uuid>()
+        .map(hollow_core::ProxyId::from_uuid)
+        .map_err(|_| bad_id(id))
+}
+
+fn profile_id(id: &str) -> Result<hollow_core::ProfileId, McpError> {
+    id.parse::<uuid::Uuid>()
+        .map(hollow_core::ProfileId::from_uuid)
+        .map_err(|_| bad_id(id))
+}
+
+fn task_id(id: &str) -> Result<crate::agent::TaskId, McpError> {
+    id.parse::<uuid::Uuid>()
+        .map(crate::agent::TaskId::from)
+        .map_err(|_| bad_id(id))
+}
+
+/// Maps an agent failure, the same split as the HTTP status codes: a conflict
+/// or a missing row is the caller's to fix, the rest is ours.
+fn agent_error(e: crate::agent::AgentError) -> McpError {
+    use crate::agent::AgentError as E;
+    match e {
+        E::BadRequest(_) | E::NoSuchProfile | E::NoSuchTask | E::TaskAlreadyRunning(_) => {
+            ErrorData::invalid_params(e.to_string(), None)
+        }
+        E::ConfigStore(_) => internal(e),
+    }
+}
+
+fn bad_id(id: &str) -> McpError {
+    ErrorData::invalid_params(format!("{id:?} is not an id"), None)
+}
+
+/// Serves the toolset over stdio until the client disconnects.
+///
+/// A disconnect is a normal end, not a failure, so [`QuitReason`] is not an
+/// error here; the client closing the pipe is how this process is meant to stop.
+pub async fn serve_stdio(
+    service: Arc<Service>,
+    launcher: Arc<crate::launch::Launcher>,
+    agents: Arc<crate::agent::AgentRunner>,
+) -> Result<(), McpError> {
+    Toolset::new(service, launcher, agents)
+        .serve(rmcp::transport::stdio())
+        .await
+        .map_err(|e| ErrorData::internal_error(format!("handshake failed: {e}"), None))?
+        .waiting()
+        .await
+        .map(|_quit| ())
+        .map_err(|e| ErrorData::internal_error(format!("transport ended badly: {e}"), None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A launcher over a throwaway data root, for tests that never launch a
+    /// real browser.
+    pub(super) fn test_launcher() -> Arc<crate::launch::Launcher> {
+        use std::sync::OnceLock;
+        static ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
+        let root = ROOT.get_or_init(|| {
+            let d =
+                std::env::temp_dir().join(format!("hollow-mcp-launcher-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        });
+        Arc::new(crate::launch::Launcher::new(root))
+    }
+
+    use hollow_core::{Accent, ProxyId, ProxyKind, Theme};
+    use hollow_store::{MasterKey, SecretBox};
+
+    /// An agent runner over the throwaway root, never reaching a browser in
+    /// these tests: the tool tests that start tasks use profiles whose data
+    /// directory is blocked, the same trick the HTTP route tests use.
+    pub(super) fn test_runner(
+        service: Arc<Service>,
+        launcher: Arc<crate::launch::Launcher>,
+    ) -> Arc<crate::agent::AgentRunner> {
+        Arc::new(crate::agent::AgentRunner::new(
+            launcher,
+            service,
+            "/tmp/hollow-mcp-agent",
+        ))
+    }
+
+    pub(super) fn service() -> Arc<Service> {
+        // In-memory, so these tests touch no files. The on-disk paths are
+        // covered by the store's own tests and the HTTP suite.
+        let secrets = Arc::new(SecretBox::new(&MasterKey::from_bytes([5u8; 32])));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        Arc::new(Service::new(
+            conn,
+            secrets,
+            Arc::new(crate::appearance::Appearance::transient()),
+        ))
+    }
+
+    fn input() -> ProxyInput {
+        ProxyInput {
+            name: "residential".into(),
+            kind: ProxyKind::Socks5,
+            host: "proxy.example".into(),
+            port: 1080,
+            username: Some("alice".into()),
+            password: Some("hunter2".into()),
+            socks_remote_dns: true,
+            expected_country: Some("PT".into()),
+            expected_ip: None,
+        }
+    }
+
+    /// A proxy with credentials, created through the tool.
+    async fn with_proxy(t: &Toolset) -> String {
+        let out = t.create_proxy(Parameters(input())).await.unwrap();
+        out.structured_content.unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    pub(super) fn text(r: &CallToolResult) -> String {
+        r.content[0].as_text().unwrap().text.clone()
+    }
+
+    /// The redaction guarantee, from the tool side. Nothing this crate returns
+    /// has a field a password could go in, and this is the test that would fail
+    /// first if someone started returning a stored config directly.
+    #[tokio::test]
+    async fn no_tool_returns_a_credential() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let created = with_proxy(&t).await;
+
+        let results = [
+            text(&t.list_proxies().await.unwrap()),
+            text(
+                &t.get_proxy(Parameters(ByProxyId { id: created }))
+                    .await
+                    .unwrap(),
+            ),
+        ];
+        for body in &results {
+            assert!(!body.contains("hunter2"), "leaked: {body}");
+            assert!(!body.contains("alice"), "leaked: {body}");
+            assert!(body.contains("has_credentials"), "not flagged: {body}");
+        }
+    }
+
+    /// The credentials must actually have been stored, or the tests above would
+    /// pass on an API that quietly threw the secrets away.
+    #[tokio::test]
+    async fn credentials_really_are_stored() {
+        let svc = service();
+        let t = Toolset::new(
+            svc.clone(),
+            test_launcher(),
+            test_runner(svc.clone(), test_launcher()),
+        );
+        let id = with_proxy(&t).await;
+
+        let opened = svc.get_proxy(&proxy_id(&id).unwrap()).await.unwrap();
+        assert!(opened.has_credentials);
+    }
+
+    /// The tool list is the model's first impression of the API.
+    #[tokio::test]
+    async fn the_tool_list_is_complete_and_advertises_no_output_secret() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let tools = t.tool_router.list_all();
+
+        let names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
+        for expected in [
+            "list_proxies",
+            "get_proxy",
+            "create_proxy",
+            "update_proxy",
+            "delete_proxy",
+            "list_profiles",
+            "create_profile",
+            "delete_profile",
+            "get_appearance",
+            "set_appearance",
+            "launch_profile",
+            "stop_profile",
+            "fingerprint_profile",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "{expected} is missing from {names:?}"
+            );
+        }
+
+        let create = tools.iter().find(|t| t.name == "create_proxy").unwrap();
+        let schema = serde_json::to_value(&create.input_schema).unwrap();
+        assert!(
+            schema["properties"]["password"].is_object(),
+            "create_proxy does not accept a password: {schema}"
+        );
+
+        // `password` is an input only. An output schema that mentioned it would
+        // be a promise the code does not keep, and a model would act on it.
+        for tool in &tools {
+            let Some(out) = &tool.output_schema else {
+                continue;
+            };
+            let rendered = serde_json::to_string(out).unwrap();
+            assert!(
+                !rendered.contains("password"),
+                "{} advertises a password in its output schema",
+                tool.name
+            );
+        }
+    }
+
+    /// A bad id is the caller's mistake, not a store failure.
+    #[tokio::test]
+    async fn a_malformed_id_is_invalid_params() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let err = t
+            .get_proxy(Parameters(ByProxyId { id: "nope".into() }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.0, -32602, "got {err}");
+    }
+
+    /// ...and a well-formed id that does not exist is also the caller's
+    /// mistake, rather than an internal error.
+    #[tokio::test]
+    async fn a_missing_id_is_not_an_internal_error() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let missing = "00000000-0000-4000-8000-000000000000".to_string();
+        let err = t
+            .get_proxy(Parameters(ByProxyId { id: missing }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.0, -32602, "got {err}");
+        assert!(err.message.contains("not found"), "got {}", err.message);
+    }
+
+    #[tokio::test]
+    async fn proxies_round_trip() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let id = with_proxy(&t).await;
+
+        let updated = t
+            .update_proxy(Parameters(ReplaceProxy {
+                id: id.clone(),
+                proxy: ProxyInput {
+                    name: "renamed".into(),
+                    kind: ProxyKind::Http,
+                    host: "h2".into(),
+                    port: 8081,
+                    // Carried over from the socks5 original; a plain HTTP proxy
+                    // has no remote-DNS option, and the store says so.
+                    socks_remote_dns: false,
+                    ..input()
+                },
+            }))
+            .await
+            .unwrap();
+        let v = updated.structured_content.unwrap();
+        assert_eq!(v["name"], "renamed");
+        assert_eq!(v["kind"], "http");
+        assert_eq!(v["port"], 8081);
+        // These credentials were restated, so a replacement keeps them.
+        assert_eq!(v["has_credentials"], true);
+
+        // A replacement that *omits* the credentials drops them. This is the
+        // half that is easy to get wrong: a patch-style update would silently
+        // keep them, and the proxy would then fail to authenticate.
+        let stripped = t
+            .update_proxy(Parameters(ReplaceProxy {
+                id: id.clone(),
+                proxy: ProxyInput {
+                    username: None,
+                    password: None,
+                    ..input()
+                },
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            stripped.structured_content.unwrap()["has_credentials"],
+            false,
+            "credentials survived an update that omitted them"
+        );
+
+        t.delete_proxy(Parameters(ByProxyId { id: id.clone() }))
+            .await
+            .unwrap();
+
+        // A second delete is a miss, not a crash.
+        let err = t
+            .delete_proxy(Parameters(ByProxyId { id }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.0, -32602);
+    }
+
+    /// Invalid input is rejected before it reaches the store.
+    #[tokio::test]
+    async fn an_invalid_proxy_is_rejected() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let err = t
+            .create_proxy(Parameters(ProxyInput {
+                name: "bad".into(),
+                kind: ProxyKind::Http,
+                host: "   ".into(),
+                ..input()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.0, -32602, "got {err}");
+    }
+
+    /// A username without a password is the sort of thing a model produces when
+    /// it is guessing, and silently storing a half-configured proxy just moves
+    /// the failure to the first request through it.
+    #[tokio::test]
+    async fn a_username_without_a_password_is_rejected() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let err = t
+            .create_proxy(Parameters(ProxyInput {
+                name: "half".into(),
+                password: None,
+                ..input()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.0, -32602, "got {err}");
+    }
+
+    #[tokio::test]
+    async fn profiles_round_trip() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let p = t
+            .create_profile(Parameters(ProfileSpec {
+                name: "alpha".into(),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        let id = p.structured_content.unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let listed = t.list_profiles().await.unwrap();
+        assert!(text(&listed).contains("alpha"));
+
+        t.delete_profile(Parameters(ByProfileId { id }))
+            .await
+            .unwrap();
+        let listed = t.list_profiles().await.unwrap();
+        assert!(!text(&listed).contains("alpha"));
+    }
+
+    /// An agent has to be able to configure a profile, not just create one.
+    /// Without this the settings work would be reachable only from the panel.
+    #[tokio::test]
+    async fn settings_can_be_set_and_changed_through_mcp() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let created = t
+            .create_profile(Parameters(ProfileSpec {
+                name: "configurable".into(),
+                settings: Some(hollow_core::BrowserSettings {
+                    headless: true,
+                    user_agent: Some("Hollow/1.0".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        let content = created.structured_content.unwrap();
+        assert_eq!(content["settings"]["headless"], true);
+        let id = content["id"].as_str().unwrap().to_string();
+
+        let updated = t
+            .update_profile(Parameters(UpdateProfile {
+                id: id.clone(),
+                spec: ProfileSpec {
+                    name: "renamed".into(),
+                    settings: Some(hollow_core::BrowserSettings {
+                        hide_automation: true,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            }))
+            .await
+            .unwrap();
+        let after = updated.structured_content.unwrap();
+        assert_eq!(after["name"], "renamed");
+        // `settings` is atomic, so headless went back to its default. Asserted
+        // so the rule is visible to whoever changes it later.
+        assert_eq!(after["settings"]["headless"], false);
+        assert_eq!(after["settings"]["hide_automation"], true);
+        assert_eq!(after["id"], id.as_str());
+    }
+
+    /// A reserved flag has to be refused here too. If the MCP path skipped
+    /// validation, an agent could configure a profile that later launches with
+    /// a shared data directory.
+    #[tokio::test]
+    async fn a_reserved_argument_is_refused_through_mcp() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let err = t
+            .create_profile(Parameters(ProfileSpec {
+                name: "escapee".into(),
+                settings: Some(hollow_core::BrowserSettings {
+                    extra_args: vec!["--remote-debugging-port=1".into()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.0, -32602, "got {err}");
+    }
+
+    #[tokio::test]
+    async fn updating_a_profile_that_does_not_exist_reports_not_found() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let err = t
+            .update_profile(Parameters(UpdateProfile {
+                id: uuid::Uuid::new_v4().to_string(),
+                spec: ProfileSpec {
+                    name: "ghost".into(),
+                    ..Default::default()
+                },
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.0, -32602, "got {err}");
+    }
+
+    /// The two front ends must not drift: this runs the same operation the
+    /// HTTP handler runs, through the shared service.
+    #[tokio::test]
+    async fn the_shared_service_is_the_one_underneath() {
+        let svc = service();
+        let t = Toolset::new(
+            svc.clone(),
+            test_launcher(),
+            test_runner(svc.clone(), test_launcher()),
+        );
+        let id = with_proxy(&t).await;
+
+        // Read it back through the service the HTTP handlers use.
+        let view = svc.get_proxy(&proxy_id(&id).unwrap()).await.unwrap();
+        assert_eq!(view.name, "residential");
+        assert!(view.has_credentials);
+        assert!(!format!("{view:?}").contains("hunter2"));
+    }
+
+    /// A skin set over MCP is the skin the HTTP panel renders. Two front ends
+    /// holding their own copy is how a preference set one way silently does
+    /// nothing in the other.
+    #[tokio::test]
+    async fn a_skin_set_over_mcp_is_the_one_the_http_side_serves() {
+        let svc = service();
+        let t = Toolset::new(
+            svc.clone(),
+            test_launcher(),
+            test_runner(svc.clone(), test_launcher()),
+        );
+
+        let set = t
+            .set_appearance(Parameters(Skin {
+                accent: Accent::Moss,
+                theme: Theme::Dark,
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+
+        let out = text(&set);
+        // Field order is serde's, not the declaration order, so this also
+        // pins the wire shape a model will read.
+        assert_eq!(
+            out,
+            r#"{"accent":"moss","density":"comfortable","radius":"rounded","theme":"dark"}"#
+        );
+
+        // The same value, read back through the service the HTTP handlers use.
+        assert_eq!(svc.get_skin().await.accent, Accent::Moss);
+        assert!(text(&t.get_appearance().await.unwrap()).contains("moss"));
+    }
+
+    /// An id that parses but belongs to no row, and an id of the wrong type
+    /// entirely, both have to fail cleanly.
+    #[tokio::test]
+    async fn ids_do_not_cross_over() {
+        let svc = service();
+        let t = Toolset::new(
+            svc.clone(),
+            test_launcher(),
+            test_runner(svc.clone(), test_launcher()),
+        );
+        let proxy = with_proxy(&t).await;
+
+        let profile = t
+            .create_profile(Parameters(ProfileSpec {
+                name: "p".into(),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        let prof = profile.structured_content.unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // A profile id is a valid UUID, so it parses; it just is not a proxy.
+        let err = t
+            .get_proxy(Parameters(ByProxyId { id: prof.clone() }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.0, -32602, "got {err}");
+        assert!(svc.get_proxy(&proxy_id(&proxy).unwrap()).await.is_ok());
+        assert!(ProxyId::new() != proxy_id(&proxy).unwrap());
+        // ...and the same value is a perfectly good profile id, so crossing the
+        // types is a miss rather than a type error.
+        assert!(svc
+            .delete_profile(&profile_id(&prof).unwrap())
+            .await
+            .is_ok());
+    }
+}
+
+#[cfg(test)]
+mod launch_tool_tests {
+    use super::tests::test_launcher;
+    use super::tests::*;
+    use super::*;
+    use hollow_core::ProxyKind;
+
+    /// The launch tool has to be discoverable. A capability that exists but is
+    /// not advertised is a capability no agent will ever use.
+    #[tokio::test]
+    async fn the_launch_tools_are_advertised() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let names: Vec<_> = t
+            .tool_router
+            .list_all()
+            .iter()
+            .map(|x| x.name.to_string())
+            .collect();
+        for expected in ["launch_profile", "stop_profile"] {
+            assert!(names.contains(&expected.to_string()), "{expected} missing");
+        }
+    }
+
+    /// `themed` must be optional with a false default, so a caller that knows
+    /// nothing about theming can still launch.
+    #[tokio::test]
+    async fn themed_is_optional_and_defaults_to_false() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let launch = t
+            .tool_router
+            .list_all()
+            .into_iter()
+            .find(|x| x.name == "launch_profile")
+            .unwrap();
+        let schema = serde_json::to_value(&launch.input_schema).unwrap();
+        let required = schema.get("required").and_then(|r| r.as_array());
+        assert!(
+            !required.is_some_and(|r| r.contains(&serde_json::json!("themed"))),
+            "themed must be optional: {schema}"
+        );
+        assert!(schema["properties"]["themed"].is_object(), "{schema}");
+    }
+
+    /// A fingerprint request for a profile that was never launched must say so
+    /// in terms a model can relay, rather than reporting a clean bill of health
+    /// for a browser that was never inspected.
+    #[tokio::test]
+    async fn a_fingerprint_of_a_stopped_profile_says_it_was_not_inspected() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let svc = t.service.clone();
+        let profile = svc.create_profile("mcp-fingerprint".into()).await.unwrap();
+
+        let err = t
+            .fingerprint_profile(Parameters(ByProfileId {
+                id: profile.id.to_string(),
+            }))
+            .await
+            .unwrap_err();
+        let text = err.message.to_string();
+        assert!(text.contains("not running"), "{text}");
+        assert!(text.contains("launch"), "{text}");
+    }
+
+    /// An unknown profile is a lookup failure, not "not running". The two have
+    /// different remedies and collapsing them sends the user looking in the
+    /// wrong place.
+    #[tokio::test]
+    async fn a_fingerprint_of_an_unknown_profile_is_a_lookup_failure() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let err = t
+            .fingerprint_profile(Parameters(ByProfileId {
+                id: uuid::Uuid::new_v4().to_string(),
+            }))
+            .await
+            .unwrap_err();
+        let text = err.message.to_string();
+        assert!(!text.contains("not running"), "{text}");
+    }
+
+    /// A themed launch with no vendored engine must explain itself. A model that
+    /// only sees a failure string has nothing to tell the user.
+    #[tokio::test]
+    async fn a_themed_launch_without_an_engine_explains_why() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let svc = t.service.clone();
+        let profile = svc.create_profile("mcp-themed".into()).await.unwrap();
+
+        let err = t
+            .launch_profile(Parameters(ByProfile {
+                id: profile.id.to_string(),
+                themed: true,
+            }))
+            .await
+            .unwrap_err();
+        let text = err.message.to_string();
+        assert!(text.contains("no_vendored_engine"), "{text}");
+        assert!(text.contains("137"), "{text}");
+    }
+
+    /// The tool must never return anything that could carry a proxy password.
+    /// The launch path resolves a profile's proxy internally, so this is the
+    /// place a credential could most plausibly escape.
+    #[tokio::test]
+    async fn a_launch_never_returns_a_credential() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let svc = t.service.clone();
+        let proxy = svc
+            .create_proxy(ProxyInput {
+                name: "secret".into(),
+                kind: ProxyKind::Socks5,
+                host: "p.example".into(),
+                port: 1080,
+                username: Some("alice".into()),
+                password: Some("hunter2".into()),
+                socks_remote_dns: true,
+                expected_country: None,
+                expected_ip: None,
+            })
+            .await
+            .unwrap();
+        let profile = svc.create_profile("with-proxy".into()).await.unwrap();
+        svc.update_profile(
+            &profile.id,
+            ProfileSpec {
+                name: profile.name.clone(),
+                proxy_id: Some(proxy.id),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let res = t
+            .launch_profile(Parameters(ByProfile {
+                id: profile.id.to_string(),
+                themed: false,
+            }))
+            .await;
+        let body = match res {
+            Ok(r) => text(&r),
+            // A launch that failed must not have leaked the secret in the error.
+            Err(e) => e.message.to_string(),
+        };
+        assert!(!body.contains("hunter2"), "leaked: {body}");
+        assert!(!body.contains("alice"), "leaked: {body}");
+    }
+
+    // ---- agent tasks ----
+
+    /// A profile whose data directory is blocked, so a task on it fails at
+    /// launch: the tools are exercised end to end without a browser.
+    async fn blocked_profile(t: &Toolset) -> String {
+        let profile = t.service.create_profile("blocked".into()).await.unwrap();
+        let root = test_launcher().data_root().to_path_buf();
+        std::fs::create_dir_all(root.join("profiles")).unwrap();
+        std::fs::write(root.join("profiles").join(profile.id.to_string()), "x").unwrap();
+        profile.id.to_string()
+    }
+
+    fn run_args(id: &str, wait: bool) -> RunTask {
+        RunTask {
+            id: id.into(),
+            spec: crate::agent::TaskSpec {
+                task: "summarise the page".into(),
+                url: None,
+                max_steps: Some(2),
+                credentials: vec![],
+            },
+            wait: Some(wait),
+        }
+    }
+
+    fn text_of(r: CallToolResult) -> String {
+        text(&r)
+    }
+
+    #[tokio::test]
+    async fn a_task_started_without_waiting_can_be_polled_and_cancelled() {
+        let svc = service();
+        let t = Toolset::new(
+            svc.clone(),
+            test_launcher(),
+            test_runner(svc.clone(), test_launcher()),
+        );
+        let id = blocked_profile(&t).await;
+
+        let out = t.run_task(Parameters(run_args(&id, false))).await.unwrap();
+        let body = text_of(out);
+        let view: crate::agent::TaskView = serde_json::from_str(&body)
+            .unwrap_or_else(|_| panic!("run_task did not return a task view: {body}"));
+        assert_eq!(view.state, crate::agent::TaskState::Queued);
+        let task_id = view.id.to_string();
+
+        // The task fails on its own, having never reached a browser.
+        let mut final_state = String::new();
+        for _ in 0..100 {
+            let out = t
+                .get_task(Parameters(ByTaskId {
+                    id: task_id.clone(),
+                }))
+                .await
+                .unwrap();
+            let body = text_of(out);
+            let view: crate::agent::TaskView =
+                serde_json::from_str(&body).unwrap_or_else(|_| panic!("not a view: {body}"));
+            if !view.state.is_live() {
+                final_state = format!("{:?}", view.state);
+                assert!(view.error.unwrap().contains("could not start"), "{body}");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!final_state.is_empty(), "the task never settled");
+    }
+
+    #[tokio::test]
+    async fn a_task_on_an_unknown_profile_is_invalid_params() {
+        let svc = service();
+        let t = Toolset::new(
+            svc.clone(),
+            test_launcher(),
+            test_runner(svc.clone(), test_launcher()),
+        );
+        let err = t
+            .run_task(Parameters(run_args(
+                &uuid::Uuid::new_v4().to_string(),
+                false,
+            )))
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("no such profile"), "{}", err.message);
+    }
+
+    #[tokio::test]
+    async fn the_agent_config_tools_round_trip_without_echoing_the_key() {
+        let svc = service();
+        let t = Toolset::new(
+            svc.clone(),
+            test_launcher(),
+            test_runner(svc.clone(), test_launcher()),
+        );
+
+        let out = t
+            .set_agent_config(Parameters(crate::agent::AgentConfigInput {
+                base_url: Some("http://127.0.0.1:9/v1".into()),
+                model: Some("m".into()),
+                api_key: Some("sk-mcp-test".into()),
+            }))
+            .await
+            .unwrap();
+        let body = text_of(out);
+        assert!(body.contains("\"has_api_key\":true"), "{body}");
+        assert!(!body.contains("sk-mcp-test"), "the key leaked: {body}");
+
+        let out = t.get_agent_config().await.unwrap();
+        let body = text_of(out);
+        assert!(!body.contains("sk-mcp-test"), "{body}");
+    }
+}
