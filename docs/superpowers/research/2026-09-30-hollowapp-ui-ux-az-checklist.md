@@ -31,7 +31,7 @@
 | ID | Function | Status | Evidence | P | Notes |
 |---|---|---|---|---|---|
 | A1 | Auto-start local API on app open | Done | `HollowApp.swift` `.task { await startServer() }` | P0 | Works; no first-run explanation of what “server” means. |
-| A2 | First-launch welcome / product tour | Missing | No welcome view; Nav starts at `.server` | P1 | Control-center users need “what is a profile / proxy / identity” once. |
+| A2 | First-launch welcome / product tour | Done | `FirstRunTourView` sheet; `HollowPrefs.hasSeenFirstRunTour`; Preferences reset | P1 | Lightweight 4-step dismissible tour. |
 | A3 | Empty profiles CTA with guided create | Done | Sidebar Create CTA + EmptyState missing profile; instant create still | P0 | Guided multi-step tour still Missing (A2). |
 | A4 | Binary / engine missing recovery UX | Partial | `ServerController.resolveServerBinary()`; fault card in `ServerView` | P1 | Fault string shown; no “how to build/install hollow-api” in-app. |
 | A5 | Permissions / Keychain prompt copy | Missing | Keychain is bin-side (T5); app silent | P2 | If keychain prompt fires, user gets OS dialog with no Hollow context. |
@@ -47,7 +47,7 @@
 | B3 | Status band (ONLINE/port/profiles/live) | Done | `ContentView.StatusBand` | P0 | |
 | B4 | Health / endpoints display | Done | `ServerView` endpoints card | P1 | |
 | B5 | Reveal data root / open panel | Done | `ServerController.revealDataRoot` / `openPanel` | P1 | |
-| B6 | Restart server (stop+start one control) | Missing | Separate Start/Stop only | P2 | Nice for token/binary swap. |
+| B6 | Restart server (stop+start one control) | Done | `AppModel.restartServer` + ServerView Restart | P2 | Confirms when browsers live. |
 | B7 | Port conflict / bind failure messaging | Partial | `.failed(reason)` banner + Fault card | P1 | Depends on child stderr quality. |
 | B8 | Token visibility / rotate | Missing | Token file read internally; never shown or rotatable in UI | P2 | Power users debugging Bearer auth must dig in Finder. |
 
@@ -66,7 +66,7 @@
 | C7 | Dirty-edit discard guard | Done | `dirtyProfileDraftId` + nav confirmationDialog; quit NSAlert | P0 | |
 | C8 | Profile color lamp + running glow | Done | `profileLamp` / `StatusDot` | P1 | |
 | C9 | Show identity_id / persona_id on profile | Done | Attach pickers + identifiers card | P0 | |
-| C10 | Create-profile dialog (name/proxy/color) | Missing | Instant create then edit | P1 | |
+| C10 | Create-profile dialog (name/proxy/color) | Done | `CreateProfileSheet`; ⌘N / + / empty CTAs | P1 | |
 
 ---
 
@@ -80,7 +80,7 @@
 | D4 | Themed launch toggle | Done | Launch menu + Preferences defaultLaunchThemed | P0 | |
 | D5 | Headless launch indicator | Partial | Toggle in Browser card; no header badge when headless | P2 | |
 | D6 | Multi-profile concurrent run | Done | `running: [String:Int]` map | P0 | |
-| D7 | Stop-all browsers without stopping API | Done | `stopAllLiveBrowsers` on Server + sidebar | P1 | Batch multi-select still deferred. |
+| D7 | Stop-all browsers without stopping API | Done | `stopAllLiveBrowsers` on Server + sidebar | P1 | |
 | D8 | Engine / debug-port display | Done | Header shows port; banner shows engine | P1 | |
 | D9 | Launch error empty-states (no engine, proxy fail) | Partial | Banner `report(error)` | P1 | No structured recovery actions. |
 
@@ -94,7 +94,7 @@
 | E2 | Credential write-only + clear confirm | Done | `ProxyDraft.clearsStoredCredentials` + dialogs | P0 | Excellent honesty. |
 | E3 | In-use proxy delete guard | Done | `proxyInUse` + confirm | P0 | |
 | E4 | Empty proxies state | Done | Empty copy in `ProxiesView` | P1 | |
-| E5 | Proxy connectivity / geo test button | Missing | API has launch-time geo verify; no “Test proxy” in UI | P1 | |
+| E5 | Proxy connectivity / geo test button | Done | `ProxyReachability` TCP probe + ProxiesView Test | P1 | TCP only — not CONNECT/auth/geo. |
 | E6 | Attach proxy from profile Network card | Done | Picker in `networkCard` | P0 | |
 | E7 | Search/filter proxies | Done | `SearchField` in `ProxiesView` | P2 | |
 | E8 | SOCKS remote DNS + expected country/IP fields | Done | `ProxyDraft` fields | P1 | |
@@ -204,7 +204,7 @@
 | M1 | Global banner (info/success/failure) | Done | `Banner` + `BannerStrip` | P0 | |
 | M2 | Per-view empty states | Done | Shared `EmptyState` atom + primary empties | P1 | |
 | M3 | Loading spinners | Partial | Cookies/Fingerprint/Agents ProgressView | P1 | Profile refresh has none. |
-| M4 | Structured API error → action | Partial | Banner optional Launch action on common 409s | P1 | More verbs still open. |
+| M4 | Structured API error → action | Done | Launch/Stop/Start/Refresh/Proxies/Prefs/Help banner actions | P1 | |
 | M5 | Offline / server-down detail panes | Partial | Controls disabled; detail still editable locally then fail on save | P1 | |
 
 ---
@@ -250,9 +250,9 @@
 
 | ID | Function | Status | Evidence | P | Notes |
 |---|---|---|---|---|---|
-| Q1 | Multi-select profiles | Missing | Single nav selection | P1 | |
-| Q2 | Batch launch / stop | Missing | — | P1 | |
-| Q3 | Batch delete | Missing | — | P2 | |
+| Q1 | Multi-select profiles | Done | Cmd toggle / Shift range; checkmarks in sidebar | P1 | |
+| Q2 | Batch launch / stop | Partial | Batch stop shipped; batch launch still open | P1 | |
+| Q3 | Batch delete | Done | Sidebar batch bar + confirm | P2 | |
 | Q4 | Batch attach proxy / identity | Missing | Needs T9 | P2 | |
 | Q5 | Stop-all browsers | Missing | See D7 | P1 | |
 

@@ -282,7 +282,7 @@ hollow/
 ### Steps
 
 - [x] **Stop all browsers** control (Server and/or Profiles toolbar) without stopping API.
-- [ ] **Multi-select** (shift/cmd) optional MVP: batch stop / batch delete with confirm. *(deferred — stop-all shipped)*
+- [x] **Multi-select** (shift/cmd) optional MVP: batch stop / batch delete with confirm.
 - [x] If multi-select slips schedule, ship stop-all alone and leave batch as follow-up checkbox.
 - [x] **Commit:** `feat(app): stop-all browsers (+ batch if ready)`
 
