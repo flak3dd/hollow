@@ -331,14 +331,14 @@ hollow-validator --port <cdp> --expect expectation.json
 
 ### Steps
 
-- [ ] **Write ADR** covering: loopback+token, MCP stdio trust boundary, sealed proxy creds, fail-closed proxy/DNS, unsigned archives, cookie jar scoped to profile CDP, keychain vs file, agent.json / browser-use-config.json secret surfaces, app-sandbox off (intentional), ad-hoc codesign limits, spoofing OOS.
-- [ ] **Write failing recovery test** ideas (pick at least one new):
+- [x] **Write ADR** covering: loopback+token, MCP stdio trust boundary, sealed proxy creds, fail-closed proxy/DNS, unsigned archives, cookie jar scoped to profile CDP, keychain vs file, agent.json / browser-use-config.json secret surfaces, app-sandbox off (intentional), ad-hoc codesign limits, spoofing OOS.
+- [x] **Write failing recovery test** ideas (pick at least one new):
   - Stale lock reclaim already exists — keep green.
   - After `stop`, debug port is released and relaunch succeeds.
   - Simulated dead browser pid → `is_running` / next launch reaps (extend if gap remains).
-- [ ] **Implement** any small production fix required for the new test (prefer documenting existing `launch.rs` reap behavior over new features).
-- [ ] **Run** `cargo test -p hollow-e2e -- --ignored --test-threads=1` for sessions/recovery → pass.
-- [ ] **Commit:** `docs(adr): phase 7 threat model; strengthen recovery e2e`
+- [x] **Implement** any small production fix required for the new test (prefer documenting existing `launch.rs` reap behavior over new features).
+- [x] **Run** `cargo test -p hollow-e2e -- --ignored --test-threads=1` for sessions/recovery → pass.
+- [x] **Commit:** `docs(adr): phase 7 threat model; strengthen recovery e2e`
 
 **How to test:** ADR reviewed for contradictions with README security sections; ignored e2e green.
 

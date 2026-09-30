@@ -124,7 +124,7 @@ Two modes, neither downloaded implicitly:
 | 4 | Encryption at rest; keychain default on macOS when unlocked | done |
 | 5 | Local HTTP API, MCP server, HollowApp | done |
 | 6 | Environment consistency validator | done (diagnostic); `hollow-validator` CLI |
-| 7 | Crash recovery, hardening, threat model | planned |
+| 7 | Crash recovery, hardening, threat model | done-as-documented (lite); [threat ADR](docs/adr/2026-09-30-threat-model.md) |
 | 8 | Per-profile cookie import, export and pruning | API/MCP done; Swift+e2e next |
 
 Fingerprint **spoofing** is out of scope. The validator (phase 6) is

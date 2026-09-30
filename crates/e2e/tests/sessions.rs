@@ -489,3 +489,71 @@ fn a_lock_left_by_a_dead_process_is_cleared_on_launch() {
         f.mgr.stop(status.id).await.expect("stop");
     })
 }
+
+/// An external SIGKILL leaves a live session row and a lock whose pid is gone.
+/// Documented recovery: `stop` still tears down (terminate tolerates an
+/// already-dead child), releases the debug port, and clears the lock so the
+/// next launch is not blocked by debris. This is the dead-browser path beyond
+/// the planted stale-lock test above.
+#[test]
+#[ignore = "launches a real Chrome"]
+fn a_killed_browser_releases_its_port_and_can_be_relaunched() {
+    shared_rt().block_on(async {
+        let f = fixture();
+        let first = f
+            .mgr
+            .launch(f.profile_id, &opts(&f.fixture_url))
+            .await
+            .expect("launch");
+
+        let port = {
+            let session = f.mgr.get(first.id).expect("session");
+            session.debug_port
+        };
+
+        let pid = {
+            let conn = f.mgr.connection_for_test();
+            hollow_supervisor::read_lock(&conn, &f.profile_id)
+                .expect("read lock")
+                .expect("lock row after launch")
+                .pid
+        };
+
+        hollow_supervisor::kill_pid(pid).expect("SIGKILL the browser");
+
+        // The Session still holds the `Child`, so the pid can remain a zombie
+        // until `stop` reaps it — `pid_is_alive` would still be true here.
+        // Brief pause so the kernel finishes the kill before terminate races it.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        f.mgr.stop(first.id).await.expect("stop after kill");
+
+        let mut reaped = false;
+        for _ in 0..100 {
+            if !hollow_supervisor::pid_is_alive(pid) {
+                reaped = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(reaped, "browser pid {pid} still alive after stop reaped the Child");
+
+        assert!(
+            std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),
+            "debug port {port} still held after stop of a killed browser"
+        );
+
+        // Brief pause so the OS finishes reclaiming the prior CDP listener
+        // before the next launch allocates and attaches.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        let second = f
+            .mgr
+            .launch(f.profile_id, &opts(&f.fixture_url))
+            .await
+            .expect("relaunch after killed browser + stop");
+
+        assert_ne!(first.id, second.id, "a new session needs a new id");
+        f.mgr.stop(second.id).await.expect("stop");
+    })
+}
