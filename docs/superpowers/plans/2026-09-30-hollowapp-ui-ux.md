@@ -93,12 +93,12 @@ hollow/
 
 ### Steps
 
-- [ ] **Extend** `ProfileSpec` / profile views with optional `identity_id` / `persona_id`.
-- [ ] **Add routes:** `GET/POST /identities`, `GET/PUT/DELETE /identities/{id}` (same for `/personas`).
-- [ ] **MCP tools** + update tool-list completeness test; README MCP count if in same commit series.
-- [ ] **Launch path:** if profile has `identity_id`, load `GeoIdentity` and apply overrides (prefer identity over conflicting free-form settings; document precedence).
-- [ ] **Run** `cargo test -p hollow-api`.
-- [ ] **Commit:** `feat(api): identity/persona CRUD + attach + launch geo`
+- [x] **Extend** `ProfileSpec` / profile views with optional `identity_id` / `persona_id`.
+- [x] **Add routes:** `GET/POST /identities`, `GET/PUT/DELETE /identities/{id}` (same for `/personas`).
+- [x] **MCP tools** + update tool-list completeness test; README MCP count if in same commit series.
+- [x] **Launch path:** if profile has `identity_id`, load `GeoIdentity` and apply overrides (prefer identity over conflicting free-form settings; document precedence).
+- [x] **Run** `cargo test -p hollow-api`.
+- [x] **Commit:** `feat(api): identity/persona CRUD + attach + launch geo`
 
 **How to test:** HTTP round-trip; MCP tool list includes new tools; launch unit/e2e assert when feasible.
 

@@ -15,7 +15,7 @@ pub mod profile;
 pub mod proxy;
 pub mod skin;
 
-pub use browser::{BrowserSettings, PostLaunchOverrides};
+pub use browser::{BrowserSettings, GeolocationOverride, PostLaunchOverrides};
 pub use browser_theme::{theme_manifest, Rgb, ThemeColors};
 pub use cookie::{Cookie, CookieFormat, CookieParse, SameSite};
 pub use identity::{ClaimedOs, GeoIdentity, IdentityId};

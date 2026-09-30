@@ -146,11 +146,23 @@ pub struct BrowserSettings {
 /// then these settings are stored and validated but have no effect, which is
 /// why [`BrowserSettings::headless`] and the rest of the flag group is the part
 /// worth testing end to end.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Coordinates for `Emulation.setGeolocationOverride`.
+///
+/// Separate from the string fields so a free-form `BrowserSettings` row does
+/// not grow lat/lon columns that only a [`crate::GeoIdentity`] owns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeolocationOverride {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub accuracy_metres: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PostLaunchOverrides {
     pub user_agent: Option<String>,
     pub accept_languages: Option<String>,
     pub timezone: Option<String>,
+    pub geolocation: Option<GeolocationOverride>,
 }
 
 impl BrowserSettings {
@@ -160,6 +172,7 @@ impl BrowserSettings {
             user_agent: self.user_agent.clone(),
             accept_languages: self.accept_languages.clone(),
             timezone: self.timezone.clone(),
+            geolocation: None,
         }
     }
 

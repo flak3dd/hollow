@@ -23,4 +23,4 @@ pub use cookies::{CookieImportResult, CookieOpError};
 pub use fingerprint::{FingerprintError, FingerprintReport};
 
 pub use http::{serve, ServerHandle};
-pub use service::{ApiError, ProxyInput, ProxyView, Service};
+pub use service::{ApiError, IdentityInput, PersonaInput, ProxyInput, ProxyView, Service};

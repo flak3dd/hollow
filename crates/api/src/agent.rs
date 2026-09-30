@@ -1289,9 +1289,26 @@ async fn run_task<D: Decider + Send>(
                     return;
                 }
             };
+            let identity = match profile.identity_id {
+                Some(iid) => match ctx.service.get_identity(&iid).await {
+                    Ok(i) => Some(i),
+                    Err(e) => {
+                        shared
+                            .finish(
+                                TaskState::Failed,
+                                Some(format!(
+                                    "the profile's identity could not be resolved: {e}"
+                                )),
+                            )
+                            .await;
+                        return;
+                    }
+                },
+                None => None,
+            };
             match ctx
                 .launcher
-                .launch(&profile, upstream.as_ref(), false)
+                .launch(&profile, upstream.as_ref(), identity.as_ref(), false)
                 .await
             {
                 Ok(l) => l.debug_port,

@@ -325,12 +325,15 @@ Phase 6 remains diagnostic only — the CLI reports; it does not patch or spoof.
 HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
 ```
 
-Twenty-four tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
-`delete_proxy`, `list_profiles`, `create_profile`, `update_profile`,
-`delete_profile`, `get_appearance`, `set_appearance`, `launch_profile`,
-`stop_profile`, `fingerprint_profile`, `list_cookies`, `import_cookies`,
-`delete_cookie`, `clear_cookies`, `export_cookies`, `run_task`, `get_task`,
-`cancel_task`, `get_agent_config`, `set_agent_config`.
+Thirty-four tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
+`delete_proxy`, `list_identities`, `get_identity`, `create_identity`,
+`update_identity`, `delete_identity`, `list_personas`, `get_persona`,
+`create_persona`, `update_persona`, `delete_persona`, `list_profiles`,
+`create_profile`, `update_profile`, `delete_profile`, `get_appearance`,
+`set_appearance`, `launch_profile`, `stop_profile`, `fingerprint_profile`,
+`list_cookies`, `import_cookies`, `delete_cookie`, `clear_cookies`,
+`export_cookies`, `run_task`, `get_task`, `cancel_task`, `get_agent_config`,
+`set_agent_config`.
 
 ### Agentic automation
 

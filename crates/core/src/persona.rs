@@ -1,4 +1,5 @@
 use crate::DomainError;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -26,6 +27,16 @@ impl PersonaId {
 impl Default for PersonaId {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl JsonSchema for PersonaId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "PersonaId".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        <String as JsonSchema>::json_schema(generator)
     }
 }
 

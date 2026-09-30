@@ -20,10 +20,11 @@ use crate::appearance::Appearance;
 use axum::http::StatusCode;
 use axum::Json;
 use hollow_core::{
-    BrowserSettings, Profile, ProfileId, ProxyConfig, ProxyId, ProxyKind, Skin, WindowColor,
-    WindowGeometry,
+    BrowserSettings, ClaimedOs, GeoIdentity, IdentityId, Persona, PersonaId, Profile, ProfileId,
+    ProxyConfig, ProxyId, ProxyKind, Skin, WindowColor, WindowGeometry,
 };
-use hollow_store::{ProxyStore, SecretBox, StoreError};
+use hollow_store::{IdentityStore, PersonaStore, ProxyStore, SecretBox, StoreError};
+use std::collections::BTreeMap;
 use rusqlite::Connection;
 use serde_json::json;
 use std::sync::Arc;
@@ -53,6 +54,13 @@ pub struct ProfileSpec {
     pub settings: Option<BrowserSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_id: Option<ProxyId>,
+    /// Attached geo identity. Omitted leaves the current value alone; when set,
+    /// the id must exist (same dangling-id rule as `proxy_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_id: Option<IdentityId>,
+    /// Attached persona. Same merge/existence rules as `identity_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona_id: Option<PersonaId>,
 }
 
 /// A proxy as the outside world is allowed to see it.
@@ -144,6 +152,68 @@ impl ProxyInput {
     }
 }
 
+/// A geo identity as supplied by a client. The id is assigned on create and
+/// taken from the path on update, so the body never chooses its own identity.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct IdentityInput {
+    pub timezone: String,
+    #[serde(default)]
+    pub timezone_offset_minutes: i32,
+    pub language: String,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    pub latitude: f64,
+    pub longitude: f64,
+    #[serde(default = "default_accuracy_metres")]
+    pub accuracy_metres: u32,
+    #[serde(default)]
+    pub claimed_os: ClaimedOs,
+}
+
+fn default_accuracy_metres() -> u32 {
+    100
+}
+
+impl IdentityInput {
+    fn to_identity(&self, id: IdentityId) -> Result<GeoIdentity, ApiError> {
+        let mut languages = self.languages.clone();
+        if languages.is_empty() {
+            languages.push(self.language.clone());
+        }
+        let identity = GeoIdentity {
+            id,
+            timezone: self.timezone.clone(),
+            timezone_offset_minutes: self.timezone_offset_minutes,
+            language: self.language.clone(),
+            languages,
+            latitude: self.latitude,
+            longitude: self.longitude,
+            accuracy_metres: self.accuracy_metres,
+            claimed_os: self.claimed_os,
+        };
+        identity.validate()?;
+        Ok(identity)
+    }
+}
+
+/// A persona as supplied by a client. Id is assigned like [`IdentityInput`].
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct PersonaInput {
+    #[serde(default)]
+    pub fields: BTreeMap<String, String>,
+}
+
+impl PersonaInput {
+    fn to_persona(&self, id: PersonaId) -> Result<Persona, ApiError> {
+        let persona = Persona {
+            id,
+            fields: self.fields.clone(),
+        };
+        persona.validate()?;
+        Ok(persona)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     #[error("{0}")]
@@ -171,6 +241,9 @@ impl From<StoreError> for ApiError {
             StoreError::NotFound(id) => ApiError::NotFound(id.to_string()),
             StoreError::RowNotFound(what) => ApiError::NotFound(what),
             StoreError::Domain(d) => ApiError::BadRequest(d.to_string()),
+            StoreError::StillReferenced { kind, id, count } => ApiError::Conflict(format!(
+                "{kind} {id} is still referenced by {count} profile(s)"
+            )),
             // A decrypt failure is a real fault - wrong key, damaged data - and
             // is reported as such rather than dressed up as a client error.
             other => ApiError::Internal(other.to_string()),
@@ -319,6 +392,88 @@ impl Service {
         Ok(())
     }
 
+    // ---- identities ----
+
+    pub async fn list_identities(&self) -> Result<Vec<GeoIdentity>, ApiError> {
+        let conn = self.conn.lock().await;
+        IdentityStore::new(&conn).list().map_err(ApiError::from)
+    }
+
+    pub async fn get_identity(&self, id: &IdentityId) -> Result<GeoIdentity, ApiError> {
+        let conn = self.conn.lock().await;
+        IdentityStore::new(&conn).get(id).map_err(ApiError::from)
+    }
+
+    pub async fn create_identity(&self, input: IdentityInput) -> Result<GeoIdentity, ApiError> {
+        let identity = input.to_identity(IdentityId::new())?;
+        let conn = self.conn.lock().await;
+        IdentityStore::new(&conn)
+            .upsert(&identity)
+            .map_err(ApiError::from)?;
+        Ok(identity)
+    }
+
+    pub async fn update_identity(
+        &self,
+        id: &IdentityId,
+        input: IdentityInput,
+    ) -> Result<GeoIdentity, ApiError> {
+        let identity = input.to_identity(*id)?;
+        let conn = self.conn.lock().await;
+        let store = IdentityStore::new(&conn);
+        store.get(id).map_err(ApiError::from)?;
+        store.upsert(&identity).map_err(ApiError::from)?;
+        Ok(identity)
+    }
+
+    pub async fn delete_identity(&self, id: &IdentityId) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        IdentityStore::new(&conn)
+            .delete(id)
+            .map_err(ApiError::from)
+    }
+
+    // ---- personas ----
+
+    pub async fn list_personas(&self) -> Result<Vec<Persona>, ApiError> {
+        let conn = self.conn.lock().await;
+        PersonaStore::new(&conn).list().map_err(ApiError::from)
+    }
+
+    pub async fn get_persona(&self, id: &PersonaId) -> Result<Persona, ApiError> {
+        let conn = self.conn.lock().await;
+        PersonaStore::new(&conn).get(id).map_err(ApiError::from)
+    }
+
+    pub async fn create_persona(&self, input: PersonaInput) -> Result<Persona, ApiError> {
+        let persona = input.to_persona(PersonaId::new())?;
+        let conn = self.conn.lock().await;
+        PersonaStore::new(&conn)
+            .upsert(&persona)
+            .map_err(ApiError::from)?;
+        Ok(persona)
+    }
+
+    pub async fn update_persona(
+        &self,
+        id: &PersonaId,
+        input: PersonaInput,
+    ) -> Result<Persona, ApiError> {
+        let persona = input.to_persona(*id)?;
+        let conn = self.conn.lock().await;
+        let store = PersonaStore::new(&conn);
+        store.get(id).map_err(ApiError::from)?;
+        store.upsert(&persona).map_err(ApiError::from)?;
+        Ok(persona)
+    }
+
+    pub async fn delete_persona(&self, id: &PersonaId) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        PersonaStore::new(&conn)
+            .delete(id)
+            .map_err(ApiError::from)
+    }
+
     // ---- profiles ----
 
     pub async fn list_profiles(&self) -> Result<Vec<Profile>, ApiError> {
@@ -349,6 +504,8 @@ impl Service {
         Self::apply_spec(&mut profile, &spec)?;
         let conn = self.conn.lock().await;
         self.check_proxy_exists(&conn, &spec)?;
+        self.check_identity_exists(&conn, &spec)?;
+        self.check_persona_exists(&conn, &spec)?;
         hollow_store::upsert_profile(&conn, &profile)?;
         Ok(profile)
     }
@@ -364,9 +521,10 @@ impl Service {
     ///   of its own fields, so a partial `settings` object is already a
     ///   complete one and there is no way to tell "leave headless alone" from
     ///   "set headless to false".
-    /// - `color`, `geometry` and `proxy_id` are **merge**: absent means leave
-    ///   the current value alone, because each is independently meaningful and
-    ///   a client fixing one of them should not silently discard the others.
+    /// - `color`, `geometry`, `proxy_id`, `identity_id` and `persona_id` are
+    ///   **merge**: absent means leave the current value alone, because each is
+    ///   independently meaningful and a client fixing one of them should not
+    ///   silently discard the others.
     pub async fn update_profile(
         &self,
         id: &ProfileId,
@@ -374,6 +532,8 @@ impl Service {
     ) -> Result<Profile, ApiError> {
         let conn = self.conn.lock().await;
         self.check_proxy_exists(&conn, &spec)?;
+        self.check_identity_exists(&conn, &spec)?;
+        self.check_persona_exists(&conn, &spec)?;
         let mut profile = hollow_store::get_profile(&conn, id)?;
         profile.name = spec.name.clone();
         profile.updated_at = hollow_store::now();
@@ -399,6 +559,26 @@ impl Service {
         Ok(())
     }
 
+    fn check_identity_exists(&self, conn: &Connection, spec: &ProfileSpec) -> Result<(), ApiError> {
+        let Some(identity_id) = spec.identity_id else {
+            return Ok(());
+        };
+        IdentityStore::new(conn)
+            .get(&identity_id)
+            .map_err(ApiError::from)?;
+        Ok(())
+    }
+
+    fn check_persona_exists(&self, conn: &Connection, spec: &ProfileSpec) -> Result<(), ApiError> {
+        let Some(persona_id) = spec.persona_id else {
+            return Ok(());
+        };
+        PersonaStore::new(conn)
+            .get(&persona_id)
+            .map_err(ApiError::from)?;
+        Ok(())
+    }
+
     /// Copies the parts of a specification a caller is allowed to set.
     ///
     /// Deliberately not a method on `Profile`: the id and timestamps are the
@@ -413,6 +593,12 @@ impl Service {
         }
         if let Some(proxy_id) = spec.proxy_id {
             profile.proxy_id = Some(proxy_id);
+        }
+        if let Some(identity_id) = spec.identity_id {
+            profile.identity_id = Some(identity_id);
+        }
+        if let Some(persona_id) = spec.persona_id {
+            profile.persona_id = Some(persona_id);
         }
         if let Some(settings) = &spec.settings {
             // Validated here, not on launch. A browser that refuses to start
@@ -835,6 +1021,129 @@ mod tests {
             .unwrap();
         assert_eq!(p.proxy_id, Some(proxy.id));
     }
+    fn melbourne_identity() -> IdentityInput {
+        IdentityInput {
+            timezone: "Australia/Melbourne".into(),
+            timezone_offset_minutes: 600,
+            language: "en-AU".into(),
+            languages: vec!["en-AU".into(), "en".into()],
+            latitude: -37.8136,
+            longitude: 144.9631,
+            accuracy_metres: 50,
+            claimed_os: ClaimedOs::Macos,
+        }
+    }
+
+    #[tokio::test]
+    async fn create_identity_attach_profile_get_returns_ids() {
+        let s = service();
+        let identity = s.create_identity(melbourne_identity()).await.unwrap();
+        let persona = s
+            .create_persona(PersonaInput {
+                fields: BTreeMap::from([("email".into(), "a@b.co".into())]),
+            })
+            .await
+            .unwrap();
+
+        let p = s
+            .create_profile_spec(ProfileSpec {
+                name: "attached".into(),
+                identity_id: Some(identity.id),
+                persona_id: Some(persona.id),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(p.identity_id, Some(identity.id));
+        assert_eq!(p.persona_id, Some(persona.id));
+
+        let got = s.get_profile(&p.id).await.unwrap();
+        assert_eq!(got.identity_id, Some(identity.id));
+        assert_eq!(got.persona_id, Some(persona.id));
+    }
+
+    #[tokio::test]
+    async fn attaching_an_unknown_identity_is_refused() {
+        let s = service();
+        let spec = ProfileSpec {
+            name: "dangling-identity".into(),
+            identity_id: Some(IdentityId::new()),
+            ..Default::default()
+        };
+        assert_eq!(s.create_profile_spec(spec).await.unwrap_err().status(), 404);
+        assert!(s.list_profiles().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn attaching_an_unknown_persona_is_refused() {
+        let s = service();
+        let spec = ProfileSpec {
+            name: "dangling-persona".into(),
+            persona_id: Some(PersonaId::new()),
+            ..Default::default()
+        };
+        assert_eq!(s.create_profile_spec(spec).await.unwrap_err().status(), 404);
+    }
+
+    #[tokio::test]
+    async fn deleting_an_identity_in_use_is_a_conflict() {
+        let s = service();
+        let identity = s.create_identity(melbourne_identity()).await.unwrap();
+        s.create_profile_spec(ProfileSpec {
+            name: "uses-it".into(),
+            identity_id: Some(identity.id),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            s.delete_identity(&identity.id).await.unwrap_err().status(),
+            409
+        );
+        assert!(s.get_identity(&identity.id).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn identities_and_personas_round_trip() {
+        let s = service();
+        let identity = s.create_identity(melbourne_identity()).await.unwrap();
+        let got = s.get_identity(&identity.id).await.unwrap();
+        assert_eq!(got.timezone, "Australia/Melbourne");
+        assert_eq!(s.list_identities().await.unwrap().len(), 1);
+
+        let updated = s
+            .update_identity(
+                &identity.id,
+                IdentityInput {
+                    timezone: "Europe/Berlin".into(),
+                    language: "de-DE".into(),
+                    languages: vec!["de-DE".into()],
+                    latitude: 52.52,
+                    longitude: 13.405,
+                    ..melbourne_identity()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.timezone, "Europe/Berlin");
+
+        let persona = s
+            .create_persona(PersonaInput {
+                fields: BTreeMap::from([("email".into(), "x@y.z".into())]),
+            })
+            .await
+            .unwrap();
+        assert_eq!(s.list_personas().await.unwrap().len(), 1);
+        s.delete_persona(&persona.id).await.unwrap();
+        assert_eq!(s.delete_persona(&persona.id).await.unwrap_err().status(), 404);
+
+        s.delete_identity(&identity.id).await.unwrap();
+        assert_eq!(
+            s.get_identity(&identity.id).await.unwrap_err().status(),
+            404
+        );
+    }
+
 
     #[tokio::test]
     async fn the_id_survives_a_round_trip_through_the_store() {

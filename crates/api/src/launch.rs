@@ -20,7 +20,7 @@
 //! rule that Hollow treats it as opaque holds for the theme as much as for
 //! anything else.
 
-use hollow_core::{BrowserSettings, Profile, ProfileId};
+use hollow_core::{BrowserSettings, GeoIdentity, GeolocationOverride, PostLaunchOverrides, Profile, ProfileId};
 use hollow_profile::{Engine, EngineError};
 use hollow_proxy::{ProxyHandle, ProxyManager, StartOptions};
 use hollow_supervisor::{LaunchRequest, RunningInstance, Supervisor};
@@ -138,11 +138,51 @@ fn verifies_egress(upstream: &hollow_core::ProxyConfig) -> bool {
 /// later; the caller has to hold the watch for as long as it holds the
 /// browser, or a second tab reports the host's identity while the first
 /// reports the profile's.
+/// Builds the post-launch overrides a profile should receive.
+///
+/// # Precedence
+///
+/// When `identity` is `Some`, the attached [`GeoIdentity`] wins over any
+/// conflicting free-form [`BrowserSettings`] for timezone, locale
+/// (`Accept-Language`), and geolocation. Free-form settings still supply
+/// fields the identity does not own (today: `user_agent`). When no identity
+/// is attached, free-form settings apply unchanged — the migration path for
+/// profiles that predate the identity library.
+pub(crate) fn post_launch_overrides_for(
+    settings: &BrowserSettings,
+    identity: Option<&GeoIdentity>,
+) -> PostLaunchOverrides {
+    let mut overrides = settings.post_launch_overrides();
+    let Some(identity) = identity else {
+        return overrides;
+    };
+    overrides.timezone = Some(identity.timezone.clone());
+    overrides.accept_languages = Some(accept_language_header(identity));
+    overrides.geolocation = Some(GeolocationOverride {
+        latitude: identity.latitude,
+        longitude: identity.longitude,
+        accuracy_metres: identity.accuracy_metres as f64,
+    });
+    overrides
+}
+
+/// `Accept-Language` header value from an identity's language list.
+fn accept_language_header(identity: &GeoIdentity) -> String {
+    if identity.languages.is_empty() {
+        return identity.language.clone();
+    }
+    identity.languages.join(",")
+}
+
+/// Applies free-form settings, then identity geo overrides when attached.
+///
+/// See [`post_launch_overrides_for`] for the precedence rule.
 async fn apply_identity_overrides(
     port: u16,
     settings: &BrowserSettings,
+    identity: Option<&GeoIdentity>,
 ) -> Result<Option<hollow_gateway::OverrideWatch>, String> {
-    let overrides = settings.post_launch_overrides();
+    let overrides = post_launch_overrides_for(settings, identity);
     if !hollow_gateway::has_any(&overrides) {
         return Ok(None);
     }
@@ -229,6 +269,7 @@ impl Launcher {
         &self,
         profile: &Profile,
         upstream: Option<&hollow_core::ProxyConfig>,
+        identity: Option<&GeoIdentity>,
         themed: bool,
     ) -> Result<Launched, LaunchError> {
         // A window the user closed, or a browser that crashed, leaves an entry
@@ -336,7 +377,7 @@ impl Launcher {
         // outcome than a browser reporting the host's locale. It is not silent
         // though: the profile's own validator run will report the resulting
         // disagreement, which is the honest place for the user to see it.
-        let overrides_watch = match apply_identity_overrides(port, &req.settings).await {
+        let overrides_watch = match apply_identity_overrides(port, &req.settings, identity).await {
             Ok(w) => w,
             Err(e) => {
                 tracing::warn!(%e, "could not apply a profile override; the browser will report the host's value");
@@ -661,7 +702,7 @@ mod tests {
         profile.settings.extra_args = vec!["--hollow-marker=1".into()];
         profile.settings.headless = true;
 
-        l.launch(&profile, None, false).await.unwrap();
+        l.launch(&profile, None, None, false).await.unwrap();
         let args = args_of(&log);
 
         assert!(
@@ -685,7 +726,7 @@ mod tests {
 
         let l = Launcher::new(&r);
         let profile = Profile::new("ported".into()).unwrap();
-        let launched = l.launch(&profile, None, false).await.unwrap();
+        let launched = l.launch(&profile, None, None, false).await.unwrap();
 
         let port = l
             .debug_port(&profile.id)
@@ -723,7 +764,7 @@ mod tests {
 
         let l = Launcher::new(&r);
         let profile = Profile::new("vanished".into()).unwrap();
-        l.launch(&profile, None, false).await.unwrap();
+        l.launch(&profile, None, None, false).await.unwrap();
 
         let mut gone = false;
         for _ in 0..200 {
@@ -825,7 +866,7 @@ mod tests {
 
         let l = Launcher::new(&r);
         let profile = Profile::new("test".into()).unwrap();
-        let out = l.launch(&profile, None, true).await.unwrap();
+        let out = l.launch(&profile, None, None, true).await.unwrap();
         assert!(out.themed, "the launch should report itself themed");
 
         let args = args_of(&log);
@@ -864,7 +905,7 @@ mod tests {
 
         let l = Launcher::new(&r);
         let profile = Profile::new("plain".into()).unwrap();
-        let out = l.launch(&profile, None, false).await.unwrap();
+        let out = l.launch(&profile, None, None, false).await.unwrap();
         assert!(!out.themed);
         let args = args_of(&log);
         assert!(
@@ -885,8 +926,8 @@ mod tests {
 
         let l = Launcher::new(&r);
         let profile = Profile::new("dup".into()).unwrap();
-        l.launch(&profile, None, true).await.unwrap();
-        let second = l.launch(&profile, None, true).await;
+        l.launch(&profile, None, None, true).await.unwrap();
+        let second = l.launch(&profile, None, None, true).await;
         assert!(matches!(second, Err(LaunchError::AlreadyRunning)));
         l.stop(&profile.id).await.unwrap();
     }
@@ -923,7 +964,7 @@ mod tests {
 
         let l = Launcher::new(&r);
         let profile = Profile::new("isolated".into()).unwrap();
-        l.launch(&profile, None, true).await.unwrap();
+        l.launch(&profile, None, None, true).await.unwrap();
 
         let data = l.user_data_dir(&profile.id);
         let entries: Vec<_> = std::fs::read_dir(&data)
@@ -1034,7 +1075,7 @@ mod proxy_lifetime_tests {
         let upstream = upstream_config(live_upstream());
         let l = Launcher::new(&r);
         let profile = Profile::new("proxied".into()).unwrap();
-        l.launch(&profile, Some(&upstream), false).await.unwrap();
+        l.launch(&profile, Some(&upstream), None, false).await.unwrap();
 
         // The browser was told to use a port. That port must still answer.
         // The registry is the oracle here, not a socket. A dropped handle stops
@@ -1070,7 +1111,7 @@ mod proxy_lifetime_tests {
         let upstream = upstream_config(live_upstream());
         let l = Launcher::new(&r);
         let profile = Profile::new("proxied".into()).unwrap();
-        l.launch(&profile, Some(&upstream), false).await.unwrap();
+        l.launch(&profile, Some(&upstream), None, false).await.unwrap();
 
         let addr = local_proxy_addr(&args_of(&log));
 
@@ -1105,7 +1146,7 @@ mod proxy_lifetime_tests {
 
         let l = Launcher::new(&r);
         let profile = Profile::new("reopen".into()).unwrap();
-        l.launch(&profile, None, false).await.unwrap();
+        l.launch(&profile, None, None, false).await.unwrap();
 
         // Generous, because the stub is a forked shell that has to be scheduled,
         // start, and exit, and a loaded machine can take a while over that. Two
@@ -1126,7 +1167,7 @@ mod proxy_lifetime_tests {
         );
 
         // The point of the test: this must not be refused as already running.
-        l.launch(&profile, None, false)
+        l.launch(&profile, None, None, false)
             .await
             .expect("a profile whose browser exited should start again");
     }
@@ -1155,7 +1196,7 @@ mod proxy_lifetime_tests {
         let upstream = upstream_config(live_upstream());
         let l = Launcher::new(&r);
         let err = l
-            .launch(&profile, Some(&upstream), false)
+            .launch(&profile, Some(&upstream), None, false)
             .await
             .unwrap_err();
         assert!(matches!(err, LaunchError::Spawn(_)), "got {err:?}");
@@ -1197,7 +1238,7 @@ mod proxy_lifetime_tests {
             )
             .unwrap();
             assert!(
-                l.launch(&profile, None, false).await.is_err(),
+                l.launch(&profile, None, None, false).await.is_err(),
                 "the blocked data directory should have failed the launch"
             );
         }
@@ -1210,7 +1251,7 @@ mod proxy_lifetime_tests {
 
         // And a working launch reserves exactly one, which a stop gives back.
         let profile = Profile::new("ok".into()).unwrap();
-        l.launch(&profile, None, false)
+        l.launch(&profile, None, None, false)
             .await
             .expect("a launch after several failures should still work");
         assert_eq!(
@@ -1260,10 +1301,41 @@ mod proxy_lifetime_tests {
         let l = Launcher::new(&r);
         let profile = Profile::new("noproxy".into()).unwrap();
         let err = l
-            .launch(&profile, Some(&upstream), false)
+            .launch(&profile, Some(&upstream), None, false)
             .await
             .unwrap_err();
         assert!(matches!(err, LaunchError::Proxy(_)), "got {err:?}");
         assert_eq!(l.is_running(&profile.id).await, None);
+    }
+
+    #[test]
+    fn attached_identity_wins_over_free_form_settings() {
+        let settings = BrowserSettings {
+            timezone: Some("UTC".into()),
+            accept_languages: Some("en".into()),
+            user_agent: Some("HollowTest/1.0".into()),
+            ..Default::default()
+        };
+        let identity = GeoIdentity::new("Australia/Melbourne", "en-AU", -37.8136, 144.9631);
+        let o = post_launch_overrides_for(&settings, Some(&identity));
+        assert_eq!(o.timezone.as_deref(), Some("Australia/Melbourne"));
+        assert_eq!(o.accept_languages.as_deref(), Some("en-AU"));
+        assert_eq!(o.user_agent.as_deref(), Some("HollowTest/1.0"));
+        let geo = o.geolocation.expect("identity supplies geolocation");
+        assert!((geo.latitude - (-37.8136)).abs() < 1e-9);
+        assert!((geo.longitude - 144.9631).abs() < 1e-9);
+    }
+
+    #[test]
+    fn without_identity_free_form_settings_apply() {
+        let settings = BrowserSettings {
+            timezone: Some("Europe/London".into()),
+            accept_languages: Some("en-GB".into()),
+            ..Default::default()
+        };
+        let o = post_launch_overrides_for(&settings, None);
+        assert_eq!(o.timezone.as_deref(), Some("Europe/London"));
+        assert_eq!(o.accept_languages.as_deref(), Some("en-GB"));
+        assert!(o.geolocation.is_none());
     }
 }

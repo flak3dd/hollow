@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
@@ -24,6 +25,16 @@ impl IdentityId {
 impl Default for IdentityId {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl JsonSchema for IdentityId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "IdentityId".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        <String as JsonSchema>::json_schema(generator)
     }
 }
 
@@ -65,7 +76,7 @@ pub struct GeoIdentity {
     pub claimed_os: ClaimedOs,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ClaimedOs {
     #[default]

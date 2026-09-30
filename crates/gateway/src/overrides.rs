@@ -52,6 +52,7 @@ pub fn has_any(overrides: &PostLaunchOverrides) -> bool {
     overrides.user_agent.is_some()
         || overrides.accept_languages.is_some()
         || overrides.timezone.is_some()
+        || overrides.geolocation.is_some()
 }
 
 /// Applies every override to the client's own target, reporting the first that
@@ -169,6 +170,22 @@ async fn apply_via(
         if let Err(e) = send_via(client, session, "Emulation.setUserAgentOverride", params).await {
             tracing::debug!(error = %e, "the renderer-side user agent alias did not land");
         }
+    }
+
+    if let Some(geo) = &overrides.geolocation {
+        send_override(
+            client,
+            session,
+            "Emulation.setGeolocationOverride",
+            json!({
+                "latitude": geo.latitude,
+                "longitude": geo.longitude,
+                "accuracy": geo.accuracy_metres,
+            }),
+            "geolocation",
+            tolerant,
+        )
+        .await?;
     }
 
     Ok(())
@@ -632,6 +649,7 @@ mod tests {
         let o = PostLaunchOverrides::default();
         assert!(o.user_agent.is_none() && o.accept_languages.is_none());
         assert!(o.timezone.is_none());
+        assert!(o.geolocation.is_none());
         assert!(!has_any(&o));
     }
 
@@ -654,6 +672,16 @@ mod tests {
             ..Default::default()
         };
         assert!(has_any(&langs));
+
+        let geo = PostLaunchOverrides {
+            geolocation: Some(hollow_core::GeolocationOverride {
+                latitude: -37.8,
+                longitude: 144.9,
+                accuracy_metres: 50.0,
+            }),
+            ..Default::default()
+        };
+        assert!(has_any(&geo));
     }
 
     #[test]

@@ -25,7 +25,7 @@ use rmcp::tool_handler;
 use rmcp::{tool, tool_router, ErrorData as McpError, ServerHandler, ServiceExt};
 use serde_json::json;
 
-use crate::service::{ProfileSpec, ProxyInput, Service};
+use crate::service::{IdentityInput, PersonaInput, ProfileSpec, ProxyInput, Service};
 use hollow_core::Skin;
 
 /// The MCP surface. Holds only a handle to the shared service, so an MCP client
@@ -136,6 +136,122 @@ impl Toolset {
         ok(json!({ "deleted": true }))
     }
 
+    /// Lists every geo identity.
+    #[tool]
+    pub async fn list_identities(&self) -> Result<CallToolResult, McpError> {
+        let identities = self.service.list_identities().await.map_err(internal)?;
+        ok(serde_json::to_value(identities).map_err(internal)?)
+    }
+
+    /// Shows one geo identity.
+    #[tool]
+    pub async fn get_identity(
+        &self,
+        Parameters(args): Parameters<ByIdentityId>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self
+            .service
+            .get_identity(&identity_id(&args.id)?)
+            .await
+            .map_err(lookup)?;
+        ok(serde_json::to_value(view).map_err(internal)?)
+    }
+
+    /// Stores a new geo identity.
+    #[tool]
+    pub async fn create_identity(
+        &self,
+        Parameters(input): Parameters<IdentityInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self.service.create_identity(input).await.map_err(invalid)?;
+        ok(serde_json::to_value(view).map_err(internal)?)
+    }
+
+    /// Replaces a geo identity.
+    #[tool]
+    pub async fn update_identity(
+        &self,
+        Parameters(args): Parameters<ReplaceIdentity>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self
+            .service
+            .update_identity(&identity_id(&args.id)?, args.identity)
+            .await
+            .map_err(lookup)?;
+        ok(serde_json::to_value(view).map_err(internal)?)
+    }
+
+    /// Deletes a geo identity. Refuses while a profile still references it.
+    #[tool]
+    pub async fn delete_identity(
+        &self,
+        Parameters(args): Parameters<ByIdentityId>,
+    ) -> Result<CallToolResult, McpError> {
+        self.service
+            .delete_identity(&identity_id(&args.id)?)
+            .await
+            .map_err(lookup)?;
+        ok(json!({ "deleted": true }))
+    }
+
+    /// Lists every persona.
+    #[tool]
+    pub async fn list_personas(&self) -> Result<CallToolResult, McpError> {
+        let personas = self.service.list_personas().await.map_err(internal)?;
+        ok(serde_json::to_value(personas).map_err(internal)?)
+    }
+
+    /// Shows one persona.
+    #[tool]
+    pub async fn get_persona(
+        &self,
+        Parameters(args): Parameters<ByPersonaId>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self
+            .service
+            .get_persona(&persona_id(&args.id)?)
+            .await
+            .map_err(lookup)?;
+        ok(serde_json::to_value(view).map_err(internal)?)
+    }
+
+    /// Stores a new persona.
+    #[tool]
+    pub async fn create_persona(
+        &self,
+        Parameters(input): Parameters<PersonaInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self.service.create_persona(input).await.map_err(invalid)?;
+        ok(serde_json::to_value(view).map_err(internal)?)
+    }
+
+    /// Replaces a persona.
+    #[tool]
+    pub async fn update_persona(
+        &self,
+        Parameters(args): Parameters<ReplacePersona>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self
+            .service
+            .update_persona(&persona_id(&args.id)?, args.persona)
+            .await
+            .map_err(lookup)?;
+        ok(serde_json::to_value(view).map_err(internal)?)
+    }
+
+    /// Deletes a persona. Refuses while a profile still references it.
+    #[tool]
+    pub async fn delete_persona(
+        &self,
+        Parameters(args): Parameters<ByPersonaId>,
+    ) -> Result<CallToolResult, McpError> {
+        self.service
+            .delete_persona(&persona_id(&args.id)?)
+            .await
+            .map_err(lookup)?;
+        ok(json!({ "deleted": true }))
+    }
+
     /// Lists browser profiles.
     #[tool]
     pub async fn list_profiles(&self) -> Result<CallToolResult, McpError> {
@@ -217,10 +333,14 @@ impl Toolset {
         let id = profile_id(&args.id)?;
         let profile = self.service.get_profile(&id).await.map_err(lookup)?;
         let upstream = self.service.profile_proxy(&id).await.map_err(internal)?;
+        let identity = match profile.identity_id {
+            Some(iid) => Some(self.service.get_identity(&iid).await.map_err(lookup)?),
+            None => None,
+        };
         let themed = args.themed;
         match self
             .launcher
-            .launch(&profile, upstream.as_ref(), themed)
+            .launch(&profile, upstream.as_ref(), identity.as_ref(), themed)
             .await
         {
             Ok(l) => ok(json!(l)),
@@ -501,6 +621,34 @@ pub struct ByProxyId {
     pub id: String,
 }
 
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ByIdentityId {
+    /// The identity's id, as returned by `list_identities`.
+    pub id: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ByPersonaId {
+    /// The persona's id, as returned by `list_personas`.
+    pub id: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ReplaceIdentity {
+    /// The identity to replace.
+    pub id: String,
+    #[serde(flatten)]
+    pub identity: IdentityInput,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ReplacePersona {
+    /// The persona to replace.
+    pub id: String,
+    #[serde(flatten)]
+    pub persona: PersonaInput,
+}
+
 /// Arguments naming a profile and choosing how it starts.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 pub struct ByProfile {
@@ -582,6 +730,7 @@ fn lookup(e: crate::service::ApiError) -> McpError {
     match e {
         crate::service::ApiError::NotFound(_) => ErrorData::invalid_params(e.to_string(), None),
         crate::service::ApiError::BadRequest(_) => ErrorData::invalid_params(e.to_string(), None),
+        crate::service::ApiError::Conflict(_) => ErrorData::invalid_params(e.to_string(), None),
         other => internal(other),
     }
 }
@@ -593,6 +742,18 @@ fn lookup(e: crate::service::ApiError) -> McpError {
 fn proxy_id(id: &str) -> Result<hollow_core::ProxyId, McpError> {
     id.parse::<uuid::Uuid>()
         .map(hollow_core::ProxyId::from_uuid)
+        .map_err(|_| bad_id(id))
+}
+
+fn identity_id(id: &str) -> Result<hollow_core::IdentityId, McpError> {
+    id.parse::<uuid::Uuid>()
+        .map(hollow_core::IdentityId::from_uuid)
+        .map_err(|_| bad_id(id))
+}
+
+fn persona_id(id: &str) -> Result<hollow_core::PersonaId, McpError> {
+    id.parse::<uuid::Uuid>()
+        .map(hollow_core::PersonaId::from_uuid)
         .map_err(|_| bad_id(id))
 }
 
@@ -789,6 +950,16 @@ mod tests {
             "create_proxy",
             "update_proxy",
             "delete_proxy",
+            "list_identities",
+            "get_identity",
+            "create_identity",
+            "update_identity",
+            "delete_identity",
+            "list_personas",
+            "get_persona",
+            "create_persona",
+            "update_persona",
+            "delete_persona",
             "list_profiles",
             "create_profile",
             "delete_profile",
