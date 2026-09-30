@@ -242,20 +242,21 @@ final class AppModel {
 
     // MARK: - Launch
 
-    func launchSelected() async {
+    func launchSelected(themed: Bool = false) async {
         guard let api = server.api, let profile = selectedProfile else { return }
         busy.insert(profile.id)
         defer { busy.remove(profile.id) }
         do {
-            let result = try await api.launch(profileId: profile.id)
+            let result = try await api.launch(profileId: profile.id, themed: themed)
             running[profile.id] = result.debugPort
             server.noteBrowserLaunched(onDebugPort: result.debugPort)
+            let themeNote = result.themed ? " · themed" : ""
             banner = Banner(
                 level: .success,
-                text: "Launched \(profile.name) on \(result.engine) (port \(result.debugPort))."
+                text: "Launched \(profile.name) on \(result.engine) (port \(result.debugPort))\(themeNote)."
             )
         } catch {
-            report(error, doing: "launch that profile")
+            report(error, doing: themed ? "launch that profile themed" : "launch that profile")
         }
     }
 
@@ -405,6 +406,24 @@ final class AppModel {
             banner = Banner(level: .info, text: "Cleared all cookies.")
         } catch {
             report(error, doing: "clear cookies")
+        }
+    }
+
+    /// Fetches the cookie jar for export. Returns `nil` on failure (banner set).
+    func exportCookies(profileId: String, format: CookieExportFormat) async -> Data? {
+        guard let api = server.api else { return nil }
+        guard running[profileId] != nil else {
+            banner = Banner(
+                level: .info,
+                text: "Launch that profile first — cookies come from its running browser."
+            )
+            return nil
+        }
+        do {
+            return try await api.exportCookies(profileId: profileId, format: format)
+        } catch {
+            report(error, doing: "export cookies")
+            return nil
         }
     }
 
@@ -558,6 +577,8 @@ struct ProfileDraft: Equatable {
     var geometry = WindowGeometry(maxWidth: 1280, maxHeight: 800, minWidth: nil, minHeight: nil)
     var settings = BrowserSettings.default
     var proxyId: String?
+    var identityId: String?
+    var personaId: String?
 
     init(profile: Profile) {
         id = profile.id
@@ -566,20 +587,25 @@ struct ProfileDraft: Equatable {
         geometry = profile.geometry
         settings = profile.settings
         proxyId = profile.proxyId
+        identityId = profile.identityId
+        personaId = profile.personaId
     }
 
     /// The `ProfileSpec` the API expects.
     ///
     /// Everything is sent, not just what changed: the server applies a spec as
     /// a replacement, so omitting a field would reset it to the default rather
-    /// than leave it alone.
+    /// than leave it alone. Attachment ids are merge-on-absent on the server;
+    /// including them here keeps Save from silently dropping a picker change.
     var spec: ProfileSpec {
         ProfileSpec(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             color: color.isEmpty ? nil : color,
             geometry: geometry,
             settings: settings,
-            proxyId: proxyId
+            proxyId: proxyId,
+            identityId: identityId,
+            personaId: personaId
         )
     }
 

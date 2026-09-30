@@ -17,6 +17,10 @@ struct AppearanceView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SectionLabel(text: "Appearance", trailing: "panel + browser theme")
+            Text("Apply updates the HTML panel immediately. Use Profile → Launch themed so a running browser loads this skin as an engine extension.")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textFaint)
+                .fixedSize(horizontal: false, vertical: true)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {

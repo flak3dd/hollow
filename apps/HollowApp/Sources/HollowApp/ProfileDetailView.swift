@@ -73,7 +73,7 @@ struct ProfileDetailView: View {
                 isBusy: isBusy,
                 isDirty: isDirty,
                 serverUp: model.serverState.isRunning,
-                onLaunch: { Task { await model.launchSelected() } },
+                onLaunch: { themed in Task { await model.launchSelected(themed: themed) } },
                 onStop: { Task { await model.stopSelected() } },
                 onSave: { Task { await model.save(profileId: profileId, spec: draft.wrappedValue.spec) } },
                 onDelete: { showingDeleteConfirm = true }
@@ -111,6 +111,10 @@ struct ProfileDetailView: View {
                         onClear: {
                             guard CookiesBackend.ready else { return }
                             Task { await model.clearCookies(profileId: profileId) }
+                        },
+                        onExport: { format in
+                            guard CookiesBackend.ready else { return nil }
+                            return await model.exportCookies(profileId: profileId, format: format)
                         }
                     )
                     identifiersCard(profile: profile)
@@ -385,6 +389,12 @@ struct ProfileDetailView: View {
             Card {
                 VStack(alignment: .leading, spacing: 8) {
                     idRow("ID", profile.id)
+                    if let identityId = profile.identityId {
+                        idRow("IDENTITY", identityId)
+                    }
+                    if let personaId = profile.personaId {
+                        idRow("PERSONA", personaId)
+                    }
                     if let ip = profile.observedEgressIp {
                         idRow("EGRESS", ip)
                     }
@@ -432,7 +442,7 @@ private struct ProfileHeader: View {
     let isBusy: Bool
     let isDirty: Bool
     let serverUp: Bool
-    let onLaunch: () -> Void
+    let onLaunch: (Bool) -> Void
     let onStop: () -> Void
     let onSave: () -> Void
     let onDelete: () -> Void
@@ -470,11 +480,23 @@ private struct ProfileHeader: View {
                 .buttonStyle(SlabButtonStyle(tint: Palette.failed))
                 .disabled(isBusy)
             } else {
-                Button(action: onLaunch) {
+                Menu {
+                    Button {
+                        onLaunch(false)
+                    } label: {
+                        Label("Launch", systemImage: "play.fill")
+                    }
+                    Button {
+                        onLaunch(true)
+                    } label: {
+                        Label("Launch themed", systemImage: "paintpalette.fill")
+                    }
+                } label: {
                     Label("Launch", systemImage: "play.fill")
                 }
                 .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
                 .disabled(isBusy || !serverUp)
+                .help("Launch plain, or Launch themed to load the Appearance skin into the browser engine")
             }
 
             Button(action: onSave) {

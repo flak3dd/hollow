@@ -15,6 +15,7 @@
 //  would too.
 //
 
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -35,11 +36,14 @@ struct CookiesView: View {
     let onImport: (Data) -> Void
     let onDelete: (String, String) -> Void
     let onClear: () -> Void
+    /// Returns cookie bytes for the chosen format, or `nil` on failure.
+    let onExport: (CookieExportFormat) async -> Data?
 
     @State private var showingFilePicker = false
     @State private var showingClearConfirm = false
     @State private var searchText = ""
     @State private var showSkipped = false
+    @State private var isExporting = false
 
     private var filtered: [CookieItem] {
         if searchText.isEmpty { return cookies }
@@ -138,6 +142,19 @@ struct CookiesView: View {
                     onImport(data)
                 }
             }
+
+            Menu {
+                Button("Export Netscape…") {
+                    Task { await exportCookies(format: .netscape) }
+                }
+                Button("Export JSON…") {
+                    Task { await exportCookies(format: .json) }
+                }
+            } label: {
+                Label(isExporting ? "Exporting…" : "Export", systemImage: "square.and.arrow.up")
+            }
+            .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+            .disabled(!isRunning || isExporting || cookies.isEmpty)
 
             Spacer(minLength: 8)
 
@@ -250,6 +267,36 @@ struct CookiesView: View {
                 }
             }
             .frame(maxHeight: 320)
+        }
+    }
+
+
+    @MainActor
+    private func exportCookies(format: CookieExportFormat) async {
+        isExporting = true
+        defer { isExporting = false }
+        guard let data = await onExport(format) else { return }
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.title = "Export cookies"
+        panel.nameFieldStringValue = "cookies.\(format.fileExtension)"
+        switch format {
+        case .netscape:
+            panel.allowedContentTypes = [.plainText]
+        case .json:
+            panel.allowedContentTypes = [.json]
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            // Banner lives on AppModel; a silent write failure is still visible
+            // via an empty or missing file — surface via NSAlert as last resort.
+            let alert = NSAlert()
+            alert.messageText = "Could not write cookies"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
         }
     }
 
