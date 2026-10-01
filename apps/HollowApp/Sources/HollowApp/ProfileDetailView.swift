@@ -14,11 +14,12 @@
 import SwiftUI
 
 enum ProfileDetailTab: String, Hashable, CaseIterable {
-    case overview, browser, network, cookies, fingerprint, advanced
+    case overview, agent, browser, network, cookies, fingerprint, advanced
 
     var title: String {
         switch self {
         case .overview: "Overview"
+        case .agent: "Agent"
         case .browser: "Browser"
         case .network: "Network"
         case .cookies: "Cookies"
@@ -111,6 +112,8 @@ struct ProfileDetailView: View {
                     case .overview:
                         identityCard(draft: draft)
                         attachmentsCard(draft: draft)
+                    case .agent:
+                        ProfileAgentPane(model: model, profileId: profileId)
                     case .browser:
                         userAgentCard(draft: draft)
                         windowCard(draft: draft)
