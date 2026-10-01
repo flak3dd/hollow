@@ -46,6 +46,10 @@ final class AppModel {
     /// Recent archive export paths. Kept in memory and mirrored to
     /// `<dataRoot>/recent-archives.json` so Archives → Recent exports survives relaunch.
     private(set) var recentArchives: [ArchiveExport] = []
+    /// Recent agent task descriptions (prompts). Mirrored to
+    /// `<dataRoot>/agent-prompt-history.json` so Profile → Agent and the Agents hub
+    /// can re-run past prompts after relaunch. Newest first; duplicates moved to front.
+    private(set) var agentPromptHistory: [String] = []
     private(set) var skin: Skin = .default
 
     /// Profiles this app has running, mapped to the CDP port they came up on.
@@ -94,6 +98,7 @@ final class AppModel {
 
     init() {
         recentArchives = Self.loadRecentArchives(from: server.dataRoot)
+        agentPromptHistory = Self.loadAgentPromptHistory(from: server.dataRoot)
     }
 
     var serverState: ServerState { server.state }
@@ -110,6 +115,8 @@ final class AppModel {
         case .running:
             banner = Banner(level: .success, text: "Server running.")
             await refresh()
+            // Tasks live in hollow-api; UI only mirrors. Reattach after (re)start.
+            await syncAgentTasksFromServer()
         case let .failed(reason):
             banner = Banner(level: .failure, text: reason)
         default:
@@ -143,6 +150,7 @@ final class AppModel {
         case .running:
             banner = Banner(level: .success, text: wasRunning ? "Server restarted." : "Server running.")
             await refresh()
+            await syncAgentTasksFromServer()
         case let .failed(reason):
             banner = Banner(level: .failure, text: reason)
         default:
@@ -815,6 +823,8 @@ final class AppModel {
     private(set) var agentConfig: AgentConfigView?
     private(set) var agentBusy: Set<String> = []
     private(set) var agentPollingTask: Task<Void, Never>?
+    /// Bumps whenever a new poll loop starts so a cancelled loop cannot clear a newer one.
+    private var agentPollGeneration: Int = 0
 
     func loadAgentConfig() async {
         guard let api = server.api else { return }
@@ -900,6 +910,11 @@ final class AppModel {
         }
     }
 
+    /// Starts a local agent task on hollow-api.
+    ///
+    /// Ownership: the API process runs the loop (`tokio::spawn`). This app only
+    /// mirrors status. Closing Profile → Agent, switching tabs, or minimizing
+    /// must **not** cancel the run — only ``cancelAgentTask`` / Stop does.
     func startAgentTask(profileId: String, task: String, url: String?, credentials: [SiteCredentialModel]) async {
         guard let api = server.api else {
             banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
@@ -914,14 +929,20 @@ final class AppModel {
         do {
             let spec = AgentTaskSpec(task: task, url: url, maxSteps: nil, credentials: credentials)
             let created = try await api.startTask(profileId: profileId, spec: spec)
-            agentTasks.append(created)
-            banner = Banner(level: .success, text: "Agent task started.")
+            if let i = agentTasks.firstIndex(where: { $0.id == created.id }) {
+                agentTasks[i] = created
+            } else {
+                agentTasks.insert(created, at: 0)
+            }
+            recordAgentPrompt(task)
+            banner = Banner(level: .success, text: "Agent task started — runs until Cancel or it finishes.")
             refreshAgentTaskLoop()
         } catch {
             report(error, doing: "start that agent task")
         }
     }
 
+    /// Explicit user Stop/Cancel. The only UI path that asks hollow-api to end a live task.
     func cancelAgentTask(id: String) async {
         guard let api = server.api else {
             banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
@@ -938,50 +959,84 @@ final class AppModel {
         }
     }
 
+    /// Pull the API registry into the UI mirror (live + finished within process lifetime).
     func listAgentTasks() async {
+        await syncAgentTasksFromServer(reportErrors: true)
+    }
+
+    /// Reattach: refresh from hollow-api and resume polling if anything is still live.
+    /// Safe to call from any pane `onAppear`; does not cancel runs.
+    func syncAgentTasksFromServer(reportErrors: Bool = false) async {
         guard let api = server.api else { return }
         do {
-            agentTasks = try await api.listTasks()
+            let latest = try await api.listTasks()
+            agentTasks = latest
+            ensureAgentTaskPolling()
         } catch {
-            report(error, doing: "list agent tasks")
+            if reportErrors {
+                report(error, doing: "list agent tasks")
+            }
         }
     }
 
     /// Kick the live-task poll loop if any task is still running (e.g. pane opened mid-run).
+    /// Cancelling this Swift poll Task never cancels the hollow-api run.
     func ensureAgentTaskPolling() {
         guard agentTasks.contains(where: { $0.isLive }) else { return }
+        // Already polling this generation — avoid cancel/restart churn when
+        // Profile Agent and Agents hub both appear.
+        if agentPollingTask != nil { return }
         refreshAgentTaskLoop()
     }
 
     private func refreshAgentTaskLoop() {
         guard let api = server.api else { return }
+        agentPollGeneration += 1
+        let generation = agentPollGeneration
         agentPollingTask?.cancel()
-        agentPollingTask = Task {
-            while true {
-                if Task.isCancelled { return }
-                for task in agentTasks where task.isLive {
-                    if let updated = try? await api.getTask(id: task.id) {
-                        await MainActor.run {
-                            if let i = agentTasks.firstIndex(where: { $0.id == task.id }) {
-                                agentTasks[i] = updated
-                                if !updated.isLive {
-                                    banner = Banner(
-                                        level: updated.isFailed ? .failure : .success,
-                                        text: "Agent task completed: \(updated.summary)"
-                                    )
-                                }
-                            }
-                        }
+        agentPollingTask = Task { [weak self] in
+            defer {
+                Task { @MainActor in
+                    guard let self else { return }
+                    // Only the active generation may clear the handle.
+                    if self.agentPollGeneration == generation {
+                        self.agentPollingTask = nil
                     }
                 }
-                let hasLive = await MainActor.run { agentTasks.contains { $0.isLive } }
+            }
+            while true {
+                if Task.isCancelled { return }
+                guard let self else { return }
+                // List (not only get-by-id) so MCP-started tasks and reattach
+                // after tab switches stay in sync with the API registry.
+                let previouslyLive: Set<String> = await MainActor.run {
+                    Set(self.agentTasks.filter(\.isLive).map(\.id))
+                }
+                do {
+                    let latest = try await api.listTasks()
+                    await MainActor.run {
+                        self.agentTasks = latest
+                        for task in latest where previouslyLive.contains(task.id) && !task.isLive {
+                            self.banner = Banner(
+                                level: task.isFailed ? .failure : .success,
+                                text: "Agent task completed: \(task.summary)"
+                            )
+                        }
+                    }
+                } catch {
+                    // Transient blip: keep polling while we still believe something is live.
+                }
+                let hasLive = await MainActor.run { self.agentTasks.contains(where: \.isLive) }
                 if !hasLive { return }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
     }
 
+    /// Clears the UI mirror when the API process is going away. Does not send cancel
+    /// RPCs — stopping hollow-api ends in-memory tasks with the process.
     func cleanupAgentTasks() {
+        agentPollGeneration += 1
         agentPollingTask?.cancel()
         agentPollingTask = nil
         agentTasks = []
@@ -1102,6 +1157,64 @@ final class AppModel {
         let url = recentArchivesURL(in: dataRoot)
         guard let data = try? JSONEncoder().encode(Array(items.prefix(20))) else { return }
         try? data.write(to: url, options: .atomic)
+    }
+
+    // MARK: - Agent prompt history (disk)
+
+    /// Records a started task description. Skips blanks and consecutive duplicates.
+    func recordAgentPrompt(_ task: String) {
+        let next = AgentPromptHistoryLogic.recording(task, into: agentPromptHistory)
+        guard next != agentPromptHistory else { return }
+        agentPromptHistory = next
+        Self.persistAgentPromptHistory(agentPromptHistory, to: server.dataRoot)
+    }
+
+    /// Clears the local prompt history list (not server run records).
+    func clearAgentPromptHistory() {
+        guard !agentPromptHistory.isEmpty else { return }
+        agentPromptHistory = []
+        Self.persistAgentPromptHistory(agentPromptHistory, to: server.dataRoot)
+    }
+
+    private static let agentPromptHistoryFile = "agent-prompt-history.json"
+
+    private static func agentPromptHistoryURL(in dataRoot: URL) -> URL {
+        dataRoot.appending(path: agentPromptHistoryFile)
+    }
+
+    private static func loadAgentPromptHistory(from dataRoot: URL) -> [String] {
+        let url = agentPromptHistoryURL(in: dataRoot)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return Array(decoded.prefix(AgentPromptHistoryLogic.maxEntries))
+    }
+
+    private static func persistAgentPromptHistory(_ items: [String], to dataRoot: URL) {
+        try? FileManager.default.createDirectory(at: dataRoot, withIntermediateDirectories: true)
+        let url = agentPromptHistoryURL(in: dataRoot)
+        guard let data = try? JSONEncoder().encode(Array(items.prefix(AgentPromptHistoryLogic.maxEntries))) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+}
+
+/// Pure helpers for agent prompt history (unit-tested).
+enum AgentPromptHistoryLogic {
+    /// Cap for persisted prompt descriptions (newest first).
+    static let maxEntries = 40
+
+    /// Insert trimmed prompt at front; skip empty; drop prior equal entries (move-to-front); cap length.
+    static func recording(_ prompt: String, into existing: [String], maxEntries: Int = maxEntries) -> [String] {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return existing }
+        if existing.first == trimmed { return existing }
+        var next = existing.filter { $0 != trimmed }
+        next.insert(trimmed, at: 0)
+        if next.count > maxEntries {
+            next = Array(next.prefix(maxEntries))
+        }
+        return next
     }
 }
 

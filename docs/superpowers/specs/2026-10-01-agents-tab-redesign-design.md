@@ -79,3 +79,11 @@ The Agents tab is a global settings + run console disconnected from the profile 
 
 - “Run via Cloud” toggle on profile pane.
 - Richer intervene (pause / inject note mid-run) if the agent loop gains hooks.
+
+## Background-task lifetime
+
+Local agent runs are **API-owned**: `hollow-api` keeps the in-memory registry and
+spawned loop until Cancel/Stop or terminal state. The Swift UI only observes and
+reattaches (list + poll). Pane disappear / tab switch must not cancel. Tasks die
+with the `hollow-api` process (same lifetime as the app’s managed server child);
+there is no separate daemon or disk resume of mid-flight runs.

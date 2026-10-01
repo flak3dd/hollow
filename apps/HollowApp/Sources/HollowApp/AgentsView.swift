@@ -106,6 +106,8 @@ struct AgentsView: View {
 
                 taskHistorySection
 
+                promptHistorySection
+
                 browserUseUltraCard
 
                 mcpConfigCard
@@ -123,8 +125,8 @@ struct AgentsView: View {
                 recipeApplyProfileId = model.selectedProfileId ?? model.profiles.first?.id
             }
             Task {
-                await model.listAgentTasks()
-                model.ensureAgentTaskPolling()
+                // Observe-only: reattach to API-owned runs (no cancel on leave).
+                await model.syncAgentTasksFromServer()
             }
         }
         .onChange(of: presets) { _, _ in savePresets() }
@@ -384,7 +386,7 @@ struct AgentsView: View {
             )
             Card {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Local agent tasks across all profiles. Select a row to open that profile’s Agent tab.")
+                    Text("Local agent tasks across all profiles (owned by hollow-api for this server process). Select a running row to reattach to its step feed; Cancel/Stop ends it. History is in-memory — it clears when hollow-api restarts.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
@@ -420,36 +422,140 @@ struct AgentsView: View {
         let statusColor: Color = task.isDone ? Palette.live
             : task.isFailed ? Palette.failed
             : Palette.starting
-        return Button {
-            model.openProfileAgent(profileId: task.profileId)
-        } label: {
-            HStack(spacing: 10) {
-                StatusDot(color: statusColor, size: 6, glow: task.isLive)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(profileName)
-                            .font(Typo.body)
-                            .foregroundStyle(Palette.text)
-                            .lineLimit(1)
-                        Text(task.state.uppercased())
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(statusColor)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(statusColor.opacity(0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: 3))
-                    }
-                    Text(task.task)
-                        .font(Typo.monoSmall)
-                        .foregroundStyle(Palette.textDim)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+        return HStack(spacing: 8) {
+            Button {
+                // Live: reattach to step feed. Finished: reuse prompt in composer.
+                if task.isLive {
+                    model.openProfileAgent(profileId: task.profileId)
+                } else {
+                    model.openProfileAgent(profileId: task.profileId, prompt: task.task)
                 }
-                Spacer(minLength: 8)
-                if !task.steps.isEmpty {
-                    Text("\(task.steps.count) step\(task.steps.count == 1 ? "" : "s")")
-                        .font(Typo.monoSmall)
+            } label: {
+                HStack(spacing: 10) {
+                    StatusDot(color: statusColor, size: 6, glow: task.isLive)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(profileName)
+                                .font(Typo.body)
+                                .foregroundStyle(Palette.text)
+                                .lineLimit(1)
+                            Text(task.state.uppercased())
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(statusColor)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(statusColor.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 3))
+                        }
+                        Text(task.task)
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 8)
+                    if !task.steps.isEmpty {
+                        Text("\(task.steps.count) step\(task.steps.count == 1 ? "" : "s")")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textFaint)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(Palette.textFaint)
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(task.isLive
+                  ? "Reattach to this running task on Profile → Agent"
+                  : "Open profile Agent and fill this task description")
+
+            if task.isLive {
+                Button("Stop") {
+                    Task { await model.cancelAgentTask(id: task.id) }
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                .padding(.trailing, 8)
+                .help("Cancel this running task on hollow-api")
+            }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Palette.stroke).frame(height: 0.5)
+        }
+    }
+
+    // MARK: - Saved prompt history (local)
+
+    private var promptHistorySection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(
+                text: "Saved Prompts",
+                trailing: model.agentPromptHistory.isEmpty ? nil : "\(model.agentPromptHistory.count)"
+            )
+            Card {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Task descriptions you have started. Pick one to open Profile → Agent with the composer filled. Survives relaunch (unlike live run history above).")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if model.agentPromptHistory.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "text.badge.plus")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Palette.textFaint)
+                            Text("No saved prompts yet. Run a task from Profile → Agent.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textFaint)
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(model.agentPromptHistory.enumerated()), id: \.offset) { _, item in
+                                promptHistoryRow(item)
+                            }
+                        }
+
+                        HStack {
+                            Spacer(minLength: 0)
+                            Button("Clear history") {
+                                model.clearAgentPromptHistory()
+                            }
+                            .buttonStyle(SlabButtonStyle())
+                            .help("Remove all saved task descriptions")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func promptHistoryRow(_ item: String) -> some View {
+        let profileId = recipeApplyProfileId ?? model.selectedProfileId ?? model.profiles.first?.id
+        return Button {
+            if let profileId {
+                model.openProfileAgent(profileId: profileId, prompt: item)
+            } else {
+                model.pendingAgentPrompt = item
+                model.banner = Banner(
+                    level: .info,
+                    text: "Create or select a profile, then open its Agent tab — the prompt is ready."
+                )
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.textFaint)
+                Text(item)
+                    .font(Typo.monoSmall)
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("Reuse")
+                    .font(Typo.monoSmall)
+                    .foregroundStyle(Palette.accent)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(Palette.textFaint)
@@ -462,7 +568,7 @@ struct AgentsView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(Palette.stroke).frame(height: 0.5)
         }
-        .help("Show profile Agent")
+        .help("Open Profile → Agent with this prompt")
     }
 
     private var browserUseUltraCard: some View {

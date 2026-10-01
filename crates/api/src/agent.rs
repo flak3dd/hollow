@@ -1308,6 +1308,12 @@ pub enum AgentError {
 /// both front ends, so an HTTP start and an MCP start are the same operation
 /// on the same registry - a task started from the panel is visible to a model
 /// polling over MCP, and neither can invent a task the other cannot see.
+///
+/// **Lifetime:** the registry is in-memory for this `hollow-api` process.
+/// `tokio::spawn` runs each task until Cancel, Done, or Failed. Closing a UI
+/// pane does not cancel anything. Stopping or restarting `hollow-api` drops
+/// live tasks with the process (no disk resume). Finished entries are kept
+/// until pruned by [`MAX_FINISHED_TASKS`].
 pub struct AgentRunner {
     launcher: Arc<Launcher>,
     service: Arc<Service>,

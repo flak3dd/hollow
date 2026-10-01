@@ -5,6 +5,9 @@
 //  Profile → Agent subnav: composer + run/cancel + live step feed + advanced
 //  disclosure (target URL / site credentials) for local agent tasks.
 //
+//  Runs are owned by hollow-api. This pane only starts, cancels, and observes.
+//  Disappearing (tab switch / navigate away) must never cancel a live task.
+//
 
 import SwiftUI
 import AppKit
@@ -91,6 +94,8 @@ struct ProfileAgentPane: View {
                         )
                         .disabled(isRunning)
 
+                    promptHistoryPicker
+
                     advancedDisclosure
 
                     HStack(spacing: 10) {
@@ -120,6 +125,13 @@ struct ProfileAgentPane: View {
 
                         Spacer()
                     }
+
+                    if liveTask != nil {
+                        Text("Running on hollow-api until Cancel or the task finishes. Closing this pane or switching tabs won’t stop it.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textFaint)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
 
@@ -129,10 +141,11 @@ struct ProfileAgentPane: View {
             consumePendingPrompt()
             Task {
                 await model.loadAgentConfig()
-                await model.listAgentTasks()
-                model.ensureAgentTaskPolling()
+                // Reattach to any in-flight API tasks; do not cancel on leave.
+                await model.syncAgentTasksFromServer()
             }
         }
+        // Intentionally no onDisappear cancel — hollow-api keeps running.
         .onChange(of: model.pendingAgentPrompt) { _, pending in
             guard pending != nil else { return }
             consumePendingPrompt()
@@ -415,6 +428,74 @@ struct ProfileAgentPane: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    // MARK: - Prompt history
+
+    @ViewBuilder
+    private var promptHistoryPicker: some View {
+        let history = model.agentPromptHistory
+        if !history.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text("RECENT PROMPTS")
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textFaint)
+                    Spacer(minLength: 0)
+                    if history.count > 1 {
+                        Text("\(history.count)")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textFaint)
+                    }
+                    Button("Clear") {
+                        model.clearAgentPromptHistory()
+                    }
+                    .buttonStyle(.plain)
+                    .font(Typo.monoSmall)
+                    .foregroundStyle(Palette.textFaint)
+                    .help("Clear saved task descriptions")
+                    .disabled(isRunning)
+                }
+
+                VStack(spacing: 0) {
+                    ForEach(Array(history.prefix(8).enumerated()), id: \.offset) { _, item in
+                        Button {
+                            prompt = item
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Palette.textFaint)
+                                Text(item)
+                                    .font(Typo.monoSmall)
+                                    .foregroundStyle(Palette.textDim)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: "arrow.up.left")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(Palette.textFaint)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isRunning)
+                        .help("Fill composer with this prompt")
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(Palette.stroke).frame(height: 0.5)
+                        }
+                    }
+                }
+                .background(Palette.inset)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(Palette.stroke, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             }
         }
     }

@@ -423,6 +423,13 @@ hollow-mcp
 The Profile → Agent view speaks the same routes: pick a profile, type a task,
 and watch the model's decisions appear step by step.
 
+**Task lifetime:** agent runs are owned by the `hollow-api` process (in-memory
+registry + background `tokio` task). They continue until the user Cancels/Stops,
+the model finishes or fails, or `hollow-api` itself exits. Closing Profile →
+Agent, switching sidebar tabs, or minimizing HollowApp does **not** cancel a
+run; the UI reattaches by listing `/tasks` and polling again. Tasks do **not**
+survive an API/app quit (no daemon persistence / no mid-run resume).
+
 ## Security notes
 
 - Proxy passwords are never returned by list or summary endpoints, and `Debug`
