@@ -164,7 +164,10 @@ struct ProfileDetailView: View {
                 }
                 .padding(18)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
         .confirmationDialog(
             "Delete \(profile.name)?",
             isPresented: $showingDeleteConfirm,

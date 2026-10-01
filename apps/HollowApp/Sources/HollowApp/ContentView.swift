@@ -62,6 +62,9 @@ struct ContentView: View {
                             Color.black
                             MatrixRainBackground()
                         }
+                        // Decorative only — must not steal clicks from detail controls
+                        // (ProfileHeader Launch/Save/Stop, SubnavTabBar, Export, …).
+                        .allowsHitTesting(false)
                     }
             }
         }

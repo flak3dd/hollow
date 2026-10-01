@@ -368,6 +368,7 @@ struct SubnavTabBar<Tab: Hashable>: View {
                                 .frame(height: 2)
                                 .opacity(isOn ? 1 : 0)
                         }
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(title)

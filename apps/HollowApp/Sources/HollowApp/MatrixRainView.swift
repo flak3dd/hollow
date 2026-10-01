@@ -37,7 +37,12 @@ struct MatrixRainView: View {
                 engine.render(in: &ctx, size: size)
             }
         }
-        .drawingGroup() // Metal-backed for hundreds of glyphs per frame
+        // Metal layer must never participate in hit-testing: with
+        // isMovableByWindowBackground + SwiftUI custom buttons, a hittable
+        // drawingGroup in .background steals clicks from Launch/Save/Stop
+        // (especially after ProfileDetailView tab swaps rebuild the detail tree).
+        .drawingGroup()
+        .allowsHitTesting(false)
     }
 }
 
@@ -243,9 +248,11 @@ struct MatrixRainBackground: View {
         let active = controlActiveState == .key
         if pref == .off {
             Color.clear
+                .allowsHitTesting(false)
         } else {
             MatrixRainView(isActive: active)
                 .opacity(pref == .reduce || reduceMotion ? 0.18 : 0.35)
+                .allowsHitTesting(false)
         }
     }
 }
