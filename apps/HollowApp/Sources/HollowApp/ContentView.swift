@@ -83,6 +83,11 @@ struct ContentView: View {
                 requestNav(.profile(id))
             }
         }
+        .onChange(of: model.pendingOpenAgentsHub) { _, pending in
+            guard pending else { return }
+            model.pendingOpenAgentsHub = false
+            requestNav(.agents)
+        }
         .confirmationDialog(
             "Discard unsaved changes?",
             isPresented: $showDiscardConfirm,

@@ -80,6 +80,8 @@ final class AppModel {
     var presentCreateProfile = false
     /// ContentView presents the first-run tour when true (set once if never dismissed).
     var presentFirstRunTour = false
+    /// ContentView observes this and selects the Agents sidebar item, then clears it.
+    var pendingOpenAgentsHub = false
     var logRevision: Int = 0
 
     /// Profile id whose detail draft differs from the saved spec, if any.

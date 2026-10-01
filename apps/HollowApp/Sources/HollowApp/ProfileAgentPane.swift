@@ -2,17 +2,22 @@
 //  ProfileAgentPane.swift
 //  Hollow
 //
-//  Profile → Agent subnav: composer + run/cancel + live step feed for local
-//  agent tasks. Advanced disclosure (A4) lands next.
+//  Profile → Agent subnav: composer + run/cancel + live step feed + advanced
+//  disclosure (target URL / site credentials) for local agent tasks.
 //
 
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 
 struct ProfileAgentPane: View {
     @Bindable var model: AppModel
     let profileId: String
 
     @State private var prompt: String = ""
+    @State private var targetUrl: String = ""
+    @State private var credentialEntries: [SiteCredentialModel] = []
+    @State private var advancedExpanded = false
 
     private var profile: Profile? {
         model.profiles.first { $0.id == profileId }
@@ -86,6 +91,8 @@ struct ProfileAgentPane: View {
                         )
                         .disabled(isRunning)
 
+                    advancedDisclosure
+
                     HStack(spacing: 10) {
                         Button {
                             runTask()
@@ -132,39 +139,57 @@ struct ProfileAgentPane: View {
     @ViewBuilder
     private var endpointChip: some View {
         if let ep = activeEndpoint {
-            HStack(spacing: 8) {
-                StatusDot(color: Palette.live, size: 6)
-                Text(ep.name)
-                    .font(Typo.monoSmall)
-                    .foregroundStyle(Palette.text)
-                Text(ep.baseUrl)
-                    .font(Typo.monoSmall)
-                    .foregroundStyle(Palette.textFaint)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 0)
-                if !ep.model.isEmpty {
-                    Text(ep.model)
+            Button {
+                model.pendingOpenAgentsHub = true
+            } label: {
+                HStack(spacing: 8) {
+                    StatusDot(color: Palette.live, size: 6)
+                    Text(ep.name)
                         .font(Typo.monoSmall)
-                        .foregroundStyle(Palette.textDim)
+                        .foregroundStyle(Palette.text)
+                    Text(ep.baseUrl)
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textFaint)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if !ep.model.isEmpty {
+                        Text(ep.model)
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+                    }
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Palette.textFaint)
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Palette.inset)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(Palette.stroke, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(Palette.inset)
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(Palette.stroke, lineWidth: 1)
-            )
+            .buttonStyle(.plain)
+            .help("Open Agents hub to manage endpoints")
         } else {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.starting)
-                Text("No model endpoint configured. Open the Agents tab to add one.")
+                Text("No model endpoint configured.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button {
+                    model.pendingOpenAgentsHub = true
+                } label: {
+                    Text("Open Agents hub")
+                        .font(Typo.monoSmall)
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -174,6 +199,105 @@ struct ProfileAgentPane: View {
                     .strokeBorder(Palette.starting.opacity(0.35), lineWidth: 1)
             )
         }
+    }
+
+    // MARK: - Advanced (URL + credentials)
+
+    private var advancedDisclosure: some View {
+        DisclosureGroup(isExpanded: $advancedExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                FieldRow(label: "Start URL") {
+                    TextField("https://example.com (optional)", text: $targetUrl)
+                        .textFieldStyle(.plain)
+                        .font(Typo.mono)
+                        .disabled(isRunning)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Credentials")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .frame(width: 80, alignment: .leading)
+                        Button {
+                            credentialEntries.append(SiteCredentialModel(site: "", username: "", password: ""))
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus.circle").font(.system(size: 10))
+                                Text("Add").font(Typo.monoSmall)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Palette.accent)
+                        .disabled(isRunning)
+                        Button {
+                            importCredentialFile()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "doc.badge.arrow.up").font(.system(size: 10))
+                                Text("File").font(Typo.monoSmall)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Palette.accent)
+                        .disabled(isRunning)
+                    }
+
+                    if credentialEntries.isEmpty {
+                        Text("Optional site logins the agent may use during the task.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textFaint)
+                    }
+
+                    ForEach($credentialEntries.indices, id: \.self) { i in
+                        let entry = $credentialEntries[i]
+                        VStack(spacing: 4) {
+                            TextField("Site (https://example.com)", text: entry.site)
+                                .textFieldStyle(.plain)
+                                .font(Typo.monoSmall)
+                                .padding(4)
+                                .background(Palette.inset)
+                                .disabled(isRunning)
+                            HStack(spacing: 6) {
+                                TextField("Username", text: entry.username)
+                                    .textFieldStyle(.plain)
+                                    .font(Typo.monoSmall)
+                                    .padding(4)
+                                    .background(Palette.inset)
+                                    .disabled(isRunning)
+                                SecureField("Password", text: entry.password)
+                                    .textFieldStyle(.plain)
+                                    .font(Typo.monoSmall)
+                                    .padding(4)
+                                    .background(Palette.inset)
+                                    .disabled(isRunning)
+                                Button {
+                                    credentialEntries.remove(at: i)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Palette.textFaint)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isRunning)
+                            }
+                        }
+                        .padding(6)
+                        .background(Palette.inset.opacity(0.5))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(Palette.stroke, lineWidth: 1)
+                        )
+                    }
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            Text("Advanced")
+                .font(Typo.small.weight(.medium))
+                .foregroundStyle(Palette.textDim)
+        }
+        .tint(Palette.accent)
     }
 
     // MARK: - Step feed
@@ -295,17 +419,57 @@ struct ProfileAgentPane: View {
     private func runTask() {
         let task = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !task.isEmpty, liveTask == nil else { return }
+        let url = targetUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let creds = credentialEntries.filter { !$0.site.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         Task {
             await model.startAgentTask(
                 profileId: profileId,
                 task: task,
-                url: nil,
-                credentials: []
+                url: url.isEmpty ? nil : url,
+                credentials: creds
             )
         }
     }
 
     private func cancelTask(id: String) {
         Task { await model.cancelAgentTask(id: id) }
+    }
+
+    private func importCredentialFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json, .commaSeparatedText, .plainText]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                let data = try Data(contentsOf: url)
+                let parsed = try JSONDecoder().decode([SiteCredentialModel].self, from: data)
+                DispatchQueue.main.async {
+                    self.credentialEntries.append(contentsOf: parsed)
+                }
+            } catch {
+                // Try CSV: site,username,password per line
+                do {
+                    let text = try String(contentsOf: url, encoding: .utf8)
+                    var entries: [SiteCredentialModel] = []
+                    for line in text.split(separator: "\n") where !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                        let parts = line.split(separator: ",", omittingEmptySubsequences: false)
+                        if parts.count >= 3 {
+                            entries.append(SiteCredentialModel(
+                                site: String(parts[0]).trimmingCharacters(in: .whitespaces),
+                                username: String(parts[1]).trimmingCharacters(in: .whitespaces),
+                                password: String(parts[2]).trimmingCharacters(in: .whitespaces)
+                            ))
+                        }
+                    }
+                    if !entries.isEmpty {
+                        DispatchQueue.main.async {
+                            self.credentialEntries.append(contentsOf: entries)
+                        }
+                    }
+                } catch { /* silent */ }
+            }
+        }
     }
 }
