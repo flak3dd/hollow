@@ -217,6 +217,91 @@ fn archives_dir(data_root: &Path) -> PathBuf {
     data_root.join("archives")
 }
 
+
+/// Filenames (case-insensitive basename) that may carry a User-Agent string
+/// inside an uploaded archive. First non-empty line wins.
+const USER_AGENT_FILE_NAMES: &[&str] = &[
+    "user_agent.txt",
+    "useragent.txt",
+    "ua.txt",
+    "user-agent.txt",
+    "user_agent",
+    "useragent",
+];
+
+fn looks_like_user_agent(s: &str) -> bool {
+    let s = s.trim();
+    s.len() >= 20
+        && s.len() <= 512
+        && s.to_ascii_lowercase().contains("mozilla/")
+}
+
+/// If the unpacked tree contains a dedicated user-agent file, return its text.
+
+fn read_user_agent_from_zip(archive: &Path) -> Option<String> {
+    let file = std::fs::File::open(archive).ok()?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).ok()?;
+    let mut candidates: Vec<(u8, String)> = Vec::new();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).ok()?;
+        let name = entry.name().to_string();
+        let base = name
+            .rsplit('/')
+            .next()
+            .unwrap_or(name.as_str())
+            .to_ascii_lowercase();
+        if !USER_AGENT_FILE_NAMES.iter().any(|n| *n == base) {
+            continue;
+        }
+        // Prefer root-level files over nested ones.
+        let depth = name.matches('/').count() as u8;
+        let mut buf = Vec::new();
+        use std::io::Read;
+        entry.read_to_end(&mut buf).ok()?;
+        let text = String::from_utf8_lossy(&buf);
+        if let Some(line) = text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('#') && looks_like_user_agent(l))
+        {
+            candidates.push((depth, line.to_string()));
+        }
+    }
+    candidates.sort_by_key(|(d, _)| *d);
+    candidates.into_iter().next().map(|(_, ua)| ua)
+}
+
+fn read_user_agent_file(profile_root: &Path) -> Option<String> {
+    let mut stack = vec![profile_root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                // Stay shallow-ish: profile root + data/ only (avoid walking huge trees).
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name == "data" || dir == profile_root {
+                    stack.push(path);
+                }
+                continue;
+            }
+            let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+            if !USER_AGENT_FILE_NAMES.iter().any(|n| *n == name) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).ok()?;
+            let line = text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with('#'))?;
+            if looks_like_user_agent(line) {
+                return Some(line.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn write_manifest(data_root: &Path, manifest: &Manifest) -> Result<(), ArchiveOpError> {
     let path = profile_dir(data_root, &manifest.profile.id).join("manifest.json");
     let tmp = path.with_extension("json.tmp");
@@ -320,6 +405,28 @@ pub async fn import_archive(
             manifest.profile.persona_id = None;
             manifest.profile.proxy_id = None;
             manifest.profile.observed_egress_ip = None;
+            // Archives can carry unusable window sizes (e.g. 1×1). Reset to
+            // defaults so the first launch is actually visible.
+            let geo = &manifest.profile.geometry;
+            if geo.max_width < 400 || geo.max_height < 300 {
+                manifest.profile.geometry = hollow_core::WindowGeometry::default();
+            }
+            // Prefer an explicit user-agent file in the archive when the
+            // manifest has none (or empty). Manifest UA already set wins.
+            let need_ua = manifest
+                .profile
+                .settings
+                .user_agent
+                .as_ref()
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true);
+            if need_ua {
+                let from_zip = read_user_agent_from_zip(&path);
+                let from_tree = read_user_agent_file(&staging);
+                if let Some(ua) = from_zip.or(from_tree) {
+                    manifest.profile.settings.user_agent = Some(ua);
+                }
+            }
             manifest
         }
         Err(e) => {

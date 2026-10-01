@@ -10,6 +10,7 @@ description = "Local HTTP API and MCP server for Hollow"
 hollow-core.workspace = true
 hollow-store.workspace = true
 hollow-profile.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
 hollow-supervisor.workspace = true
 hollow-proxy.workspace = true
 hollow-cdp.workspace = true
