@@ -13,6 +13,145 @@
 
 import SwiftUI
 
+/// One entry in the consistency-check catalog shown to the user.
+struct FingerprintCheckInfo: Identifiable, Hashable, Sendable {
+    var id: String { check }
+    let check: String
+    let title: String
+    let detail: String
+}
+
+/// Stable catalog aligned with `docs/validator-checks.md` / hollow_validator.
+enum FingerprintCheckCatalog {
+    static let all: [FingerprintCheckInfo] = [
+        .init(
+            check: "automation.globals",
+            title: "Automation globals",
+            detail: "Looks for window globals left by automation frameworks (cdc_, Playwright, Selenium, …)."
+        ),
+        .init(
+            check: "automation.webdriver",
+            title: "navigator.webdriver",
+            detail: "Checks navigator.webdriver — true is fatal; undefined (vs false) is a warning."
+        ),
+        .init(
+            check: "automation.webdriver_attribute",
+            title: "document webdriver attribute",
+            detail: "Checks whether the document element carries a webdriver attribute."
+        ),
+        .init(
+            check: "automation.iframe_cdc",
+            title: "Fresh iframe CDC hooks",
+            detail: "Opens a same-origin iframe and checks for cdc_-prefixed instrumentation properties."
+        ),
+        .init(
+            check: "os.headless_user_agent",
+            title: "Headless in user agent",
+            detail: "User agent must not contain “Headless” unless headless mode is expected."
+        ),
+        .init(
+            check: "os.headless_ua_brands",
+            title: "Headless in UA brands",
+            detail: "userAgentData brands must not include Headless."
+        ),
+        .init(
+            check: "os.platform_ua_mismatch",
+            title: "Platform vs user agent",
+            detail: "navigator.platform and the user agent must name the same operating system."
+        ),
+        .init(
+            check: "os.client_hints_ua_mismatch",
+            title: "Client hints vs user agent",
+            detail: "navigator.userAgentData.platform and the user agent must agree on OS."
+        ),
+        .init(
+            check: "os.unexpected_platform",
+            title: "Host OS expectation",
+            detail: "Browser OS token should match the host OS Hollow expects for this launch."
+        ),
+        .init(
+            check: "gpu.software_renderer",
+            title: "GPU / software renderer",
+            detail: "WebGL renderer must not look like a software GPU unless that is expected."
+        ),
+        .init(
+            check: "gpu.no_debug_renderer_info",
+            title: "WebGL debug renderer info",
+            detail: "WEBGL_debug_renderer_info should be available."
+        ),
+        .init(
+            check: "gpu.no_renderer",
+            title: "WebGL renderer string",
+            detail: "A WebGL renderer string should be obtainable."
+        ),
+        .init(
+            check: "os.no_plugins",
+            title: "Plugins defined",
+            detail: "navigator.plugins should be defined."
+        ),
+        .init(
+            check: "os.empty_plugins",
+            title: "Plugins non-empty",
+            detail: "navigator.plugins should not be an empty list on a normal desktop Chrome."
+        ),
+        .init(
+            check: "os.no_chrome_object",
+            title: "window.chrome",
+            detail: "window.chrome should exist in Chrome."
+        ),
+        .init(
+            check: "os.permission_inconsistency",
+            title: "Notification permissions",
+            detail: "Notification.permission and permissions.query should agree."
+        ),
+        .init(
+            check: "os.hardware_concurrency_zero",
+            title: "CPU concurrency",
+            detail: "navigator.hardwareConcurrency must not be 0."
+        ),
+        .init(
+            check: "os.hardware_concurrency_absurd",
+            title: "CPU concurrency range",
+            detail: "navigator.hardwareConcurrency should not be implausibly high."
+        ),
+        .init(
+            check: "os.device_memory",
+            title: "Device memory",
+            detail: "navigator.deviceMemory should be a positive value when exposed."
+        ),
+        .init(
+            check: "os.no_screen",
+            title: "Screen readable",
+            detail: "Screen dimensions should be readable."
+        ),
+        .init(
+            check: "os.zero_screen",
+            title: "Screen non-zero",
+            detail: "Reported screen width/height must not be zero."
+        ),
+        .init(
+            check: "os.avail_wider_than_screen",
+            title: "Available screen width",
+            detail: "screen.availWidth should not exceed screen.width."
+        ),
+        .init(
+            check: "os.no_languages",
+            title: "Languages defined",
+            detail: "navigator.languages should be defined."
+        ),
+        .init(
+            check: "os.empty_languages",
+            title: "Languages non-empty",
+            detail: "navigator.languages should not be empty."
+        ),
+        .init(
+            check: "os.app_version_mismatch",
+            title: "appVersion vs user agent",
+            detail: "navigator.appVersion should be derived from the user agent the way Chrome does."
+        ),
+    ]
+}
+
 struct FingerprintView: View {
     let profileId: String
     let isRunning: Bool
@@ -30,29 +169,16 @@ struct FingerprintView: View {
             Card {
                 VStack(alignment: .leading, spacing: 12) {
                     header
-
-                    if isChecking {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Probing the browser…")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textDim)
-                        }
-                    } else if let report {
-                        if report.isCoherent {
-                            clean
-                        } else {
-                            findings(report)
-                        }
-                    } else {
-                        neverChecked
+                    blurb
+                    checklist
+                    if let report, !report.findings.isEmpty {
+                        Divider().opacity(0.4)
+                        findingsDetail(report)
                     }
                 }
             }
         }
     }
-
-    // MARK: - Header
 
     private var header: some View {
         HStack(spacing: 8) {
@@ -68,80 +194,190 @@ struct FingerprintView: View {
         }
     }
 
-    /// The three-line explanation of what the check is and is not.
-    ///
-    /// Shown before the first run so the user knows what they are about to
-    /// trigger: a probe that evaluates script in the running page, on this
-    /// profile's own browser, reporting only. It never sends anything anywhere.
-    private var neverChecked: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Not checked yet.")
+    private var blurb: some View {
+        Group {
+            if isChecking {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Probing this profile’s browser — evaluating each check below in-page. Read-only; nothing is sent or changed.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if let report {
+                if !report.verified {
+                    Label("Probe did not finish — results below are incomplete.", systemImage: "exclamationmark.triangle.fill")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.starting)
+                } else if report.isCoherent {
+                    Label("All listed checks ran with no inconsistencies.", systemImage: "checkmark.seal.fill")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.live)
+                } else {
+                    Text("Each row is one check. Failures expand with observed vs expected values.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text(
+                    "Press Check to run these consistency probes in this profile’s own browser. "
+                        + "Nothing is sent anywhere, and nothing is patched — Hollow only reports contradictions."
+                )
                 .font(Typo.small)
-                .foregroundStyle(Palette.textDim)
-            Text(
-                "Runs a read-only probe in this profile's own browser and reports which of its "
-                    + "signals contradict each other. Nothing is sent anywhere, and nothing is changed."
-            )
-            .font(Typo.small)
-            .foregroundStyle(Palette.textFaint)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var clean: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "checkmark.seal.fill")
-                .foregroundStyle(Palette.live)
-            Text("Nothing inconsistent found.")
-                .font(Typo.body)
-                .foregroundStyle(Palette.text)
-        }
-    }
-
-    // MARK: - Findings
-
-    private func findings(_ report: FingerprintReport) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !report.verified {
-                Label("The probe did not complete, so this is not a clean result.", systemImage: "exclamationmark.triangle.fill")
-                    .font(Typo.small)
-                    .foregroundStyle(Palette.starting)
+                .foregroundStyle(Palette.textFaint)
+                .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    private var checklist: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionLabel(text: "What gets checked")
+            ForEach(FingerprintCheckCatalog.all) { info in
+                checkRow(info)
+            }
+            // Surface unexpected checks from the server that aren’t in the local catalog.
+            if let report {
+                let known = Set(FingerprintCheckCatalog.all.map(\.check))
+                ForEach(report.findings.filter { !known.contains($0.check) }) { finding in
+                    checkRow(
+                        FingerprintCheckInfo(
+                            check: finding.check,
+                            title: finding.check,
+                            detail: finding.summary
+                        ),
+                        finding: finding
+                    )
+                }
+            }
+        }
+    }
+
+    private func checkRow(_ info: FingerprintCheckInfo, finding: Finding? = nil) -> some View {
+        let matched = finding ?? report?.findings.first(where: { $0.check == info.check })
+        let status = rowStatus(for: matched)
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 8) {
+                statusIcon(status)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(info.title)
+                            .font(Typo.body.weight(.medium))
+                            .foregroundStyle(Palette.text)
+                        if let matched {
+                            badge(matched.severity)
+                        }
+                        Spacer(minLength: 0)
+                        Text(status.label)
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(status.color)
+                    }
+                    Text(info.detail)
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textFaint)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(info.check)
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textFaint.opacity(0.8))
+                        .textSelection(.enabled)
+
+                    if let matched {
+                        if let observed = matched.observed, let expected = matched.expected {
+                            pair("Says", observed)
+                            pair("Should", expected)
+                        } else if let observed = matched.observed {
+                            pair("Says", observed)
+                        }
+                        if let remedy = matched.remedy {
+                            Text(remedy)
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    private func findingsDetail(_ report: FingerprintReport) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SectionLabel(text: "Failed checks (\(report.findings.count))")
+            Text("Same findings as above, listed for quick scan.")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textFaint)
             ForEach(report.findings) { finding in
-                findingRow(finding)
+                HStack(alignment: .top, spacing: 7) {
+                    badge(finding.severity)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(finding.summary)
+                            .font(Typo.body)
+                            .foregroundStyle(Palette.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(finding.check)
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textFaint)
+                    }
+                }
             }
         }
     }
 
-    private func findingRow(_ finding: Finding) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 7) {
-                badge(finding.severity)
-                Text(finding.summary)
-                    .font(Typo.body)
-                    .foregroundStyle(Palette.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
+    private enum RowStatus {
+        case idle, probing, passed, failed, incomplete
 
-            // Observed against expected is the whole of the finding. A
-            // difference the user cannot see is a difference they cannot fix.
-            if let observed = finding.observed, let expected = finding.expected {
-                pair("Says", observed)
-                pair("Should", expected)
-            } else if let observed = finding.observed {
-                pair("Says", observed)
-            }
-
-            if let remedy = finding.remedy {
-                Text(remedy)
-                    .font(Typo.small)
-                    .foregroundStyle(Palette.textFaint)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 2)
+        var label: String {
+            switch self {
+            case .idle: "Pending"
+            case .probing: "Running"
+            case .passed: "Pass"
+            case .failed: "Fail"
+            case .incomplete: "—"
             }
         }
-        .padding(.vertical, 2)
+
+        var color: Color {
+            switch self {
+            case .idle: Palette.textFaint
+            case .probing: Palette.starting
+            case .passed: Palette.live
+            case .failed: Palette.failed
+            case .incomplete: Palette.textDim
+            }
+        }
+    }
+
+    private func rowStatus(for finding: Finding?) -> RowStatus {
+        if isChecking { return .probing }
+        guard let report else { return .idle }
+        if !report.verified { return .incomplete }
+        if finding != nil { return .failed }
+        return .passed
+    }
+
+    private func statusIcon(_ status: RowStatus) -> some View {
+        Group {
+            switch status {
+            case .idle:
+                Image(systemName: "circle")
+                    .foregroundStyle(Palette.textFaint)
+            case .probing:
+                ProgressView().controlSize(.mini)
+            case .passed:
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(Palette.live)
+            case .failed:
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(Palette.failed)
+            case .incomplete:
+                Image(systemName: "minus.circle")
+                    .foregroundStyle(Palette.textDim)
+            }
+        }
+        .frame(width: 16, height: 16)
     }
 
     private func pair(_ label: String, _ value: String) -> some View {
