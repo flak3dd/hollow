@@ -925,6 +925,12 @@ final class AppModel {
         }
     }
 
+    /// Kick the live-task poll loop if any task is still running (e.g. pane opened mid-run).
+    func ensureAgentTaskPolling() {
+        guard agentTasks.contains(where: { $0.isLive }) else { return }
+        refreshAgentTaskLoop()
+    }
+
     private func refreshAgentTaskLoop() {
         guard let api = server.api else { return }
         agentPollingTask?.cancel()
