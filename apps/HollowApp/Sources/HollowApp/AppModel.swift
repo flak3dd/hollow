@@ -901,7 +901,10 @@ final class AppModel {
     }
 
     func startAgentTask(profileId: String, task: String, url: String?, credentials: [SiteCredentialModel]) async {
-        guard let api = server.api else { return }
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
+            return
+        }
         guard profiles.contains(where: { $0.id == profileId }) else {
             banner = Banner(level: .failure, text: "That profile does not exist.")
             return
@@ -920,7 +923,10 @@ final class AppModel {
     }
 
     func cancelAgentTask(id: String) async {
-        guard let api = server.api else { return }
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
+            return
+        }
         do {
             let updated = try await api.cancelTask(id: id)
             if let i = agentTasks.firstIndex(where: { $0.id == id }) {
