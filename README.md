@@ -303,6 +303,21 @@ Android `model` all repeat what the user agent claims rather than what the
 host is, so the two cannot contradict each other. The watcher lives exactly as
 long as the browser it supervises.
 
+### Proxy geo → language & timezone
+
+Profiles can opt in (per-profile, **off by default**) to
+`settings.auto_adjust_from_proxy_geo`. When enabled:
+
+- **Save** and **Launch** set `timezone` and `accept_languages` from the
+  attached proxy's `expected_country` (ISO 3166-1 alpha-2), using a small
+  built-in table (`hollow_core::locale_for_country`).
+- An attached **GeoIdentity** still wins at launch for timezone, locale, and
+  geolocation (same precedence as free-form settings vs identity).
+- **When geo is unknown** — no proxy, no `expected_country`, or a country not
+  in the table — Hollow leaves free-form timezone/languages unchanged. It does
+  not invent a locale. Set Expected country on the proxy (HollowApp → Proxies)
+  for both egress checks and this auto-adjust.
+
 ### Fingerprinting a running profile
 
 ```

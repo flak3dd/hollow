@@ -17,10 +17,12 @@
 mod archive;
 mod engine;
 mod manager;
+mod prefs;
 
 pub use archive::{export, inspect, unpack, ArchiveError, Inspected};
 pub use engine::{Engine, EngineError, EngineKind, LaunchOptions, HOST_RESOLVER_RULES};
 pub use manager::{ProfileError, ProfileManager};
+pub use prefs::apply_homepage_prefs;
 
 use serde::{Deserialize, Serialize};
 

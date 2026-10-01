@@ -214,6 +214,9 @@ impl Engine {
         if settings.hide_automation {
             out.push("--disable-blink-features=AutomationControlled".into());
         }
+        if let Some(url) = &settings.homepage {
+            out.push(format!("--homepage={url}"));
+        }
 
         for arg in &settings.extra_args {
             let name = arg
@@ -539,7 +542,10 @@ mod tests {
     #[test]
     fn default_settings_change_nothing_about_the_launch() {
         let settings = hollow_core::BrowserSettings::default();
-        assert!(settings_args(&settings).is_empty());
+        assert_eq!(
+            settings_args(&settings),
+            vec!["--homepage=https://amiunique.org/"]
+        );
     }
 
     #[test]
@@ -548,7 +554,10 @@ mod tests {
             headless: true,
             ..Default::default()
         };
-        assert_eq!(settings_args(&settings), vec!["--headless=new"]);
+        assert_eq!(
+            settings_args(&settings),
+            vec!["--headless=new", "--homepage=https://amiunique.org/"]
+        );
     }
 
     /// `=new` rather than the old bare `--headless`, which is a different and
@@ -606,7 +615,10 @@ mod tests {
             accept_languages: Some("de-DE,de;q=0.9,en;q=0.8".into()),
             ..Default::default()
         };
-        assert!(settings_args(&settings).is_empty());
+        assert_eq!(
+            settings_args(&settings),
+            vec!["--homepage=https://amiunique.org/"]
+        );
         assert_eq!(
             settings.post_launch_overrides().accept_languages.as_deref(),
             Some("de-DE,de;q=0.9,en;q=0.8"),
@@ -623,7 +635,10 @@ mod tests {
             timezone: Some("Europe/London".into()),
             ..Default::default()
         };
-        assert!(settings_args(&settings).is_empty());
+        assert_eq!(
+            settings_args(&settings),
+            vec!["--homepage=https://amiunique.org/"]
+        );
         assert_eq!(
             settings.post_launch_overrides().timezone.as_deref(),
             Some("Europe/London")
@@ -644,7 +659,10 @@ mod tests {
             extra_args: vec!["--mute-audio".into()],
             ..Default::default()
         };
-        assert_eq!(settings_args(&settings), vec!["--mute-audio"]);
+        assert_eq!(
+            settings_args(&settings),
+            vec!["--homepage=https://amiunique.org/", "--mute-audio"]
+        );
     }
 
     /// `validate` refuses these, so this test is about what happens if a
@@ -662,7 +680,11 @@ mod tests {
             ..Default::default()
         };
         let args = settings_args(&settings);
-        assert_eq!(args, vec!["--mute-audio"], "a reserved flag got through");
+        assert_eq!(
+            args,
+            vec!["--homepage=https://amiunique.org/", "--mute-audio"],
+            "a reserved flag got through"
+        );
     }
 
     #[test]
@@ -673,7 +695,19 @@ mod tests {
         };
         assert_eq!(
             settings_args(&settings),
-            vec!["--user-data-directory-cache"]
+            vec!["--homepage=https://amiunique.org/", "--user-data-directory-cache"]
+        );
+    }
+
+    #[test]
+    fn homepage_becomes_a_homepage_flag() {
+        let settings = hollow_core::BrowserSettings {
+            homepage: Some("https://example.com/home".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            settings_args(&settings),
+            vec!["--homepage=https://example.com/home"]
         );
     }
 

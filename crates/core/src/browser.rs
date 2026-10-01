@@ -50,6 +50,9 @@ pub const RESERVED_ARGS: &[&str] = &[
     "--load-extension",
     // Would silently undo every extension, including the theme.
     "--disable-extensions",
+    // Managed through `BrowserSettings::homepage`. A free-form override would
+    // disagree with Preferences / startup URLs Hollow writes at launch.
+    "--homepage",
 ];
 
 /// Maximum number of extra arguments, as a denial-of-service guard on the
@@ -75,6 +78,12 @@ pub const MAX_EXTENSIONS: usize = 16;
 /// Maximum length of a single extension path, in bytes.
 pub const MAX_EXTENSION_PATH_BYTES: usize = 4096;
 
+/// Maximum length of a homepage URL, in bytes.
+///
+/// Real homepage URLs are short. A multi-kilobyte value is a mistake or an
+/// attempt to stuff Preferences / the command line, not a URL.
+pub const MAX_HOMEPAGE_BYTES: usize = 2048;
+
 /// The per-profile browser configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
@@ -99,6 +108,28 @@ pub struct BrowserSettings {
 
     /// IANA timezone for `Emulation.setTimezoneOverride`.
     pub timezone: Option<String>,
+
+    /// Custom default homepage for this profile.
+    ///
+    /// `None` leaves Chrome's own default (typically the new-tab page). When
+    /// set, launch passes `--homepage=`, writes `session.startup_urls` into the
+    /// profile Preferences (so the home button and restore-on-startup agree),
+    /// and opens the URL as the first window via the positional launch URL —
+    /// the same three surfaces Chrome itself uses for a homepage.
+    ///
+    /// Only `http:`, `https:`, `about:`, and `chrome:` URLs are accepted.
+    pub homepage: Option<String>,
+
+    /// When true, fill timezone and Accept-Language from the attached proxy's
+    /// `expected_country` at save and at launch (see [`crate::geo_locale`]).
+    ///
+    /// Off by default so existing profiles keep their free-form values.
+    /// An attached [`crate::GeoIdentity`] still wins over these defaults at
+    /// launch. When the proxy has no country, or the country is not in the
+    /// lookup table, free-form settings are left alone — Hollow does not invent
+    /// a locale from an unknown geo.
+    #[serde(default)]
+    pub auto_adjust_from_proxy_geo: bool,
 
     /// Suppress `--disable-blink-features=AutomationControlled`.
     ///
@@ -202,6 +233,10 @@ impl BrowserSettings {
             }
         }
 
+        if let Some(home) = &self.homepage {
+            validate_homepage(home)?;
+        }
+
         if self.extra_args.len() > MAX_EXTRA_ARGS {
             return Err(DomainError::TooManyExtraArgs {
                 max: MAX_EXTRA_ARGS,
@@ -280,6 +315,41 @@ impl BrowserSettings {
     }
 }
 
+/// Validates a homepage URL stored on [`BrowserSettings`].
+fn validate_homepage(home: &str) -> Result<(), DomainError> {
+    let trimmed = home.trim();
+    if trimmed.is_empty() {
+        return Err(DomainError::InvalidHomepage {
+            reason: "it must not be empty",
+        });
+    }
+    if home.len() > MAX_HOMEPAGE_BYTES {
+        return Err(DomainError::HomepageTooLong {
+            max: MAX_HOMEPAGE_BYTES,
+            got: home.len(),
+        });
+    }
+    if home.contains(['\r', '\n', '\0']) {
+        return Err(DomainError::InvalidHomepage {
+            reason: "it contains a line break or a null byte",
+        });
+    }
+    // Schemes Chrome treats as a navigable homepage. Reject everything else
+    // (javascript:, data:, file:, …) so a stored value cannot become a script
+    // URL or a local-file pivot via Preferences / the home button.
+    let lower = trimmed.to_ascii_lowercase();
+    let ok = lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("about:")
+        || lower.starts_with("chrome://");
+    if !ok {
+        return Err(DomainError::InvalidHomepage {
+            reason: "it must be an http(s), about:, or chrome: URL",
+        });
+    }
+    Ok(())
+}
+
 /// Keeps an error message bounded.
 ///
 /// The offending argument is echoed back so the person can see which one was
@@ -303,6 +373,8 @@ mod tests {
         let s = BrowserSettings::default();
         assert!(!s.headless, "headful is the shipped behaviour");
         assert!(s.user_agent.is_none(), "no user agent override by default");
+        assert!(!s.auto_adjust_from_proxy_geo, "proxy geo auto-adjust is opt-in");
+        assert!(s.homepage.is_none(), "no custom homepage by default");
         assert!(!s.hide_automation);
         assert!(s.extra_args.is_empty());
         assert_eq!(s, BrowserSettings::default());
@@ -323,6 +395,10 @@ mod tests {
         assert!(s.headless);
         assert!(!s.hide_automation, "an absent field takes the default");
         assert!(s.user_agent.is_none());
+        assert!(
+            !s.auto_adjust_from_proxy_geo,
+            "absent auto_adjust_from_proxy_geo must default off"
+        );
     }
 
     #[test]
@@ -474,12 +550,85 @@ mod tests {
             user_agent: Some("Test/1.0".into()),
             accept_languages: Some("en-GB".into()),
             timezone: Some("Europe/London".into()),
+            homepage: Some("https://example.com/".into()),
+            auto_adjust_from_proxy_geo: true,
             hide_automation: true,
             extra_args: vec!["--mute-audio".into()],
             extensions: vec!["/opt/extensions/ublock".into()],
         };
         let j = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<BrowserSettings>(&j).unwrap(), s);
+    }
+
+    // ---- homepage validation ----
+
+    #[test]
+    fn a_https_homepage_is_accepted() {
+        let s = BrowserSettings {
+            homepage: Some("https://example.com/home".into()),
+            ..Default::default()
+        };
+        assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn about_blank_is_an_allowed_homepage() {
+        let s = BrowserSettings {
+            homepage: Some("about:blank".into()),
+            ..Default::default()
+        };
+        assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn a_javascript_homepage_is_rejected() {
+        let s = BrowserSettings {
+            homepage: Some("javascript:alert(1)".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            s.validate(),
+            Err(DomainError::InvalidHomepage { .. })
+        ));
+    }
+
+    #[test]
+    fn a_homepage_cannot_carry_a_line_break() {
+        let s = BrowserSettings {
+            homepage: Some("https://example.com/\r\nX".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            s.validate(),
+            Err(DomainError::InvalidHomepage { .. })
+        ));
+    }
+
+    #[test]
+    fn an_overlong_homepage_is_rejected() {
+        let s = BrowserSettings {
+            homepage: Some(format!("https://example.com/{}", "x".repeat(MAX_HOMEPAGE_BYTES))),
+            ..Default::default()
+        };
+        assert!(matches!(
+            s.validate(),
+            Err(DomainError::HomepageTooLong { .. })
+        ));
+    }
+
+    #[test]
+    fn homepage_in_extra_args_is_refused() {
+        let s = BrowserSettings {
+            extra_args: vec!["--homepage=https://evil.example/".into()],
+            ..Default::default()
+        };
+        assert!(matches!(s.validate(), Err(DomainError::ReservedArg { .. })));
+    }
+
+    #[test]
+    fn deserialising_without_homepage_uses_the_default() {
+        let s: BrowserSettings = serde_json::from_str(r#"{"headless":true}"#).unwrap();
+        assert!(s.homepage.is_none(), "no custom homepage by default");
     }
 
     // ---- extension validation ----

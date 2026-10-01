@@ -366,7 +366,7 @@ struct ProfileDetailView: View {
                             .frame(maxWidth: 300)
                     }
                     FieldRow(label: "Homepage") {
-                        MonoField(placeholder: "https://example.com", text: optionalBinding(draft, \.homepage))
+                        MonoField(placeholder: "https://amiunique.org/", text: optionalBinding(draft, \.homepage))
                             .frame(maxWidth: 300)
                     }
                     FieldRow(label: "Extra arguments") {

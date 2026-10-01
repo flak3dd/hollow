@@ -7,6 +7,7 @@
 //! attach N personas to one identity without duplicating geo state.
 
 pub mod browser;
+pub mod geo_locale;
 pub mod browser_theme;
 pub mod cookie;
 pub mod identity;
@@ -16,6 +17,7 @@ pub mod proxy;
 pub mod skin;
 
 pub use browser::{BrowserSettings, GeolocationOverride, PostLaunchOverrides};
+pub use geo_locale::{apply_proxy_geo_to_settings, locale_for_country, CountryLocale};
 pub use browser_theme::{theme_manifest, Rgb, ThemeColors};
 pub use cookie::{Cookie, CookieFormat, CookieParse, SameSite};
 pub use identity::{ClaimedOs, GeoIdentity, IdentityId};
@@ -85,6 +87,12 @@ pub enum DomainError {
 
     #[error("extension path `{path}` is invalid: {reason}")]
     InvalidExtensionPath { path: String, reason: &'static str },
+
+    #[error("homepage is too long (max {max} bytes, got {got})")]
+    HomepageTooLong { max: usize, got: usize },
+
+    #[error("homepage is invalid: {reason}")]
+    InvalidHomepage { reason: &'static str },
 }
 
 /// Maximum length of a profile display name, in bytes.

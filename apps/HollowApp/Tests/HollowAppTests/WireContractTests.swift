@@ -67,6 +67,7 @@ struct WireContractTests {
         #expect(profile.geometry.minWidth == nil)
         #expect(profile.settings.userAgent == "Hollow/1.0")
         #expect(profile.settings.hideAutomation)
+        #expect(profile.settings.homepage == nil)
         #expect(profile.settings.extraArgs.isEmpty)
         // The three that made a non-optional declaration wrong.
         #expect(profile.identityId == nil)

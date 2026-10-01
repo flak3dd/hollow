@@ -144,17 +144,30 @@ fn verifies_egress(upstream: &hollow_core::ProxyConfig) -> bool {
 ///
 /// # Precedence
 ///
-/// When `identity` is `Some`, the attached [`GeoIdentity`] wins over any
-/// conflicting free-form [`BrowserSettings`] for timezone, locale
-/// (`Accept-Language`), and geolocation. Free-form settings still supply
-/// fields the identity does not own (today: `user_agent`). When no identity
-/// is attached, free-form settings apply unchanged — the migration path for
-/// profiles that predate the identity library.
+/// 1. When `identity` is `Some`, the attached [`GeoIdentity`] wins for
+///    timezone, locale (`Accept-Language`), and geolocation.
+/// 2. Else when [`BrowserSettings::auto_adjust_from_proxy_geo`] is on and
+///    `proxy_country` maps via [`hollow_core::locale_for_country`], those
+///    defaults fill timezone and Accept-Language.
+/// 3. Else free-form [`BrowserSettings`] apply unchanged.
+///
+/// Free-form settings still supply fields neither identity nor proxy geo
+/// owns (today: `user_agent`).
+///
+/// # When proxy geo is unknown
+///
+/// If the toggle is on but `proxy_country` is `None`, blank, or not in the
+/// country table, step 2 is a no-op: existing free-form timezone / languages
+/// are kept. Hollow never invents a locale from an unknown country.
 pub(crate) fn post_launch_overrides_for(
     settings: &BrowserSettings,
     identity: Option<&GeoIdentity>,
+    proxy_country: Option<&str>,
 ) -> PostLaunchOverrides {
-    let mut overrides = settings.post_launch_overrides();
+    let mut effective = settings.clone();
+    // Apply proxy geo into a working copy first so identity can still win.
+    let _ = hollow_core::apply_proxy_geo_to_settings(&mut effective, proxy_country);
+    let mut overrides = effective.post_launch_overrides();
     let Some(identity) = identity else {
         return overrides;
     };
@@ -176,15 +189,16 @@ fn accept_language_header(identity: &GeoIdentity) -> String {
     identity.languages.join(",")
 }
 
-/// Applies free-form settings, then identity geo overrides when attached.
+/// Applies free-form settings, proxy-geo defaults when enabled, then identity.
 ///
 /// See [`post_launch_overrides_for`] for the precedence rule.
 async fn apply_identity_overrides(
     port: u16,
     settings: &BrowserSettings,
     identity: Option<&GeoIdentity>,
+    proxy_country: Option<&str>,
 ) -> Result<Option<hollow_gateway::OverrideWatch>, String> {
-    let overrides = post_launch_overrides_for(settings, identity);
+    let overrides = post_launch_overrides_for(settings, identity, proxy_country);
     if !hollow_gateway::has_any(&overrides) {
         return Ok(None);
     }
@@ -343,12 +357,16 @@ impl Launcher {
         // disagreement the validator exists to catch, introduced by our own
         // launch path.
         let settings: BrowserSettings = profile.settings.clone();
+        // Homepage doubles as the first-window URL so launch opens there even
+        // when Preferences have not been honoured yet (fresh profile, or a
+        // Chrome build that ignores startup_urls until the second start).
+        let initial_url = settings.homepage.clone();
         let req = LaunchRequest {
             profile_id: profile.id,
             engine: engine.clone(),
             user_data_dir: self.user_data_dir(&profile.id),
             debug_port: port,
-            initial_url: None,
+            initial_url,
             window: None,
             proxy_server: proxy_arg,
             settings,
@@ -379,7 +397,15 @@ impl Launcher {
         // outcome than a browser reporting the host's locale. It is not silent
         // though: the profile's own validator run will report the resulting
         // disagreement, which is the honest place for the user to see it.
-        let overrides_watch = match apply_identity_overrides(port, &req.settings, identity).await {
+        let proxy_country = upstream.and_then(|u| u.expected_country.as_deref());
+        let overrides_watch = match apply_identity_overrides(
+            port,
+            &req.settings,
+            identity,
+            proxy_country,
+        )
+        .await
+        {
             Ok(w) => w,
             Err(e) => {
                 tracing::warn!(%e, "could not apply a profile override; the browser will report the host's value");
@@ -413,6 +439,14 @@ impl Launcher {
             return Err(LaunchError::Spawn(format!(
                 "could not create the profile's data directory: {e}"
             )));
+        }
+        // Preferences must be patched before Chrome starts: it reads them once
+        // at process start. A failure here is warned, not fatal — `--homepage`
+        // and the positional initial URL still apply for this launch.
+        if let Some(url) = req.settings.homepage.as_deref() {
+            if let Err(e) = hollow_profile::apply_homepage_prefs(&req.user_data_dir, url) {
+                tracing::warn!(%e, "could not write homepage Preferences; relying on --homepage / initial URL");
+            }
         }
         self.supervisor
             .lock()
@@ -1323,7 +1357,7 @@ mod proxy_lifetime_tests {
             ..Default::default()
         };
         let identity = GeoIdentity::new("Australia/Melbourne", "en-AU", -37.8136, 144.9631);
-        let o = post_launch_overrides_for(&settings, Some(&identity));
+        let o = post_launch_overrides_for(&settings, Some(&identity), None);
         assert_eq!(o.timezone.as_deref(), Some("Australia/Melbourne"));
         assert_eq!(o.accept_languages.as_deref(), Some("en-AU"));
         assert_eq!(o.user_agent.as_deref(), Some("HollowTest/1.0"));
@@ -1339,9 +1373,76 @@ mod proxy_lifetime_tests {
             accept_languages: Some("en-GB".into()),
             ..Default::default()
         };
-        let o = post_launch_overrides_for(&settings, None);
+        let o = post_launch_overrides_for(&settings, None, None);
         assert_eq!(o.timezone.as_deref(), Some("Europe/London"));
         assert_eq!(o.accept_languages.as_deref(), Some("en-GB"));
         assert!(o.geolocation.is_none());
+    }
+
+    #[test]
+    fn proxy_geo_fills_locale_when_toggle_on_and_no_identity() {
+        let settings = BrowserSettings {
+            auto_adjust_from_proxy_geo: true,
+            timezone: Some("UTC".into()),
+            accept_languages: Some("en".into()),
+            ..Default::default()
+        };
+        let o = post_launch_overrides_for(&settings, None, Some("DE"));
+        assert_eq!(o.timezone.as_deref(), Some("Europe/Berlin"));
+        assert!(
+            o.accept_languages
+                .as_deref()
+                .unwrap()
+                .starts_with("de-DE"),
+            "{:?}",
+            o.accept_languages
+        );
+    }
+
+    #[test]
+    fn identity_still_wins_over_proxy_geo_auto_adjust() {
+        let settings = BrowserSettings {
+            auto_adjust_from_proxy_geo: true,
+            timezone: Some("UTC".into()),
+            accept_languages: Some("en".into()),
+            user_agent: Some("HollowTest/1.0".into()),
+            ..Default::default()
+        };
+        let identity = GeoIdentity::new("Australia/Melbourne", "en-AU", -37.8136, 144.9631);
+        let o = post_launch_overrides_for(&settings, Some(&identity), Some("DE"));
+        assert_eq!(o.timezone.as_deref(), Some("Australia/Melbourne"));
+        assert_eq!(o.accept_languages.as_deref(), Some("en-AU"));
+        assert_eq!(o.user_agent.as_deref(), Some("HollowTest/1.0"));
+    }
+
+    /// Unknown / missing country must not wipe the user's free-form values.
+    #[test]
+    fn unknown_proxy_geo_leaves_free_form_settings() {
+        let settings = BrowserSettings {
+            auto_adjust_from_proxy_geo: true,
+            timezone: Some("Europe/London".into()),
+            accept_languages: Some("en-GB".into()),
+            ..Default::default()
+        };
+        let o = post_launch_overrides_for(&settings, None, None);
+        assert_eq!(o.timezone.as_deref(), Some("Europe/London"));
+        assert_eq!(o.accept_languages.as_deref(), Some("en-GB"));
+
+        let o2 = post_launch_overrides_for(&settings, None, Some("ZZ"));
+        assert_eq!(o2.timezone.as_deref(), Some("Europe/London"));
+        assert_eq!(o2.accept_languages.as_deref(), Some("en-GB"));
+    }
+
+    #[test]
+    fn toggle_off_ignores_proxy_country() {
+        let settings = BrowserSettings {
+            auto_adjust_from_proxy_geo: false,
+            timezone: Some("UTC".into()),
+            accept_languages: Some("en".into()),
+            ..Default::default()
+        };
+        let o = post_launch_overrides_for(&settings, None, Some("DE"));
+        assert_eq!(o.timezone.as_deref(), Some("UTC"));
+        assert_eq!(o.accept_languages.as_deref(), Some("en"));
     }
 }

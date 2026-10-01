@@ -503,6 +503,7 @@ impl Service {
         self.check_proxy_exists(&conn, &spec)?;
         self.check_identity_exists(&conn, &spec)?;
         self.check_persona_exists(&conn, &spec)?;
+        self.apply_proxy_geo_defaults(&conn, &mut profile)?;
         hollow_store::upsert_profile(&conn, &profile)?;
         Ok(profile)
     }
@@ -537,6 +538,7 @@ impl Service {
         profile.name = spec.name.clone();
         profile.updated_at = hollow_store::now();
         Self::apply_spec(&mut profile, &spec)?;
+        self.apply_proxy_geo_defaults(&conn, &mut profile)?;
         hollow_store::upsert_profile(&conn, &profile)?;
         Ok(profile)
     }
@@ -606,6 +608,37 @@ impl Service {
             settings.validate()?;
             profile.settings = settings.clone();
         }
+        Ok(())
+    }
+
+    /// Fills timezone / Accept-Language from the attached proxy's expected
+    /// country when the profile has opted in.
+    ///
+    /// No-ops when the toggle is off, no proxy is attached, the proxy has no
+    /// `expected_country`, or the country is not in
+    /// [`hollow_core::locale_for_country`]. In those "geo unknown" cases the
+    /// free-form settings are left untouched — see `hollow_core::geo_locale`.
+    ///
+    /// An attached identity is not consulted here: save only updates stored
+    /// settings for the form; launch still lets identity win over these values.
+    fn apply_proxy_geo_defaults(
+        &self,
+        conn: &Connection,
+        profile: &mut Profile,
+    ) -> Result<(), ApiError> {
+        if !profile.settings.auto_adjust_from_proxy_geo {
+            return Ok(());
+        }
+        let Some(proxy_id) = profile.proxy_id else {
+            return Ok(());
+        };
+        let summary = ProxyStore::new(conn, &self.secrets)
+            .get_summary(&proxy_id)
+            .map_err(ApiError::from)?;
+        hollow_core::apply_proxy_geo_to_settings(
+            &mut profile.settings,
+            summary.expected_country.as_deref(),
+        );
         Ok(())
     }
 
@@ -855,6 +888,138 @@ mod tests {
         let p = s.create_profile_spec(spec).await.unwrap();
         assert!(p.settings.headless);
         assert_eq!(p.settings.timezone.as_deref(), Some("Europe/London"));
+    }
+
+    #[tokio::test]
+    async fn homepage_persists_on_create_and_update() {
+        let s = service();
+        let p = s
+            .create_profile_spec(ProfileSpec {
+                name: "home".into(),
+                settings: Some(hollow_core::BrowserSettings {
+                    homepage: Some("https://example.com/start".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            p.settings.homepage.as_deref(),
+            Some("https://example.com/start")
+        );
+
+        let updated = s
+            .update_profile(
+                &p.id,
+                ProfileSpec {
+                    name: p.name.clone(),
+                    settings: Some(hollow_core::BrowserSettings {
+                        homepage: Some("https://hollow.test/".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            updated.settings.homepage.as_deref(),
+            Some("https://hollow.test/")
+        );
+
+        let cleared = s
+            .update_profile(
+                &p.id,
+                ProfileSpec {
+                    name: p.name.clone(),
+                    settings: Some(hollow_core::BrowserSettings::default()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(cleared.settings.homepage.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_invalid_homepage_is_refused_at_creation() {
+        let s = service();
+        let err = s
+            .create_profile_spec(ProfileSpec {
+                name: "bad home".into(),
+                settings: Some(hollow_core::BrowserSettings {
+                    homepage: Some("javascript:alert(1)".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), 400);
+    }
+
+    /// Opting in writes timezone / Accept-Language from the proxy's expected
+    /// country on save, so the form shows what launch will apply.
+    #[tokio::test]
+    async fn auto_adjust_fills_locale_from_proxy_country_on_save() {
+        let s = service();
+        let proxy = s.create_proxy(input(None)).await.unwrap();
+        assert_eq!(proxy.expected_country.as_deref(), Some("AU"));
+
+        let p = s
+            .create_profile_spec(ProfileSpec {
+                name: "geo sync".into(),
+                proxy_id: Some(Some(proxy.id)),
+                settings: Some(hollow_core::BrowserSettings {
+                    auto_adjust_from_proxy_geo: true,
+                    timezone: Some("UTC".into()),
+                    accept_languages: Some("en".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(p.settings.timezone.as_deref(), Some("Australia/Sydney"));
+        assert!(
+            p.settings
+                .accept_languages
+                .as_deref()
+                .unwrap()
+                .contains("en-AU"),
+            "{:?}",
+            p.settings.accept_languages
+        );
+        assert!(p.settings.auto_adjust_from_proxy_geo);
+    }
+
+    /// No expected_country (and unlisted codes) must leave free-form values alone.
+    #[tokio::test]
+    async fn auto_adjust_leaves_settings_when_proxy_geo_unknown() {
+        let s = service();
+        let mut bare = input(None);
+        bare.expected_country = None;
+        let proxy = s.create_proxy(bare).await.unwrap();
+
+        let p = s
+            .create_profile_spec(ProfileSpec {
+                name: "unknown geo".into(),
+                proxy_id: Some(Some(proxy.id)),
+                settings: Some(hollow_core::BrowserSettings {
+                    auto_adjust_from_proxy_geo: true,
+                    timezone: Some("Europe/London".into()),
+                    accept_languages: Some("en-GB".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(p.settings.timezone.as_deref(), Some("Europe/London"));
+        assert_eq!(p.settings.accept_languages.as_deref(), Some("en-GB"));
     }
 
     /// Validation belongs at the door. A profile that stores a reserved flag
