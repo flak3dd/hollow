@@ -347,6 +347,14 @@ struct ProfileDetailView: View {
                         .toggleStyle(.switch)
                         .font(Typo.body)
                         .foregroundStyle(Palette.textDim)
+                    Toggle("Match language & timezone to proxy country", isOn: draft.settings.autoAdjustFromProxyGeo)
+                        .toggleStyle(.switch)
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.textDim)
+                        .help("Uses the attached proxy's expected country. Off by default. An attached Identity still wins at launch.")
+                    Text(proxyGeoHelp(draft.wrappedValue))
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textFaint)
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
                     FieldRow(label: "Languages") {
@@ -355,6 +363,10 @@ struct ProfileDetailView: View {
                     }
                     FieldRow(label: "Time zone") {
                         MonoField(placeholder: "Europe/London", text: optionalBinding(draft, \.timezone))
+                            .frame(maxWidth: 300)
+                    }
+                    FieldRow(label: "Homepage") {
+                        MonoField(placeholder: "https://example.com", text: optionalBinding(draft, \.homepage))
                             .frame(maxWidth: 300)
                     }
                     FieldRow(label: "Extra arguments") {
@@ -385,7 +397,7 @@ struct ProfileDetailView: View {
                         .frame(maxWidth: 300)
                     }
 
-                    Text("Language and time zone are applied to the browser as it launches.")
+                    Text("Language and time zone are applied over CDP as the browser launches. Identity geo overrides these when attached. Homepage sets Chrome --homepage, Preferences startup URLs, and the first window.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textFaint)
                 }
@@ -473,7 +485,7 @@ struct ProfileDetailView: View {
                     .tint(Palette.accent)
                     .frame(maxWidth: 300)
                 }
-                Text("A profile's proxy is resolved at launch time and cannot be overridden per call.")
+                Text("A profile's proxy is resolved at launch time and cannot be overridden per call. Set Expected country on the proxy for geo checks and for Match language & timezone.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textFaint)
                     .padding(.top, 2)
@@ -518,6 +530,28 @@ struct ProfileDetailView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
+    }
+
+    /// Explains what Match language & timezone will do for the current draft.
+    ///
+    /// Documents the "geo unknown" cases in the UI: no proxy, no expected
+    /// country on the proxy, or (after save) values left unchanged.
+    private func proxyGeoHelp(_ draft: ProfileDraft) -> String {
+        guard draft.settings.autoAdjustFromProxyGeo else {
+            return "When on, Save and Launch set language and timezone from the proxy's expected country. Off by default."
+        }
+        if draft.identityId != nil {
+            return "Identity is attached — its timezone and languages win at launch. Proxy-geo values still fill the free-form fields on Save for when you detach the identity."
+        }
+        guard let proxyId = draft.proxyId,
+              let proxy = model.proxies.first(where: { $0.id == proxyId }) else {
+            return "No proxy attached. Attach one with an Expected country, or turn this off and set language/timezone yourself."
+        }
+        if let country = proxy.expectedCountry?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !country.isEmpty {
+            return "On Save/Launch, language and timezone follow proxy country \(country.uppercased()). Unlisted countries leave your free-form values unchanged."
+        }
+        return "Proxy “\(proxy.name)” has no Expected country — geo unknown. Free-form language/timezone stay as set; add a country on the proxy to auto-fill."
     }
 
     /// Wraps an optional string field so the view deals in `String` and the
@@ -674,6 +708,12 @@ private struct IntField: View {
             .focused($focused)
             .onAppear(perform: syncFromValue)
             .onChange(of: value) { syncFromValue() }
+            .onChange(of: text) { _, _ in
+                // Commit valid numbers while typing so ⌘S / Save with focus
+                // still in the field persists the new geometry, not the prior value.
+                guard focused else { return }
+                commitLive()
+            }
             .onChange(of: focused) { _, isFocused in
                 if !isFocused { commit() } else { text = value.map(String.init) ?? "" }
             }
@@ -682,6 +722,16 @@ private struct IntField: View {
     private func syncFromValue() {
         guard !focused else { return }
         text = value.map(String.init) ?? ""
+    }
+
+    private func commitLive() {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            value = nil
+        } else if let parsed = Int(trimmed) {
+            value = parsed
+        }
+        // Partial / non-numeric text keeps the last good value until blur.
     }
 
     private func commit() {

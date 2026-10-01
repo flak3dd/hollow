@@ -115,6 +115,12 @@ struct BrowserSettings: Codable, Hashable, Sendable {
     var userAgent: String?
     var acceptLanguages: String?
     var timezone: String?
+    /// Custom default homepage (http(s)/about:/chrome:). Nil = Chrome new-tab.
+    var homepage: String?
+    /// When true, Save/Launch fill timezone + Accept-Language from the attached
+    /// proxy's expected country. Off by default. Unknown geo leaves free-form
+    /// values alone; an attached Identity still wins at launch.
+    var autoAdjustFromProxyGeo: Bool
     var hideAutomation: Bool
     var extraArgs: [String]
     /// Unpacked extension directories to load alongside the profile.
@@ -131,10 +137,52 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         userAgent: nil,
         acceptLanguages: nil,
         timezone: nil,
+        homepage: nil,
+        autoAdjustFromProxyGeo: false,
         hideAutomation: true,
         extraArgs: [],
         extensions: []
     )
+
+    enum CodingKeys: String, CodingKey {
+        case headless, userAgent, acceptLanguages, timezone, homepage
+        case autoAdjustFromProxyGeo, hideAutomation, extraArgs, extensions
+    }
+
+    init(
+        headless: Bool,
+        userAgent: String?,
+        acceptLanguages: String?,
+        timezone: String?,
+        homepage: String? = nil,
+        autoAdjustFromProxyGeo: Bool = false,
+        hideAutomation: Bool,
+        extraArgs: [String],
+        extensions: [String]
+    ) {
+        self.headless = headless
+        self.userAgent = userAgent
+        self.acceptLanguages = acceptLanguages
+        self.timezone = timezone
+        self.homepage = homepage
+        self.autoAdjustFromProxyGeo = autoAdjustFromProxyGeo
+        self.hideAutomation = hideAutomation
+        self.extraArgs = extraArgs
+        self.extensions = extensions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        headless = try c.decodeIfPresent(Bool.self, forKey: .headless) ?? false
+        userAgent = try c.decodeIfPresent(String.self, forKey: .userAgent)
+        acceptLanguages = try c.decodeIfPresent(String.self, forKey: .acceptLanguages)
+        timezone = try c.decodeIfPresent(String.self, forKey: .timezone)
+        homepage = try c.decodeIfPresent(String.self, forKey: .homepage)
+        autoAdjustFromProxyGeo = try c.decodeIfPresent(Bool.self, forKey: .autoAdjustFromProxyGeo) ?? false
+        hideAutomation = try c.decodeIfPresent(Bool.self, forKey: .hideAutomation) ?? true
+        extraArgs = try c.decodeIfPresent([String].self, forKey: .extraArgs) ?? []
+        extensions = try c.decodeIfPresent([String].self, forKey: .extensions) ?? []
+    }
 }
 
 // MARK: - Launch

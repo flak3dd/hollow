@@ -243,6 +243,10 @@ struct AgentsView: View {
                                 saveAgentConfig()
                             } label: { Text("Save").font(Typo.monoSmall) }
                                 .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                                .disabled(!model.serverState.isRunning)
+                                .help(model.serverState.isRunning
+                                      ? "Write model, base URL, and API key to agent.json"
+                                      : "Start the server to save agent configuration")
                         }
                     }
 
@@ -816,12 +820,15 @@ struct AgentsView: View {
         """
     }
     private func loadAgentConfig() {
-        Task { await model.loadAgentConfig() }
-        _ = Task {
-            await MainActor.run {
-                agentModelInput = model.agentConfig?.model ?? "UI-Venus"
-                agentBaseUrlInput = model.agentConfig?.baseUrl ?? "http://gx10.local:8002/v1"
-            }
+        // Await the API read before seeding the fields. Two parallel Tasks used
+        // to race: the copy often ran while agentConfig was still nil, so the
+        // form showed defaults even when agent.json had real values — and the
+        // next Save could overwrite them.
+        Task {
+            await model.loadAgentConfig()
+            agentModelInput = model.agentConfig?.model ?? "UI-Venus"
+            agentBaseUrlInput = model.agentConfig?.baseUrl ?? "http://gx10.local:8002/v1"
+            // API key is write-only on the wire; never echo a stored value.
         }
     }
 
@@ -832,6 +839,13 @@ struct AgentsView: View {
                 baseUrlInput: agentBaseUrlInput,
                 apiKeyInput: agentApiKeyInput
             )
+            if let cfg = model.agentConfig {
+                agentModelInput = cfg.model
+                agentBaseUrlInput = cfg.baseUrl
+                if cfg.hasApiKey {
+                    agentApiKeyInput = ""
+                }
+            }
         }
     }
 
@@ -1449,7 +1463,15 @@ struct AgentsView: View {
         }
     }
 
+    private func ensureDataRoot() {
+        try? FileManager.default.createDirectory(
+            at: model.server.dataRoot,
+            withIntermediateDirectories: true
+        )
+    }
+
     private func savePresets() {
+        ensureDataRoot()
         guard let data = try? JSONEncoder().encode(presets) else { return }
         try? data.write(to: presetsURL, options: .atomic)
     }
@@ -1466,6 +1488,7 @@ struct AgentsView: View {
     }
 
     private func saveBuConfig() {
+        ensureDataRoot()
         guard let data = try? JSONEncoder().encode(buConfig) else { return }
         try? data.write(to: buConfigURL, options: .atomic)
     }

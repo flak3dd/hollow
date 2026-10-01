@@ -88,7 +88,35 @@ struct WireContractTests {
         #expect(json.contains("\"extra_args\""))
         let back = try decoder.decode(BrowserSettings.self, from: data)
         #expect(back == .default)
+        #expect(!back.autoAdjustFromProxyGeo)
+        #expect(json.contains("\"auto_adjust_from_proxy_geo\""))
     }
+
+    @Test("absent auto_adjust_from_proxy_geo decodes as off")
+    func autoAdjustDefaultsOff() throws {
+        let json = """
+        {"headless":false,"hide_automation":true,"extra_args":[],"extensions":[]}
+        """
+        let back = try decoder.decode(BrowserSettings.self, from: Data(json.utf8))
+        #expect(!back.autoAdjustFromProxyGeo)
+    }
+
+
+    @Test("recent archive export rows round-trip for local persistence")
+    func recentArchivesRoundTrip() throws {
+        let row = ArchiveExport(
+            path: "/tmp/hollow-export.zip",
+            bytes: 42,
+            sourceProfileId: "cbf061a8-5f42-45db-8b28-f29cbf343a86"
+        )
+        let data = try JSONEncoder().encode([row])
+        let back = try JSONDecoder().decode([ArchiveExport].self, from: data)
+        #expect(back.count == 1)
+        #expect(back[0].path == row.path)
+        #expect(back[0].bytes == 42)
+        #expect(back[0].sourceProfileId == row.sourceProfileId)
+    }
+
 
     @Test("a spec encodes to the snake_case keys the server reads")
     func encodesSpec() throws {

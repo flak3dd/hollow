@@ -43,7 +43,8 @@ final class AppModel {
     private(set) var proxies: [ProxyView] = []
     private(set) var identities: [GeoIdentity] = []
     private(set) var personas: [Persona] = []
-    /// Recent archive export paths from this session (and persisted lightly).
+    /// Recent archive export paths. Kept in memory and mirrored to
+    /// `<dataRoot>/recent-archives.json` so Archives → Recent exports survives relaunch.
     private(set) var recentArchives: [ArchiveExport] = []
     private(set) var skin: Skin = .default
 
@@ -84,6 +85,10 @@ final class AppModel {
     /// Profile id whose detail draft differs from the saved spec, if any.
     /// ProfileDetailView reports this so nav/quit can confirm discard.
     private(set) var dirtyProfileDraftId: String?
+
+    init() {
+        recentArchives = Self.loadRecentArchives(from: server.dataRoot)
+    }
 
     var serverState: ServerState { server.state }
 
@@ -560,6 +565,7 @@ final class AppModel {
             let result = try await api.exportProfileArchive(profileId: profileId)
             recentArchives.insert(result, at: 0)
             if recentArchives.count > 20 { recentArchives = Array(recentArchives.prefix(20)) }
+            Self.persistRecentArchives(recentArchives, to: server.dataRoot)
             banner = Banner(level: .success, text: "Exported archive (\(result.bytes) bytes).")
             return result
         } catch {
@@ -803,7 +809,10 @@ final class AppModel {
     }
 
     func saveAgentConfig(modelInput: String, baseUrlInput: String, apiKeyInput: String) async {
-        guard let api = server.api else { return }
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to save agent configuration.")
+            return
+        }
         do {
             let input = AgentConfigInput(
                 baseUrl: baseUrlInput.isEmpty ? nil : baseUrlInput,
@@ -897,9 +906,13 @@ final class AppModel {
 
 
     func setSkin(_ skin: Skin) async {
-        guard let api = server.api else { return }
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to save appearance.")
+            return
+        }
         do {
             self.skin = try await api.setSkin(skin)
+            banner = Banner(level: .success, text: "Appearance saved.")
         } catch {
             report(error, doing: "save the appearance")
         }
@@ -979,6 +992,30 @@ final class AppModel {
         default:
             return nil
         }
+    }
+
+    // MARK: - Recent archives (disk)
+
+    private static let recentArchivesFile = "recent-archives.json"
+
+    private static func recentArchivesURL(in dataRoot: URL) -> URL {
+        dataRoot.appending(path: recentArchivesFile)
+    }
+
+    private static func loadRecentArchives(from dataRoot: URL) -> [ArchiveExport] {
+        let url = recentArchivesURL(in: dataRoot)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([ArchiveExport].self, from: data) else {
+            return []
+        }
+        return Array(decoded.prefix(20))
+    }
+
+    private static func persistRecentArchives(_ items: [ArchiveExport], to dataRoot: URL) {
+        try? FileManager.default.createDirectory(at: dataRoot, withIntermediateDirectories: true)
+        let url = recentArchivesURL(in: dataRoot)
+        guard let data = try? JSONEncoder().encode(Array(items.prefix(20))) else { return }
+        try? data.write(to: url, options: .atomic)
     }
 }
 
