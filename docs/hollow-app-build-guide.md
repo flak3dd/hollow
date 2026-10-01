@@ -213,7 +213,7 @@ Script: `scripts/fetch-engine.sh`. Requires `HOLLOW_DATA_DIR` (binaries refuse a
 2. If Gatekeeper complains about an unidentified developer: **System Settings → Privacy & Security → Open Anyway**, or right-click → Open (ad-hoc signature reduces but does not eliminate prompts).
 3. App should start **hollow-api**, create Application Support data (`hollow.db`, `api.token`, optionally `master.key`), and show Server **ONLINE**.
 4. Create a profile → Launch → confirm a Chrome window with that profile’s user-data dir.
-5. (Optional) Agents tab: set `base_url` / `model` to your local OpenAI-compatible server.
+5. Day-to-day local agent runs live on **Profile → Agent**. The sidebar **Agents** hub is for endpoints, Browser Use Cloud, recipes, and task history; configure `base_url` / `model` there for a local OpenAI-compatible server.
 
 ---
 

@@ -392,9 +392,11 @@ Thirty-seven tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
 
 ### Agentic automation
 
-The control panel's Agents tab (or the HTTP routes, or the MCP tools) can
-drive a profile's browser with an LLM: a task in words is executed one action
-at a time — observe, decide, act, repeat — until it finishes or its step
+Day-to-day local agent runs live on **Profile → Agent**. The sidebar **Agents**
+hub is for endpoints, Browser Use Cloud, recipes, and task history. The HTTP
+routes and MCP tools can also drive a profile's browser with an LLM: a task
+in words is executed one action at a time — observe, decide, act, repeat —
+until it finishes or its step
 budget runs out. The profile's browser is started if it is not already
 running, so "run this task on that profile" is one call whether the profile
 is stopped or not. Every step is recorded with the model's decision and its
@@ -404,7 +406,7 @@ The agent needs an OpenAI-compatible chat-completions endpoint (any
 provider, any model, local or hosted). Its configuration lives in
 `<data_root>/agent.json` with mode `0600`. You can save several named local
 endpoints (name, base URL, model, optional API key) and pick which one is
-active for local agent tasks; the Agents tab manages the catalogue. The
+active for local agent tasks; the Agents hub manages the catalogue. The
 `HOLLOW_AGENT_*` environment variables still override the active endpoint for
 scripted runs without editing the file. Keys are stored and never read back:
 the config view reports only whether one is present, the same shape the proxy
@@ -418,8 +420,8 @@ hollow-api
 hollow-mcp
 ```
 
-The control panel's Agents tab also speaks the same routes: pick a profile,
-type a task, watch the model's decisions appear step by step.
+The Profile → Agent view speaks the same routes: pick a profile, type a task,
+and watch the model's decisions appear step by step.
 
 ## Security notes
 
