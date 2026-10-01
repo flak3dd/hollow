@@ -43,13 +43,20 @@ struct APIClient: Sendable {
     let baseURL: URL
     let token: String
 
+    /// Short budget for ordinary CRUD / health probes.
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        // A loopback call to a process we own should be near-instant. A slow
-        // response means the server is wedged, and waiting a long time for it
-        // just makes the UI feel broken.
-        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
+    /// Chrome launch/stop can take well over 10s while the engine starts.
+    private static let longSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 120
+        config.timeoutIntervalForResource = 180
         config.waitsForConnectivity = false
         return URLSession(configuration: config)
     }()
@@ -105,12 +112,13 @@ struct APIClient: Sendable {
         try await send(
             path: "/profiles/\(profileId)/launch",
             method: "POST",
-            body: try encoder.encode(LaunchRequest(themed: themed))
+            body: try encoder.encode(LaunchRequest(themed: themed)),
+            longRunning: true
         )
     }
 
     func stop(profileId: String) async throws {
-        _ = try await raw(path: "/profiles/\(profileId)/stop", method: "POST", body: nil)
+        _ = try await raw(path: "/profiles/\(profileId)/stop", method: "POST", body: nil, longRunning: true)
     }
 
     // MARK: - Fingerprint
@@ -326,9 +334,10 @@ struct APIClient: Sendable {
         path: String,
         method: String,
         body: Data?,
-        query: [URLQueryItem] = []
+        query: [URLQueryItem] = [],
+        longRunning: Bool = false
     ) async throws -> T {
-        let data = try await raw(path: path, method: method, body: body, query: query)
+        let data = try await raw(path: path, method: method, body: body, query: query, longRunning: longRunning)
         if T.self == Empty.self {
             return Empty() as! T
         }
@@ -343,7 +352,8 @@ struct APIClient: Sendable {
         path: String,
         method: String,
         body: Data?,
-        query: [URLQueryItem] = []
+        query: [URLQueryItem] = [],
+        longRunning: Bool = false
     ) async throws -> Data {
         // `appending(path:)` percent-encodes `?` and `&`, so query strings must
         // go through URLComponents rather than being glued onto the path.
@@ -365,7 +375,8 @@ struct APIClient: Sendable {
         let data: Data
         let status: Int
         do {
-            let (responseData, response) = try await Self.session.data(for: request)
+            let session = longRunning ? Self.longSession : Self.session
+            let (responseData, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw HollowAPIError.transport("The server replied in a form this app cannot read.")
             }
