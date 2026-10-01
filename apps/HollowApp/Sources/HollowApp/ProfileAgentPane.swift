@@ -126,11 +126,16 @@ struct ProfileAgentPane: View {
             stepFeed
         }
         .onAppear {
+            consumePendingPrompt()
             Task {
                 await model.loadAgentConfig()
                 await model.listAgentTasks()
                 model.ensureAgentTaskPolling()
             }
+        }
+        .onChange(of: model.pendingAgentPrompt) { _, pending in
+            guard pending != nil else { return }
+            consumePendingPrompt()
         }
     }
 
@@ -415,6 +420,12 @@ struct ProfileAgentPane: View {
     }
 
     // MARK: - Actions
+
+    private func consumePendingPrompt() {
+        guard let pending = model.pendingAgentPrompt else { return }
+        prompt = pending
+        model.pendingAgentPrompt = nil
+    }
 
     private func runTask() {
         let task = prompt.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -53,7 +53,15 @@ struct ProfileDetailView: View {
                 missing
             }
         }
-        .task(id: profileId) { tab = .overview; reload() }
+        .task(id: profileId) {
+            reload()
+            if model.pendingOpenProfileAgent == profileId {
+                tab = .agent
+                model.pendingOpenProfileAgent = nil
+            } else {
+                tab = .overview
+            }
+        }
         // A refresh that changed this profile must be reflected, but not while
         // the user is mid-edit — that would wipe what they were typing.
         .onChange(of: model.profiles) { _, _ in
@@ -64,6 +72,11 @@ struct ProfileDetailView: View {
         }
         .onChange(of: profileId) { oldId, _ in
             model.noteProfileDraftDirty(profileId: oldId, dirty: false)
+        }
+        .onChange(of: model.pendingOpenProfileAgent) { _, pendingId in
+            guard pendingId == profileId else { return }
+            tab = .agent
+            model.pendingOpenProfileAgent = nil
         }
     }
 

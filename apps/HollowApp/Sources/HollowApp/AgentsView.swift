@@ -2,16 +2,12 @@
 //  AgentsView.swift
 //  Hollow
 //
-//  Configure how AI agents connect to and use Hollow.
+//  Agents hub: endpoints, Browser Use Cloud, recipes/presets, and
+//  cross-profile task history. Day-to-day local run lives on Profile → Agent.
 //
-//  Hollow exposes two agent-facing surfaces: an MCP stdio server and a
-//  bearer-authenticated HTTP API. This view helps a user wire either of
-//  them into a model client (Claude Desktop, Cursor, a custom harness)
-//  without hunting through docs or hand-assembling JSON blocks.
-//
-//  Additionally, this view features first-class integration with Browser Use
-//  Cloud and its flagship `bu-ultra` vision-reasoning model for cloud automation
-//  and local CDP steering.
+//  Hollow exposes an MCP stdio server and a bearer-authenticated HTTP API.
+//  This view wires either into a model client and configures Browser Use Cloud
+//  (`bu-ultra`) for cloud automation / local CDP steering.
 //
 
 import SwiftUI
@@ -90,20 +86,8 @@ struct AgentsView: View {
     /// Endpoint currently loaded into the edit form (nil while composing a new one).
     @State private var editingEndpointId: String? = nil
     @State private var showAgentKey: Bool = false
-    @State private var agentProfileId: String?
-    @State private var agentPrompt: String = ""
-    @State private var agentTargetUrl: String = ""
-    @State private var credentialEntries: [SiteCredentialModel] = []
-
-    private var agentTaskForSelectedProfile: AgentTaskView? {
-        guard let pid = agentProfileId else { return nil }
-        return model.agentTasks.first { $0.profileId == pid && $0.isLive }
-    }
-
-    private var isAgentRunning: Bool {
-        agentProfileId.map { model.agentBusy.contains($0) } ?? false
-            || (agentTaskForSelectedProfile?.isLive ?? false)
-    }
+    @State private var recipeApplyProfileId: String?
+    @State private var recipeCopiedHint = false
 
     private var selectedPreset: Binding<AgentPreset>? {
         guard let id = selectedPresetId,
@@ -120,6 +104,8 @@ struct AgentsView: View {
 
                 localAgentCard
 
+                taskHistorySection
+
                 browserUseUltraCard
 
                 mcpConfigCard
@@ -133,8 +119,18 @@ struct AgentsView: View {
             loadPresets()
             loadBuConfig()
             loadAgentConfig()
+            if recipeApplyProfileId == nil {
+                recipeApplyProfileId = model.selectedProfileId ?? model.profiles.first?.id
+            }
+            Task {
+                await model.listAgentTasks()
+                model.ensureAgentTaskPolling()
+            }
         }
         .onChange(of: presets) { _, _ in savePresets() }
+        .onChange(of: model.selectedProfileId) { _, id in
+            if recipeApplyProfileId == nil { recipeApplyProfileId = id }
+        }
     }
 
     // MARK: - Headline
@@ -145,10 +141,10 @@ struct AgentsView: View {
                 .font(.system(size: 22))
                 .foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Agent Integrations")
+                Text("Agents Hub")
                     .font(Typo.title)
                     .foregroundStyle(Palette.text)
-                Text("Configure AI agent integrations, Browser Use Cloud (bu-ultra), MCP tools, and local CDP bridges.")
+                Text("Endpoints, Browser Use Cloud, recipes, and task history. Run day-to-day tasks from Profile → Agent.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textDim)
             }
@@ -195,10 +191,10 @@ struct AgentsView: View {
                             .font(.system(size: 16))
                             .foregroundStyle(Palette.accent)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Hollow Agent")
+                            Text("Local model endpoints")
                                 .font(Typo.heading)
                                 .foregroundStyle(Palette.text)
-                            Text("Drives the profile's own browser. Starts it if stopped, records every step. Needs a model provider configured below.")
+                            Text("Configure OpenAI-compatible endpoints used by Profile → Agent. Day-to-day Run lives on the profile, not here.")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textDim)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -209,7 +205,7 @@ struct AgentsView: View {
 
                     // Local endpoints catalogue — pick which OpenAI-compat
                     // server on the LAN (or elsewhere) local agent tasks use.
-                    Text("Local model endpoints")
+                    Text("Catalogue")
                         .font(Typo.monoSmall)
                         .foregroundStyle(Palette.textFaint)
 
@@ -349,202 +345,124 @@ struct AgentsView: View {
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
-                    // Task runner
-                    FieldRow(label: "Profile") {
-                        Picker("Profile", selection: $agentProfileId) {
-                            Text("(pick one)").tag(String?.none)
-                            ForEach(model.profiles) { profile in
-                                let running = model.running[profile.id] != nil
-                                Text("\(profile.name)\(running ? " (Running)" : "")").tag(String?.some(profile.id))
-                            }
-                        }
-                        .labelsHidden()
-                        .tint(Palette.accent)
-                        .frame(maxWidth: 280)
-                    }
-
-                    TextField("Task description...", text: $agentPrompt, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(Typo.body)
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(2...4)
-                        .padding(8)
-                        .background(Palette.inset)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(Palette.strokeStrong, lineWidth: 1)
-                        )
-
-                    FieldRow(label: "Start URL") {
-                        TextField("https://example.com", text: $agentTargetUrl)
-                            .textFieldStyle(.plain)
-                            .font(Typo.mono)
-                            .frame(maxWidth: 260)
-                    }
-
-                    // Credentials
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Credentials")
-                                .font(Typo.small)
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "arrow.right.circle")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.accent)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Run tasks from Profile → Agent")
+                                .font(Typo.small.weight(.medium))
                                 .foregroundStyle(Palette.textDim)
-                                .frame(width: 80, alignment: .leading)
-                            Button {
-                                credentialEntries.append(SiteCredentialModel(site: "", username: "", password: ""))
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "plus.circle").font(.system(size: 10))
-                                    Text("Add").font(Typo.monoSmall)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Palette.accent)
-                            Button {
-                                importCredentialFile()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "doc.badge.arrow.up").font(.system(size: 10))
-                                    Text("File").font(Typo.monoSmall)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Palette.accent)
-                        }
-
-                        ForEach($credentialEntries.indices, id: \.self) { i in
-                            let entry = $credentialEntries[i]
-                            VStack(spacing: 4) {
-                                TextField("Site (https://example.com)", text: entry.site)
-                                    .textFieldStyle(.plain)
-                                    .font(Typo.monoSmall)
-                                    .padding(4)
-                                    .background(Palette.inset)
-                                HStack(spacing: 6) {
-                                    TextField("Username", text: entry.username)
-                                        .textFieldStyle(.plain)
+                            Text("Select a profile in the sidebar, open the Agent tab, and use the composer there. This hub only configures endpoints and lists history.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textFaint)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let pid = model.selectedProfileId,
+                               model.profiles.contains(where: { $0.id == pid }) {
+                                Button {
+                                    model.openProfileAgent(profileId: pid)
+                                } label: {
+                                    Text("Open selected profile’s Agent")
                                         .font(Typo.monoSmall)
-                                        .padding(4)
-                                        .background(Palette.inset)
-                                    SecureField("Password", text: entry.password)
-                                        .textFieldStyle(.plain)
-                                        .font(Typo.monoSmall)
-                                        .padding(4)
-                                        .background(Palette.inset)
-                                    Button {
-                                        credentialEntries.remove(at: i)
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(Palette.textFaint)
-                                    }
-                                    .buttonStyle(.plain)
                                 }
-                            }
-                            .padding(6)
-                            .background(Palette.inset.opacity(0.5))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .strokeBorder(Palette.stroke, lineWidth: 1)
-                            )
-                        }
-                    }
-
-                    HStack(spacing: 10) {
-                        Button {
-                            executeLocalTask()
-                        } label: {
-                            HStack(spacing: 6) {
-                                if isAgentRunning {
-                                    ProgressView().scaleEffect(0.6).frame(width: 12, height: 12)
-                                } else {
-                                    Image(systemName: "play.fill").font(.system(size: 10))
-                                }
-                                Text(isAgentRunning ? "Task running…" : "Run Task")
+                                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
                             }
                         }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-                        .disabled(isAgentRunning || agentPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || agentProfileId == nil)
-
-                        if isAgentRunning {
-                            Button { cancelLocalTask() } label: { Text("Cancel") }
-                                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
-                        }
-                        Spacer()
-                    }
-
-                    // Live task view
-                    if let task = agentTaskForSelectedProfile {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 8) {
-                                Text("TASK \(task.id.prefix(12))…")
-                                    .font(Typo.monoSmall)
-                                    .foregroundStyle(Palette.textFaint)
-                                Text(task.state.uppercased())
-                                    .font(Typo.monoSmall)
-                                    .foregroundStyle(
-                                        task.isDone ? Palette.live
-                                            : task.isFailed ? Palette.failed
-                                            : Palette.starting
-                                    )
-                                    .padding(.horizontal, 5).padding(.vertical, 1)
-                                    .background(
-                                        (task.isDone ? Palette.live
-                                            : task.isFailed ? Palette.failed
-                                            : Palette.starting).opacity(0.12)
-                                    )
-                                    .clipShape(RoundedRectangle(cornerRadius: 3))
-                                Spacer()
-                                if !task.steps.isEmpty {
-                                    Text("\(task.steps.count) step\(task.steps.count == 1 ? "" : "s")")
-                                        .font(Typo.monoSmall)
-                                        .foregroundStyle(Palette.textFaint)
-                                }
-                            }
-
-                            if !task.steps.isEmpty {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    ForEach(task.steps.suffix(6), id: \.index) { step in
-                                        HStack(spacing: 6) {
-                                            Text("\(step.index).")
-                                                .font(Typo.monoSmall)
-                                                .foregroundStyle(Palette.textFaint)
-                                                .frame(width: 20, alignment: .leading)
-                                            Text(step.action.action)
-                                                .font(Typo.monoSmall)
-                                                .foregroundStyle(Palette.accent)
-                                                .frame(width: 72, alignment: .leading)
-                                            Text(step.outcome)
-                                                .font(Typo.monoSmall)
-                                                .foregroundStyle(Palette.textDim)
-                                                .lineLimit(1)
-                                                .truncationMode(.middle)
-                                        }
-                                    }
-                                    if task.steps.count > 6 {
-                                        Text("… \(task.steps.count - 6) more steps")
-                                            .font(Typo.monoSmall)
-                                            .foregroundStyle(Palette.textFaint)
-                                    }
-                                }
-                                .padding(.top, 2)
-                            }
-
-                            if !task.isLive, let summary = task.error ?? task.result {
-                                Text(summary)
-                                    .font(Typo.monoSmall)
-                                    .foregroundStyle(task.isDone ? Palette.text : Palette.failed)
-                                    .padding(8)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(Palette.inset)
-                                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.strokeStrong, lineWidth: 1))
-                                    .textSelection(.enabled)
-                            }
-                        }
-                        .padding(.top, 4)
                     }
                 }
             }
         }
+    }
+
+    // MARK: - Task history (all profiles)
+
+    private var taskHistorySection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(
+                text: "Task History",
+                trailing: model.agentTasks.isEmpty ? nil : "\(model.agentTasks.count)"
+            )
+            Card {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Local agent tasks across all profiles. Select a row to open that profile’s Agent tab.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if model.agentTasks.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "tray")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Palette.textFaint)
+                            Text("No tasks yet. Run one from Profile → Agent.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textFaint)
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(sortedAgentTasks) { task in
+                                taskHistoryRow(task)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var sortedAgentTasks: [AgentTaskView] {
+        model.agentTasks.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    private func taskHistoryRow(_ task: AgentTaskView) -> some View {
+        let profileName = model.profiles.first(where: { $0.id == task.profileId })?.name
+            ?? (String(task.profileId.prefix(8)) + "…")
+        let statusColor: Color = task.isDone ? Palette.live
+            : task.isFailed ? Palette.failed
+            : Palette.starting
+        return Button {
+            model.openProfileAgent(profileId: task.profileId)
+        } label: {
+            HStack(spacing: 10) {
+                StatusDot(color: statusColor, size: 6, glow: task.isLive)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(profileName)
+                            .font(Typo.body)
+                            .foregroundStyle(Palette.text)
+                            .lineLimit(1)
+                        Text(task.state.uppercased())
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(statusColor)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(statusColor.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 3))
+                    }
+                    Text(task.task)
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 8)
+                if !task.steps.isEmpty {
+                    Text("\(task.steps.count) step\(task.steps.count == 1 ? "" : "s")")
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textFaint)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Palette.textFaint)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Palette.stroke).frame(height: 0.5)
+        }
+        .help("Show profile Agent")
     }
 
     private var browserUseUltraCard: some View {
@@ -717,6 +635,8 @@ struct AgentsView: View {
 
                             Spacer()
                         }
+
+                        recipeApplyBar(prompt: buTaskPrompt)
 
                         // Execution status & output
                         if let run = buCurrentRun {
@@ -1020,65 +940,75 @@ struct AgentsView: View {
         }
     }
 
-    private func executeLocalTask() {
-        guard let profileId = agentProfileId,
-              !agentPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        Task {
-            await model.startAgentTask(
-                profileId: profileId,
-                task: agentPrompt,
-                url: agentTargetUrl.isEmpty ? nil : agentTargetUrl,
-                credentials: credentialEntries.filter { !$0.site.isEmpty }
-            )
-        }
-    }
+    // MARK: - Recipe → Profile Agent
 
-    private func importCredentialFile() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json, .commaSeparatedText, .plainText]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
-            do {
-                let data = try Data(contentsOf: url)
-                let parsed = try JSONDecoder().decode([SiteCredentialModel].self, from: data)
-                DispatchQueue.main.async {
-                    self.credentialEntries.append(contentsOf: parsed)
+    private func recipeApplyBar(prompt: String) -> some View {
+        HStack(spacing: 8) {
+            Text("Apply to")
+                .font(Typo.monoSmall)
+                .foregroundStyle(Palette.textFaint)
+            Picker("Profile", selection: $recipeApplyProfileId) {
+                Text("(pick profile)").tag(String?.none)
+                ForEach(model.profiles) { profile in
+                    Text(profile.name).tag(String?.some(profile.id))
                 }
-            } catch {
-                // Try CSV: site,username,password per line
-                do {
-                    let text = try String(contentsOf: url, encoding: .utf8)
-                    var entries: [SiteCredentialModel] = []
-                    for line in text.split(separator: "\n") where !line.trimmingCharacters(in: .whitespaces).isEmpty {
-                        let parts = line.split(separator: ",", omittingEmptySubsequences: false)
-                        if parts.count >= 3 {
-                            entries.append(SiteCredentialModel(
-                                site: String(parts[0]).trimmingCharacters(in: .whitespaces),
-                                username: String(parts[1]).trimmingCharacters(in: .whitespaces),
-                                password: String(parts[2]).trimmingCharacters(in: .whitespaces)
-                            ))
-                        }
-                    }
-                    if !entries.isEmpty {
-                        DispatchQueue.main.async {
-                            self.credentialEntries.append(contentsOf: entries)
-                        }
-                    }
-                } catch { /* silent */ }
             }
+            .labelsHidden()
+            .tint(Palette.accent)
+            .frame(maxWidth: 200)
+            Button {
+                applyRecipePrompt(prompt)
+            } label: {
+                Text("Open on profile Agent")
+                    .font(Typo.monoSmall)
+            }
+            .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+            .disabled(
+                recipeApplyProfileId == nil
+                    || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            )
+            .help("Prefill Profile → Agent with this prompt")
+            Button {
+                copyRecipePrompt(prompt)
+            } label: {
+                Text(recipeCopiedHint ? "Copied" : "Copy prompt")
+                    .font(Typo.monoSmall)
+            }
+            .buttonStyle(SlabButtonStyle(tint: recipeCopiedHint ? Palette.live : Palette.textDim))
+            .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Spacer()
         }
     }
 
-    private func cancelLocalTask() {
-        guard let task = agentTaskForSelectedProfile else { return }
-        Task { await model.cancelAgentTask(id: task.id) }
+    private func applyRecipePrompt(_ prompt: String) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let pid = recipeApplyProfileId, !trimmed.isEmpty else {
+            copyRecipePrompt(prompt)
+            model.banner = Banner(
+                level: .info,
+                text: "Prompt copied — open a profile’s Agent tab to paste."
+            )
+            return
+        }
+        model.openProfileAgent(profileId: pid, prompt: trimmed)
+    }
+
+    private func copyRecipePrompt(_ prompt: String) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(trimmed, forType: .string)
+        recipeCopiedHint = true
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            recipeCopiedHint = false
+        }
     }
 
     // MARK: - Task Execution
 
     private func executeBrowserUseTask() {
+
         let apiKey = buConfig.apiKey
         guard !apiKey.isEmpty else {
             buStatusText = "Please enter and save your Browser Use API key first."
@@ -1509,9 +1439,9 @@ struct AgentsView: View {
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
-                    // Notes
+                    // Notes (can seed Profile → Agent composer)
                     FieldRow(label: "Notes") {
-                        TextField("Optional notes about this agent", text: preset.notes, axis: .vertical)
+                        TextField("Optional notes / task prompt for this agent", text: preset.notes, axis: .vertical)
                             .textFieldStyle(.plain)
                             .font(Typo.mono)
                             .foregroundStyle(Palette.text)
@@ -1525,6 +1455,8 @@ struct AgentsView: View {
                             )
                             .frame(maxWidth: 360)
                     }
+
+                    recipeApplyBar(prompt: preset.wrappedValue.notes)
                 }
             }
         }

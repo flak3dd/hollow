@@ -82,6 +82,10 @@ final class AppModel {
     var presentFirstRunTour = false
     /// ContentView observes this and selects the Agents sidebar item, then clears it.
     var pendingOpenAgentsHub = false
+    /// Prefill for Profile → Agent composer; ProfileAgentPane consumes and clears.
+    var pendingAgentPrompt: String?
+    /// Profile id whose Agent subnav should open; ProfileDetailView consumes and clears.
+    var pendingOpenProfileAgent: String?
     var logRevision: Int = 0
 
     /// Profile id whose detail draft differs from the saved spec, if any.
@@ -181,6 +185,16 @@ final class AppModel {
 
     func select(_ profile: Profile) {
         selectedProfileId = profile.id
+    }
+
+    /// Open a profile's Agent tab, optionally prefilling the composer prompt.
+    func openProfileAgent(profileId: String, prompt: String? = nil) {
+        if let prompt {
+            let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            pendingAgentPrompt = trimmed.isEmpty ? nil : trimmed
+        }
+        pendingOpenProfileAgent = profileId
+        selectedProfileId = profileId
     }
 
     func noteProfileDraftDirty(profileId: String, dirty: Bool) {
