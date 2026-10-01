@@ -137,7 +137,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         userAgent: nil,
         acceptLanguages: nil,
         timezone: nil,
-        homepage: nil,
+        homepage: "https://amiunique.org/",
         autoAdjustFromProxyGeo: false,
         hideAutomation: true,
         extraArgs: [],
@@ -177,7 +177,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         userAgent = try c.decodeIfPresent(String.self, forKey: .userAgent)
         acceptLanguages = try c.decodeIfPresent(String.self, forKey: .acceptLanguages)
         timezone = try c.decodeIfPresent(String.self, forKey: .timezone)
-        homepage = try c.decodeIfPresent(String.self, forKey: .homepage)
+        homepage = try c.decodeIfPresent(String.self, forKey: .homepage) ?? "https://amiunique.org/"
         autoAdjustFromProxyGeo = try c.decodeIfPresent(Bool.self, forKey: .autoAdjustFromProxyGeo) ?? false
         hideAutomation = try c.decodeIfPresent(Bool.self, forKey: .hideAutomation) ?? true
         extraArgs = try c.decodeIfPresent([String].self, forKey: .extraArgs) ?? []
@@ -595,14 +595,35 @@ struct AgentAction: Codable, Sendable {
     let thought: String?
 }
 
+struct LocalEndpointView: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let baseUrl: String
+    let model: String
+    let hasApiKey: Bool
+}
+
+struct LocalEndpointInput: Codable, Sendable {
+    var id: String?
+    var name: String
+    var baseUrl: String
+    var model: String
+    var apiKey: String?
+}
+
 struct AgentConfigView: Codable, Sendable {
     let baseUrl: String
     let model: String
     let hasApiKey: Bool
+    /// Saved local OpenAI-compatible endpoints; empty only before first load.
+    var endpoints: [LocalEndpointView]
+    var activeEndpointId: String?
 }
 
 struct AgentConfigInput: Codable, Sendable {
     var baseUrl: String?
     var model: String?
     var apiKey: String?
+    var endpoints: [LocalEndpointInput]?
+    var activeEndpointId: String?
 }

@@ -49,9 +49,11 @@
 //!
 //! The model provider's key is a credential like any other: it is stored in
 //! `agent.json` in the data root with mode `0600`, or supplied through
-//! `HOLLOW_AGENT_API_KEY` for scripted runs. It is written through the config
-//! route and never read back - the view reports only whether one is set, the
-//! same shape the proxy store uses for its passwords.
+//! `HOLLOW_AGENT_API_KEY` for scripted runs. Users may save several named
+//! local endpoints (base URL + model + optional key) and pick which one is
+//! active; env overrides still win for a single run. Keys are written through
+//! the config route and never read back - the view reports only whether one
+//! is set, the same shape the proxy store uses for its passwords.
 
 use crate::launch::Launcher;
 use crate::service::Service;
@@ -672,10 +674,34 @@ impl LlmDecider {
 /// Where the agent's model configuration lives, inside the data root.
 const CONFIG_FILE: &str = "agent.json";
 
+/// Cap on how many named local endpoints a user may save.
+pub const MAX_LOCAL_ENDPOINTS: usize = 32;
+
+/// One named OpenAI-compatible endpoint on the local network (or anywhere).
+///
+/// Users keep several of these — a workstation vLLM box, a LAN Ollama host,
+/// a cloud-compatible relay — and pick which one local agent tasks use.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct LocalEndpoint {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    /// Write-only in practice: stored here, never returned by any view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
 /// The model provider, as the runner needs it.
 ///
 /// OpenAI-compatible chat-completions, which is the intersection of the
 /// providers a person is likely to point this at - hosted or local.
+///
+/// Flat `base_url` / `model` / `api_key` are the *active* values the runner
+/// reads. Named [`LocalEndpoint`]s are the saved catalogue; selecting one
+/// copies its fields into the flat active triple. Legacy `agent.json` files
+/// that only have the flat fields still load: they are normalised into a
+/// single "Default" endpoint on read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentConfig {
     pub base_url: String,
@@ -684,48 +710,127 @@ pub struct AgentConfig {
     /// returned by any view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    /// Saved local endpoints the user can switch between.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endpoints: Vec<LocalEndpoint>,
+    /// Which endpoint is active. When set, its fields mirror the flat active
+    /// triple (unless an env override wins at load time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_endpoint_id: Option<String>,
 }
 
 pub const DEFAULT_BASE_URL: &str = "http://gx10.local:8002/v1";
 pub const DEFAULT_MODEL: &str = "UI-Venus";
+pub const DEFAULT_ENDPOINT_ID: &str = "default";
+pub const DEFAULT_ENDPOINT_NAME: &str = "Default";
 
 impl Default for AgentConfig {
     fn default() -> Self {
-        Self {
+        let endpoint = LocalEndpoint {
+            id: DEFAULT_ENDPOINT_ID.into(),
+            name: DEFAULT_ENDPOINT_NAME.into(),
             base_url: DEFAULT_BASE_URL.into(),
             model: DEFAULT_MODEL.into(),
             api_key: None,
+        };
+        Self {
+            base_url: endpoint.base_url.clone(),
+            model: endpoint.model.clone(),
+            api_key: None,
+            endpoints: vec![endpoint],
+            active_endpoint_id: Some(DEFAULT_ENDPOINT_ID.into()),
         }
     }
 }
 
 impl AgentConfig {
-    /// The file, then the environment over it, per field.
+    /// Reads `agent.json` without applying env overrides.
     ///
-    /// The environment wins so a scripted run can redirect the model without
-    /// editing the data root - the same trade the master key makes in the
-    /// other direction, and the one that fits a credential you set
-    /// deliberately per run.
-    pub fn load(data_root: &Path) -> Self {
+    /// Used by [`AgentRunner::set_config`] so a temporary `HOLLOW_AGENT_*`
+    /// value cannot be written back into the data root on save.
+    pub fn load_file(data_root: &Path) -> Self {
         let parsed: Option<Self> = std::fs::read_to_string(data_root.join(CONFIG_FILE))
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok());
         let mut cfg = parsed.unwrap_or_default();
-        if let Ok(v) = std::env::var("HOLLOW_AGENT_BASE_URL") {
-            cfg.base_url = v;
-        }
-        if let Ok(v) = std::env::var("HOLLOW_AGENT_MODEL") {
-            cfg.model = v;
-        }
-        if let Ok(v) = std::env::var("HOLLOW_AGENT_API_KEY") {
-            cfg.api_key = (!v.trim().is_empty()).then(|| v.trim().to_string());
-        }
+        cfg.normalize_endpoints();
         cfg
     }
 
-    /// Persists to the data root with mode `0600`, like the API token: a
-    /// credential file anyone on the machine could read is a credential file
-    /// in name only.
+    /// The file, then the environment over it, per field.
+    ///
+    /// The environment wins so a scripted run can redirect the model without
+    /// editing the data root. Env overrides apply to the *active* flat fields
+    /// only; the saved endpoint catalogue is left alone.
+    pub fn load(data_root: &Path) -> Self {
+        let mut cfg = Self::load_file(data_root);
+        cfg.apply_env_overrides();
+        cfg
+    }
+
+    /// Ensures there is at least one endpoint and the active id points at one.
+    ///
+    /// Legacy files with only flat fields become a single "Default" endpoint.
+    fn normalize_endpoints(&mut self) {
+        if self.endpoints.is_empty() {
+            self.endpoints.push(LocalEndpoint {
+                id: DEFAULT_ENDPOINT_ID.into(),
+                name: DEFAULT_ENDPOINT_NAME.into(),
+                base_url: self.base_url.clone(),
+                model: self.model.clone(),
+                api_key: self.api_key.clone(),
+            });
+            self.active_endpoint_id = Some(DEFAULT_ENDPOINT_ID.into());
+        }
+        self.endpoints.retain(|e| !e.id.trim().is_empty());
+        if self.endpoints.is_empty() {
+            *self = Self::default();
+            return;
+        }
+        let active_ok = self
+            .active_endpoint_id
+            .as_deref()
+            .is_some_and(|id| self.endpoints.iter().any(|e| e.id == id));
+        if !active_ok {
+            self.active_endpoint_id = Some(self.endpoints[0].id.clone());
+        }
+        self.sync_active_from_endpoint();
+    }
+
+    fn sync_active_from_endpoint(&mut self) {
+        let Some(id) = self.active_endpoint_id.clone() else {
+            return;
+        };
+        if let Some(ep) = self.endpoints.iter().find(|e| e.id == id) {
+            self.base_url = ep.base_url.clone();
+            self.model = ep.model.clone();
+            self.api_key = ep.api_key.clone();
+        }
+    }
+
+    fn sync_endpoint_from_active(&mut self) {
+        let Some(id) = self.active_endpoint_id.clone() else {
+            return;
+        };
+        if let Some(ep) = self.endpoints.iter_mut().find(|e| e.id == id) {
+            ep.base_url = self.base_url.clone();
+            ep.model = self.model.clone();
+            ep.api_key = self.api_key.clone();
+        }
+    }
+
+    fn apply_env_overrides(&mut self) {
+        if let Ok(v) = std::env::var("HOLLOW_AGENT_BASE_URL") {
+            self.base_url = v;
+        }
+        if let Ok(v) = std::env::var("HOLLOW_AGENT_MODEL") {
+            self.model = v;
+        }
+        if let Ok(v) = std::env::var("HOLLOW_AGENT_API_KEY") {
+            self.api_key = (!v.trim().is_empty()).then(|| v.trim().to_string());
+        }
+    }
+
     pub fn save(&self, data_root: &Path) -> std::io::Result<()> {
         let path = data_root.join(CONFIG_FILE);
         if let Some(parent) = path.parent() {
@@ -742,7 +847,6 @@ impl AgentConfig {
         Ok(())
     }
 
-    /// The shape a caller may see. The key is present-or-absent, never shown.
     pub fn view(&self) -> AgentConfigView {
         AgentConfigView {
             base_url: self.base_url.clone(),
@@ -751,8 +855,33 @@ impl AgentConfig {
                 .api_key
                 .as_deref()
                 .is_some_and(|k| !k.trim().is_empty()),
+            endpoints: self
+                .endpoints
+                .iter()
+                .map(|e| LocalEndpointView {
+                    id: e.id.clone(),
+                    name: e.name.clone(),
+                    base_url: e.base_url.clone(),
+                    model: e.model.clone(),
+                    has_api_key: e
+                        .api_key
+                        .as_deref()
+                        .is_some_and(|k| !k.trim().is_empty()),
+                })
+                .collect(),
+            active_endpoint_id: self.active_endpoint_id.clone(),
         }
     }
+}
+
+/// One endpoint as the outside world is allowed to see it.
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+pub struct LocalEndpointView {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    pub has_api_key: bool,
 }
 
 /// The config as the outside world is allowed to see it.
@@ -760,15 +889,26 @@ impl AgentConfig {
 pub struct AgentConfigView {
     pub base_url: String,
     pub model: String,
-    /// Whether a key is stored. The value never leaves this module.
     pub has_api_key: bool,
+    #[serde(default)]
+    pub endpoints: Vec<LocalEndpointView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_endpoint_id: Option<String>,
+}
+
+/// A named endpoint as supplied by a client when replacing the catalogue.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+pub struct LocalEndpointInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
 }
 
 /// A config replacement, as supplied by a client.
-///
-/// Merge, not replace: an omitted field keeps its current value, so a caller
-/// changing the model does not have to re-send the key it cannot read back.
-/// An explicitly empty `api_key` clears it.
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct AgentConfigInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -777,39 +917,134 @@ pub struct AgentConfigInput {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoints: Option<Vec<LocalEndpointInput>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_endpoint_id: Option<String>,
+}
+
+fn validate_base_url(base: &str) -> Result<String, String> {
+    let trimmed = base.trim().trim_end_matches('/').to_string();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("base_url must be an http(s) URL".into());
+    }
+    if trimmed.len() > 2048 {
+        return Err("base_url is too long".into());
+    }
+    Ok(trimmed)
+}
+
+fn validate_model(model: &str) -> Result<String, String> {
+    let trimmed = model.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("model must not be empty".into());
+    }
+    if trimmed.len() > 128 {
+        return Err("model name is too long".into());
+    }
+    Ok(trimmed)
+}
+
+fn validate_api_key(key: &str) -> Result<Option<String>, String> {
+    let trimmed = key.trim().to_string();
+    if trimmed.len() > 4096 {
+        return Err("the api key is too long".into());
+    }
+    Ok((!trimmed.is_empty()).then_some(trimmed))
+}
+
+fn validate_endpoint_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("endpoint name must not be empty".into());
+    }
+    if trimmed.len() > 128 {
+        return Err("endpoint name is too long".into());
+    }
+    Ok(trimmed)
 }
 
 impl AgentConfigInput {
-    /// Applies the input to a config, validating what can be validated before
-    /// anything is persisted.
     pub fn apply_to(self, cfg: &mut AgentConfig) -> Result<(), String> {
+        if let Some(inputs) = self.endpoints {
+            if inputs.len() > MAX_LOCAL_ENDPOINTS {
+                return Err(format!(
+                    "at most {MAX_LOCAL_ENDPOINTS} local endpoints are allowed"
+                ));
+            }
+            if inputs.is_empty() {
+                return Err("at least one local endpoint is required".into());
+            }
+            let previous = cfg.endpoints.clone();
+            let mut next = Vec::with_capacity(inputs.len());
+            let mut seen_ids = std::collections::HashSet::new();
+            for input in inputs {
+                let name = validate_endpoint_name(&input.name)?;
+                let base_url = validate_base_url(&input.base_url)?;
+                let model = validate_model(&input.model)?;
+                let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(id) => {
+                        if id.len() > 64 {
+                            return Err("endpoint id is too long".into());
+                        }
+                        id.to_string()
+                    }
+                    None => Uuid::new_v4().to_string(),
+                };
+                if !seen_ids.insert(id.clone()) {
+                    return Err(format!("duplicate endpoint id `{id}`"));
+                }
+                let prev_key = previous
+                    .iter()
+                    .find(|e| e.id == id)
+                    .and_then(|e| e.api_key.clone());
+                let api_key = match &input.api_key {
+                    Some(k) => validate_api_key(k)?,
+                    None => prev_key,
+                };
+                next.push(LocalEndpoint {
+                    id,
+                    name,
+                    base_url,
+                    model,
+                    api_key,
+                });
+            }
+            cfg.endpoints = next;
+            let active_ok = cfg
+                .active_endpoint_id
+                .as_deref()
+                .is_some_and(|id| cfg.endpoints.iter().any(|e| e.id == id));
+            if !active_ok {
+                cfg.active_endpoint_id = Some(cfg.endpoints[0].id.clone());
+            }
+            cfg.sync_active_from_endpoint();
+        }
+
+        if let Some(active) = &self.active_endpoint_id {
+            let trimmed = active.trim().to_string();
+            if trimmed.is_empty() {
+                return Err("active_endpoint_id must not be empty".into());
+            }
+            if !cfg.endpoints.iter().any(|e| e.id == trimmed) {
+                return Err(format!("no endpoint with id `{trimmed}`"));
+            }
+            cfg.active_endpoint_id = Some(trimmed);
+            cfg.sync_active_from_endpoint();
+        }
+
         if let Some(base) = &self.base_url {
-            let trimmed = base.trim().trim_end_matches('/').to_string();
-            if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-                return Err("base_url must be an http(s) URL".into());
-            }
-            if trimmed.len() > 2048 {
-                return Err("base_url is too long".into());
-            }
-            cfg.base_url = trimmed;
+            cfg.base_url = validate_base_url(base)?;
         }
         if let Some(model) = &self.model {
-            let trimmed = model.trim().to_string();
-            if trimmed.is_empty() {
-                return Err("model must not be empty".into());
-            }
-            if trimmed.len() > 128 {
-                return Err("model name is too long".into());
-            }
-            cfg.model = trimmed;
+            cfg.model = validate_model(model)?;
         }
         if let Some(key) = &self.api_key {
-            let trimmed = key.trim().to_string();
-            if trimmed.len() > 4096 {
-                return Err("the api key is too long".into());
-            }
-            cfg.api_key = (!trimmed.is_empty()).then_some(trimmed);
+            cfg.api_key = validate_api_key(key)?;
         }
+
+        cfg.sync_endpoint_from_active();
+        cfg.normalize_endpoints();
         Ok(())
     }
 }
@@ -1100,8 +1335,11 @@ impl AgentRunner {
     }
 
     /// Replaces parts of the provider configuration and persists it.
+    ///
+    /// Reads the on-disk file without env overlays so a temporary
+    /// `HOLLOW_AGENT_*` cannot be written back into `agent.json`.
     pub async fn set_config(&self, input: AgentConfigInput) -> Result<AgentConfigView, AgentError> {
-        let mut cfg = AgentConfig::load(&self.data_root);
+        let mut cfg = AgentConfig::load_file(&self.data_root);
         input.apply_to(&mut cfg).map_err(AgentError::BadRequest)?;
         cfg.save(&self.data_root)
             .map_err(|e| AgentError::ConfigStore(e.to_string()))?;
@@ -1670,17 +1908,26 @@ mod tests {
     #[test]
     fn config_round_trips_and_the_key_stays_out_of_the_view() {
         let d = dir();
-        let cfg = AgentConfig {
+        let mut cfg = AgentConfig::default();
+        AgentConfigInput {
             api_key: Some("sk-test".into()),
             ..Default::default()
-        };
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
         cfg.save(&d).unwrap();
         let loaded = AgentConfig::load(&d);
         assert_eq!(loaded.api_key.as_deref(), Some("sk-test"));
+        assert_eq!(
+            loaded.endpoints[0].api_key.as_deref(),
+            Some("sk-test"),
+            "key must live on the active endpoint entry too"
+        );
 
         let view = serde_json::to_string(&loaded.view()).unwrap();
         assert!(view.contains("\"has_api_key\":true"), "{view}");
         assert!(!view.contains("sk-test"), "the key leaked: {view}");
+        assert!(view.contains("\"endpoints\""), "{view}");
         std::fs::remove_dir_all(&d).ok();
     }
 
@@ -1689,6 +1936,126 @@ mod tests {
         let d = dir();
         assert_eq!(AgentConfig::load(&d), AgentConfig::default());
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn legacy_flat_agent_json_becomes_a_default_endpoint() {
+        let d = dir();
+        std::fs::write(
+            d.join("agent.json"),
+            r#"{"base_url":"http://lan.local:1234/v1","model":"legacy-model","api_key":"sk-legacy"}"#,
+        )
+        .unwrap();
+        let loaded = AgentConfig::load_file(&d);
+        assert_eq!(loaded.endpoints.len(), 1);
+        assert_eq!(loaded.endpoints[0].name, DEFAULT_ENDPOINT_NAME);
+        assert_eq!(loaded.base_url, "http://lan.local:1234/v1");
+        assert_eq!(loaded.model, "legacy-model");
+        assert_eq!(loaded.api_key.as_deref(), Some("sk-legacy"));
+        assert_eq!(
+            loaded.active_endpoint_id.as_deref(),
+            Some(DEFAULT_ENDPOINT_ID)
+        );
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn switching_active_endpoint_updates_the_flat_fields() {
+        let mut cfg = AgentConfig::default();
+        AgentConfigInput {
+            endpoints: Some(vec![
+                LocalEndpointInput {
+                    id: Some("a".into()),
+                    name: "Alpha".into(),
+                    base_url: "http://a.local:1/v1".into(),
+                    model: "model-a".into(),
+                    api_key: Some("key-a".into()),
+                },
+                LocalEndpointInput {
+                    id: Some("b".into()),
+                    name: "Beta".into(),
+                    base_url: "http://b.local:2/v1".into(),
+                    model: "model-b".into(),
+                    api_key: Some("key-b".into()),
+                },
+            ]),
+            active_endpoint_id: Some("b".into()),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        assert_eq!(cfg.model, "model-b");
+        assert_eq!(cfg.base_url, "http://b.local:2/v1");
+        assert_eq!(cfg.api_key.as_deref(), Some("key-b"));
+
+        AgentConfigInput {
+            active_endpoint_id: Some("a".into()),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        assert_eq!(cfg.model, "model-a");
+        assert_eq!(cfg.api_key.as_deref(), Some("key-a"));
+
+        let view = cfg.view();
+        assert_eq!(view.endpoints.len(), 2);
+        assert_eq!(view.active_endpoint_id.as_deref(), Some("a"));
+        assert!(!serde_json::to_string(&view).unwrap().contains("key-a"));
+    }
+
+    #[test]
+    fn flat_field_edits_update_the_active_endpoint_entry() {
+        let mut cfg = AgentConfig::default();
+        AgentConfigInput {
+            model: Some("llama3".into()),
+            base_url: Some("http://127.0.0.1:8080/v1".into()),
+            api_key: Some("k".into()),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        assert_eq!(cfg.model, "llama3");
+        let active = cfg
+            .endpoints
+            .iter()
+            .find(|e| Some(e.id.as_str()) == cfg.active_endpoint_id.as_deref())
+            .unwrap();
+        assert_eq!(active.model, "llama3");
+        assert_eq!(active.base_url, "http://127.0.0.1:8080/v1");
+        assert_eq!(active.api_key.as_deref(), Some("k"));
+    }
+
+    #[test]
+    fn endpoint_key_merge_keeps_omitted_keys() {
+        let mut cfg = AgentConfig::default();
+        AgentConfigInput {
+            endpoints: Some(vec![LocalEndpointInput {
+                id: Some("a".into()),
+                name: "A".into(),
+                base_url: "http://a.local/v1".into(),
+                model: "m".into(),
+                api_key: Some("secret".into()),
+            }]),
+            active_endpoint_id: Some("a".into()),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        AgentConfigInput {
+            endpoints: Some(vec![LocalEndpointInput {
+                id: Some("a".into()),
+                name: "A renamed".into(),
+                base_url: "http://a.local/v1".into(),
+                model: "m2".into(),
+                api_key: None,
+            }]),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        assert_eq!(cfg.endpoints[0].api_key.as_deref(), Some("secret"));
+        assert_eq!(cfg.endpoints[0].name, "A renamed");
+        assert_eq!(cfg.model, "m2");
     }
 
     #[test]
@@ -1713,7 +2080,6 @@ mod tests {
         .apply_to(&mut cfg)
         .is_err());
 
-        // An explicitly empty key clears; an omitted one keeps.
         AgentConfigInput {
             api_key: Some("".into()),
             ..Default::default()
@@ -1734,6 +2100,20 @@ mod tests {
             Some("k"),
             "omitting the key must keep it"
         );
+
+        assert!(AgentConfigInput {
+            active_endpoint_id: Some("missing".into()),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .is_err());
+
+        assert!(AgentConfigInput {
+            endpoints: Some(vec![]),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .is_err());
     }
 
     // ---- the spec ----

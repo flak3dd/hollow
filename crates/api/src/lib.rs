@@ -17,8 +17,8 @@ pub mod service;
 pub mod theme_extension;
 
 pub use agent::{
-    AgentConfig, AgentConfigInput, AgentConfigView, AgentError, AgentRunner, SiteCredential,
-    TaskId, TaskSpec, TaskState, TaskView,
+    AgentConfig, AgentConfigInput, AgentConfigView, AgentError, AgentRunner, LocalEndpoint,
+    LocalEndpointInput, LocalEndpointView, SiteCredential, TaskId, TaskSpec, TaskState, TaskView,
 };
 pub use archives::{ArchiveExport, ArchiveInspectView, ArchiveOpError, ArchivePathBody};
 pub use cookies::{CookieImportResult, CookieOpError};

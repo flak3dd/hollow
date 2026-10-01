@@ -86,6 +86,9 @@ struct AgentsView: View {
     @State private var agentModelInput: String = ""
     @State private var agentBaseUrlInput: String = ""
     @State private var agentApiKeyInput: String = ""
+    @State private var agentEndpointNameInput: String = ""
+    /// Endpoint currently loaded into the edit form (nil while composing a new one).
+    @State private var editingEndpointId: String? = nil
     @State private var showAgentKey: Bool = false
     @State private var agentProfileId: String?
     @State private var agentPrompt: String = ""
@@ -204,7 +207,82 @@ struct AgentsView: View {
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
-                    // Provider config
+                    // Local endpoints catalogue — pick which OpenAI-compat
+                    // server on the LAN (or elsewhere) local agent tasks use.
+                    Text("Local model endpoints")
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textFaint)
+
+                    FieldRow(label: "Active") {
+                        Picker("Active endpoint", selection: Binding(
+                            get: { model.agentConfig?.activeEndpointId ?? editingEndpointId },
+                            set: { newId in
+                                guard let newId else { return }
+                                selectActiveEndpoint(id: newId)
+                            }
+                        )) {
+                            ForEach(model.agentConfig?.endpoints ?? []) { ep in
+                                Text("\(ep.name) · \(ep.model)").tag(String?.some(ep.id))
+                            }
+                        }
+                        .labelsHidden()
+                        .tint(Palette.accent)
+                        .frame(maxWidth: 320)
+                        .disabled(!(model.agentConfig?.endpoints.isEmpty == false) || !model.serverState.isRunning)
+                    }
+
+                    if let endpoints = model.agentConfig?.endpoints, !endpoints.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(endpoints) { ep in
+                                HStack(spacing: 8) {
+                                    StatusDot(
+                                        color: ep.id == model.agentConfig?.activeEndpointId
+                                            ? Palette.live : Palette.textFaint,
+                                        size: 6
+                                    )
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(ep.name)
+                                            .font(Typo.monoSmall)
+                                            .foregroundStyle(Palette.text)
+                                        Text("\(ep.model) @ \(ep.baseUrl)")
+                                            .font(Typo.monoSmall)
+                                            .foregroundStyle(Palette.textFaint)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 8)
+                                    if ep.hasApiKey {
+                                        Text("key")
+                                            .font(Typo.monoSmall)
+                                            .foregroundStyle(Palette.live)
+                                    }
+                                    Button("Edit") {
+                                        loadEndpointIntoForm(ep)
+                                    }
+                                    .buttonStyle(SlabButtonStyle(tint: Palette.strokeStrong))
+                                    .controlSize(.small)
+                                    Button("Delete") {
+                                        deleteEndpoint(id: ep.id)
+                                    }
+                                    .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                                    .controlSize(.small)
+                                    .disabled((model.agentConfig?.endpoints.count ?? 0) <= 1
+                                              || !model.serverState.isRunning)
+                                    .help((model.agentConfig?.endpoints.count ?? 0) <= 1
+                                          ? "Keep at least one endpoint"
+                                          : "Remove this saved endpoint")
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                    }
+
+                    FieldRow(label: "Name") {
+                        TextField("e.g. GX10 Venus", text: $agentEndpointNameInput)
+                            .textFieldStyle(.plain)
+                            .font(Typo.mono)
+                            .frame(maxWidth: 260)
+                    }
+
                     FieldRow(label: "Model") {
                         TextField("e.g. UI-Venus", text: $agentModelInput)
                             .textFieldStyle(.plain)
@@ -238,26 +316,36 @@ struct AgentsView: View {
                                     .foregroundStyle(Palette.textFaint)
                             }
                             .buttonStyle(.plain)
-
-                            Button {
-                                saveAgentConfig()
-                            } label: { Text("Save").font(Typo.monoSmall) }
-                                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
-                                .disabled(!model.serverState.isRunning)
-                                .help(model.serverState.isRunning
-                                      ? "Write model, base URL, and API key to agent.json"
-                                      : "Start the server to save agent configuration")
                         }
                     }
 
                     HStack(spacing: 8) {
+                        Button {
+                            beginNewEndpoint()
+                        } label: { Text("New").font(Typo.monoSmall) }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.strokeStrong))
+                            .disabled(!model.serverState.isRunning)
+
+                        Button {
+                            saveAgentConfig()
+                        } label: {
+                            Text(editingEndpointId == nil ? "Add endpoint" : "Save endpoint")
+                                .font(Typo.monoSmall)
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        .disabled(!model.serverState.isRunning)
+                        .help(model.serverState.isRunning
+                              ? "Write endpoints to agent.json under the data directory"
+                              : "Start the server to save agent configuration")
+
+                        Spacer()
+
                         let hasKey = model.agentConfig?.hasApiKey ?? false
                         StatusDot(color: hasKey ? Palette.live : Palette.textFaint, size: 6)
-                        Text(hasKey ? "Key is stored" : "No key stored")
+                        Text(hasKey ? "Active key stored" : "No key on active")
                             .font(Typo.monoSmall)
                             .foregroundStyle(hasKey ? Palette.live : Palette.textFaint)
                     }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
@@ -826,26 +914,109 @@ struct AgentsView: View {
         // next Save could overwrite them.
         Task {
             await model.loadAgentConfig()
-            agentModelInput = model.agentConfig?.model ?? "UI-Venus"
-            agentBaseUrlInput = model.agentConfig?.baseUrl ?? "http://gx10.local:8002/v1"
-            // API key is write-only on the wire; never echo a stored value.
+            applyAgentConfigToForm()
+        }
+    }
+
+    private func applyAgentConfigToForm() {
+        guard let cfg = model.agentConfig else {
+            agentEndpointNameInput = "Default"
+            agentModelInput = "UI-Venus"
+            agentBaseUrlInput = "http://gx10.local:8002/v1"
+            agentApiKeyInput = ""
+            editingEndpointId = "default"
+            return
+        }
+        let activeId = cfg.activeEndpointId
+        let active = cfg.endpoints.first(where: { $0.id == activeId }) ?? cfg.endpoints.first
+        if let active {
+            loadEndpointIntoForm(active)
+        } else {
+            agentEndpointNameInput = "Default"
+            agentModelInput = cfg.model
+            agentBaseUrlInput = cfg.baseUrl
+            agentApiKeyInput = ""
+            editingEndpointId = activeId
+        }
+    }
+
+    private func loadEndpointIntoForm(_ ep: LocalEndpointView) {
+        editingEndpointId = ep.id
+        agentEndpointNameInput = ep.name
+        agentModelInput = ep.model
+        agentBaseUrlInput = ep.baseUrl
+        // API key is write-only on the wire; never echo a stored value.
+        agentApiKeyInput = ""
+    }
+
+    private func beginNewEndpoint() {
+        editingEndpointId = nil
+        agentEndpointNameInput = ""
+        agentModelInput = ""
+        agentBaseUrlInput = "http://"
+        agentApiKeyInput = ""
+    }
+
+    private func selectActiveEndpoint(id: String) {
+        Task {
+            await model.setActiveAgentEndpoint(id: id)
+            applyAgentConfigToForm()
+        }
+    }
+
+    private func deleteEndpoint(id: String) {
+        guard let cfg = model.agentConfig else { return }
+        let remaining = cfg.endpoints.filter { $0.id != id }
+        guard !remaining.isEmpty else { return }
+        let inputs = remaining.map {
+            LocalEndpointInput(id: $0.id, name: $0.name, baseUrl: $0.baseUrl, model: $0.model, apiKey: nil)
+        }
+        let nextActive = (cfg.activeEndpointId == id)
+            ? remaining.first?.id
+            : cfg.activeEndpointId
+        Task {
+            await model.saveAgentEndpoints(endpoints: inputs, activeEndpointId: nextActive)
+            applyAgentConfigToForm()
         }
     }
 
     private func saveAgentConfig() {
+        let name = agentEndpointNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelName = agentModelInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = agentBaseUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !modelName.isEmpty, !base.isEmpty else {
+            model.banner = Banner(level: .failure, text: "Name, model, and base URL are required.")
+            return
+        }
+
         Task {
-            await model.saveAgentConfig(
-                modelInput: agentModelInput,
-                baseUrlInput: agentBaseUrlInput,
-                apiKeyInput: agentApiKeyInput
-            )
-            if let cfg = model.agentConfig {
-                agentModelInput = cfg.model
-                agentBaseUrlInput = cfg.baseUrl
-                if cfg.hasApiKey {
-                    agentApiKeyInput = ""
-                }
+            var list: [LocalEndpointInput] = (model.agentConfig?.endpoints ?? []).map {
+                LocalEndpointInput(id: $0.id, name: $0.name, baseUrl: $0.baseUrl, model: $0.model, apiKey: nil)
             }
+            if let editingId = editingEndpointId,
+               let idx = list.firstIndex(where: { $0.id == editingId }) {
+                list[idx] = LocalEndpointInput(
+                    id: editingId,
+                    name: name,
+                    baseUrl: base,
+                    model: modelName,
+                    apiKey: agentApiKeyInput.isEmpty ? nil : agentApiKeyInput
+                )
+                await model.saveAgentEndpoints(endpoints: list, activeEndpointId: editingId)
+            } else {
+                let newId = UUID().uuidString
+                list.append(LocalEndpointInput(
+                    id: newId,
+                    name: name,
+                    baseUrl: base,
+                    model: modelName,
+                    apiKey: agentApiKeyInput.isEmpty ? nil : agentApiKeyInput
+                ))
+                await model.saveAgentEndpoints(endpoints: list, activeEndpointId: newId)
+                editingEndpointId = newId
+            }
+            applyAgentConfigToForm()
+            agentApiKeyInput = ""
         }
     }
 

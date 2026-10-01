@@ -215,15 +215,20 @@ final class AppModel {
         )
     }
 
-    func createProfile(name: String, color: String?, proxyId: String?) async {
+    func createProfile(name: String, color: String?, proxyId: String?, homepage: String? = nil) async {
         guard let api = server.api else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = trimmed.isEmpty ? uniqueName(basedOn: "New profile") : uniqueName(basedOn: trimmed)
+        var settings = BrowserSettings.default
+        if let homepage {
+            let trimmedHomepage = homepage.trimmingCharacters(in: .whitespacesAndNewlines)
+            settings.homepage = trimmedHomepage.isEmpty ? nil : trimmedHomepage
+        }
         let spec = ProfileSpec(
             name: finalName,
             color: color,
             geometry: nil,
-            settings: .default,
+            settings: settings,
             proxyId: proxyId
         )
         do {
@@ -803,7 +808,17 @@ final class AppModel {
             agentConfig = AgentConfigView(
                 baseUrl: "http://gx10.local:8002/v1",
                 model: "UI-Venus",
-                hasApiKey: false
+                hasApiKey: false,
+                endpoints: [
+                    LocalEndpointView(
+                        id: "default",
+                        name: "Default",
+                        baseUrl: "http://gx10.local:8002/v1",
+                        model: "UI-Venus",
+                        hasApiKey: false
+                    )
+                ],
+                activeEndpointId: "default"
             )
         }
     }
@@ -817,12 +832,55 @@ final class AppModel {
             let input = AgentConfigInput(
                 baseUrl: baseUrlInput.isEmpty ? nil : baseUrlInput,
                 model: modelInput.isEmpty ? nil : modelInput,
-                apiKey: apiKeyInput.isEmpty ? nil : apiKeyInput
+                apiKey: apiKeyInput.isEmpty ? nil : apiKeyInput,
+                endpoints: nil,
+                activeEndpointId: nil
             )
             agentConfig = try await api.setAgentConfig(input)
             banner = Banner(level: .success, text: "Agent configuration saved.")
         } catch {
             report(error, doing: "save agent configuration")
+        }
+    }
+
+    /// Replaces the local-endpoint catalogue and/or selects the active one.
+    func saveAgentEndpoints(endpoints: [LocalEndpointInput], activeEndpointId: String?) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to save agent configuration.")
+            return
+        }
+        do {
+            let input = AgentConfigInput(
+                baseUrl: nil,
+                model: nil,
+                apiKey: nil,
+                endpoints: endpoints,
+                activeEndpointId: activeEndpointId
+            )
+            agentConfig = try await api.setAgentConfig(input)
+            banner = Banner(level: .success, text: "Local endpoints saved.")
+        } catch {
+            report(error, doing: "save local agent endpoints")
+        }
+    }
+
+    /// Selects which saved local endpoint local agent tasks use.
+    func setActiveAgentEndpoint(id: String) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to change the active endpoint.")
+            return
+        }
+        do {
+            let input = AgentConfigInput(
+                baseUrl: nil,
+                model: nil,
+                apiKey: nil,
+                endpoints: nil,
+                activeEndpointId: id
+            )
+            agentConfig = try await api.setAgentConfig(input)
+        } catch {
+            report(error, doing: "select active agent endpoint")
         }
     }
 

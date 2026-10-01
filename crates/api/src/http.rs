@@ -2120,6 +2120,64 @@ mod agent_route_tests {
     }
 
     #[tokio::test]
+    async fn agent_config_accepts_multiple_local_endpoints() {
+        let (handle, token, _dir) = boot().await;
+        let auth = format!("Bearer {token}");
+        let addr = handle.local_addr();
+
+        let (status, body) = send(
+            addr,
+            "PUT",
+            "/agent/config",
+            &auth,
+            Some(&serde_json::json!({
+                "endpoints": [
+                    {
+                        "id": "gx10",
+                        "name": "GX10 Venus",
+                        "base_url": "http://gx10.local:8002/v1",
+                        "model": "UI-Venus",
+                        "api_key": "sk-one"
+                    },
+                    {
+                        "id": "ollama",
+                        "name": "LAN Ollama",
+                        "base_url": "http://192.168.1.50:11434/v1",
+                        "model": "llama3.2",
+                        "api_key": ""
+                    }
+                ],
+                "active_endpoint_id": "ollama"
+            })),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["model"], "llama3.2");
+        assert_eq!(v["active_endpoint_id"], "ollama");
+        assert_eq!(v["endpoints"].as_array().unwrap().len(), 2);
+        assert_eq!(v["endpoints"][0]["has_api_key"], true);
+        assert_eq!(v["endpoints"][1]["has_api_key"], false);
+        assert!(!body.contains("sk-one"), "key leaked: {body}");
+
+        let (status, body) = send(
+            addr,
+            "PUT",
+            "/agent/config",
+            &auth,
+            Some(&serde_json::json!({ "active_endpoint_id": "gx10" })),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["model"], "UI-Venus");
+        assert_eq!(v["has_api_key"], true);
+        assert!(!body.contains("sk-one"), "{body}");
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn a_bad_agent_config_is_a_400() {
         let (handle, token, _dir) = boot().await;
         let auth = format!("Bearer {token}");
