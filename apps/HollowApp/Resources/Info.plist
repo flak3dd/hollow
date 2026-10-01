@@ -51,5 +51,9 @@
 	<string>Copyright © 2026 Hollow Browser Automation. All rights reserved.</string>
 	<key>CFBundleGetInfoString</key>
 	<string>Hollow 0.1.0 - Profile-isolated browser automation with per-profile proxying</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Hollow launches and controls profile browsers and may need Automation access.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Hollow talks to hollow-api on your Mac and optional LAN model endpoints.</string>
 </dict>
 </plist>

@@ -90,3 +90,14 @@ bundle config="release":
 
 # Rust pre-commit gate plus Swift app tests.
 check-app: check app-test
+
+# Copy the latest bundled Hollow.app into /Applications (stable path for TCC).
+install-app: bundle
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src="apps/HollowApp/build/Hollow.app"
+	dst="/Applications/Hollow.app"
+	rm -rf "$dst"
+	cp -R "$src" "$dst"
+	xattr -dr com.apple.quarantine "$dst" 2>/dev/null || true
+	echo "Installed $dst — open from Applications; rebuilds of the repo build/ copy will not use that grant until you reinstall."

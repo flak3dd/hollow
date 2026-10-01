@@ -51,17 +51,27 @@ if [[ -f "$APP_DIR/Resources/HollowApp.entitlements" ]]; then
     cp "$APP_DIR/Resources/HollowApp.entitlements" "$OUT/Contents/HollowApp.entitlements"
 fi
 
-# An ad-hoc signature. Not a distribution identity, but it stops the "damaged"
-# prompt that an unsigned bundle gets on first launch after a build.
-echo "==> Signing (ad-hoc)"
+# Ad-hoc signature with a stable identifier (dev.hollow.app). Not Developer
+# ID — each rebuild still gets a new CDHash, so Automation may re-prompt after
+# you rebuild. Prefer `just install-app` and open /Applications/Hollow.app for
+# day-to-day use so grants attach to a stable path.
+echo "==> Signing (ad-hoc, identifier=dev.hollow.app)"
+ENT_ARGS=()
 if [[ -f "$OUT/Contents/HollowApp.entitlements" ]]; then
-    codesign --force --sign - --entitlements "$OUT/Contents/HollowApp.entitlements" --timestamp=none "$OUT" >/dev/null 2>&1 \
-        || echo "    (codesign unavailable; the app will still run locally)"
+	ENT_ARGS=(--entitlements "$OUT/Contents/HollowApp.entitlements")
+fi
+if codesign --force --sign - --identifier "dev.hollow.app.api" --timestamp=none \
+	"$OUT/Contents/Resources/hollow-api" >/dev/null 2>&1 \
+	&& codesign --force --sign - --identifier "dev.hollow.app" "${ENT_ARGS[@]}" \
+		--timestamp=none "$OUT/Contents/MacOS/Hollow" >/dev/null 2>&1 \
+	&& codesign --force --sign - --identifier "dev.hollow.app" "${ENT_ARGS[@]}" \
+		--timestamp=none "$OUT" >/dev/null 2>&1; then
+	:
 else
-    codesign --force --sign - --timestamp=none "$OUT" >/dev/null 2>&1 \
-        || echo "    (codesign unavailable; the app will still run locally)"
+	echo "    (codesign unavailable; the app will still run locally)"
 fi
 
 echo
 echo "Built $OUT"
 echo "Run it with: open \"$OUT\""
+echo "Tip: just install-app copies to /Applications so permission grants stick better."
