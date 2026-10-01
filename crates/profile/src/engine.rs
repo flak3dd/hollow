@@ -168,9 +168,10 @@ impl Engine {
         // has already refused the reserved ones, and they are filtered again
         // here rather than trusted - this is the last point before a command
         // line, so it is the right place for the last check.
-        if let Some(settings) = opts.settings {
-            args.extend(self.settings_args(settings));
-        }
+        // `None` means the shipped defaults — same as passing
+        // `BrowserSettings::default()` (see omitting_settings test).
+        let default_settings = hollow_core::BrowserSettings::default();
+        args.extend(self.settings_args(opts.settings.unwrap_or(&default_settings)));
 
         // Comma-separated, not repeated: Chrome reads the last `--load-extension`
         // it sees and ignores earlier ones, so repeating the flag would silently
@@ -737,7 +738,7 @@ mod tests {
         let without = engine().launch_args(&LaunchOptions::new(Path::new("/tmp/p"), 9222));
         assert_eq!(
             with, without,
-            "an unconfigured profile launched differently"
+            "an omitted settings reference uses the profile defaults"
         );
     }
 }

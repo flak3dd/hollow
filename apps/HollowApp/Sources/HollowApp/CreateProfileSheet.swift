@@ -13,6 +13,7 @@ struct CreateProfileSheet: View {
 
     @State private var name = ""
     @State private var color = "#adb1eb"
+    @State private var homepage = "https://amiunique.org/"
     @State private var proxyId: String? = nil
     @State private var creating = false
     @FocusState private var nameFocused: Bool
@@ -67,6 +68,10 @@ struct CreateProfileSheet: View {
                                     .foregroundStyle(Palette.textDim)
                             }
                         }
+                        FieldRow(label: "Homepage") {
+                            MonoField(placeholder: "https://amiunique.org/", text: $homepage)
+                                .frame(maxWidth: 320)
+                        }
                         FieldRow(label: "Proxy") {
                             Picker("Proxy", selection: $proxyId) {
                                 Text("None").tag(String?.none)
@@ -106,7 +111,7 @@ struct CreateProfileSheet: View {
             }
             .padding(18)
         }
-        .frame(width: 440, height: 360)
+        .frame(width: 440, height: 410)
         .background(Palette.panel)
         .environment(\.colorScheme, .dark)
         .onAppear { nameFocused = true }
@@ -118,7 +123,8 @@ struct CreateProfileSheet: View {
         await model.createProfile(
             name: name,
             color: color.isEmpty ? nil : color,
-            proxyId: proxyId
+            proxyId: proxyId,
+            homepage: homepage
         )
         onDismiss()
     }

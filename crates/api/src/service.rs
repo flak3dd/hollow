@@ -928,7 +928,7 @@ mod tests {
             Some("https://hollow.test/")
         );
 
-        let cleared = s
+        let reset = s
             .update_profile(
                 &p.id,
                 ProfileSpec {
@@ -939,7 +939,30 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(cleared.settings.homepage.is_none());
+        assert_eq!(
+            reset.settings.homepage.as_deref(),
+            Some(hollow_core::browser::DEFAULT_HOMEPAGE),
+            "resetting settings restores the shipped default homepage"
+        );
+
+        let cleared = s
+            .update_profile(
+                &p.id,
+                ProfileSpec {
+                    name: p.name.clone(),
+                    settings: Some(hollow_core::BrowserSettings {
+                        homepage: None,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            cleared.settings.homepage.is_none(),
+            "explicit null homepage clears the default"
+        );
     }
 
     #[tokio::test]

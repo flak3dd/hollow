@@ -318,6 +318,21 @@ Profiles can opt in (per-profile, **off by default**) to
   not invent a locale. Set Expected country on the proxy (HollowApp → Proxies)
   for both egress checks and this auto-adjust.
 
+### Per-profile homepage
+
+Each profile can set `settings.homepage` (http(s) / `about:` / `chrome:`).
+When set, launch:
+
+- passes `--homepage=<url>`,
+- merges `homepage` + `session.startup_urls` into the profile’s
+  `Default/Preferences` before spawn, and
+- opens the URL as the first window (positional launch URL).
+
+New profiles default to `https://amiunique.org/` (fingerprint check). Clear the
+field for Chrome’s new-tab page. Older settings blobs that omit `homepage` keep
+`None` on upgrade (no surprise redirect). HollowApp → Profile → Browser (and
+Create Profile) expose the field.
+
 ### Fingerprinting a running profile
 
 ```

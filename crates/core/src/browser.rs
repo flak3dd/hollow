@@ -85,7 +85,7 @@ pub const MAX_EXTENSION_PATH_BYTES: usize = 4096;
 pub const MAX_HOMEPAGE_BYTES: usize = 2048;
 
 /// The per-profile browser configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct BrowserSettings {
     /// Run without a visible window.
@@ -118,6 +118,11 @@ pub struct BrowserSettings {
     /// the same three surfaces Chrome itself uses for a homepage.
     ///
     /// Only `http:`, `https:`, `about:`, and `chrome:` URLs are accepted.
+    ///
+    /// Field-level `serde(default)` yields `None` when an older settings blob
+    /// omits the key (so upgrades do not redirect existing profiles). New
+    /// profiles still get [`DEFAULT_HOMEPAGE`] via [`Default`].
+    #[serde(default)]
     pub homepage: Option<String>,
 
     /// When true, fill timezone and Accept-Language from the attached proxy's
@@ -161,6 +166,26 @@ pub struct BrowserSettings {
     /// they trust, exactly as they would be if they installed an extension by
     /// hand.
     pub extensions: Vec<String>,
+}
+
+/// The default homepage for newly created profiles and settings blobs that
+/// predate the per-profile homepage field.
+pub const DEFAULT_HOMEPAGE: &str = "https://amiunique.org/";
+
+impl Default for BrowserSettings {
+    fn default() -> Self {
+        Self {
+            headless: false,
+            user_agent: None,
+            accept_languages: None,
+            timezone: None,
+            homepage: Some(DEFAULT_HOMEPAGE.to_string()),
+            auto_adjust_from_proxy_geo: false,
+            hide_automation: false,
+            extra_args: Vec::new(),
+            extensions: Vec::new(),
+        }
+    }
 }
 
 /// The settings that cannot be expressed as a command-line flag, and so have to
@@ -374,7 +399,7 @@ mod tests {
         assert!(!s.headless, "headful is the shipped behaviour");
         assert!(s.user_agent.is_none(), "no user agent override by default");
         assert!(!s.auto_adjust_from_proxy_geo, "proxy geo auto-adjust is opt-in");
-        assert!(s.homepage.is_none(), "no custom homepage by default");
+        assert_eq!(s.homepage.as_deref(), Some(DEFAULT_HOMEPAGE));
         assert!(!s.hide_automation);
         assert!(s.extra_args.is_empty());
         assert_eq!(s, BrowserSettings::default());
@@ -402,9 +427,18 @@ mod tests {
     }
 
     #[test]
-    fn the_empty_object_is_a_complete_settings_blob() {
+    fn the_empty_object_fills_field_defaults_not_new_profile_defaults() {
+        // Container `serde(default)` fills most fields from `Default`, but
+        // `homepage` has a field-level default of `None` so an older stored
+        // blob that omits the key is not redirected to amiunique on upgrade.
+        // New profiles still get `DEFAULT_HOMEPAGE` via `BrowserSettings::default()`.
         let s: BrowserSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(s, BrowserSettings::default());
+        assert!(!s.headless);
+        assert!(s.homepage.is_none());
+        assert_eq!(
+            BrowserSettings::default().homepage.as_deref(),
+            Some(DEFAULT_HOMEPAGE)
+        );
     }
 
     /// The whole point of the deny list. Each of these, if settable, breaks an
@@ -626,9 +660,9 @@ mod tests {
     }
 
     #[test]
-    fn deserialising_without_homepage_uses_the_default() {
+    fn deserialising_without_homepage_gives_none() {
         let s: BrowserSettings = serde_json::from_str(r#"{"headless":true}"#).unwrap();
-        assert!(s.homepage.is_none(), "no custom homepage by default");
+        assert!(s.homepage.is_none(), "absent homepage must not invent a URL on upgrade");
     }
 
     // ---- extension validation ----

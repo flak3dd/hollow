@@ -90,6 +90,8 @@ struct WireContractTests {
         let back = try decoder.decode(BrowserSettings.self, from: data)
         #expect(back == .default)
         #expect(!back.autoAdjustFromProxyGeo)
+        #expect(back.homepage == "https://amiunique.org/")
+        #expect(json.contains("\"homepage\""))
         #expect(json.contains("\"auto_adjust_from_proxy_geo\""))
     }
 
@@ -100,6 +102,7 @@ struct WireContractTests {
         """
         let back = try decoder.decode(BrowserSettings.self, from: Data(json.utf8))
         #expect(!back.autoAdjustFromProxyGeo)
+        #expect(back.homepage == "https://amiunique.org/")
     }
 
 
