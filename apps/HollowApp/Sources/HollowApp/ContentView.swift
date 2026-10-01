@@ -68,7 +68,7 @@ struct ContentView: View {
                     }
             }
         }
-        .background(Palette.void)
+        .background(Palette.void.allowsHitTesting(false))
         .environment(\.colorScheme, .dark)
         .onChange(of: model.profiles) { _, profiles in
             // A profile deleted elsewhere must not stay selected, leaving the
@@ -242,6 +242,9 @@ private struct StatusBand: View {
             .padding(.leading, 82)
             .padding(.trailing, 16)
             .padding(.vertical, 9)
+            // Title strip only — Profiles detail buttons must not compete with
+            // window dragging (see HollowApp / TitlebarDragModifier).
+            .modifier(TitlebarDragModifier())
 
             if let banner, showBanner {
                 BannerStrip(banner: banner, dismiss: { showBanner = false }, onAction: onBannerAction)

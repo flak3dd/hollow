@@ -37,10 +37,10 @@ struct MatrixRainView: View {
                 engine.render(in: &ctx, size: size)
             }
         }
-        // Metal layer must never participate in hit-testing: with
-        // isMovableByWindowBackground + SwiftUI custom buttons, a hittable
-        // drawingGroup in .background steals clicks from Launch/Save/Stop
-        // (especially after ProfileDetailView tab swaps rebuild the detail tree).
+        // Metal layer must never participate in hit-testing. A hittable
+        // drawingGroup in .background ate clicks from Launch/Save/Stop
+        // (especially after ProfileDetailView tab swaps). Pair with
+        // isMovableByWindowBackground == false — rain-only was not enough.
         .drawingGroup()
         .allowsHitTesting(false)
     }

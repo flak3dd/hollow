@@ -30,9 +30,10 @@ struct HollowApp: App {
                 }
         }
         .defaultSize(width: 1180, height: 720)
-        // The app draws its own title strip, so the system one is removed. The
-        // delegate makes the background draggable to compensate; without that
-        // the window could not be moved at all.
+        // The app draws its own title strip, so the system one is removed.
+        // Window dragging is owned by StatusBand (WindowDragGesture /
+        // performDrag) — never isMovableByWindowBackground, which steals
+        // mouseDown from SwiftUI ButtonStyle/Menu controls on the Profiles tab.
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -63,7 +64,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         for window in NSApp.windows {
-            window.isMovableByWindowBackground = true
+            // Do NOT set isMovableByWindowBackground. With hidden titlebar +
+            // custom SlabButtonStyle / Menu labels, AppKit treats control
+            // mouseDowns as window drags, so Launch/Save/Stop/subnav/toolbar
+            // appear dead. StatusBand uses an explicit drag handle instead.
+            window.isMovableByWindowBackground = false
             window.titlebarAppearsTransparent = true
             window.backgroundColor = .black
         }

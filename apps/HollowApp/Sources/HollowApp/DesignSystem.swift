@@ -16,6 +16,7 @@
 //
 
 import SwiftUI
+import AppKit
 
 // MARK: - Palette
 
@@ -172,28 +173,94 @@ struct StatusDot: View {
 // MARK: - Controls
 
 /// The app's button style: a bordered slab rather than the system capsule.
+///
+/// Hit target is the full rounded slab (`contentShape`), not just the glyph.
+/// Still requires `isMovableByWindowBackground == false` (see HollowApp) —
+/// otherwise AppKit steals mouseDown before this style sees it.
 struct SlabButtonStyle: ButtonStyle {
     var tint: Color = Palette.text
     var filled = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         configuration.label
             .font(Typo.body.weight(.medium))
             .foregroundStyle(filled ? Palette.void : tint)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(filled ? tint : Color.white.opacity(configuration.isPressed ? 0.12 : 0.06))
+                shape.fill(filled ? tint : Color.white.opacity(configuration.isPressed ? 0.12 : 0.06))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(filled ? .clear : tint.opacity(0.28), lineWidth: 1)
+                shape.strokeBorder(filled ? .clear : tint.opacity(0.28), lineWidth: 1)
             )
             .opacity(configuration.isPressed ? 0.8 : 1)
-            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .animation(.spring(response: 0.28, dampingFraction: 0.65), value: configuration.isPressed)
-            .contentShape(Rectangle())
+            .contentShape(shape)
+    }
+}
+
+/// Visual chrome matching `SlabButtonStyle` for `Menu` labels.
+///
+/// Do not apply `SlabButtonStyle` to a `Menu` — custom `ButtonStyle` intercepts
+/// the menu trigger and the popup never opens (Profiles → Launch).
+struct SlabMenuLabelStyle: ViewModifier {
+    var tint: Color = Palette.text
+    var filled = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        content
+            .font(Typo.body.weight(.medium))
+            .foregroundStyle(filled ? Palette.void : tint)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(shape.fill(filled ? tint : Color.white.opacity(0.06)))
+            .overlay(shape.strokeBorder(filled ? .clear : tint.opacity(0.28), lineWidth: 1))
+            .contentShape(shape)
+    }
+}
+
+extension View {
+    func slabMenuLabel(tint: Color = Palette.text, filled: Bool = false) -> some View {
+        modifier(SlabMenuLabelStyle(tint: tint, filled: filled))
+    }
+}
+
+// MARK: - Window drag (title strip only)
+
+/// Explicit window-drag surface for the custom title band.
+///
+/// Replaces `NSWindow.isMovableByWindowBackground`, which cannot tell SwiftUI
+/// slab buttons from empty chrome and therefore steals Profiles-tab clicks.
+struct WindowDragHandle: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { PerformDragView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+private final class PerformDragView: NSView {
+    override var isOpaque: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+}
+
+/// Prefer `WindowDragGesture` on macOS 15+; fall back to `performDrag`.
+struct TitlebarDragModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.gesture(WindowDragGesture())
+        } else {
+            // ZStack so the drag view actually receives clicks; a .background
+            // behind hit-test-disabled content would pass events to the sidebar.
+            ZStack {
+                WindowDragHandle()
+                content.allowsHitTesting(false)
+            }
+        }
     }
 }
 
@@ -382,6 +449,7 @@ struct SubnavTabBar<Tab: Hashable>: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(Palette.stroke).frame(height: 1)
         }
+        .zIndex(1)
     }
 }
 

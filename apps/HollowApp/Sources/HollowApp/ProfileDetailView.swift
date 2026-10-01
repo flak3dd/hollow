@@ -167,7 +167,8 @@ struct ProfileDetailView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
+        // Intentionally no full-pane .contentShape: with a custom titlebar it
+        // competed with header/subnav controls for mouseDown delivery.
         .confirmationDialog(
             "Delete \(profile.name)?",
             isPresented: $showingDeleteConfirm,
@@ -582,6 +583,8 @@ private struct ProfileHeader: View {
                 .buttonStyle(SlabButtonStyle(tint: Palette.failed))
                 .disabled(isBusy)
             } else {
+                // Menu must not use SlabButtonStyle — custom ButtonStyle swallows
+                // the menu trigger. Style the label only.
                 Menu {
                     Button {
                         onLaunch(defaultLaunchThemed)
@@ -604,10 +607,12 @@ private struct ProfileHeader: View {
                         defaultLaunchThemed ? "Launch themed" : "Launch",
                         systemImage: defaultLaunchThemed ? "paintpalette.fill" : "play.fill"
                     )
+                    .slabMenuLabel(tint: Palette.live, filled: true)
                 }
-                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+                .menuStyle(.borderlessButton)
                 .disabled(isBusy || !serverUp)
                 .help("Default launch follows Preferences → Launch themed by default")
+                .accessibilityLabel(defaultLaunchThemed ? "Launch themed" : "Launch")
             }
 
             Button(action: onSave) {
@@ -637,6 +642,7 @@ private struct ProfileHeader: View {
         .padding(.vertical, 12)
         .background(Palette.panel)
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
+        .zIndex(1)
     }
 }
 
