@@ -387,10 +387,13 @@ outcome, and the step list is the whole truth of what the model did.
 
 The agent needs an OpenAI-compatible chat-completions endpoint (any
 provider, any model, local or hosted). Its configuration lives in
-`<data_root>/agent.json` with mode `0600`, or through the `HOLLOW_AGENT_*`
-environment variables for scripted runs. The key is stored and never read
-back: the config view reports only whether one is present, the same shape
-the proxy store uses for its passwords.
+`<data_root>/agent.json` with mode `0600`. You can save several named local
+endpoints (name, base URL, model, optional API key) and pick which one is
+active for local agent tasks; the Agents tab manages the catalogue. The
+`HOLLOW_AGENT_*` environment variables still override the active endpoint for
+scripted runs without editing the file. Keys are stored and never read back:
+the config view reports only whether one is present, the same shape the proxy
+store uses for its passwords.
 
 ```sh
 # Start the HTTP API, which auto-loads the agent configuration.
