@@ -62,16 +62,22 @@ enum HollowAPIError: LocalizedError, Sendable {
                 message: HTTPURLResponse.localizedString(forStatusCode: status)
             )
         }
+        let displayMessage: String
+        if let msg = body.message, !msg.isEmpty {
+            displayMessage = msg
+        } else {
+            displayMessage = body.error
+        }
         if body.code == "proxy_credential_unlock",
            let proxyId = body.subjectId, !proxyId.isEmpty {
             return .proxyCredential(
                 status: status,
-                message: body.error,
+                message: displayMessage,
                 proxyId: proxyId,
                 proxyName: body.subjectName ?? proxyId
             )
         }
-        return .server(status: status, message: body.error)
+        return .server(status: status, message: displayMessage)
     }
 }
 

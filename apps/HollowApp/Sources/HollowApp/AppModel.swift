@@ -495,7 +495,7 @@ final class AppModel {
             // Not armed for a plain edit of an unrelated proxy: a "Relaunch"
             // that retries a launch the user never attempted reads as a
             // non-sequitur.
-            if fixingCredentials, let profileId = selectedProfileId {
+            if fixingCredentials, saved.hasCredentials, let profileId = selectedProfileId {
                 pendingFixProxyId = nil
                 let profileName =
                     profiles.first { $0.id == profileId }?.name ?? "the profile"
@@ -506,6 +506,13 @@ final class AppModel {
                         title: "Relaunch \(profileName)",
                         id: "relaunchAfterProxyFix:\(profileId)"
                     )
+                )
+                return saved
+            }
+            if fixingCredentials, !saved.hasCredentials {
+                banner = Banner(
+                    level: .info,
+                    text: "Saved \(saved.name) without credentials. Enter a username and password if this proxy requires authentication."
                 )
                 return saved
             }
@@ -1135,9 +1142,27 @@ final class AppModel {
                     await MainActor.run {
                         self.agentTasks = latest
                         for task in latest where previouslyLive.contains(task.id) && !task.isLive {
+                            var action: Banner.Action? = nil
+                            if task.isFailed {
+                                let lower = task.summary.lowercased()
+                                if (lower.contains("407")
+                                    || lower.contains("requires authentication")
+                                    || lower.contains("rejected its stored")
+                                    || lower.contains("re-enter the proxy's password")
+                                    || lower.contains("proxy")),
+                                   let profile = self.profiles.first(where: { $0.id == task.profileId }),
+                                   let proxyId = profile.proxyId,
+                                   let proxy = self.proxies.first(where: { $0.id == proxyId }) {
+                                    action = Banner.Action(
+                                        title: "Fix \(proxy.name)…",
+                                        id: "fixProxyCredentials:\(proxy.id)"
+                                    )
+                                }
+                            }
                             self.banner = Banner(
                                 level: task.isFailed ? .failure : .success,
-                                text: "Agent task completed: \(task.summary)"
+                                text: "Agent task completed: \(task.summary)",
+                                action: action
                             )
                         }
                     }

@@ -484,7 +484,18 @@ async fn launch_profile(
             crate::cookies::apply_staged(&s.service, &s.launcher, &id).await;
             (StatusCode::OK, Json(l)).into_response()
         }
-        Err(e) => launch_error_response(&e),
+        Err(e) => {
+            if let (LaunchError::Proxy(msg), Some(up)) = (&e, upstream.as_ref()) {
+                if crate::launch::is_proxy_auth_failure(msg) {
+                    let mut body = Launcher::error_json(&e);
+                    body["code"] = serde_json::json!(crate::service::PROXY_CREDENTIAL_UNLOCK);
+                    body["subject_id"] = serde_json::json!(up.id.to_string());
+                    body["subject_name"] = serde_json::json!(up.name);
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response();
+                }
+            }
+            launch_error_response(&e)
+        }
     }
 }
 

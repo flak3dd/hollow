@@ -779,6 +779,7 @@ struct CookieImportResult: Codable, Sendable {
 /// shape — and every error from an older server — still decodes here.
 struct ServerErrorBody: Decodable, Sendable {
     let error: String
+    var message: String?
     var code: String?
     var subjectId: String?
     var subjectName: String?

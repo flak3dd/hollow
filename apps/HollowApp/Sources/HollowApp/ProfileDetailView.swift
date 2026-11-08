@@ -250,7 +250,11 @@ struct ProfileDetailView: View {
                         Picker("Proxy", selection: draft.proxyId) {
                             Text("None — connect directly").tag(String?.none)
                             ForEach(model.proxies) { proxy in
-                                Text("\(proxy.name) · \(proxy.kind.label)").tag(String?.some(proxy.id))
+                                let authTag = proxy.hasCredentials
+                                    ? " · key"
+                                    : (proxy.kind == .wireGuard ? "" : " · no auth")
+                                Text("\(proxy.name) · \(proxy.kind.label) (\(proxy.host):\(proxy.port)\(authTag))")
+                                    .tag(String?.some(proxy.id))
                             }
                         }
                         .labelsHidden()

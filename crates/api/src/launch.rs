@@ -130,6 +130,60 @@ fn verifies_egress(upstream: &hollow_core::ProxyConfig) -> bool {
     upstream.expected_country.is_some() || upstream.expected_ip.is_some()
 }
 
+/// True when a proxy launch error string indicates missing or rejected upstream
+/// authentication (HTTP 407 or SOCKS5 auth rejection).
+pub(crate) fn is_proxy_auth_failure(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("407")
+        || lower.contains("proxy authentication required")
+        || lower.contains("requires authentication")
+        || lower.contains("rejected its stored")
+        || lower.contains("demanded credentials")
+        || lower.contains("no acceptable authentication method")
+        || lower.contains("credentials rejected")
+}
+
+/// Formats a [`hollow_proxy::ProxyError`] with the proxy's human-readable name
+/// and `host:port`, and distinguishes missing vs rejected credentials on HTTP
+/// 407 / SOCKS5 auth failures.
+fn format_proxy_launch_error(
+    up: &hollow_core::ProxyConfig,
+    err: hollow_proxy::ProxyError,
+) -> String {
+    match &err {
+        hollow_proxy::ProxyError::InvalidUpstream(_id, reason) => {
+            if is_proxy_auth_failure(reason) {
+                if up.credentials.is_none() {
+                    format!(
+                        "proxy '{}' ({}:{}) requires authentication ({reason}), but no username \
+                         and password are saved for it — open Proxies → {} to enter its credentials",
+                        up.name, up.host, up.port, up.name
+                    )
+                } else {
+                    format!(
+                        "proxy '{}' ({}:{}) rejected its stored credentials ({reason}) — open \
+                         Proxies → {} to update its username and password",
+                        up.name, up.host, up.port, up.name
+                    )
+                }
+            } else {
+                format!(
+                    "proxy '{}' ({}:{}) is not a valid upstream: {reason}",
+                    up.name, up.host, up.port
+                )
+            }
+        }
+        hollow_proxy::ProxyError::Wire(hollow_proxy::socks5::WireError::CredentialsRejected) => {
+            format!(
+                "proxy '{}' ({}:{}) rejected its stored SOCKS5 username and password — open \
+                 Proxies → {} to update its credentials",
+                up.name, up.host, up.port, up.name
+            )
+        }
+        other => format!("proxy '{}' ({}:{}): {other}", up.name, up.host, up.port),
+    }
+}
+
 /// Terminates an orphaned Chrome instance still holding `SingletonLock` on
 /// `user_data_dir` from a previous `hollow-api` process, and removes stale
 /// singleton lock symlinks so the new launch does not hand off into a dead
@@ -515,7 +569,7 @@ impl Launcher {
                 let (handle, _bound) = self
                     .proxies
                     .start(profile.id, up, &opts)
-                    .map_err(|e| LaunchError::Proxy(e.to_string()))?;
+                    .map_err(|e| LaunchError::Proxy(format_proxy_launch_error(up, e)))?;
                 Some(handle)
             }
             None => None,

@@ -277,7 +277,11 @@ struct ProxiesView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(Palette.failed)
-                    Text("\(target.name) blocked a launch: its stored credentials could not be opened with this installation's key. Re-enter the username and password below and save.")
+                    Text(
+                        target.hasCredentials
+                            ? "\(target.name) blocked a launch: its stored credentials could not be opened or were rejected by \(target.host):\(target.port). Re-enter the username and password below and save."
+                            : "\(target.name) (\(target.host):\(target.port)) requires authentication (HTTP 407), but no username and password are saved for it. Enter the username and password below and save."
+                    )
                         .font(Typo.small)
                         .foregroundStyle(Palette.text)
                         .fixedSize(horizontal: false, vertical: true)
