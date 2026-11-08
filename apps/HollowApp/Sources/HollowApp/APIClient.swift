@@ -19,12 +19,18 @@ import Foundation
 enum HollowAPIError: LocalizedError, Sendable {
     /// The server answered, but with a non-success status.
     case server(status: Int, message: String)
+    /// The server answered 409 with a remedy the client can perform itself:
+    /// which proxy's stored password no longer opens. Carries the id (to open
+    /// the right editor) and the name (to label the button).
+    case proxyCredential(status: Int, message: String, proxyId: String, proxyName: String)
     /// The server did not answer at all.
     case transport(String)
 
     var errorDescription: String? {
         switch self {
         case let .server(_, message):
+            message
+        case let .proxyCredential(_, message, _, _):
             message
         case let .transport(detail):
             detail
@@ -34,8 +40,38 @@ enum HollowAPIError: LocalizedError, Sendable {
     /// True when the failure is a conflict the user can clear themselves, which
     /// the UI shows differently from a hard fault.
     var isConflict: Bool {
-        if case let .server(status, _) = self { return status == 409 }
-        return false
+        switch self {
+        case let .server(status, _): return status == 409
+        case .proxyCredential: return true
+        case .transport: return false
+        }
+    }
+
+    /// Maps a non-success status plus its decoded body (when there was one)
+    /// onto the typed cases.
+    ///
+    /// This is the single mapping `raw()` uses, and it is the one place that
+    /// knows the structured 409 exists: `code == "proxy_credential_unlock"`
+    /// becomes `.proxyCredential` carrying which editor to open, everything
+    /// else — including a body without the additive keys, from an older
+    /// server — stays `.server` exactly as before.
+    static func from(status: Int, body: ServerErrorBody?) -> HollowAPIError {
+        guard let body else {
+            return .server(
+                status: status,
+                message: HTTPURLResponse.localizedString(forStatusCode: status)
+            )
+        }
+        if body.code == "proxy_credential_unlock",
+           let proxyId = body.subjectId, !proxyId.isEmpty {
+            return .proxyCredential(
+                status: status,
+                message: body.error,
+                proxyId: proxyId,
+                proxyName: body.subjectName ?? proxyId
+            )
+        }
+        return .server(status: status, message: body.error)
     }
 }
 
@@ -165,6 +201,11 @@ struct APIClient: Sendable {
 
     func setSkin(_ skin: Skin) async throws -> Skin {
         try await send(path: "/appearance", method: "PUT", body: try encoder.encode(skin))
+    }
+
+    /// Maps every live profile ID to its CDP debug port (`GET /running`).
+    func listRunning() async throws -> [String: Int] {
+        try await send(path: "/running", method: "GET", body: Optional<Data>.none)
     }
 
     // MARK: - Cookies
@@ -389,9 +430,8 @@ struct APIClient: Sendable {
         }
 
         guard (200..<300).contains(status) else {
-            let message = (try? decoder.decode(ServerErrorBody.self, from: data).error)
-                ?? HTTPURLResponse.localizedString(forStatusCode: status)
-            throw HollowAPIError.server(status: status, message: message)
+            let parsed = try? decoder.decode(ServerErrorBody.self, from: data)
+            throw HollowAPIError.from(status: status, body: parsed)
         }
         return data
     }

@@ -19,11 +19,15 @@
 use crate::appearance::Appearance;
 use axum::http::StatusCode;
 use axum::Json;
+use hollow_core::cookie::SkippedCookie;
 use hollow_core::{
-    BrowserSettings, ClaimedOs, GeoIdentity, IdentityId, Persona, PersonaId, Profile, ProfileId,
-    ProxyConfig, ProxyId, ProxyKind, Skin, WindowColor, WindowGeometry,
+    BrowserSettings, ClaimedOs, Cookie, GeoIdentity, IdentityId, Persona, PersonaId, Profile,
+    ProfileId, ProxyConfig, ProxyId, ProxyKind, Skin, WindowColor, WindowGeometry,
 };
-use hollow_store::{IdentityStore, PersonaStore, ProxyStore, SecretBox, StoreError};
+use hollow_store::{
+    CookieStagingStore, CryptoError, IdentityStore, PersonaStore, ProxyStore, SecretBox,
+    StagedCookieImport, StoreError,
+};
 use rusqlite::Connection;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -38,6 +42,15 @@ use tokio::sync::Mutex;
 /// documented default rather than failing the request - which is what lets the
 /// same type serve the panel, which sends everything, and an agent, which
 /// usually does not.
+fn deserialize_explicit_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct ProfileSpec {
     /// Required and never defaulted: a profile with no name is not a profile a
@@ -54,13 +67,25 @@ pub struct ProfileSpec {
     pub settings: Option<BrowserSettings>,
     /// Attached proxy. Nested `Option` so PATCH can distinguish three states:
     /// key absent → leave alone; `null` → detach; id → attach (must exist).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_explicit_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub proxy_id: Option<Option<ProxyId>>,
     /// Attached geo identity. Same three-state merge as `proxy_id`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_explicit_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub identity_id: Option<Option<IdentityId>>,
     /// Attached persona. Same three-state merge as `proxy_id`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_explicit_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub persona_id: Option<Option<PersonaId>>,
 }
 
@@ -215,19 +240,70 @@ impl PersonaInput {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+/// Reason code for a 409 whose remedy is "re-enter that proxy's stored
+/// password". On the wire as the body's `code` key; paired with
+/// `subject_id`/`subject_name` naming the proxy row.
+pub const PROXY_CREDENTIAL_UNLOCK: &str = "proxy_credential_unlock";
+
+/// The error type of the API layer.
+///
+/// `Display` is kept byte-identical to the previous `thiserror` derive
+/// (`"{0}"` / `"{0} not found"` / `"internal error: {0}"`): tests and logs
+/// assert on these strings, and nothing about adding structured remediation to
+/// one variant should change what they say.
+#[derive(Debug, Clone)]
 pub enum ApiError {
-    #[error("{0}")]
     BadRequest(String),
-
-    #[error("{0} not found")]
     NotFound(String),
-
-    #[error("{0}")]
-    Conflict(String),
-
-    #[error("internal error: {0}")]
+    /// A 409 the client may be able to resolve itself. `detail` names what to
+    /// fix (e.g. which proxy's stored password no longer opens); the sentence
+    /// alone already said it, but in prose a client cannot act on.
+    Conflict {
+        message: String,
+        detail: Option<ActionableDetail>,
+    },
     Internal(String),
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ApiError::BadRequest(m) => write!(f, "{m}"),
+            ApiError::NotFound(m) => write!(f, "{m} not found"),
+            ApiError::Conflict { message, .. } => write!(f, "{message}"),
+            ApiError::Internal(m) => write!(f, "internal error: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+impl ApiError {
+    pub fn status(&self) -> u16 {
+        match self {
+            ApiError::BadRequest(_) => 400,
+            ApiError::NotFound(_) => 404,
+            ApiError::Conflict { .. } => 409,
+            ApiError::Internal(_) => 500,
+        }
+    }
+
+    /// The sentence shown to a user: exactly the wire body's `error` key.
+    pub fn sentence(&self) -> String {
+        match &self {
+            ApiError::BadRequest(m) | ApiError::NotFound(m) => m.clone(),
+            ApiError::Conflict { message, .. } => message.clone(),
+            ApiError::Internal(_) => "internal error".to_string(),
+        }
+    }
+
+    /// Structured remediation, when this failure is one the client can fix.
+    pub fn detail(&self) -> Option<&ActionableDetail> {
+        match &self {
+            ApiError::Conflict { detail, .. } => detail.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 impl From<hollow_core::DomainError> for ApiError {
@@ -242,12 +318,89 @@ impl From<StoreError> for ApiError {
             StoreError::NotFound(id) => ApiError::NotFound(id.to_string()),
             StoreError::RowNotFound(what) => ApiError::NotFound(what),
             StoreError::Domain(d) => ApiError::BadRequest(d.to_string()),
-            StoreError::StillReferenced { kind, id, count } => ApiError::Conflict(format!(
-                "{kind} {id} is still referenced by {count} profile(s)"
-            )),
+            StoreError::StillReferenced { kind, id, count } => ApiError::Conflict {
+                message: format!("{kind} {id} is still referenced by {count} profile(s)"),
+                detail: None,
+            },
             // A decrypt failure is a real fault - wrong key, damaged data - and
             // is reported as such rather than dressed up as a client error.
             other => ApiError::Internal(other.to_string()),
+        }
+    }
+}
+
+/// Maps a store error raised while reading a proxy's sealed credentials.
+///
+/// A sealed credential that will not open is not a fault the caller can retry
+/// away, and not a bug in the running process either: the row was sealed under
+/// a key this installation no longer holds, which is the state left behind when
+/// a master key is generated next to an existing database. Re-entering the
+/// password is the only recovery there is, so this says which proxy and what to
+/// do about it - and it says it with a status the clients treat as actionable.
+///
+/// The plain [`ApiError::from`] would be true but useless here: `Internal`
+/// deliberately reports only "internal error" to the client (see
+/// `IntoResponse`), so a launch blocked by an unreadable password looked like a
+/// crash with no cause and no remedy.
+fn credential_error(id: &ProxyId, name: &str, e: StoreError) -> ApiError {
+    match e {
+        StoreError::Crypto(CryptoError::Open) => ApiError::conflict_with_detail(
+            format!(
+                "the stored credentials for proxy '{name}' could not be opened with this \
+                 installation's key; re-enter the proxy's password and try again"
+            ),
+            ActionableDetail {
+                code: PROXY_CREDENTIAL_UNLOCK.to_string(),
+                subject_id: id.to_string(),
+                subject_name: name.to_string(),
+            },
+        ),
+        other => ApiError::from(other),
+    }
+}
+
+/// The name of a proxy row, read without touching its sealed credentials.
+///
+/// Only used to name the proxy in an error *about* those credentials, so a
+/// failure to read the name falls back to the id rather than replacing the
+/// fault with a second one.
+fn proxy_label(store: &ProxyStore<'_>, id: &ProxyId) -> String {
+    store
+        .get_summary(id)
+        .map(|summary| summary.name)
+        .unwrap_or_else(|_| id.to_string())
+}
+
+/// A conflict the client can resolve itself, with fields naming what to fix.
+///
+/// This exists for exactly one shape of error today: a proxy whose sealed
+/// credentials will not open. The flat message already names the proxy and the
+/// remedy, but a client cannot act on prose. The structured fields let an app
+/// offer "fix this proxy" as a button instead of asking the user to go find the
+/// tab, the list, and the row named in the sentence.
+///
+/// The wire body keeps `error` first-class and unchanged — only additive keys
+/// are appended — so a client that decodes nothing but the message sees the
+/// same bytes it always did.
+#[derive(Debug, Clone)]
+pub struct ActionableDetail {
+    /// Machine-readable reason code, e.g. `proxy_credential_unlock`.
+    pub code: String,
+    /// The id of the row the client should open, when known.
+    pub subject_id: String,
+    /// The human name of that row, for a button label.
+    pub subject_name: String,
+}
+
+impl ApiError {
+    /// A 409 carrying structured remediation alongside the sentence.
+    ///
+    /// `detail` rides in the body's `code` / `subject_id` / `subject_name`
+    /// keys; the sentence stays the thing a human reads.
+    pub fn conflict_with_detail(message: String, detail: ActionableDetail) -> Self {
+        Self::Conflict {
+            message,
+            detail: Some(detail),
         }
     }
 }
@@ -262,22 +415,15 @@ impl axum::response::IntoResponse for ApiError {
         if status.is_server_error() {
             tracing::error!(error = %self, "api request failed");
         }
-        let message = match &self {
-            ApiError::BadRequest(m) | ApiError::NotFound(m) | ApiError::Conflict(m) => m.clone(),
-            ApiError::Internal(_) => "internal error".to_string(),
-        };
-        (status, Json(json!({ "error": message }))).into_response()
-    }
-}
-
-impl ApiError {
-    pub fn status(&self) -> u16 {
-        match self {
-            ApiError::BadRequest(_) => 400,
-            ApiError::NotFound(_) => 404,
-            ApiError::Conflict(_) => 409,
-            ApiError::Internal(_) => 500,
+        let mut body = json!({ "error": self.sentence() });
+        if let Some(detail) = self.detail() {
+            // Additive keys only; a client that ignores them still decodes the
+            // message exactly as before.
+            body["code"] = json!(detail.code);
+            body["subject_id"] = json!(detail.subject_id);
+            body["subject_name"] = json!(detail.subject_name);
         }
+        (status, Json(body)).into_response()
     }
 }
 
@@ -325,7 +471,12 @@ impl Service {
     pub async fn get_proxy(&self, id: &ProxyId) -> Result<ProxyView, ApiError> {
         let conn = self.conn.lock().await;
         let store = ProxyStore::new(&conn, &self.secrets);
-        let stored = store.get_with_credentials(id).map_err(ApiError::from)?;
+        let stored = match store.get_with_credentials(id) {
+            Ok(stored) => stored,
+            // Naming the proxy is the difference between "something broke" and
+            // "that proxy's password needs re-entering".
+            Err(e) => return Err(credential_error(id, &proxy_label(&store, id), e)),
+        };
         Ok(ProxyView::from_summary(
             &stored.config,
             stored.has_credentials,
@@ -384,10 +535,10 @@ impl Service {
         // silently broken.
         let refs = store.referencing_profiles(id).map_err(ApiError::from)?;
         if !refs.is_empty() {
-            return Err(ApiError::Conflict(format!(
-                "proxy is used by {} profile(s)",
-                refs.len()
-            )));
+            return Err(ApiError::Conflict {
+                message: format!("proxy is used by {} profile(s)", refs.len()),
+                detail: None,
+            });
         }
         store.delete(id).map_err(ApiError::from)?;
         Ok(())
@@ -687,9 +838,20 @@ impl Service {
             return Ok(None);
         };
         let conn = self.conn.lock().await;
-        let stored = ProxyStore::new(&conn, &self.secrets)
-            .get_with_credentials(&proxy_id)
-            .map_err(ApiError::from)?;
+        let store = ProxyStore::new(&conn, &self.secrets);
+        let stored = match store.get_with_credentials(&proxy_id) {
+            Ok(stored) => stored,
+            // This is the launch path, so the message has to survive all the
+            // way to a banner: an unopenable password is the one way a launch
+            // can fail that the user can fix themselves, and only if told.
+            Err(e) => {
+                return Err(credential_error(
+                    &proxy_id,
+                    &proxy_label(&store, &proxy_id),
+                    e,
+                ))
+            }
+        };
         Ok(Some(stored.config))
     }
 
@@ -711,6 +873,60 @@ impl Service {
             .await
             .map_err(|e| ApiError::Internal(format!("could not save the skin: {e}")))?;
         Ok(skin)
+    }
+
+    // ---- cookie staging ----
+
+    /// Parks one parsed cookie import for a profile.
+    ///
+    /// The import was parsed and validated by the caller, so this is a pure
+    /// write: what goes in is what the next launch hands to the browser. An
+    /// unknown profile fails here, at POST time, rather than as a confused
+    /// read when the profile launches.
+    pub async fn stage_cookie_import(
+        &self,
+        profile_id: &ProfileId,
+        cookies: Vec<Cookie>,
+        skipped: Vec<SkippedCookie>,
+    ) -> Result<(), ApiError> {
+        let profile_id = *profile_id;
+        let conn = self.conn.lock().await;
+        CookieStagingStore::new(&conn)
+            .stage(&profile_id, cookies, skipped)
+            .map_err(ApiError::from)?;
+        Ok(())
+    }
+
+    /// How many imports are parked for a profile.
+    ///
+    /// A guard against silently overwriting a staged import: a caller holding
+    /// an older one can ask what would be evicted before it stages over it.
+    pub async fn staged_cookie_import_count(
+        &self,
+        profile_id: &ProfileId,
+    ) -> Result<u64, ApiError> {
+        let profile_id = *profile_id;
+        let conn = self.conn.lock().await;
+        CookieStagingStore::new(&conn)
+            .count(&profile_id)
+            .map_err(ApiError::from)
+    }
+
+    /// Removes and returns every staged import for a profile, oldest first.
+    ///
+    /// Shared by every launch caller — the HTTP route, the MCP tool, and the
+    /// agent runner — so there is one drain contract rather than three. Once
+    /// read, the rows are gone and the caller owns what happens to cookies the
+    /// browser then refuses; this method does nothing about those itself.
+    pub async fn take_staged_cookie_imports(
+        &self,
+        profile_id: &ProfileId,
+    ) -> Result<Vec<StagedCookieImport>, ApiError> {
+        let profile_id = *profile_id;
+        let conn = self.conn.lock().await;
+        CookieStagingStore::new(&conn)
+            .take(&profile_id)
+            .map_err(ApiError::from)
     }
 }
 
@@ -823,6 +1039,148 @@ mod tests {
             .get_with_credentials(&created.id)
             .unwrap();
         assert!(stored.config.credentials.is_none());
+    }
+
+    /// Reseals one row's credentials under a key this service does not hold.
+    ///
+    /// That is the state a real install is left in when the master key is
+    /// generated again beside an existing database: every sealed row stays
+    /// exactly as it was and no longer opens. Reproduced at the row on purpose,
+    /// rather than by building a second `Service` around another key: that would
+    /// test a different thing (one store reading another store's file) and not
+    /// the behaviour a caller sees.
+    async fn reseal_under_another_key(s: &Service, id: &ProxyId) {
+        let other = SecretBox::new(&MasterKey::from_bytes([9u8; 32]));
+        let body = r#"{"username":"alice","password":"hunter2"}"#;
+        let resealed = other.seal(&id.to_string(), body).unwrap();
+        let conn = s.conn.lock().await;
+        conn.execute(
+            "UPDATE proxies SET credentials = ?1 WHERE id = ?2",
+            rusqlite::params![resealed, id.to_string()],
+        )
+        .unwrap();
+    }
+
+    /// The fault the user actually hit: a launch stopped by a password that
+    /// cannot be unsealed. It has to name the proxy and the remedy, because
+    /// nothing about "internal error" suggests either.
+    #[tokio::test]
+    async fn a_launch_through_an_unopenable_password_names_the_proxy_and_the_remedy() {
+        let s = service();
+        let proxy = s.create_proxy(input(Some("hunter2"))).await.unwrap();
+        let mut profile = s.create_profile("behind it".into()).await.unwrap();
+        profile.proxy_id = Some(proxy.id);
+        {
+            let conn = s.conn.lock().await;
+            hollow_store::upsert_profile(&conn, &profile).unwrap();
+        }
+        reseal_under_another_key(&s, &proxy.id).await;
+
+        let err = s.profile_proxy(&profile.id).await.unwrap_err();
+        assert_eq!(
+            err.status(),
+            409,
+            "a password the user can re-enter is a conflict, not a server fault: {err:?}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains("residential"),
+            "proxy not named: {message}"
+        );
+        assert!(message.contains("re-enter"), "no remedy offered: {message}");
+        assert!(
+            !message.contains("hunter2"),
+            "the withheld secret must not be echoed back: {message}"
+        );
+    }
+
+    /// The wire body for the same fault: additive `code`/`subject_id`/
+    /// `subject_name` keys so a client can offer "Fix <proxy>" as a button,
+    /// with the `error` sentence and its own message byte-identical to before.
+    #[tokio::test]
+    async fn an_unopenable_password_409_carries_structured_remediation() {
+        let s = service();
+        let proxy = s.create_proxy(input(Some("hunter2"))).await.unwrap();
+        let mut profile = s.create_profile("behind it".into()).await.unwrap();
+        profile.proxy_id = Some(proxy.id);
+        {
+            let conn = s.conn.lock().await;
+            hollow_store::upsert_profile(&conn, &profile).unwrap();
+        }
+        reseal_under_another_key(&s, &proxy.id).await;
+
+        let err = s.profile_proxy(&profile.id).await.unwrap_err();
+        let detail = err
+            .detail()
+            .expect("409 with a re-enterable password must carry detail");
+        assert_eq!(detail.code, PROXY_CREDENTIAL_UNLOCK);
+        assert_eq!(detail.subject_id, proxy.id.to_string());
+        assert_eq!(detail.subject_name, "residential");
+        // The sentence the body's `error` key carries must not grow a prefix or
+        // a code: a human reads exactly what they read before this existed.
+        assert_eq!(err.sentence(), err.to_string());
+
+        // Sentence captured before `into_response` consumes the error.
+        let sentence = err.sentence();
+        let response = axum::response::IntoResponse::into_response(err);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["error"], json!(sentence));
+        assert_eq!(json["code"], json!(PROXY_CREDENTIAL_UNLOCK));
+        assert_eq!(json["subject_id"], json!(proxy.id.to_string()));
+        assert_eq!(json["subject_name"], json!("residential"));
+    }
+
+    /// The same fault seen through the proxy editor rather than a launch, which
+    /// is where the user goes to fix it.
+    #[tokio::test]
+    async fn reading_an_unopenable_proxy_names_the_proxy_and_the_remedy() {
+        let s = service();
+        let proxy = s.create_proxy(input(Some("hunter2"))).await.unwrap();
+        reseal_under_another_key(&s, &proxy.id).await;
+
+        let err = s.get_proxy(&proxy.id).await.unwrap_err();
+        assert_eq!(err.status(), 409);
+        let message = err.to_string();
+        assert!(
+            message.contains("residential"),
+            "proxy not named: {message}"
+        );
+        assert!(message.contains("re-enter"), "no remedy: {message}");
+        // The editor path carries the same structured remediation, so a client
+        // fixing the proxy where the error surfaced is not a worse experience
+        // than fixing it from a launch banner.
+        let detail = err.detail().expect("editor path must carry detail too");
+        assert_eq!(detail.code, PROXY_CREDENTIAL_UNLOCK);
+        assert_eq!(detail.subject_id, proxy.id.to_string());
+    }
+
+    /// A conflict with no client-side fix (delete-in-use) must not grow the
+    /// additive keys: only the one failure a user can clear themselves does.
+    #[tokio::test]
+    async fn a_plain_conflict_carries_no_detail() {
+        let s = service();
+        let proxy = s.create_proxy(input(None)).await.unwrap();
+        let mut profile = s.create_profile("uses it".into()).await.unwrap();
+        profile.proxy_id = Some(proxy.id);
+        {
+            let conn = s.conn.lock().await;
+            hollow_store::upsert_profile(&conn, &profile).unwrap();
+        }
+        let err = s.delete_proxy(&proxy.id).await.unwrap_err();
+        assert_eq!(err.status(), 409);
+        assert!(err.detail().is_none(), "no user-clearable remedy here");
+    }
+
+    /// A profile with no proxy has no credential to unseal, so nothing about
+    /// this may reach an unproxied launch.
+    #[tokio::test]
+    async fn a_profile_without_a_proxy_needs_no_credentials() {
+        let s = service();
+        let profile = s.create_profile("direct".into()).await.unwrap();
+        assert!(s.profile_proxy(&profile.id).await.unwrap().is_none());
     }
 
     #[tokio::test]

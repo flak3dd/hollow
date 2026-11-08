@@ -69,6 +69,8 @@ on first open. There is no App Store, TestFlight, or notarization product path.
   appearance.json     the panel's skin; absent means defaults
   browser-theme/      generated Chrome theme extension; see Browser theming
   engines/<version>/  a vendored engine binary, for browser theming
+  branded/<profile_uuid>/
+    <Profile Name>.app  a per-profile copy of the browser, named for the menu bar
   profiles/<profile_uuid>/
     manifest.json     versioned; the only file we own
     data/             the engine's --user-data-dir, treated as opaque
@@ -76,6 +78,15 @@ on first open. There is no App Store, TestFlight, or notarization product path.
 
 The engine owns everything inside `data/`. Reaching into it is how profile state
 gets corrupted.
+
+The branded copy is what makes a window identifiable. macOS takes the menu bar
+title - and the Dock, ⌘-Tab and Force Quit names - from the application bundle
+rather than from the window, so every profile launched from `Google Chrome.app`
+would read as "Chrome". Each profile therefore runs its own copy of the browser,
+renamed to the profile, with `CFBundleName` set to match and Hollow's icon
+installed. The copy is an APFS clone where the filesystem allows one, built once
+and reused until the browser or the icon changes, and it is deleted with the
+profile.
 
 ## Development
 
@@ -178,7 +189,7 @@ The listener is loopback-only and the bind address is not caller-configurable.
 | `POST` | `/profiles/{id}/stop` | bearer | stop that browser |
 | `POST` | `/profiles/{id}/fingerprint` | bearer | probe a running browser |
 | `GET` | `/profiles/{id}/cookies` | bearer | list cookies in a running profile |
-| `POST` | `/profiles/{id}/cookies/import` | bearer | import Netscape/JSON cookie file |
+| `POST` | `/profiles/{id}/cookies/import` | bearer | import a Netscape/JSON cookie file (staged if stopped) |
 | `POST` | `/profiles/{id}/cookies/delete` | bearer | delete one cookie by name+domain |
 | `DELETE` | `/profiles/{id}/cookies` | bearer | clear the jar |
 | `GET` | `/profiles/{id}/cookies/export` | bearer | export `?format=netscape\|json` |
@@ -198,8 +209,24 @@ The listener is loopback-only and the bind address is not caller-configurable.
 
 
 Cookie jar routes require a **running** profile (same 409-when-stopped contract as
-fingerprint). HollowApp exposes the Cookies UI on a live profile (list / import /
-delete / clear / export).
+fingerprint) — except import, which a stopped profile accepts and applies at its
+next launch. Up to five imports are parked per profile, oldest evicted first, and
+a file is capped at 32 MiB in both front ends: the HTTP route buffers with the
+cookie cap rather than the framework's default, so the cap the docs promise is
+the cap a client meets. HollowApp shows the Cookies UI on a live profile (list /
+delete / clear / export) and imports whether or not the profile is running. A
+staged import says it was staged instead of presenting an empty jar as the
+answer, and the launch that drains it re-reads the jar, so the cookies appear as
+soon as they exist rather than after a manual reload.
+
+`DELETE /profiles/{id}` stops the profile's browser and its proxy endpoint
+before it removes the row, and reports a 500 rather than deleting if the browser
+cannot be stopped. A browser that outlives its row is unreachable: nothing left
+in the store names it, so nothing can ever stop it again, while its local proxy
+endpoint keeps its port and its open connection to the upstream. The clients did
+stop-then-delete on their own, but a crash in between left the orphan, and a
+bare `curl` never did it at all — so the ordering lives on the server, where
+every caller gets it.
 
 Every request needs `Authorization: Bearer <token>`, where the token is a random
 64 hex characters in `<data_root>/api.token`, mode `0600`. `GET /` is the one
@@ -379,16 +406,16 @@ Phase 6 remains diagnostic only — the CLI reports; it does not patch or spoof.
 HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
 ```
 
-Thirty-seven tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
+Thirty-nine tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
 `delete_proxy`, `list_identities`, `get_identity`, `create_identity`,
 `update_identity`, `delete_identity`, `list_personas`, `get_persona`,
 `create_persona`, `update_persona`, `delete_persona`, `list_profiles`,
-`create_profile`, `update_profile`, `delete_profile`, `get_appearance`,
-`set_appearance`, `launch_profile`, `stop_profile`, `fingerprint_profile`,
-`list_cookies`, `import_cookies`, `delete_cookie`, `clear_cookies`,
-`export_cookies`, `export_profile`, `inspect_archive`, `import_archive`,
-`run_task`, `get_task`, `cancel_task`, `get_agent_config`,
-`set_agent_config`.
+`get_profile`, `create_profile`, `update_profile`, `delete_profile`,
+`get_appearance`, `set_appearance`, `launch_profile`, `stop_profile`,
+`fingerprint_profile`, `list_cookies`, `import_cookies`, `delete_cookie`,
+`clear_cookies`, `export_cookies`, `export_profile`, `inspect_archive`,
+`import_archive`, `run_task`, `list_tasks`, `get_task`, `cancel_task`,
+`get_agent_config`, `set_agent_config`.
 
 ### Agentic automation
 
@@ -422,6 +449,30 @@ hollow-mcp
 
 The Profile → Agent view speaks the same routes: pick a profile, type a task,
 and watch the model's decisions appear step by step.
+
+**In the browser itself.** Every page a Hollow-launched profile shows has a
+small Hollow bar in the bottom-right corner: one text field and a **Run**
+button. What you type there becomes a task on *that* profile, starting from the
+page you were looking at, and the answer - started, or the reason it was
+refused - appears in the bar. Collapse it with the `–` button when it is in the
+way.
+
+It is injected by the same browser-level watcher that applies a profile's
+overrides, so it is on every tab, including ones opened later, and it is
+registered before a new page's first script runs (see
+`crates/gateway/src/overlay.js`). Two consequences worth knowing:
+
+- The page never talks to the API. The bar calls a CDP **binding** that the
+  browser put on `window`, and the watcher forwards the text to the task
+  registry in-process. No bearer token is in a page's JavaScript for a hostile
+  site to read, and there is no CORS surface to leave open.
+- A page can call that binding itself. The task text is capped, a second live
+  task on one profile is refused, and the registry's answer is drawn with
+  `textContent` - so the worst a page gets is a task it asked for.
+
+Browsers launched by `hollow-mcp` have no bar: that process has no task
+registry of its own to hand a task to, and the launcher says so rather than
+installing a Run button that goes nowhere.
 
 **Task lifetime:** agent runs are owned by the `hollow-api` process (in-memory
 registry + background `tokio` task). They continue until the user Cancels/Stops,
@@ -572,10 +623,28 @@ to one that is proxied, so every leak that feature would permit would be silent
 — and the failure would be discovered by whoever is watching the traffic, not
 by us. `a_refused_destination_fails_rather_than_going_direct` pins this.
 
-For the same reason the local endpoint refuses to proxy to a loopback or
-link-local address. A compromised or misconfigured upstream must not be able to
-walk the browser back onto the host network through the thing that is supposed
-to be isolating it.
+For the same reason the local endpoint refuses to proxy to a loopback,
+link-local, unspecified, multicast or broadcast destination, and to any name
+ending in `.localhost`. A compromised or misconfigured upstream must not be able
+to walk the browser back onto the host network through the thing that is supposed
+to be isolating it — and a page that can reach `127.0.0.1` through the proxy has
+already been walked back onto it. The check runs *before* the upstream is asked,
+so the refusal costs no round trip and cannot be mistaken for a dead upstream:
+the client gets `REP_NOT_ALLOWED` and the upstream never sees a `CONNECT`.
+`a_loopback_destination_is_refused_before_the_upstream_is_asked` and
+`every_spelling_of_loopback_is_refused` pin it, including the IPv4-mapped
+spelling and the case where a public address must still get through.
+
+The classification is of the address as the *client stated it*. A hostname the
+upstream resolves to loopback is not caught, because the upstream does the
+resolution — that is the point of remote DNS below.
+
+A refusal is logged at `info` with the destination and the reason, because it is
+the one proxy failure with no other visible trace: the browser shows a generic
+connection error, and the log pane in HollowApp (which runs the server at
+`info`) is the only place an operator can see which address a page asked for. The
+matching "profile proxy is live" line names the loopback port, so the endpoint a
+refusal came from can be identified when several profiles are up.
 
 ### DNS
 
@@ -591,3 +660,20 @@ only the name `localhost` also blocks the literal `127.0.0.1` the local endpoint
 is bound to. The symptom is `ERR_PROXY_CONNECTION_FAILED` on every request, with
 the proxy itself healthy. This was found by the browser e2e test, not by
 reading the code.
+
+### UDP
+
+A SOCKS5 proxy carries TCP. This endpoint answers `CONNECT` and has no UDP
+`ASSOCIATE`, so anything Chrome sends over UDP either fails or leaves from the
+host's address — and WebRTC *succeeds* at it: ICE gathers host candidates over
+UDP and hands them to the page, so a page can learn the real IP from a profile
+whose every HTTP request is correctly proxied. That is a leak that looks right
+from the outside, which is the kind this project keeps finding.
+
+A proxied launch therefore carries
+`--force-webrtc-ip-handling-policy=disable_non_proxied_udp` and `--disable-quic`.
+Neither is a reserved argument: a user who wants WebRTC puts the same flag in
+`extra_args`, which is appended after these and wins, because Chrome reads the
+last occurrence — `a_user_can_take_the_webrtc_restriction_back` pins that
+ordering. An unproxied profile keeps both, since its traffic is the host's
+traffic and there is nothing to leak.

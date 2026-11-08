@@ -59,54 +59,342 @@ pub fn locale_for_country(country: &str) -> Option<CountryLocale> {
 /// country spans many. Keep the list small and explicit rather than shipping a
 /// full tz database — callers that need precision should attach a GeoIdentity.
 const TABLE: &[(&str, CountryLocale)] = &[
-    ("AE", CountryLocale { timezone: "Asia/Dubai", accept_language: "ar-AE,ar;q=0.9,en;q=0.8" }),
-    ("AR", CountryLocale { timezone: "America/Argentina/Buenos_Aires", accept_language: "es-AR,es;q=0.9,en;q=0.8" }),
-    ("AT", CountryLocale { timezone: "Europe/Vienna", accept_language: "de-AT,de;q=0.9,en;q=0.8" }),
-    ("AU", CountryLocale { timezone: "Australia/Sydney", accept_language: "en-AU,en;q=0.9" }),
-    ("BE", CountryLocale { timezone: "Europe/Brussels", accept_language: "nl-BE,nl;q=0.9,fr-BE;q=0.8,fr;q=0.7,en;q=0.6" }),
-    ("BR", CountryLocale { timezone: "America/Sao_Paulo", accept_language: "pt-BR,pt;q=0.9,en;q=0.8" }),
-    ("CA", CountryLocale { timezone: "America/Toronto", accept_language: "en-CA,en;q=0.9,fr-CA;q=0.8,fr;q=0.7" }),
-    ("CH", CountryLocale { timezone: "Europe/Zurich", accept_language: "de-CH,de;q=0.9,fr-CH;q=0.8,it-CH;q=0.7,en;q=0.6" }),
-    ("CL", CountryLocale { timezone: "America/Santiago", accept_language: "es-CL,es;q=0.9,en;q=0.8" }),
-    ("CN", CountryLocale { timezone: "Asia/Shanghai", accept_language: "zh-CN,zh;q=0.9,en;q=0.8" }),
-    ("CO", CountryLocale { timezone: "America/Bogota", accept_language: "es-CO,es;q=0.9,en;q=0.8" }),
-    ("CZ", CountryLocale { timezone: "Europe/Prague", accept_language: "cs-CZ,cs;q=0.9,en;q=0.8" }),
-    ("DE", CountryLocale { timezone: "Europe/Berlin", accept_language: "de-DE,de;q=0.9,en;q=0.8" }),
-    ("DK", CountryLocale { timezone: "Europe/Copenhagen", accept_language: "da-DK,da;q=0.9,en;q=0.8" }),
-    ("ES", CountryLocale { timezone: "Europe/Madrid", accept_language: "es-ES,es;q=0.9,en;q=0.8" }),
-    ("FI", CountryLocale { timezone: "Europe/Helsinki", accept_language: "fi-FI,fi;q=0.9,sv;q=0.8,en;q=0.7" }),
-    ("FR", CountryLocale { timezone: "Europe/Paris", accept_language: "fr-FR,fr;q=0.9,en;q=0.8" }),
-    ("GB", CountryLocale { timezone: "Europe/London", accept_language: "en-GB,en;q=0.9" }),
-    ("UK", CountryLocale { timezone: "Europe/London", accept_language: "en-GB,en;q=0.9" }),
-    ("GR", CountryLocale { timezone: "Europe/Athens", accept_language: "el-GR,el;q=0.9,en;q=0.8" }),
-    ("HK", CountryLocale { timezone: "Asia/Hong_Kong", accept_language: "zh-HK,zh;q=0.9,en;q=0.8" }),
-    ("HU", CountryLocale { timezone: "Europe/Budapest", accept_language: "hu-HU,hu;q=0.9,en;q=0.8" }),
-    ("ID", CountryLocale { timezone: "Asia/Jakarta", accept_language: "id-ID,id;q=0.9,en;q=0.8" }),
-    ("IE", CountryLocale { timezone: "Europe/Dublin", accept_language: "en-IE,en;q=0.9" }),
-    ("IL", CountryLocale { timezone: "Asia/Jerusalem", accept_language: "he-IL,he;q=0.9,en;q=0.8" }),
-    ("IN", CountryLocale { timezone: "Asia/Kolkata", accept_language: "en-IN,hi;q=0.9,en;q=0.8" }),
-    ("IT", CountryLocale { timezone: "Europe/Rome", accept_language: "it-IT,it;q=0.9,en;q=0.8" }),
-    ("JP", CountryLocale { timezone: "Asia/Tokyo", accept_language: "ja-JP,ja;q=0.9,en;q=0.8" }),
-    ("KR", CountryLocale { timezone: "Asia/Seoul", accept_language: "ko-KR,ko;q=0.9,en;q=0.8" }),
-    ("MX", CountryLocale { timezone: "America/Mexico_City", accept_language: "es-MX,es;q=0.9,en;q=0.8" }),
-    ("MY", CountryLocale { timezone: "Asia/Kuala_Lumpur", accept_language: "ms-MY,ms;q=0.9,en;q=0.8" }),
-    ("NL", CountryLocale { timezone: "Europe/Amsterdam", accept_language: "nl-NL,nl;q=0.9,en;q=0.8" }),
-    ("NO", CountryLocale { timezone: "Europe/Oslo", accept_language: "nb-NO,nb;q=0.9,en;q=0.8" }),
-    ("NZ", CountryLocale { timezone: "Pacific/Auckland", accept_language: "en-NZ,en;q=0.9" }),
-    ("PH", CountryLocale { timezone: "Asia/Manila", accept_language: "en-PH,fil;q=0.9,en;q=0.8" }),
-    ("PL", CountryLocale { timezone: "Europe/Warsaw", accept_language: "pl-PL,pl;q=0.9,en;q=0.8" }),
-    ("PT", CountryLocale { timezone: "Europe/Lisbon", accept_language: "pt-PT,pt;q=0.9,en;q=0.8" }),
-    ("RO", CountryLocale { timezone: "Europe/Bucharest", accept_language: "ro-RO,ro;q=0.9,en;q=0.8" }),
-    ("RU", CountryLocale { timezone: "Europe/Moscow", accept_language: "ru-RU,ru;q=0.9,en;q=0.8" }),
-    ("SE", CountryLocale { timezone: "Europe/Stockholm", accept_language: "sv-SE,sv;q=0.9,en;q=0.8" }),
-    ("SG", CountryLocale { timezone: "Asia/Singapore", accept_language: "en-SG,en;q=0.9,zh;q=0.8" }),
-    ("TH", CountryLocale { timezone: "Asia/Bangkok", accept_language: "th-TH,th;q=0.9,en;q=0.8" }),
-    ("TR", CountryLocale { timezone: "Europe/Istanbul", accept_language: "tr-TR,tr;q=0.9,en;q=0.8" }),
-    ("TW", CountryLocale { timezone: "Asia/Taipei", accept_language: "zh-TW,zh;q=0.9,en;q=0.8" }),
-    ("UA", CountryLocale { timezone: "Europe/Kyiv", accept_language: "uk-UA,uk;q=0.9,ru;q=0.8,en;q=0.7" }),
-    ("US", CountryLocale { timezone: "America/New_York", accept_language: "en-US,en;q=0.9" }),
-    ("VN", CountryLocale { timezone: "Asia/Ho_Chi_Minh", accept_language: "vi-VN,vi;q=0.9,en;q=0.8" }),
-    ("ZA", CountryLocale { timezone: "Africa/Johannesburg", accept_language: "en-ZA,en;q=0.9,af;q=0.8" }),
+    (
+        "AE",
+        CountryLocale {
+            timezone: "Asia/Dubai",
+            accept_language: "ar-AE,ar;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "AR",
+        CountryLocale {
+            timezone: "America/Argentina/Buenos_Aires",
+            accept_language: "es-AR,es;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "AT",
+        CountryLocale {
+            timezone: "Europe/Vienna",
+            accept_language: "de-AT,de;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "AU",
+        CountryLocale {
+            timezone: "Australia/Sydney",
+            accept_language: "en-AU,en;q=0.9",
+        },
+    ),
+    (
+        "BE",
+        CountryLocale {
+            timezone: "Europe/Brussels",
+            accept_language: "nl-BE,nl;q=0.9,fr-BE;q=0.8,fr;q=0.7,en;q=0.6",
+        },
+    ),
+    (
+        "BR",
+        CountryLocale {
+            timezone: "America/Sao_Paulo",
+            accept_language: "pt-BR,pt;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "CA",
+        CountryLocale {
+            timezone: "America/Toronto",
+            accept_language: "en-CA,en;q=0.9,fr-CA;q=0.8,fr;q=0.7",
+        },
+    ),
+    (
+        "CH",
+        CountryLocale {
+            timezone: "Europe/Zurich",
+            accept_language: "de-CH,de;q=0.9,fr-CH;q=0.8,it-CH;q=0.7,en;q=0.6",
+        },
+    ),
+    (
+        "CL",
+        CountryLocale {
+            timezone: "America/Santiago",
+            accept_language: "es-CL,es;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "CN",
+        CountryLocale {
+            timezone: "Asia/Shanghai",
+            accept_language: "zh-CN,zh;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "CO",
+        CountryLocale {
+            timezone: "America/Bogota",
+            accept_language: "es-CO,es;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "CZ",
+        CountryLocale {
+            timezone: "Europe/Prague",
+            accept_language: "cs-CZ,cs;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "DE",
+        CountryLocale {
+            timezone: "Europe/Berlin",
+            accept_language: "de-DE,de;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "DK",
+        CountryLocale {
+            timezone: "Europe/Copenhagen",
+            accept_language: "da-DK,da;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "ES",
+        CountryLocale {
+            timezone: "Europe/Madrid",
+            accept_language: "es-ES,es;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "FI",
+        CountryLocale {
+            timezone: "Europe/Helsinki",
+            accept_language: "fi-FI,fi;q=0.9,sv;q=0.8,en;q=0.7",
+        },
+    ),
+    (
+        "FR",
+        CountryLocale {
+            timezone: "Europe/Paris",
+            accept_language: "fr-FR,fr;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "GB",
+        CountryLocale {
+            timezone: "Europe/London",
+            accept_language: "en-GB,en;q=0.9",
+        },
+    ),
+    (
+        "UK",
+        CountryLocale {
+            timezone: "Europe/London",
+            accept_language: "en-GB,en;q=0.9",
+        },
+    ),
+    (
+        "GR",
+        CountryLocale {
+            timezone: "Europe/Athens",
+            accept_language: "el-GR,el;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "HK",
+        CountryLocale {
+            timezone: "Asia/Hong_Kong",
+            accept_language: "zh-HK,zh;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "HU",
+        CountryLocale {
+            timezone: "Europe/Budapest",
+            accept_language: "hu-HU,hu;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "ID",
+        CountryLocale {
+            timezone: "Asia/Jakarta",
+            accept_language: "id-ID,id;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "IE",
+        CountryLocale {
+            timezone: "Europe/Dublin",
+            accept_language: "en-IE,en;q=0.9",
+        },
+    ),
+    (
+        "IL",
+        CountryLocale {
+            timezone: "Asia/Jerusalem",
+            accept_language: "he-IL,he;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "IN",
+        CountryLocale {
+            timezone: "Asia/Kolkata",
+            accept_language: "en-IN,hi;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "IT",
+        CountryLocale {
+            timezone: "Europe/Rome",
+            accept_language: "it-IT,it;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "JP",
+        CountryLocale {
+            timezone: "Asia/Tokyo",
+            accept_language: "ja-JP,ja;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "KR",
+        CountryLocale {
+            timezone: "Asia/Seoul",
+            accept_language: "ko-KR,ko;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "MX",
+        CountryLocale {
+            timezone: "America/Mexico_City",
+            accept_language: "es-MX,es;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "MY",
+        CountryLocale {
+            timezone: "Asia/Kuala_Lumpur",
+            accept_language: "ms-MY,ms;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "NL",
+        CountryLocale {
+            timezone: "Europe/Amsterdam",
+            accept_language: "nl-NL,nl;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "NO",
+        CountryLocale {
+            timezone: "Europe/Oslo",
+            accept_language: "nb-NO,nb;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "NZ",
+        CountryLocale {
+            timezone: "Pacific/Auckland",
+            accept_language: "en-NZ,en;q=0.9",
+        },
+    ),
+    (
+        "PH",
+        CountryLocale {
+            timezone: "Asia/Manila",
+            accept_language: "en-PH,fil;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "PL",
+        CountryLocale {
+            timezone: "Europe/Warsaw",
+            accept_language: "pl-PL,pl;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "PT",
+        CountryLocale {
+            timezone: "Europe/Lisbon",
+            accept_language: "pt-PT,pt;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "RO",
+        CountryLocale {
+            timezone: "Europe/Bucharest",
+            accept_language: "ro-RO,ro;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "RU",
+        CountryLocale {
+            timezone: "Europe/Moscow",
+            accept_language: "ru-RU,ru;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "SE",
+        CountryLocale {
+            timezone: "Europe/Stockholm",
+            accept_language: "sv-SE,sv;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "SG",
+        CountryLocale {
+            timezone: "Asia/Singapore",
+            accept_language: "en-SG,en;q=0.9,zh;q=0.8",
+        },
+    ),
+    (
+        "TH",
+        CountryLocale {
+            timezone: "Asia/Bangkok",
+            accept_language: "th-TH,th;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "TR",
+        CountryLocale {
+            timezone: "Europe/Istanbul",
+            accept_language: "tr-TR,tr;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "TW",
+        CountryLocale {
+            timezone: "Asia/Taipei",
+            accept_language: "zh-TW,zh;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "UA",
+        CountryLocale {
+            timezone: "Europe/Kyiv",
+            accept_language: "uk-UA,uk;q=0.9,ru;q=0.8,en;q=0.7",
+        },
+    ),
+    (
+        "US",
+        CountryLocale {
+            timezone: "America/New_York",
+            accept_language: "en-US,en;q=0.9",
+        },
+    ),
+    (
+        "VN",
+        CountryLocale {
+            timezone: "Asia/Ho_Chi_Minh",
+            accept_language: "vi-VN,vi;q=0.9,en;q=0.8",
+        },
+    ),
+    (
+        "ZA",
+        CountryLocale {
+            timezone: "Africa/Johannesburg",
+            accept_language: "en-ZA,en;q=0.9,af;q=0.8",
+        },
+    ),
 ];
 
 /// Applies proxy-country locale defaults onto browser settings in place.

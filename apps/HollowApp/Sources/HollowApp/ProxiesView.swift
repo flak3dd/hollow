@@ -28,6 +28,12 @@ struct ProxiesView: View {
     @State private var confirmingDelete: ProxyView?
     @State private var confirmingCredentialLoss = false
     @State private var query = ""
+    @State private var quickPasteText = ""
+    @State private var quickPasteError = false
+    /// Drives initial keyboard focus when a launch failure sent the user here
+    /// to re-enter one specific proxy's credentials.
+    private enum Field { case username, password }
+    @FocusState private var focusedField: Field?
 
     var body: some View {
         HStack(spacing: 0) {
@@ -40,6 +46,8 @@ struct ProxiesView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task { if model.serverState.isRunning { await model.refresh() } }
+        .onAppear { consumePendingFix() }
+        .onChange(of: model.pendingFixProxyId) { _, _ in consumePendingFix() }
         .confirmationDialog(
             confirmTitle,
             isPresented: .constant(confirmingDelete != nil),
@@ -62,6 +70,42 @@ struct ProxiesView: View {
                 Text("Used by \(users.map(\.name).joined(separator: ", ")). Those profiles will lose their proxy.")
             }
         }
+    }
+
+    /// Deep-link consumption: a launch 409 pointed here at one specific proxy
+    /// whose stored password no longer opens. Open it in the editor with the
+    /// password field focused, and say why the user landed mid-editor.
+    ///
+    /// `pendingFixProxyId` is one-shot on the model so a stale 409 never
+    /// re-opens an editor uninvited later; the id lives here afterwards, and
+    /// the hint it drives disappears on its own the moment a different row is
+    /// selected (`fixProxyId == draft?.id` stops matching).
+    private func consumePendingFix() {
+        guard let id = model.pendingFixProxyId else { return }
+        model.pendingFixProxyId = nil
+        guard let proxy = model.proxies.first(where: { $0.id == id }) else {
+            // Deleted meanwhile, or an id from an older install: nothing to
+            // pre-open, so leave the plain list rather than failing loudly.
+            return
+        }
+        fixProxyId = id
+        draft = ProxyDraft(proxy: proxy)
+        isNew = false
+        confirmingDelete = nil
+        quickPasteText = ""
+        quickPasteError = false
+        focusedField = .username
+    }
+
+    /// The proxy this editor was opened on by a launch 409, if any.
+    @State private var fixProxyId: String?
+
+    /// The proxy this editor was opened on by a launch 409, when that is the
+    /// row still being edited. Nil the moment another row is picked or the
+    /// editor closes, so the hint cannot go stale.
+    private var fixTarget: ProxyView? {
+        guard let fixProxyId, let id = draft?.id, fixProxyId == id else { return nil }
+        return model.proxies.first { $0.id == id }
     }
 
     private var confirmTitle: String {
@@ -96,6 +140,8 @@ struct ProxiesView: View {
                     draft = ProxyDraft()
                     isNew = true
                     confirmingDelete = nil
+                    quickPasteText = ""
+                    quickPasteError = false
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -140,6 +186,8 @@ struct ProxiesView: View {
             draft = ProxyDraft(proxy: proxy)
             isNew = false
             confirmingDelete = nil
+            quickPasteText = ""
+            quickPasteError = false
         } label: {
             HStack(spacing: 8) {
                 StatusDot(
@@ -220,9 +268,27 @@ struct ProxiesView: View {
 
     private func form(_ draft: Binding<ProxyDraft>) -> some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let target = fixTarget {
+                // The user arrived mid-editor from a launch failure: a stored
+                // password that no longer opens. Without this line the editor
+                // looks like it opened for no reason, and "leave blank only if
+                // you mean to remove it" reads like the opposite of advice.
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.failed)
+                    Text("\(target.name) blocked a launch: its stored credentials could not be opened with this installation's key. Re-enter the username and password below and save.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header(draft.wrappedValue)
+                    quickPasteCard(draft)
                     endpointCard(draft)
                     credentialsCard(draft)
                     expectationsCard(draft)
@@ -232,6 +298,48 @@ struct ProxiesView: View {
 
             Rectangle().fill(Palette.stroke).frame(height: 1)
             footer
+        }
+    }
+
+    private func quickPasteCard(_ draft: Binding<ProxyDraft>) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Quick paste")
+            Card {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        MonoField(
+                            placeholder: "socks5://user:pass@host:port or host:port:user:pass",
+                            text: $quickPasteText
+                        )
+                        .onSubmit {
+                            applyQuickPaste(to: draft)
+                        }
+                        Button("Parse") {
+                            applyQuickPaste(to: draft)
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        .disabled(quickPasteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if quickPasteError {
+                        Text("Could not parse proxy string. Expected scheme://user:pass@host:port, user:pass@host:port, host:port:user:pass, or host:port.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.failed)
+                    } else {
+                        Text("Paste a full proxy line to populate Kind, Host, Port, Username, and Password in one step.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textFaint)
+                    }
+                }
+            }
+        }
+    }
+
+    private func applyQuickPaste(to draft: Binding<ProxyDraft>) {
+        if draft.wrappedValue.applyQuickPaste(quickPasteText) {
+            quickPasteError = false
+            quickPasteText = ""
+        } else {
+            quickPasteError = true
         }
     }
 
@@ -301,6 +409,7 @@ struct ProxiesView: View {
                     FieldRow(label: "Username") {
                         MonoField(placeholder: "none", text: draft.username)
                             .frame(maxWidth: 320)
+                            .focused($focusedField, equals: .username)
                     }
 
                     FieldRow(label: "Password") {
@@ -309,6 +418,7 @@ struct ProxiesView: View {
                             text: draft.password
                         )
                         .frame(maxWidth: 320)
+                        .focused($focusedField, equals: .password)
                     }
 
                     if hadStored {
@@ -347,7 +457,7 @@ struct ProxiesView: View {
                             MonoField(placeholder: "203.0.113.7", text: draft.expectedIp)
                         }
                     }
-                    Text("Recorded for your own reference. Nothing is checked against these.")
+                    Text("Verified against the proxy’s live egress when a profile launches. Expected country also powers ‘Match language & timezone to proxy country’.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textFaint)
                 }
@@ -447,9 +557,11 @@ struct ProxiesView: View {
     /// The save path once any destructive confirmation has been dealt with.
     private func commit() async {
         guard let draft else { return }
-        if let saved = await model.save(draft) {
+        let fixing = fixProxyId != nil && fixProxyId == draft.id
+        if let saved = await model.save(draft, fixingCredentials: fixing) {
             self.draft = ProxyDraft(proxy: saved)
             isNew = false
+            if fixing { fixProxyId = nil }
         }
     }
 }

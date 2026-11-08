@@ -38,15 +38,23 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            StatusBand(model: model, showBanner: $showBanner, banner: model.banner) { action in
-                if let dest = model.handleBannerAction(action) {
-                    switch dest {
-                    case .proxies: requestNav(.proxies)
-                    case .preferences: requestNav(.preferences)
-                    case .help: requestNav(.help)
+            StatusBand(
+                model: model,
+                showBanner: $showBanner,
+                banner: model.banner,
+                onBannerAction: { action in
+                    if let dest = model.handleBannerAction(action) {
+                        switch dest {
+                        case .proxies: requestNav(.proxies)
+                        case .preferences: requestNav(.preferences)
+                        case .help: requestNav(.help)
+                        }
                     }
+                },
+                onNavigate: { item in
+                    requestNav(item)
                 }
-            }
+            )
             HStack(spacing: 0) {
                 Sidebar(model: model, nav: navBinding, onRequestBatchDelete: {
                     showBatchDeleteConfirm = true
@@ -103,6 +111,9 @@ struct ContentView: View {
                 pendingNav = nil
             }
             Button("Cancel", role: .cancel) {
+                if let id = model.dirtyProfileDraftId {
+                    model.selectedProfileId = id
+                }
                 pendingNav = nil
             }
         } message: {
@@ -204,7 +215,7 @@ struct ContentView: View {
         case .appearance:
             AppearanceView(model: model)
         case .preferences:
-            PreferencesView()
+            PreferencesView(model: model)
         case .log:
             LogView(model: model)
         case .help:
@@ -224,6 +235,7 @@ private struct StatusBand: View {
     @Binding var showBanner: Bool
     let banner: Banner?
     var onBannerAction: ((Banner.Action) -> Void)? = nil
+    var onNavigate: ((NavItem) -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -261,15 +273,27 @@ private struct StatusBand: View {
 
     private var facts: some View {
         HStack(spacing: 14) {
-            HStack(spacing: 5) {
-                StatusDot(color: model.serverState.tint, size: 7, glow: model.serverState.isRunning)
-                Text(stateLabel)
-                    .font(Typo.monoSmall)
-                    .foregroundStyle(model.serverState.isRunning ? Palette.live : Palette.textDim)
+            Button {
+                onNavigate?(.server)
+            } label: {
+                HStack(spacing: 5) {
+                    StatusDot(color: model.serverState.tint, size: 7, glow: model.serverState.isRunning)
+                    Text(stateLabel)
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(model.serverState.isRunning ? Palette.live : Palette.textDim)
+                }
             }
+            .buttonStyle(.plain)
+            .help("Open Server status")
 
             if case let .running(port) = model.serverState {
-                fact("PORT", "\(port)")
+                Button {
+                    onNavigate?(.server)
+                } label: {
+                    fact("PORT", "\(port)")
+                }
+                .buttonStyle(.plain)
+                .help("Open Server status")
             }
 
             fact("PROFILES", "\(model.profiles.count)")
@@ -277,8 +301,14 @@ private struct StatusBand: View {
                 .foregroundStyle(model.running.isEmpty ? Palette.textFaint : Palette.live)
             let agentLive = model.agentTasks.filter { $0.isLive }.count
             if agentLive > 0 {
-                fact("AGENT", "\(agentLive) running")
-                    .foregroundStyle(Palette.starting)
+                Button {
+                    onNavigate?(.agents)
+                } label: {
+                    fact("AGENT", "\(agentLive) running")
+                        .foregroundStyle(Palette.starting)
+                }
+                .buttonStyle(.plain)
+                .help("Open Agents hub")
             }
         }
     }
@@ -378,10 +408,6 @@ private struct Sidebar: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    group("Server") {
-                        row(.server, "Server", "server.rack")
-                    }
-
                     group("Profiles", trailing: "\(filteredProfiles.count)\(profileQuery.isEmpty ? "" : "/\(model.profiles.count)")") {
                         SearchField(placeholder: "Filter profiles", text: $profileQuery)
                             .padding(.bottom, 4)
@@ -414,12 +440,16 @@ private struct Sidebar: View {
                         }
                     }
 
-                    group("Library") {
+                    group("Workspace") {
+                        agentRow
                         row(.proxies, "Proxies", "network")
                         row(.identities, "Identities", "globe")
                         row(.personas, "Personas", "person.text.rectangle")
                         row(.archives, "Archives", "archivebox")
-                        agentRow
+                    }
+
+                    group("System") {
+                        row(.server, "Server", "server.rack")
                         row(.appearance, "Appearance", "paintpalette")
                         row(.preferences, "Preferences", "gearshape")
                         row(.log, "Server log", "text.alignleft")
@@ -526,12 +556,11 @@ private struct Sidebar: View {
         }
         .contextMenu {
             Button(isRunning ? "Stop" : "Launch") {
-                model.select(profile)
                 if isRunning {
-                    Task { await model.stopSelected() }
+                    Task { await model.stop(profileId: profile.id) }
                 } else {
                     let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
-                    Task { await model.launchSelected(themed: themed) }
+                    Task { await model.launch(profileId: profile.id, themed: themed) }
                 }
             }
             Button("Duplicate") {

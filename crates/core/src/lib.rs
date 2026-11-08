@@ -7,19 +7,21 @@
 //! attach N personas to one identity without duplicating geo state.
 
 pub mod browser;
-pub mod geo_locale;
 pub mod browser_theme;
 pub mod cookie;
+pub mod geo_locale;
 pub mod identity;
 pub mod persona;
 pub mod profile;
 pub mod proxy;
 pub mod skin;
 
-pub use browser::{BrowserSettings, GeolocationOverride, PostLaunchOverrides};
-pub use geo_locale::{apply_proxy_geo_to_settings, locale_for_country, CountryLocale};
+pub use browser::{
+    resolve_post_launch_overrides, BrowserSettings, GeolocationOverride, PostLaunchOverrides,
+};
 pub use browser_theme::{theme_manifest, Rgb, ThemeColors};
 pub use cookie::{Cookie, CookieFormat, CookieParse, SameSite};
+pub use geo_locale::{apply_proxy_geo_to_settings, locale_for_country, CountryLocale};
 pub use identity::{ClaimedOs, GeoIdentity, IdentityId};
 pub use persona::{Persona, PersonaField, PersonaId};
 pub use profile::{Profile, ProfileId, ProfileSummary, WindowColor, WindowGeometry};
@@ -93,6 +95,21 @@ pub enum DomainError {
 
     #[error("homepage is invalid: {reason}")]
     InvalidHomepage { reason: &'static str },
+
+    #[error("hardware concurrency must be between 1 and {max} cores (got {got})")]
+    InvalidHardwareConcurrency { max: u32, got: u32 },
+
+    #[error("device memory must be between 1 and {max} GB (got {got})")]
+    InvalidDeviceMemory { max: u32, got: u32 },
+
+    #[error("WebGL vendor is invalid: {reason}")]
+    InvalidWebglVendor { reason: &'static str },
+
+    #[error("WebGL renderer is invalid: {reason}")]
+    InvalidWebglRenderer { reason: &'static str },
+
+    #[error("screen dimension must be between {min} and {max} pixels (got {got})")]
+    InvalidScreenDimension { min: u32, max: u32, got: u32 },
 }
 
 /// Maximum length of a profile display name, in bytes.

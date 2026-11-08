@@ -10,15 +10,18 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use time::OffsetDateTime;
 
+mod cookies;
 mod crypto;
 mod identity;
 mod keys;
 mod proxy;
 
+pub use cookies::{CookieStagingStore, StagedCookieImport};
 pub use crypto::{CryptoError, MasterKey, SecretBox};
 pub use identity::{IdentityStore, PersonaStore};
 pub use keys::{
-    default_key_sources, resolve_key, EnvKeySource, FileKeySource, KeySource, MemoryKeySource,
+    default_key_sources, resolve_key, resolve_key_with_source, EnvKeySource, FileKeySource,
+    KeySource, MemoryKeySource, ResolvedKey, NO_KEYCHAIN,
 };
 pub use proxy::{ProxyStore, ProxySummary, StoredProxy};
 
@@ -136,6 +139,7 @@ pub fn open(path: &Path, secrets: &SecretBox) -> Result<Connection, StoreError> 
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     migrate::apply(&conn, secrets)?;
+    prove_the_key(&conn, secrets)?;
     Ok(conn)
 }
 
@@ -144,7 +148,84 @@ pub fn open_in_memory(secrets: &SecretBox) -> Result<Connection, StoreError> {
     let conn = Connection::open_in_memory()?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     migrate::apply(&conn, secrets)?;
+    prove_the_key(&conn, secrets)?;
     Ok(conn)
+}
+
+/// The `store_meta` row that proves which key this database belongs to.
+const KEY_PROOF: &str = "master-key-proof";
+
+/// The plaintext inside that row. Not a secret: the ciphertext is.
+const KEY_PROOF_PLAINTEXT: &str = "hollow master key proof";
+
+/// Whether the key opening this database is the one that opened it last time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyProof {
+    /// No proof row yet: the first open under this schema.
+    FirstOpen,
+    /// The stored proof opens, so this is the same master key.
+    Same,
+    /// The stored proof does not open. Either the key changed or the row is
+    /// corrupt, and the caller cannot tell the difference - nor can anything
+    /// else, because both mean every sealed value is now unreadable.
+    Changed,
+}
+
+/// Opens the proof row and reports whether this key is the database's key.
+///
+/// Read-only: [`prove_the_key`] is what rewrites the row after a change.
+pub fn key_proof(conn: &Connection, secrets: &SecretBox) -> Result<KeyProof, StoreError> {
+    let sealed: Option<String> = conn
+        .query_row(
+            "SELECT value FROM store_meta WHERE key = ?1",
+            [KEY_PROOF],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(sealed) = sealed else {
+        return Ok(KeyProof::FirstOpen);
+    };
+    match secrets.open(KEY_PROOF, &sealed) {
+        Ok(text) if text == KEY_PROOF_PLAINTEXT => Ok(KeyProof::Same),
+        // A failed decryption and an unexpected plaintext are the same verdict
+        // for the caller: this key is not the one the row was written with.
+        Ok(_) => Ok(KeyProof::Changed),
+        Err(_) => Ok(KeyProof::Changed),
+    }
+}
+
+/// Records (or re-records) the proof row and warns once when it changed.
+///
+/// The row is rewritten on a change rather than left alone, so the warning
+/// fires once per key change instead of once per start. That is the event
+/// worth reporting: it says when the key moved, not that it is still moved.
+fn prove_the_key(conn: &Connection, secrets: &SecretBox) -> Result<(), StoreError> {
+    match key_proof(conn, secrets)? {
+        KeyProof::Same => Ok(()),
+        KeyProof::FirstOpen => write_key_proof(conn, secrets),
+        KeyProof::Changed => {
+            // The consequence is specific and worth stating, because the
+            // user-facing symptom is a proxy that "stopped working": a value
+            // sealed under the previous key cannot be opened under this one,
+            // and the row is not damaged.
+            tracing::warn!(
+                "the master key changed since this database was last opened; \
+                 proxy credentials and other sealed values written under the \
+                 previous key can no longer be opened and will need re-entry"
+            );
+            write_key_proof(conn, secrets)
+        }
+    }
+}
+
+fn write_key_proof(conn: &Connection, secrets: &SecretBox) -> Result<(), StoreError> {
+    let sealed = secrets.seal(KEY_PROOF, KEY_PROOF_PLAINTEXT)?;
+    conn.execute(
+        "INSERT INTO store_meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![KEY_PROOF, sealed],
+    )?;
+    Ok(())
 }
 
 /// A `SecretBox` under a fixed key, for this crate's tests.
@@ -247,6 +328,40 @@ ALTER TABLE proxies DROP COLUMN username;
 ALTER TABLE proxies DROP COLUMN password;
 "#;
 
+/// v4 adds the cookie staging table: parsed imports parked for a profile that
+/// is not running, applied over CDP the next time its browser launches.
+/// Deleting a profile takes its staged imports with it — a letter box for a
+/// profile that no longer exists is the dangling-reference bug foreign keys
+/// exist to prevent.
+const V4_COOKIE_STAGING: &str = r#"
+CREATE TABLE IF NOT EXISTS cookie_staging (
+    id         INTEGER PRIMARY KEY,
+    profile_id TEXT NOT NULL,
+    cookies    TEXT NOT NULL,
+    skipped    TEXT NOT NULL,
+    staged_at  TEXT NOT NULL,
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_cookie_staging_profile ON cookie_staging(profile_id);
+"#;
+
+/// v5 adds a key/value table, currently holding one row: a value sealed under
+/// the master key that first opened this database.
+///
+/// The row exists to make a key change *observable*. Sealing is silent on the
+/// way out and only fails on the way back in, so a master key that moved - a
+/// keychain that stopped answering, a regenerated `master.key`, a key supplied
+/// by `HOLLOW_MASTER_KEY` for one run - turned into "my proxy passwords don't
+/// work" days later, with nothing anywhere naming the cause. Opening the
+/// database now proves the key by opening this row.
+const V5_STORE_META: &str = r#"
+CREATE TABLE IF NOT EXISTS store_meta (
+    key   TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+);
+"#;
+
 const MIGRATIONS: &[Migration] = &[
     Migration::sql_only(1, "initial", SCHEMA),
     Migration::with_data(
@@ -257,6 +372,8 @@ const MIGRATIONS: &[Migration] = &[
         V2_DROP,
     ),
     Migration::sql_only(3, "browser_settings", V3_SETTINGS),
+    Migration::sql_only(4, "cookie_staging", V4_COOKIE_STAGING),
+    Migration::sql_only(5, "store_meta", V5_STORE_META),
 ];
 
 /// Adds the per-profile browser settings blob.
@@ -767,6 +884,76 @@ mod tests {
         assert_eq!(schema_version(&conn).unwrap(), migrate::latest_version());
     }
 
+    /// The first open writes the proof; the second open under the same key
+    /// agrees with it. Without this the "key changed" verdict below would be
+    /// indistinguishable from "never checked".
+    #[test]
+    fn the_same_key_proves_itself_on_reopen() {
+        let secrets = test_secrets();
+        let conn = open_in_memory(&secrets).unwrap();
+        assert_eq!(key_proof(&conn, &secrets).unwrap(), KeyProof::Same);
+    }
+
+    /// The fault this exists for: a master key that moved. Every sealed value
+    /// written under the old key is now unopenable, and nothing else in the
+    /// process would notice until a proxy credential failed to unseal.
+    #[test]
+    fn a_changed_key_is_reported_and_the_proof_rebound() {
+        let dir = std::env::temp_dir().join(format!("hollow-keyproof-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("hollow.db");
+
+        let old = SecretBox::new(&MasterKey::from_bytes([1u8; 32]));
+        let id = {
+            let conn = open(&path, &old).unwrap();
+            let proxy = hollow_core::ProxyConfig::new(
+                "residential",
+                hollow_core::ProxyKind::Socks5,
+                "proxy.example",
+                1080,
+            )
+            .with_credentials("user", "hunter2");
+            ProxyStore::new(&conn, &old).upsert(&proxy).unwrap();
+            proxy.id
+        };
+
+        let new = SecretBox::new(&MasterKey::from_bytes([2u8; 32]));
+        let conn = open(&path, &new).unwrap();
+        assert_eq!(
+            key_proof(&conn, &new).unwrap(),
+            KeyProof::Same,
+            "the proof is rebound to the new key, so the warning fires once per change"
+        );
+
+        // The left-behind credential is the user-visible symptom: it cannot be
+        // opened under the new key, and the row itself is intact.
+        let err = ProxyStore::new(&conn, &new)
+            .get_with_credentials(&id)
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Crypto(CryptoError::Open)));
+
+        // And the row is genuinely rebound: the old key now disagrees.
+        assert_eq!(key_proof(&conn, &old).unwrap(), KeyProof::Changed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reading the proof must not create it: `key_proof` is the question,
+    /// `prove_the_key` is the write. A database opened read-only for a
+    /// diagnostic still has to answer.
+    #[test]
+    fn reading_the_proof_does_not_write_one() {
+        let secrets = test_secrets();
+        let conn = open_in_memory(&secrets).unwrap();
+        conn.execute("DELETE FROM store_meta WHERE key = ?1", [KEY_PROOF])
+            .unwrap();
+        assert_eq!(key_proof(&conn, &secrets).unwrap(), KeyProof::FirstOpen);
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM store_meta", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "asking is not writing");
+    }
+
     #[test]
     fn reopening_is_idempotent() {
         let secrets = test_secrets();
@@ -862,7 +1049,13 @@ mod tests {
         .unwrap();
 
         let back = get_profile(&conn, &p.id).unwrap();
-        assert_eq!(back.settings, hollow_core::BrowserSettings::default());
+        // A blob from a newer version degrades to the per-field serde defaults,
+        // not to `BrowserSettings::default()`. The two deliberately differ on
+        // `homepage`: a stored blob that omits it keeps `None` on upgrade (no
+        // surprise redirect for an existing profile), while only *new* profiles
+        // get `DEFAULT_HOMEPAGE` via `Default`.
+        let degraded = serde_json::from_str::<hollow_core::BrowserSettings>("{}").unwrap();
+        assert_eq!(back.settings, degraded);
     }
 
     #[test]

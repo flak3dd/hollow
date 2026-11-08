@@ -69,7 +69,7 @@ final class LogBox: @unchecked Sendable {
             storage.removeFirst(storage.count - limit)
         }
         if let fileHandle {
-            fileHandle.write(Data((line + "\n").utf8))
+            try? fileHandle.write(contentsOf: Data((line + "\n").utf8))
         }
     }
 
@@ -111,11 +111,25 @@ final class ServerController {
     // MARK: - Paths
 
     /// Where profiles, keys, the token and engines live.
-    let dataRoot: URL = {
+    let dataRoot: URL
+
+    /// A binary to use instead of the one `resolveServerBinary()` finds.
+    ///
+    /// Tests set it to a stub that fails, or that serves `/healthz` once and
+    /// then exits, because a real `hollow-api` cannot be made to do either on
+    /// cue. The app leaves it `nil` and gets the bundled binary.
+    private let binaryOverride: URL?
+
+    init(dataRoot: URL? = nil, binaryOverride: URL? = nil) {
+        self.dataRoot = dataRoot ?? Self.defaultDataRoot()
+        self.binaryOverride = binaryOverride
+    }
+
+    nonisolated static func defaultDataRoot() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(filePath: NSHomeDirectory()).appending(path: "Library/Application Support")
         return base.appending(path: "Hollow")
-    }()
+    }
 
     private var tokenURL: URL { dataRoot.appending(path: "api.token") }
 
@@ -154,12 +168,54 @@ final class ServerController {
         return nil
     }
 
+    /// Resolves the `hollow-mcp` stdio server binary for external MCP clients
+    /// (Claude Desktop, Cursor, etc.). Falls back to a sibling `hollow-mcp`
+    /// next to `resolveServerBinary()` when not yet compiled separately.
+    nonisolated static func resolveMcpBinary() -> URL? {
+        let fm = FileManager.default
+        if let override = ProcessInfo.processInfo.environment["HOLLOW_MCP_BIN"] {
+            let url = URL(filePath: override)
+            if fm.isExecutableFile(atPath: url.path) { return url }
+        }
+        if let bundled = Bundle.main.url(forResource: "hollow-mcp", withExtension: nil),
+           fm.isExecutableFile(atPath: bundled.path) {
+            return bundled
+        }
+        var checkoutRoot = URL(filePath: #filePath)
+        for _ in 0..<5 {
+            checkoutRoot = checkoutRoot.deletingLastPathComponent()
+        }
+        let cwd = URL(filePath: fm.currentDirectoryPath)
+        let candidates = [
+            checkoutRoot.appending(path: "target/debug/hollow-mcp"),
+            checkoutRoot.appending(path: "target/release/hollow-mcp"),
+            cwd.appending(path: "target/debug/hollow-mcp"),
+            cwd.appending(path: "target/release/hollow-mcp"),
+            cwd.appending(path: "../../target/debug/hollow-mcp"),
+            cwd.appending(path: "../../target/release/hollow-mcp"),
+            checkoutRoot.appending(path: "apps/HollowApp/build/Hollow.app/Contents/Resources/hollow-mcp"),
+        ]
+        for candidate in candidates {
+            if fm.isExecutableFile(atPath: candidate.path) { return candidate }
+        }
+        if let serverBin = resolveServerBinary() {
+            return serverBin.deletingLastPathComponent().appending(path: "hollow-mcp")
+        }
+        return nil
+    }
+
     // MARK: - Lifecycle
 
     func start() async {
-        guard !state.isRunning, case .stopped = state else { return }
+        // `.failed` is a starting point, not a terminal one. It is where a
+        // slow start, a stale port or a dead token leaves the controller, and
+        // every surface that offers Start treats it as retryable
+        // (`ServerView` disables Start only while running, and Restart only
+        // while starting). Refusing here made Start a button that re-printed
+        // the previous failure forever.
+        guard !state.isRunning, !state.isStarting else { return }
 
-        guard let binary = Self.resolveServerBinary() else {
+        guard let binary = binaryOverride ?? Self.resolveServerBinary() else {
             state = .failed(
                 "Could not find hollow-api. Build it with `cargo build -p hollow-api --bin hollow-api`, "
                     + "or set HOLLOW_API_BIN to its path."
@@ -245,6 +301,25 @@ final class ServerController {
         client = APIClient(baseURL: base, token: token)
         state = .running(port: chosenPort)
         logBox.append("— server ready on port \(chosenPort) —")
+
+        // A child that dies after it was ready leaves a UI that still looks
+        // alive: `client` goes on pointing at the dead port, so every button
+        // turns into a connection error with no reason attached to it. Watch
+        // the exit and say what happened — and drop the client, so the first
+        // click after a death reports the server rather than the socket.
+        let exitLog = logBox
+        child.terminationHandler = { [weak self] died in
+            let status = died.terminationStatus
+            Task { @MainActor in
+                guard let self, let current = self.process, current === died,
+                      self.state.isRunning else { return }
+                self.client = nil
+                exitLog.append("— server exited (status \(status)) —")
+                self.state = .failed(
+                    "The server exited (status \(status)). Press Start to bring it back."
+                )
+            }
+        }
     }
 
     func stop() async {
@@ -253,6 +328,11 @@ final class ServerController {
             return
         }
         logBox.append("— stopping server —")
+
+        // A deliberate stop is not a crash. The watchdog installed once the
+        // server was ready is disarmed before the first signal, or it can race
+        // and report `.failed` after `.stopped` has already been set.
+        child.terminationHandler = nil
 
         // SIGINT, because that is the signal the server actually listens for.
         child.interrupt()
@@ -321,21 +401,36 @@ final class ServerController {
         return token.isEmpty ? nil : token
     }
 
-    /// Reads the token, allowing a few seconds for a first run's file to appear.
+    /// Reads the token, allowing for a first run's file to appear.
+    ///
+    /// The same budget as [`waitForHealth`], deliberately: both wait for the
+    /// same thing - a server that has not finished starting - and the token
+    /// wait used to be a quarter of it. A slow start then failed here with
+    /// "its token file never appeared" while the server was still coming up,
+    /// which named the wrong problem and gave up four times too early.
     private func waitForToken() async -> String? {
-        for _ in 0..<30 {
+        for _ in 0..<Self.readinessAttempts {
             if let token = readToken() { return token }
             if let child = process, !child.isRunning { return nil }
-            try? await Task.sleep(for: .milliseconds(100))
+            try? await Task.sleep(for: .milliseconds(Self.readinessPollMilliseconds))
         }
         return nil
     }
 
+    /// How many times, and how often, the app probes for a ready server.
+    ///
+    /// One budget for the token file and for `/healthz`, because they wait for
+    /// the same thing. A server that has to give up on a keychain spends a
+    /// second of it before it has written either file, and the two waits used
+    /// to disagree about how long that was allowed to take.
+    private static let readinessAttempts = 80
+    private static let readinessPollMilliseconds = 150
+
     private func waitForHealth(_ probe: APIClient) async -> Bool {
-        for _ in 0..<80 {  // ~12s at 150ms
+        for _ in 0..<Self.readinessAttempts {  // ~12s at 150ms
             if let child = process, !child.isRunning { return false }
             if (try? await probe.health()) != nil { return true }
-            try? await Task.sleep(for: .milliseconds(150))
+            try? await Task.sleep(for: .milliseconds(Self.readinessPollMilliseconds))
         }
         return false
     }

@@ -15,11 +15,16 @@
 //! corrupted. Everything we persist about a profile lives in `manifest.json`.
 
 mod archive;
+mod branding;
 mod engine;
 mod manager;
 mod prefs;
 
-pub use archive::{export, inspect, unpack, ArchiveError, Inspected};
+pub use archive::{
+    export, export_with, inspect, inspect_with, unpack, unpack_with, ArchiveError, Inspected,
+    Limits,
+};
+pub use branding::{brand, bundle_of, display_name, BrandStamp, Branded, STAMP_FILE};
 pub use engine::{Engine, EngineError, EngineKind, LaunchOptions, HOST_RESOLVER_RULES};
 pub use manager::{ProfileError, ProfileManager};
 pub use prefs::apply_homepage_prefs;

@@ -4,10 +4,13 @@
 //
 //  The cookies section inside a profile's detail view.
 //
-//  Cookies belong to a running browser. Loading or importing requires a
-//  running profile, and the cached list is cleared when the browser stops,
-//  for the same reason the fingerprint report is: showing stale data for a
-//  stopped browser is the most misleading thing this section could do.
+//  The cookie list belongs to a running browser: loading, deleting and
+//  clearing require one, and the cached list is cleared when the browser
+//  stops, for the same reason the fingerprint report is — showing stale data
+//  for a stopped browser is the most misleading thing this section could do.
+//
+//  Import does not require one. A stopped profile stages the file and applies
+//  it at the next launch, and the result's `staged` flag is what says so.
 //
 //  Import accepts both Netscape `cookies.txt` and the JSON array format.
 //  The server detects the format from the content (not the extension), so
@@ -104,11 +107,21 @@ struct CookiesView: View {
                         cookieList
                     }
 
-                    // Import report: show what was skipped.
+                    // Import report. A staged import has no cookies to show —
+                    // the jar does not exist yet — so the banner is the only
+                    // evidence the import happened at all.
+                    if let result = importResult, result.staged {
+                        stagedBanner
+                    }
                     if let result = importResult, !result.skipped.isEmpty {
                         skippedReport(result.skipped)
                     }
                 }
+            }
+        }
+        .task(id: "\(profileId)-\(isRunning)") {
+            if isRunning && cookies.isEmpty && !isLoading && !isImporting {
+                onLoad()
             }
         }
     }
@@ -129,15 +142,17 @@ struct CookiesView: View {
                 Label(isImporting ? "Importing…" : "Import", systemImage: "square.and.arrow.down")
             }
             .buttonStyle(SlabButtonStyle(tint: Palette.accent))
-            .disabled(!isRunning || isImporting)
+            // Not gated on `isRunning`: the server stages an import for a
+            // stopped profile and applies it at the next launch.
+            .disabled(isImporting)
             .fileImporter(
                 isPresented: $showingFilePicker,
                 allowedContentTypes: [.json, .plainText, .data],
                 allowsMultipleSelection: false
             ) { result in
                 guard case let .success(urls) = result, let url = urls.first else { return }
-                guard url.startAccessingSecurityScopedResource() else { return }
-                defer { url.stopAccessingSecurityScopedResource() }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 if let data = try? Data(contentsOf: url) {
                     onImport(data)
                 }
@@ -204,9 +219,22 @@ struct CookiesView: View {
             Image(systemName: "exclamationmark.circle")
                 .font(.system(size: 12))
                 .foregroundStyle(Palette.textFaint)
-            Text("Launch this profile to view or import cookies.")
+            Text("Launch this profile to view cookies. Importing while it is stopped stages them for the next launch.")
                 .font(Typo.small)
                 .foregroundStyle(Palette.textFaint)
+        }
+    }
+
+    /// What a staged import looks like: no jar, so no rows — say plainly that
+    /// the cookies are waiting for the launch rather than missing.
+    private var stagedBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.accent)
+            Text("Staged for the next launch. The cookies are applied when this profile's browser starts.")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
         }
     }
 

@@ -90,6 +90,10 @@ final class AppModel {
     var pendingAgentPrompt: String?
     /// Profile id whose Agent subnav should open; ProfileDetailView consumes and clears.
     var pendingOpenProfileAgent: String?
+    /// Proxy id whose editor ProxiesView should open with the password field
+    /// focused. Set when a launch is blocked by a stored password that no longer
+    /// opens; ProxiesView consumes and clears.
+    var pendingFixProxyId: String?
     var logRevision: Int = 0
 
     /// Profile id whose detail draft differs from the saved spec, if any.
@@ -166,6 +170,7 @@ final class AppModel {
             proxies = []
             identities = []
             personas = []
+            running.removeAll()
             return
         }
         do {
@@ -178,9 +183,27 @@ final class AppModel {
             identities = (try? await fetchedIdentities) ?? identities
             personas = (try? await fetchedPersonas) ?? personas
             if let skin = try? await api.getSkin() { self.skin = skin }
+            if let cfg = try? await api.getAgentConfig() { self.agentConfig = cfg }
+            await syncRunningFromServer()
             syncSelection()
         } catch {
             report(error, doing: "load your data")
+        }
+    }
+
+    /// Reconciles `running` and `server.browserPorts` with the server's live
+    /// browser registry (`GET /running`), so browsers started by Agent tasks or
+    /// MCP — or closed directly in Chrome — stay in sync with the UI.
+    func syncRunningFromServer() async {
+        guard let api = server.api, let live = try? await api.listRunning() else { return }
+        let previousIds = Set(running.keys)
+        let currentIds = Set(live.keys)
+        for id in previousIds.subtracting(currentIds) {
+            forgetBrowser(for: id)
+        }
+        for (id, port) in live {
+            running[id] = port
+            server.noteBrowserLaunched(onDebugPort: port)
         }
     }
 
@@ -239,7 +262,15 @@ final class AppModel {
         )
     }
 
-    func createProfile(name: String, color: String?, proxyId: String?, homepage: String? = nil) async {
+    func createProfile(
+        name: String,
+        color: String?,
+        proxyId: String?,
+        homepage: String? = nil,
+        identityId: String? = nil,
+        personaId: String? = nil,
+        hardwarePreset: HardwareFootprintPreset? = nil
+    ) async {
         guard let api = server.api else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = trimmed.isEmpty ? uniqueName(basedOn: "New profile") : uniqueName(basedOn: trimmed)
@@ -248,12 +279,18 @@ final class AppModel {
             let trimmedHomepage = homepage.trimmingCharacters(in: .whitespacesAndNewlines)
             settings.homepage = trimmedHomepage.isEmpty ? nil : trimmedHomepage
         }
+        var geometry = WindowGeometry(maxWidth: nil, maxHeight: nil, minWidth: nil, minHeight: nil)
+        if let hardwarePreset {
+            hardwarePreset.apply(to: &settings, geometry: &geometry, enableNoise: true)
+        }
         let spec = ProfileSpec(
             name: finalName,
             color: color,
-            geometry: nil,
+            geometry: (geometry.maxWidth == nil && geometry.maxHeight == nil) ? nil : geometry,
             settings: settings,
-            proxyId: proxyId
+            proxyId: proxyId,
+            identityId: identityId,
+            personaId: personaId
         )
         do {
             let created = try await api.createProfile(spec)
@@ -345,11 +382,20 @@ final class AppModel {
         guard let api = server.api, let profile = profiles.first(where: { $0.id == id }) else { return }
         let draft = ProfileDraft(profile: profile)
         var spec = draft.spec
+        var clonedSettings = spec.settings
+        if clonedSettings?.canvasNoise == true
+            || clonedSettings?.audioNoise == true
+            || clonedSettings?.clientRectsNoise == true
+            || clonedSettings?.mediaDevicesSpoof == true
+            || clonedSettings?.noiseSeed != nil
+        {
+            clonedSettings?.noiseSeed = HardwareFootprintPreset.randomSeed()
+        }
         spec = ProfileSpec(
             name: uniqueName(basedOn: "\(profile.name) copy"),
             color: spec.color,
             geometry: spec.geometry,
-            settings: spec.settings,
+            settings: clonedSettings,
             proxyId: spec.proxyId,
             identityId: spec.identityId,
             personaId: spec.personaId
@@ -369,8 +415,9 @@ final class AppModel {
     /// Writes a spec. Every field is sent, because the server replaces rather
     /// than merges: an omitted key would come back as the default, not as what
     /// it was.
-    func save(profileId: String, spec: ProfileSpec) async {
-        guard let api = server.api else { return }
+    @discardableResult
+    func save(profileId: String, spec: ProfileSpec) async -> Bool {
+        guard let api = server.api else { return false }
         busy.insert(profileId)
         defer { busy.remove(profileId) }
         do {
@@ -379,8 +426,10 @@ final class AppModel {
             selectedProfileId = updated.id
             noteProfileDraftDirty(profileId: profileId, dirty: false)
             banner = Banner(level: .success, text: "Saved \(updated.name).")
+            return true
         } catch {
             report(error, doing: "save that profile")
+            return false
         }
     }
 
@@ -415,9 +464,13 @@ final class AppModel {
     /// Creates or replaces a proxy from a draft.
     ///
     /// The draft decides whether it is an insert or an update, so the editor
-    /// only has to hand over one thing.
+    /// only has to hand over one thing. `fixingCredentials` says this save is
+    /// the remedy for a launch 409 ("re-enter that proxy's password"), which
+    /// the editor knows because the 409 deep-linked it here; when set, and a
+    /// profile is selected, the success banner offers to relaunch that profile
+    /// rather than making the user find its Launch button again.
     @discardableResult
-    func save(_ draft: ProxyDraft) async -> ProxyView? {
+    func save(_ draft: ProxyDraft, fixingCredentials: Bool = false) async -> ProxyView? {
         guard let api = server.api else { return nil }
         guard let input = draft.input else {
             banner = Banner(
@@ -436,6 +489,26 @@ final class AppModel {
                 saved = try await api.createProxy(input)
             }
             await refresh()
+            // A fix for a launch 409: the password the launch was blocked on
+            // has just been re-entered, so offer to finish the job rather than
+            // leaving the user to find the profile and its Launch button again.
+            // Not armed for a plain edit of an unrelated proxy: a "Relaunch"
+            // that retries a launch the user never attempted reads as a
+            // non-sequitur.
+            if fixingCredentials, let profileId = selectedProfileId {
+                pendingFixProxyId = nil
+                let profileName =
+                    profiles.first { $0.id == profileId }?.name ?? "the profile"
+                banner = Banner(
+                    level: .success,
+                    text: "Saved \(saved.name) with the new password.",
+                    action: Banner.Action(
+                        title: "Relaunch \(profileName)",
+                        id: "relaunchAfterProxyFix:\(profileId)"
+                    )
+                )
+                return saved
+            }
             banner = Banner(level: .success, text: "Saved \(saved.name).")
             return saved
         } catch {
@@ -633,7 +706,13 @@ final class AppModel {
     // MARK: - Launch
 
     func launchSelected(themed: Bool = false) async {
-        guard let api = server.api, let profile = selectedProfile else { return }
+        guard let id = selectedProfileId else { return }
+        await launch(profileId: id, themed: themed)
+    }
+
+    func launch(profileId: String, themed: Bool = false) async {
+        guard let api = server.api,
+              let profile = profiles.first(where: { $0.id == profileId }) else { return }
         busy.insert(profile.id)
         defer { busy.remove(profile.id) }
         do {
@@ -645,13 +724,36 @@ final class AppModel {
                 level: .success,
                 text: "Launched \(profile.name) on \(result.engine) (port \(result.debugPort))\(themeNote)."
             )
+            // The launch drained any staged cookie import into the jar, so a
+            // "staged for the next launch" report is now describing something
+            // that has already happened and would read as still pending. The
+            // list is re-read at the same time: the cookies exist now, and
+            // seeing them is the whole point of having staged them. Silent on
+            // failure — a browser that cannot be listed this second is not a
+            // launch failure, and replacing the launch banner with a cookie
+            // error would say that it was.
+            if lastImportResult[profile.id]?.staged == true {
+                lastImportResult.removeValue(forKey: profile.id)
+                if let listed = try? await api.listCookies(profileId: profile.id) {
+                    cookies[profile.id] = listed
+                }
+            }
         } catch {
+            if let error = error as? HollowAPIError, error.isConflict {
+                await syncRunningFromServer()
+            }
             report(error, doing: themed ? "launch that profile themed" : "launch that profile")
         }
     }
 
     func stopSelected() async {
-        guard let api = server.api, let profile = selectedProfile else { return }
+        guard let id = selectedProfileId else { return }
+        await stop(profileId: id)
+    }
+
+    func stop(profileId: String) async {
+        guard let api = server.api,
+              let profile = profiles.first(where: { $0.id == profileId }) else { return }
         busy.insert(profile.id)
         defer { busy.remove(profile.id) }
         do {
@@ -744,33 +846,41 @@ final class AppModel {
         }
     }
 
-    /// Imports cookies from a file (Netscape `cookies.txt` or JSON).
+    /// Imports cookies from a file (Netscape `cookies.txt` or JSON), running
+    /// or not.
     ///
     /// The server detects the format. The result includes both what was accepted
-    /// and what was refused, so the UI can explain partial imports.
+    /// and what was refused, so the UI can explain partial imports. A stopped
+    /// profile stages the import and applies it at the next launch, so a live
+    /// browser is not a precondition.
     func importCookies(profileId: String, fileData: Data) async {
         guard let api = server.api else { return }
-        guard running[profileId] != nil else {
-            banner = Banner(
-                level: .info,
-                text: "Launch that profile first — cookies are injected into its running browser."
-            )
-            return
-        }
         importingCookies.insert(profileId)
         defer { importingCookies.remove(profileId) }
         do {
             let result = try await api.importCookies(profileId: profileId, fileData: fileData)
             lastImportResult[profileId] = result
-            // Refresh the list to show the newly imported cookies.
-            cookies[profileId] = try await api.listCookies(profileId: profileId)
+            if running[profileId] != nil {
+                // Refresh the list to show the newly imported cookies. Only
+                // when a browser is up: a staged import has no jar to list,
+                // and re-listing would replace the view with "no cookies" —
+                // the wrong answer for an import that worked.
+                cookies[profileId] = try await api.listCookies(profileId: profileId)
+            }
             let skippedNote = result.skipped.isEmpty
                 ? ""
                 : " (\(result.skipped.count) skipped)"
-            banner = Banner(
-                level: .success,
-                text: "Imported \(result.cookies.count) cookie\(result.cookies.count == 1 ? "" : "s")\(skippedNote)."
-            )
+            if result.staged {
+                banner = Banner(
+                    level: .success,
+                    text: "Staged for the next launch\(skippedNote)."
+                )
+            } else {
+                banner = Banner(
+                    level: .success,
+                    text: "Imported \(result.cookies.count) cookie\(result.cookies.count == 1 ? "" : "s")\(skippedNote)."
+                )
+            }
         } catch {
             report(error, doing: "import cookies")
         }
@@ -832,14 +942,14 @@ final class AppModel {
             agentConfig = try await api.getAgentConfig()
         } catch {
             agentConfig = AgentConfigView(
-                baseUrl: "http://gx10.local:8002/v1",
+                baseUrl: "http://100.67.13.78:9999/v1",
                 model: "UI-Venus",
                 hasApiKey: false,
                 endpoints: [
                     LocalEndpointView(
                         id: "default",
                         name: "Default",
-                        baseUrl: "http://gx10.local:8002/v1",
+                        baseUrl: "http://100.67.13.78:9999/v1",
                         model: "UI-Venus",
                         hasApiKey: false
                     )
@@ -915,7 +1025,13 @@ final class AppModel {
     /// Ownership: the API process runs the loop (`tokio::spawn`). This app only
     /// mirrors status. Closing Profile → Agent, switching tabs, or minimizing
     /// must **not** cancel the run — only ``cancelAgentTask`` / Stop does.
-    func startAgentTask(profileId: String, task: String, url: String?, credentials: [SiteCredentialModel]) async {
+    func startAgentTask(
+        profileId: String,
+        task: String,
+        url: String?,
+        maxSteps: Int? = nil,
+        credentials: [SiteCredentialModel]
+    ) async {
         guard let api = server.api else {
             banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
             return
@@ -927,7 +1043,7 @@ final class AppModel {
         agentBusy.insert(profileId)
         defer { agentBusy.remove(profileId) }
         do {
-            let spec = AgentTaskSpec(task: task, url: url, maxSteps: nil, credentials: credentials)
+            let spec = AgentTaskSpec(task: task, url: url, maxSteps: maxSteps, credentials: credentials)
             let created = try await api.startTask(profileId: profileId, spec: spec)
             if let i = agentTasks.firstIndex(where: { $0.id == created.id }) {
                 agentTasks[i] = created
@@ -936,6 +1052,7 @@ final class AppModel {
             }
             recordAgentPrompt(task)
             banner = Banner(level: .success, text: "Agent task started — runs until Cancel or it finishes.")
+            await syncRunningFromServer()
             refreshAgentTaskLoop()
         } catch {
             report(error, doing: "start that agent task")
@@ -1014,6 +1131,7 @@ final class AppModel {
                 }
                 do {
                     let latest = try await api.listTasks()
+                    await self.syncRunningFromServer()
                     await MainActor.run {
                         self.agentTasks = latest
                         for task in latest where previouslyLive.contains(task.id) && !task.isLive {
@@ -1075,6 +1193,15 @@ final class AppModel {
         var action: Banner.Action? = nil
         if let apiErr = error as? HollowAPIError {
             switch apiErr {
+            case let .proxyCredential(_, _, proxyId, proxyName):
+                // Launch was blocked by a stored password that no longer opens.
+                // The fix is two clicks away: open that proxy's editor with
+                // the password field focused. The banner keeps the sentence too
+                // — the button is the shortcut, not the whole story.
+                action = Banner.Action(
+                    title: "Fix \(proxyName)…",
+                    id: "fixProxyCredentials:\(proxyId)"
+                )
             case let .server(status, _) where status == 409:
                 if lower.contains("not running") || lower.contains("stopped") {
                     action = Banner.Action(title: "Launch", id: "launchSelected")
@@ -1083,17 +1210,13 @@ final class AppModel {
                 } else if lower.contains("proxy") {
                     action = Banner.Action(title: "Proxies", id: "openProxies")
                 }
+            case .server:
+                break
             case .transport(_):
                 if !serverState.isRunning {
                     action = Banner.Action(title: "Start server", id: "startServer")
                 } else {
                     action = Banner.Action(title: "Refresh", id: "refresh")
-                }
-            default:
-                if lower.contains("engine") || lower.contains("chromium") || lower.contains("binary") {
-                    action = Banner.Action(title: "Help", id: "openHelp")
-                } else if lower.contains("preference") || lower.contains("themed") {
-                    action = Banner.Action(title: "Preferences", id: "openPreferences")
                 }
             }
         } else if !serverState.isRunning {
@@ -1124,7 +1247,20 @@ final class AppModel {
         case "refresh":
             Task { await refresh() }
             return nil
+        case let id where id.hasPrefix("relaunchAfterProxyFix:"):
+            let profileId = String(id.dropFirst("relaunchAfterProxyFix:".count))
+            selectedProfileId = profileId
+            let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
+            Task { await launchSelected(themed: themed) }
+            return nil
         case "openProxies":
+            return .proxies
+        case let id where id.hasPrefix("fixProxyCredentials:"):
+            // Remembered, not just navigated: the profile that failed to launch
+            // is still selected, and once the password is re-entered the offer
+            // to relaunch has to name what it will retry.
+            let proxyId = String(id.dropFirst("fixProxyCredentials:".count))
+            pendingFixProxyId = proxyId
             return .proxies
         case "openPreferences":
             return .preferences
@@ -1366,6 +1502,234 @@ struct ProxyDraft: Equatable {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
+
+    /// Parses common proxy string formats (`scheme://user:pass@host:port`,
+    /// `user:pass@host:port`, `host:port:user:pass`, or `host:port`) and updates
+    /// the draft's endpoint and credentials fields in place. Returns `true` when
+    /// a valid `host` and `port` (`1...65535`) were extracted.
+    @discardableResult
+    mutating func applyQuickPaste(_ raw: String) -> Bool {
+        var remainder = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !remainder.isEmpty else { return false }
+
+        var parsedKind: ProxyKind?
+        var remoteDns: Bool?
+
+        if let schemeRange = remainder.range(of: "://") {
+            let scheme = remainder[..<schemeRange.lowerBound].lowercased()
+            switch scheme {
+            case "socks5":
+                parsedKind = .socks5
+            case "socks5h":
+                parsedKind = .socks5
+                remoteDns = true
+            case "http", "https":
+                parsedKind = .http
+            case "wireguard", "wg", "wire_guard":
+                parsedKind = .wireGuard
+            default:
+                return false
+            }
+            remainder = String(remainder[schemeRange.upperBound...])
+        }
+
+        if let slashIdx = remainder.firstIndex(of: "/") {
+            remainder = String(remainder[..<slashIdx])
+        }
+
+        var parsedHost = ""
+        var parsedPort = 0
+        var parsedUser: String?
+        var parsedPass: String?
+
+        if let atIdx = remainder.lastIndex(of: "@") {
+            let authPart = String(remainder[..<atIdx])
+            let hostPortPart = String(remainder[remainder.index(after: atIdx)...])
+            guard let colonIdx = hostPortPart.lastIndex(of: ":") else { return false }
+            let h = String(hostPortPart[..<colonIdx]).trimmingCharacters(in: .whitespaces)
+            let pStr = String(hostPortPart[hostPortPart.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
+            guard !h.isEmpty, let p = Int(pStr), (1...65535).contains(p) else { return false }
+            parsedHost = h
+            parsedPort = p
+
+            if let authColon = authPart.firstIndex(of: ":") {
+                let u = String(authPart[..<authColon])
+                let pw = String(authPart[authPart.index(after: authColon)...])
+                if !u.isEmpty && !pw.isEmpty {
+                    parsedUser = u.removingPercentEncoding ?? u
+                    parsedPass = pw.removingPercentEncoding ?? pw
+                }
+            }
+        } else {
+            let parts = remainder.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+            if parts.count == 2 {
+                let h = parts[0].trimmingCharacters(in: .whitespaces)
+                let pStr = parts[1].trimmingCharacters(in: .whitespaces)
+                guard !h.isEmpty, let p = Int(pStr), (1...65535).contains(p) else { return false }
+                parsedHost = h
+                parsedPort = p
+            } else if parts.count >= 4 {
+                let h = parts[0].trimmingCharacters(in: .whitespaces)
+                let pStr = parts[1].trimmingCharacters(in: .whitespaces)
+                let u = parts[2]
+                let pw = parts[3...].joined(separator: ":")
+                guard !h.isEmpty, let p = Int(pStr), (1...65535).contains(p), !u.isEmpty, !pw.isEmpty else {
+                    return false
+                }
+                parsedHost = h
+                parsedPort = p
+                parsedUser = u
+                parsedPass = pw
+            } else {
+                return false
+            }
+        }
+
+        if let parsedKind {
+            kind = parsedKind
+        }
+        if let remoteDns {
+            socksRemoteDns = remoteDns
+        } else if parsedKind == .socks5 && isNew {
+            socksRemoteDns = true
+        }
+        host = parsedHost
+        port = String(parsedPort)
+        if let parsedUser, let parsedPass {
+            username = parsedUser
+            password = parsedPass
+        }
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            name = parsedHost
+        }
+        return true
+    }
+}
+
+/// A 1-click city/region preset for `IdentityDraft`.
+struct GeoIdentityPreset: Identifiable, Hashable, Sendable {
+    let id: String
+    let city: String
+    let countryCode: String
+    let timezone: String
+    let timezoneOffsetMinutes: Int
+    let language: String
+    let languagesCSV: String
+    let latitude: String
+    let longitude: String
+
+    static let all: [GeoIdentityPreset] = [
+        GeoIdentityPreset(
+            id: "us-nyc",
+            city: "New York",
+            countryCode: "US",
+            timezone: "America/New_York",
+            timezoneOffsetMinutes: -300,
+            language: "en-US",
+            languagesCSV: "en-US, en",
+            latitude: "40.7128",
+            longitude: "-74.0060"
+        ),
+        GeoIdentityPreset(
+            id: "us-lax",
+            city: "Los Angeles",
+            countryCode: "US",
+            timezone: "America/Los_Angeles",
+            timezoneOffsetMinutes: -480,
+            language: "en-US",
+            languagesCSV: "en-US, en",
+            latitude: "34.0522",
+            longitude: "-118.2437"
+        ),
+        GeoIdentityPreset(
+            id: "gb-lon",
+            city: "London",
+            countryCode: "GB",
+            timezone: "Europe/London",
+            timezoneOffsetMinutes: 0,
+            language: "en-GB",
+            languagesCSV: "en-GB, en",
+            latitude: "51.5074",
+            longitude: "-0.1278"
+        ),
+        GeoIdentityPreset(
+            id: "de-ber",
+            city: "Berlin",
+            countryCode: "DE",
+            timezone: "Europe/Berlin",
+            timezoneOffsetMinutes: 60,
+            language: "de-DE",
+            languagesCSV: "de-DE, de, en-US, en",
+            latitude: "52.5200",
+            longitude: "13.4050"
+        ),
+        GeoIdentityPreset(
+            id: "nl-ams",
+            city: "Amsterdam",
+            countryCode: "NL",
+            timezone: "Europe/Amsterdam",
+            timezoneOffsetMinutes: 60,
+            language: "nl-NL",
+            languagesCSV: "nl-NL, nl, en-US, en",
+            latitude: "52.3676",
+            longitude: "4.9041"
+        ),
+        GeoIdentityPreset(
+            id: "fr-par",
+            city: "Paris",
+            countryCode: "FR",
+            timezone: "Europe/Paris",
+            timezoneOffsetMinutes: 60,
+            language: "fr-FR",
+            languagesCSV: "fr-FR, fr, en-US, en",
+            latitude: "48.8566",
+            longitude: "2.3522"
+        ),
+        GeoIdentityPreset(
+            id: "jp-tyo",
+            city: "Tokyo",
+            countryCode: "JP",
+            timezone: "Asia/Tokyo",
+            timezoneOffsetMinutes: 540,
+            language: "ja-JP",
+            languagesCSV: "ja-JP, ja, en-US, en",
+            latitude: "35.6762",
+            longitude: "139.6503"
+        ),
+        GeoIdentityPreset(
+            id: "sg-sin",
+            city: "Singapore",
+            countryCode: "SG",
+            timezone: "Asia/Singapore",
+            timezoneOffsetMinutes: 480,
+            language: "en-SG",
+            languagesCSV: "en-SG, en",
+            latitude: "1.3521",
+            longitude: "103.8198"
+        ),
+        GeoIdentityPreset(
+            id: "au-syd",
+            city: "Sydney",
+            countryCode: "AU",
+            timezone: "Australia/Sydney",
+            timezoneOffsetMinutes: 600,
+            language: "en-AU",
+            languagesCSV: "en-AU, en",
+            latitude: "-33.8688",
+            longitude: "151.2093"
+        ),
+        GeoIdentityPreset(
+            id: "ca-tor",
+            city: "Toronto",
+            countryCode: "CA",
+            timezone: "America/Toronto",
+            timezoneOffsetMinutes: -300,
+            language: "en-CA",
+            languagesCSV: "en-CA, en",
+            latitude: "43.6532",
+            longitude: "-79.3832"
+        ),
+    ]
 }
 
 
@@ -1433,6 +1797,15 @@ struct IdentityDraft: Equatable {
     var title: String {
         let tz = timezone.trimmingCharacters(in: .whitespacesAndNewlines)
         return tz.isEmpty ? "Identity" : tz
+    }
+
+    mutating func applyPreset(_ preset: GeoIdentityPreset) {
+        timezone = preset.timezone
+        timezoneOffsetMinutes = String(preset.timezoneOffsetMinutes)
+        language = preset.language
+        languagesCSV = preset.languagesCSV
+        latitude = preset.latitude
+        longitude = preset.longitude
     }
 }
 

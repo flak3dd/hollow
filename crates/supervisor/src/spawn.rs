@@ -68,21 +68,31 @@ pub struct RunningInstance {
     pub profile_id: ProfileId,
     /// `None` in tests and for instances adopted from a lock row.
     pub child: Option<Child>,
+    /// The process id, held separately from `child` so a pid probe still works
+    /// once there is no handle to ask — which is the whole point of an adopted
+    /// instance. `None` when the instance never had a process (tests).
+    pub pid: Option<u32>,
     pub debug_port: u16,
 }
 
 impl RunningInstance {
-    /// True when the process has exited. `None` for adopted instances, where
-    /// we have no handle and must fall back to a pid probe.
+    /// True when the process has exited.
+    ///
+    /// A `Child` handle answers this exactly. An adopted instance has no
+    /// handle, so this falls back to the pid probe; an instance with neither
+    /// counts as exited, because nothing is known to be alive.
     pub fn has_exited(&mut self) -> bool {
-        match self.child.as_mut() {
-            Some(c) => matches!(c.try_wait(), Ok(Some(_))),
-            None => !crate::lock::pid_is_alive(self.pid_hint().unwrap_or(0)),
+        if let Some(c) = self.child.as_mut() {
+            return matches!(c.try_wait(), Ok(Some(_)));
+        }
+        match self.pid_hint() {
+            Some(pid) => !crate::lock::pid_is_alive(pid),
+            None => true,
         }
     }
 
     fn pid_hint(&self) -> Option<u32> {
-        self.child.as_ref().map(|c| c.id())
+        self.child.as_ref().map(|c| c.id()).or(self.pid)
     }
 }
 
@@ -173,9 +183,11 @@ impl Supervisor {
             })?;
 
         self.ports.insert(req.debug_port);
+        let pid = Some(child.id());
         Ok(RunningInstance {
             profile_id: req.profile_id,
             child: Some(child),
+            pid,
             debug_port: req.debug_port,
         })
     }

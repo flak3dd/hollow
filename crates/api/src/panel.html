@@ -150,8 +150,8 @@ button:hover { filter: brightness(1.08); }
       <input name="port" placeholder="port" inputmode="numeric" style="flex:0 0 5rem" required>
       <select name="kind" style="flex:0 0 7rem">
         <option value="http">http</option>
-        <option value="https">https</option>
         <option value="socks5">socks5</option>
+        <option value="wire_guard">wire_guard</option>
       </select>
       <input name="username" placeholder="user (optional)" autocomplete="off"
              style="flex:0 0 9rem">
@@ -200,8 +200,10 @@ function currentSkin() {
   const accent = ACCENTS.find((a) => ACCENT_HEX[a] === pick("--accent")) || "indigo";
   const radius = pick("--radius") === "0px" ? "sharp" : pick("--radius") === "999px" ? "pill" : "rounded";
   const dark = pick("--bg") === "#16161a";
+  const styleText = (document.querySelector("style") && document.querySelector("style").textContent) || "";
+  const isAuto = styleText.includes("prefers-color-scheme");
   return {
-    theme: window.matchMedia("(prefers-color-scheme: dark)").matches ? "auto" : dark ? "dark" : "light",
+    theme: isAuto ? "auto" : dark ? "dark" : "light",
     accent, radius,
     density: pick("--font") === "13px" ? "compact" : "comfortable",
   };
@@ -250,8 +252,16 @@ function settingsSummary(p) {
   if (s.user_agent) bits.push("custom user agent");
   if (s.timezone) bits.push(s.timezone);
   if (s.accept_languages) bits.push("languages set");
+  if (s.auto_adjust_from_proxy_geo) bits.push("proxy geo sync");
+  if (s.hardware_concurrency) bits.push(s.hardware_concurrency + " cores");
+  if (s.device_memory) bits.push(s.device_memory + " GB RAM");
+  if (s.webgl_renderer) bits.push("custom GPU");
+  if (s.screen_width && s.screen_height) bits.push(s.screen_width + "×" + s.screen_height);
+  if (s.canvas_noise || s.audio_noise || s.client_rects_noise || s.media_devices_spoof) bits.push("noise active");
   const extra = (s.extra_args || []).length;
   if (extra) bits.push(extra + " extra argument" + (extra === 1 ? "" : "s"));
+  const exts = (s.extensions || []).length;
+  if (exts) bits.push(exts + " extension" + (exts === 1 ? "" : "s"));
   return bits.join(" · ");
 }
 
@@ -394,7 +404,7 @@ function renderSkins() {
       : field === "radius" ? ["sharp", "rounded", "pill"]
       : ["compact", "comfortable"];
     for (const value of values) {
-      const b = el("button", { class: "skin-pick", type: "button" }, []);
+      const b = el("button", { class: "skin-pick", type: "button", "data-field": field }, []);
       b.setAttribute("aria-pressed", String(skin[field] === value));
       if (field === "accent") {
         const sw = el("span", { class: "swatch" });
@@ -403,7 +413,9 @@ function renderSkins() {
       }
       b.append(document.createTextNode(value));
       b.addEventListener("click", async () => {
-        for (const other of host.querySelectorAll("button")) other.setAttribute("aria-pressed", "false");
+        for (const other of host.querySelectorAll('button[data-field="' + field + '"]')) {
+          other.setAttribute("aria-pressed", "false");
+        }
         b.setAttribute("aria-pressed", "true");
         skin[field] = value;
         const body = {};

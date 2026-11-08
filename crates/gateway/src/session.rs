@@ -236,7 +236,22 @@ impl SessionManager {
         let overrides = {
             let conn = self.conn.lock().expect("conn poisoned");
             let profile = hollow_store::get_profile(&conn, &profile_id)?;
-            profile.settings.post_launch_overrides()
+            let identity = match profile.identity_id.as_ref() {
+                Some(id) => hollow_store::IdentityStore::new(&conn).get(id).ok(),
+                None => None,
+            };
+            let proxy_country = match profile.proxy_id.as_ref() {
+                Some(pid) => ProxyStore::new(&conn, &self.secrets)
+                    .get_summary(pid)
+                    .ok()
+                    .and_then(|s| s.expected_country),
+                None => None,
+            };
+            hollow_core::resolve_post_launch_overrides(
+                &profile.settings,
+                identity.as_ref(),
+                proxy_country.as_deref(),
+            )
         };
         self.launch_with_overrides(profile_id, opts, &overrides)
             .await
@@ -361,6 +376,7 @@ impl SessionManager {
         let (target, client) = self.attach(port, &mut instance).await?;
 
         if let Err(e) = self.finish_setup(&client, overrides).await {
+            client.close().await;
             self.unwind(port, &mut instance);
             return Err(e);
         }
@@ -377,6 +393,7 @@ impl SessionManager {
             match crate::supervise_overrides(port, overrides).await {
                 Ok(w) => Some(w),
                 Err(e) => {
+                    client.close().await;
                     self.unwind(port, &mut instance);
                     return Err(e.into());
                 }
@@ -612,6 +629,7 @@ impl SessionManager {
     /// [`SessionManager::assert_launchable`] knows how to clear, rather than a
     /// clean row for a browser that is still running.
     async fn teardown(&self, session: &Arc<Session>) {
+        session.client.close().await;
         let port = {
             let mut guard = session._instance.lock().expect("instance poisoned");
             let port = guard.debug_port;

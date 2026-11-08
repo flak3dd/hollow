@@ -20,6 +20,16 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 pub struct CdpEvent {
     pub method: String,
     pub params: Value,
+    /// The flattened session the event came from, when it came from one.
+    ///
+    /// A browser-level connection with `flatten: true` multiplexes every
+    /// attached target over one socket, and Chrome puts the routing id in the
+    /// frame's top-level `sessionId` rather than inside `params`. Only some
+    /// events repeat it inside `params` (`Target.attachedToTarget` does, a
+    /// page's `Runtime.bindingCalled` does not), so a subscriber that has to
+    /// answer the target that spoke - rather than the browser - has nothing to
+    /// read without this.
+    pub session_id: Option<String>,
 }
 
 /// Receiver of protocol events. Dropping it unsubscribes.
@@ -322,6 +332,10 @@ fn spawn_reader(inner: Arc<Inner>, mut stream: WsStream) {
                     let event = CdpEvent {
                         method: method.to_string(),
                         params: value.get("params").cloned().unwrap_or(Value::Null),
+                        session_id: value
+                            .get("sessionId")
+                            .and_then(|s| s.as_str())
+                            .map(str::to_string),
                     };
                     let subs = inner.subscribers.lock().await;
                     if let Some(list) = subs.get(method) {

@@ -84,6 +84,24 @@ pub const MAX_EXTENSION_PATH_BYTES: usize = 4096;
 /// attempt to stuff Preferences / the command line, not a URL.
 pub const MAX_HOMEPAGE_BYTES: usize = 2048;
 
+/// Maximum length of a WebGL vendor override, in bytes.
+pub const MAX_WEBGL_VENDOR_BYTES: usize = 256;
+
+/// Maximum length of a WebGL renderer override, in bytes.
+pub const MAX_WEBGL_RENDERER_BYTES: usize = 512;
+
+/// Maximum logical CPU core count accepted by `hardware_concurrency`.
+pub const MAX_HARDWARE_CONCURRENCY: u32 = 128;
+
+/// Maximum device memory (in GB) accepted by `device_memory`.
+pub const MAX_DEVICE_MEMORY_GB: u32 = 128;
+
+/// Minimum screen dimension accepted by `screen_width` / `screen_height`.
+pub const MIN_SCREEN_DIMENSION: u32 = 200;
+
+/// Maximum screen dimension accepted by `screen_width` / `screen_height`.
+pub const MAX_SCREEN_DIMENSION: u32 = 16384;
+
 /// The per-profile browser configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
@@ -144,6 +162,50 @@ pub struct BrowserSettings {
     /// Hollow records it as such rather than burying it in a flag list.
     pub hide_automation: bool,
 
+    /// Override `navigator.hardwareConcurrency` (logical CPU cores, 1..=128).
+    #[serde(default)]
+    pub hardware_concurrency: Option<u32>,
+
+    /// Override `navigator.deviceMemory` in gigabytes (1..=128).
+    #[serde(default)]
+    pub device_memory: Option<u32>,
+
+    /// Override WebGL `UNMASKED_VENDOR_WEBGL` (`0x9245`).
+    #[serde(default)]
+    pub webgl_vendor: Option<String>,
+
+    /// Override WebGL `UNMASKED_RENDERER_WEBGL` (`0x9246`).
+    #[serde(default)]
+    pub webgl_renderer: Option<String>,
+
+    /// Apply deterministic per-profile noise to 2D Canvas readbacks (`toDataURL`, `getImageData`).
+    #[serde(default)]
+    pub canvas_noise: bool,
+
+    /// Apply deterministic per-profile noise to `AudioBuffer.prototype.getChannelData`.
+    #[serde(default)]
+    pub audio_noise: bool,
+
+    /// Apply deterministic sub-pixel noise to `DOMRect` (`getBoundingClientRect`, `getClientRects`).
+    #[serde(default)]
+    pub client_rects_noise: bool,
+
+    /// Spoof `navigator.mediaDevices.enumerateDevices()` with deterministic per-profile device IDs.
+    #[serde(default)]
+    pub media_devices_spoof: bool,
+
+    /// Optional deterministic seed for Canvas, AudioContext, ClientRects, and MediaDevices noise.
+    #[serde(default)]
+    pub noise_seed: Option<u64>,
+
+    /// Override `screen.width` and `screen.availWidth` in CSS pixels (200..=16384).
+    #[serde(default)]
+    pub screen_width: Option<u32>,
+
+    /// Override `screen.height` and `screen.availHeight` in CSS pixels (200..=16384).
+    #[serde(default)]
+    pub screen_height: Option<u32>,
+
     /// Extra Chrome arguments, subject to [`RESERVED_ARGS`].
     pub extra_args: Vec<String>,
 
@@ -182,6 +244,17 @@ impl Default for BrowserSettings {
             homepage: Some(DEFAULT_HOMEPAGE.to_string()),
             auto_adjust_from_proxy_geo: false,
             hide_automation: false,
+            hardware_concurrency: None,
+            device_memory: None,
+            webgl_vendor: None,
+            webgl_renderer: None,
+            canvas_noise: false,
+            audio_noise: false,
+            client_rects_noise: false,
+            media_devices_spoof: false,
+            noise_seed: None,
+            screen_width: None,
+            screen_height: None,
             extra_args: Vec::new(),
             extensions: Vec::new(),
         }
@@ -219,6 +292,17 @@ pub struct PostLaunchOverrides {
     pub accept_languages: Option<String>,
     pub timezone: Option<String>,
     pub geolocation: Option<GeolocationOverride>,
+    pub hardware_concurrency: Option<u32>,
+    pub device_memory: Option<u32>,
+    pub webgl_vendor: Option<String>,
+    pub webgl_renderer: Option<String>,
+    pub canvas_noise: bool,
+    pub audio_noise: bool,
+    pub client_rects_noise: bool,
+    pub media_devices_spoof: bool,
+    pub noise_seed: Option<u64>,
+    pub screen_width: Option<u32>,
+    pub screen_height: Option<u32>,
 }
 
 impl BrowserSettings {
@@ -229,6 +313,17 @@ impl BrowserSettings {
             accept_languages: self.accept_languages.clone(),
             timezone: self.timezone.clone(),
             geolocation: None,
+            hardware_concurrency: self.hardware_concurrency,
+            device_memory: self.device_memory,
+            webgl_vendor: self.webgl_vendor.clone(),
+            webgl_renderer: self.webgl_renderer.clone(),
+            canvas_noise: self.canvas_noise,
+            audio_noise: self.audio_noise,
+            client_rects_noise: self.client_rects_noise,
+            media_devices_spoof: self.media_devices_spoof,
+            noise_seed: self.noise_seed,
+            screen_width: self.screen_width,
+            screen_height: self.screen_height,
         }
     }
 
@@ -260,6 +355,73 @@ impl BrowserSettings {
 
         if let Some(home) = &self.homepage {
             validate_homepage(home)?;
+        }
+
+        if let Some(cores) = self.hardware_concurrency {
+            if cores == 0 || cores > MAX_HARDWARE_CONCURRENCY {
+                return Err(DomainError::InvalidHardwareConcurrency {
+                    max: MAX_HARDWARE_CONCURRENCY,
+                    got: cores,
+                });
+            }
+        }
+
+        if let Some(mem) = self.device_memory {
+            if mem == 0 || mem > MAX_DEVICE_MEMORY_GB {
+                return Err(DomainError::InvalidDeviceMemory {
+                    max: MAX_DEVICE_MEMORY_GB,
+                    got: mem,
+                });
+            }
+        }
+
+        if let Some(vendor) = &self.webgl_vendor {
+            if vendor.trim().is_empty() {
+                return Err(DomainError::InvalidWebglVendor {
+                    reason: "it must not be empty",
+                });
+            }
+            if vendor.len() > MAX_WEBGL_VENDOR_BYTES {
+                return Err(DomainError::InvalidWebglVendor {
+                    reason: "it exceeds the maximum length (256 bytes)",
+                });
+            }
+            if vendor.contains(|c: char| c.is_control()) {
+                return Err(DomainError::InvalidWebglVendor {
+                    reason: "it contains a control character",
+                });
+            }
+        }
+
+        if let Some(renderer) = &self.webgl_renderer {
+            if renderer.trim().is_empty() {
+                return Err(DomainError::InvalidWebglRenderer {
+                    reason: "it must not be empty",
+                });
+            }
+            if renderer.len() > MAX_WEBGL_RENDERER_BYTES {
+                return Err(DomainError::InvalidWebglRenderer {
+                    reason: "it exceeds the maximum length (512 bytes)",
+                });
+            }
+            if renderer.contains(|c: char| c.is_control()) {
+                return Err(DomainError::InvalidWebglRenderer {
+                    reason: "it contains a control character",
+                });
+            }
+        }
+
+        for dim in [self.screen_width, self.screen_height]
+            .into_iter()
+            .flatten()
+        {
+            if !(MIN_SCREEN_DIMENSION..=MAX_SCREEN_DIMENSION).contains(&dim) {
+                return Err(DomainError::InvalidScreenDimension {
+                    min: MIN_SCREEN_DIMENSION,
+                    max: MAX_SCREEN_DIMENSION,
+                    got: dim,
+                });
+            }
         }
 
         if self.extra_args.len() > MAX_EXTRA_ARGS {
@@ -340,6 +502,100 @@ impl BrowserSettings {
     }
 }
 
+/// Resolves the complete [`PostLaunchOverrides`] for a profile launch.
+///
+/// Precedence:
+/// 1. When `settings.auto_adjust_from_proxy_geo` is on and `proxy_country` maps
+///    via [`crate::locale_for_country`], those defaults fill timezone and
+///    `Accept-Language` first.
+/// 2. When `identity` is `Some`, its timezone, `Accept-Language`, and
+///    geolocation win over step 1 and over free-form settings. Additionally, if
+///    `identity.claimed_os` differs from the host OS, any unset (`None`)
+///    hardware footprint fields (`user_agent`, `webgl_vendor`, `webgl_renderer`,
+///    `hardware_concurrency`, `device_memory`, `screen_width`, `screen_height`)
+///    are populated from `identity.claimed_os` defaults so the profile does not
+///    contradict its attached identity.
+/// 3. Finally, if `overrides.user_agent` names a non-host OS (e.g. Windows,
+///    Linux, or Android on a macOS host) and `webgl_renderer` is still `None`,
+///    a coherent WebGL vendor/renderer is synthesized for that OS so
+///    `WEBGL_debug_renderer_info` never leaks the host GPU under a foreign UA.
+pub fn resolve_post_launch_overrides(
+    settings: &BrowserSettings,
+    identity: Option<&crate::GeoIdentity>,
+    proxy_country: Option<&str>,
+) -> PostLaunchOverrides {
+    let mut effective = settings.clone();
+    let _ = crate::apply_proxy_geo_to_settings(&mut effective, proxy_country);
+    let mut overrides = effective.post_launch_overrides();
+
+    if let Some(identity) = identity {
+        overrides.timezone = Some(identity.timezone.clone());
+        overrides.accept_languages = Some(if identity.languages.is_empty() {
+            identity.language.clone()
+        } else {
+            identity.languages.join(",")
+        });
+        overrides.geolocation = Some(GeolocationOverride {
+            latitude: identity.latitude,
+            longitude: identity.longitude,
+            accuracy_metres: identity.accuracy_metres as f64,
+        });
+
+        let os = identity.claimed_os;
+        if os.as_str() != std::env::consts::OS {
+            if overrides.user_agent.is_none() {
+                overrides.user_agent = Some(os.default_user_agent().to_string());
+            }
+            if overrides.webgl_vendor.is_none() {
+                overrides.webgl_vendor = Some(os.default_webgl_vendor().to_string());
+            }
+            if overrides.webgl_renderer.is_none() {
+                overrides.webgl_renderer = Some(os.default_webgl_renderer().to_string());
+            }
+            if overrides.hardware_concurrency.is_none() {
+                overrides.hardware_concurrency = Some(os.default_hardware_concurrency());
+            }
+            if overrides.device_memory.is_none() {
+                overrides.device_memory = Some(os.default_device_memory());
+            }
+            if overrides.screen_width.is_none() && overrides.screen_height.is_none() {
+                let (w, h) = os.default_screen_size();
+                overrides.screen_width = Some(w);
+                overrides.screen_height = Some(h);
+            }
+        }
+    }
+
+    // Coherent GPU fallback when a custom User-Agent claims a non-host OS
+    // without an explicit WebGL renderer override.
+    if overrides.webgl_renderer.is_none() {
+        if let Some(ua) = overrides.user_agent.as_deref() {
+            let lower = ua.to_ascii_lowercase();
+            if lower.contains("android") {
+                if overrides.webgl_vendor.is_none() {
+                    overrides.webgl_vendor = Some("Google Inc. (ARM)".to_string());
+                }
+                overrides.webgl_renderer =
+                    Some("ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)".to_string());
+            } else if lower.contains("windows") {
+                let os = crate::ClaimedOs::Windows;
+                if overrides.webgl_vendor.is_none() {
+                    overrides.webgl_vendor = Some(os.default_webgl_vendor().to_string());
+                }
+                overrides.webgl_renderer = Some(os.default_webgl_renderer().to_string());
+            } else if lower.contains("x11") || lower.contains("linux") {
+                let os = crate::ClaimedOs::Linux;
+                if overrides.webgl_vendor.is_none() {
+                    overrides.webgl_vendor = Some(os.default_webgl_vendor().to_string());
+                }
+                overrides.webgl_renderer = Some(os.default_webgl_renderer().to_string());
+            }
+        }
+    }
+
+    overrides
+}
+
 /// Validates a homepage URL stored on [`BrowserSettings`].
 fn validate_homepage(home: &str) -> Result<(), DomainError> {
     let trimmed = home.trim();
@@ -398,7 +654,10 @@ mod tests {
         let s = BrowserSettings::default();
         assert!(!s.headless, "headful is the shipped behaviour");
         assert!(s.user_agent.is_none(), "no user agent override by default");
-        assert!(!s.auto_adjust_from_proxy_geo, "proxy geo auto-adjust is opt-in");
+        assert!(
+            !s.auto_adjust_from_proxy_geo,
+            "proxy geo auto-adjust is opt-in"
+        );
         assert_eq!(s.homepage.as_deref(), Some(DEFAULT_HOMEPAGE));
         assert!(!s.hide_automation);
         assert!(s.extra_args.is_empty());
@@ -587,11 +846,77 @@ mod tests {
             homepage: Some("https://example.com/".into()),
             auto_adjust_from_proxy_geo: true,
             hide_automation: true,
+            hardware_concurrency: Some(8),
+            device_memory: Some(16),
+            webgl_vendor: Some("Google Inc. (NVIDIA)".into()),
+            webgl_renderer: Some(
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)".into(),
+            ),
+            canvas_noise: true,
+            audio_noise: true,
+            client_rects_noise: true,
+            media_devices_spoof: true,
+            noise_seed: Some(0x9E37_79B9),
+            screen_width: Some(1920),
+            screen_height: Some(1080),
             extra_args: vec!["--mute-audio".into()],
             extensions: vec!["/opt/extensions/ublock".into()],
         };
         let j = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<BrowserSettings>(&j).unwrap(), s);
+    }
+
+    #[test]
+    fn non_host_claimed_os_identity_populates_coherent_hardware_footprint() {
+        let mut id = crate::GeoIdentity::new("Europe/Berlin", "de-DE", 52.52, 13.405);
+        id.claimed_os = crate::ClaimedOs::Windows;
+        let o = resolve_post_launch_overrides(&BrowserSettings::default(), Some(&id), None);
+        assert!(o.user_agent.as_deref().unwrap().contains("Windows NT 10.0"));
+        assert_eq!(o.webgl_vendor.as_deref(), Some("Google Inc. (NVIDIA)"));
+        assert!(o.webgl_renderer.as_deref().unwrap().contains("RTX 3060"));
+        assert_eq!(o.hardware_concurrency, Some(12));
+        assert_eq!(o.device_memory, Some(16));
+        assert_eq!(o.screen_width, Some(1920));
+        assert_eq!(o.screen_height, Some(1080));
+    }
+
+    #[test]
+    fn hardware_footprint_fields_validate_bounds() {
+        let bad_cores = BrowserSettings {
+            hardware_concurrency: Some(0),
+            ..Default::default()
+        };
+        assert!(matches!(
+            bad_cores.validate(),
+            Err(DomainError::InvalidHardwareConcurrency { .. })
+        ));
+
+        let bad_mem = BrowserSettings {
+            device_memory: Some(256),
+            ..Default::default()
+        };
+        assert!(matches!(
+            bad_mem.validate(),
+            Err(DomainError::InvalidDeviceMemory { .. })
+        ));
+
+        let bad_vendor = BrowserSettings {
+            webgl_vendor: Some("Google\nInc".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            bad_vendor.validate(),
+            Err(DomainError::InvalidWebglVendor { .. })
+        ));
+
+        let bad_renderer = BrowserSettings {
+            webgl_renderer: Some("   ".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            bad_renderer.validate(),
+            Err(DomainError::InvalidWebglRenderer { .. })
+        ));
     }
 
     // ---- homepage validation ----
@@ -641,7 +966,10 @@ mod tests {
     #[test]
     fn an_overlong_homepage_is_rejected() {
         let s = BrowserSettings {
-            homepage: Some(format!("https://example.com/{}", "x".repeat(MAX_HOMEPAGE_BYTES))),
+            homepage: Some(format!(
+                "https://example.com/{}",
+                "x".repeat(MAX_HOMEPAGE_BYTES)
+            )),
             ..Default::default()
         };
         assert!(matches!(
@@ -662,7 +990,10 @@ mod tests {
     #[test]
     fn deserialising_without_homepage_gives_none() {
         let s: BrowserSettings = serde_json::from_str(r#"{"headless":true}"#).unwrap();
-        assert!(s.homepage.is_none(), "absent homepage must not invent a URL on upgrade");
+        assert!(
+            s.homepage.is_none(),
+            "absent homepage must not invent a URL on upgrade"
+        );
     }
 
     // ---- extension validation ----

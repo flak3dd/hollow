@@ -4,15 +4,19 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Hollow</string>
 	<key>CFBundleExecutable</key>
 	<string>Hollow</string>
+	<key>CFBundleGetInfoString</key>
+	<string>Hollow 0.1.0 - Profile-isolated browser automation with per-profile proxying</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>dev.hollow.app</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Hollow</string>
-	<key>CFBundleDisplayName</key>
 	<string>Hollow</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
@@ -20,40 +24,38 @@
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
 	<string>0.1.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>LSBackgroundOnly</key>
+	<false/>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>LSUIElement</key>
+	<false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<false/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSAppleEventsEnabled</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Hollow launches and controls profile browsers and may need Automation access.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 Hollow Browser Automation. All rights reserved.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Hollow talks to hollow-api on your Mac and optional LAN model endpoints.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSRequiresAquaSystemAppearance</key>
+	<false/>
 	<key>NSSupportsAutomaticTermination</key>
 	<false/>
 	<key>NSSupportsSuddenTermination</key>
 	<false/>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-		<key>NSAllowsArbitraryLoads</key>
-		<false/>
-	</dict>
-	<key>LSBackgroundOnly</key>
-	<false/>
-	<key>LSUIElement</key>
-	<false/>
-	<key>NSRequiresAquaSystemAppearance</key>
-	<false/>
-	<key>NSAppleEventsEnabled</key>
-	<true/>
-	<key>LSApplicationCategoryType</key>
-	<string>public.app-category.developer-tools</string>
-	<key>NSHumanReadableCopyright</key>
-	<string>Copyright © 2026 Hollow Browser Automation. All rights reserved.</string>
-	<key>CFBundleGetInfoString</key>
-	<string>Hollow 0.1.0 - Profile-isolated browser automation with per-profile proxying</string>
-	<key>NSAppleEventsUsageDescription</key>
-	<string>Hollow launches and controls profile browsers and may need Automation access.</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>Hollow talks to hollow-api on your Mac and optional LAN model endpoints.</string>
 </dict>
 </plist>

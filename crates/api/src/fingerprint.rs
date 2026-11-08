@@ -120,11 +120,16 @@ pub async fn inspect(
         .await
         .map_err(|e| FingerprintError::Attach(e.to_string()))?;
 
-    let snapshot = collect(&client)
-        .await
-        .map_err(|e| FingerprintError::Collect(e.to_string()))?;
+    let snapshot = collect(&client).await;
+    client.close().await;
+    let snapshot = snapshot.map_err(|e| FingerprintError::Collect(e.to_string()))?;
 
-    let report = hollow_validator::check(&snapshot, &Expectation::default());
+    let mut expectation = Expectation::default();
+    if let Some((expected_os, headless_expected)) = launcher.expected_environment(id).await {
+        expectation.host_os = expected_os;
+        expectation.headless_expected = headless_expected;
+    }
+    let report = hollow_validator::check(&snapshot, &expectation);
 
     Ok(FingerprintReport {
         fatal_count: report.count_at(Severity::Fatal),

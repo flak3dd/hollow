@@ -362,6 +362,12 @@ const SNAPSHOT_SCRIPT: &str = r#"
   const visit = (root) => {
     const all = root.querySelectorAll('*');
     for (const n of all) {
+      // Hollow's own in-page chrome is not part of the page. The agent bar
+      // marks itself `data-hollow-ui`, and skipping it here is what keeps a
+      // model from seeing - and clicking - the Run button that would start a
+      // second task on the profile it is already driving.
+      if (n.hasAttribute && n.hasAttribute('data-hollow-ui')) continue;
+
       // Open shadow roots: a component's real controls live in here, and
       // querySelectorAll on the document never sees them.
       if (n.shadowRoot) {
@@ -941,6 +947,19 @@ mod tests {
         assert!(
             script.contains("n.shadowRoot"),
             "a component framework's controls would be invisible"
+        );
+    }
+
+    /// The agent bar is Hollow's own, and it lives in the page it is driving.
+    /// Without this skip, a model observing a page would be offered its own Run
+    /// button as a control to click - which starts a second task on a profile
+    /// that already has one.
+    #[test]
+    fn the_script_skips_hollows_own_in_page_ui() {
+        let script = build_script(&opts());
+        assert!(
+            script.contains("data-hollow-ui"),
+            "the agent bar would appear in the page it is driving"
         );
     }
 

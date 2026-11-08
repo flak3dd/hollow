@@ -188,7 +188,14 @@ pub const AWAIT_ASYNC: &str = r#"
   const out = {};
   // Two animation frames is the usual settling window: one for the
   // permissions promise to resolve, one for the iframe timeout callback to run.
-  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  // A 32ms timer races `requestAnimationFrame` so occluded/backgrounded windows
+  // (e.g., behind Hollow.app) never hang waiting for a paint tick.
+  await new Promise((r) => {
+    setTimeout(r, 32);
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => requestAnimationFrame(r));
+    }
+  });
   try {
     const s = await navigator.permissions.query({ name: "notifications" });
     out.permissions_notifications = s.state;

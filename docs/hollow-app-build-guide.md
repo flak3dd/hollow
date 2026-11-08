@@ -27,8 +27,10 @@ Hollow.app/
       Hollow              ← SwiftUI launcher (named Hollow, not HollowApp)
     Resources/
       hollow-api          ← Rust HTTP/MCP service binary
-    HollowApp.entitlements  ← copied when present; used by ad-hoc codesign
 ```
+
+The entitlements file (`apps/HollowApp/Resources/HollowApp.entitlements`) is
+**read** at signing time and deliberately not copied into the bundle — see §11.
 
 **Why `hollow-api` lives in `Contents/Resources`:** putting a second executable under `Contents/MacOS` confuses Gatekeeper about which binary is the app. `ServerController` resolves the API as a bundle resource (and also from checkout / `HOLLOW_API_BIN` when running via `swift run`).
 
@@ -120,8 +122,8 @@ Script: `apps/HollowApp/Scripts/bundle.sh`
 | 7 | Copy `Resources/Info.plist` → `Contents/Info.plist` |
 | 8 | Install `hollow-api` → `Contents/Resources/hollow-api` (mode `0755`) |
 | 9 | Write `PkgInfo` (`APPL????`) |
-| 10 | Copy entitlements if present |
-| 11 | `codesign --force --sign -` (ad-hoc). If codesign fails, script still exits 0 with a warning |
+| 10 | Read `Resources/HollowApp.entitlements` for step 11 (not copied into the bundle) |
+| 11 | `codesign --force --sign -` (ad-hoc) in three steps — helper, launcher, bundle seal — then `codesign --verify --strict`. A failure prints the reason and still exits 0 with a warning |
 
 Success message ends with:
 
@@ -129,6 +131,14 @@ Success message ends with:
 Built .../apps/HollowApp/build/Hollow.app
 Run it with: open "..."
 ```
+
+The icon, `Resources/AppIcon.icns`, is generated from `Resources/AppIcon.svg` — the seven-hexagon Hollow mark (one centre hexagon, six around it, in the app's accent blue on the dark rounded plate; the same cluster as the in-app `circle.hexagongrid.fill` status-band symbol). Edit the SVG, then regenerate with:
+
+```bash
+just icon          # = apps/HollowApp/Scripts/make-icon.sh
+```
+
+(needs `rsvg-convert` from Homebrew `librsvg`, plus macOS's `iconutil`). The `.icns` is build output — never hand-edit it. `bundle.sh` picks the regenerated file up on the next `just bundle`; branded per-profile browser copies rebuild too, because their reuse stamp records the icon's modification time. The pre-2026-11 "eyes" artwork is kept alongside as `AppIcon-legacy-eyes.icns` / `hollow-icon-legacy-eyes.png`.
 
 ---
 
@@ -159,7 +169,7 @@ Run the `HollowApp` scheme. Prefer `bundle.sh` before handing the app to someone
 |---|---|
 | `HOLLOW_API_BIN` | Absolute path to `hollow-api` if not using bundle/checkout discovery |
 | `HOLLOW_DATA_DIR` | Data root (DB, `master.key`, `api.token`, profiles, engines). App default is Application Support `Hollow/` |
-| `HOLLOW_AGENT_BASE_URL` | OpenAI-compatible chat base (e.g. `http://gx10.local:8000/v1`) |
+| `HOLLOW_AGENT_BASE_URL` | OpenAI-compatible chat base (e.g. `http://100.67.13.78:9999/v1`) |
 | `HOLLOW_AGENT_MODEL` | Model id (e.g. `qwen-abliterated`) |
 | `HOLLOW_AGENT_API_KEY` | Optional; empty OK for local unauth vLLM |
 
@@ -234,6 +244,17 @@ Workspace release profile (Cargo.toml): `opt-level = 3`, thin LTO, strip debugin
 
 - Bundle script uses **ad-hoc** identity: `codesign --sign -`.
 - Entitlements file (when present): `apps/HollowApp/Resources/HollowApp.entitlements`.
+- **Do not copy the entitlements file into `Contents/`.** `codesign` walks the
+  bundle looking for nested code, sees the stray plist, and aborts with
+  `code object is not signed at all / In subcomponent: …HollowApp.entitlements`.
+  Because the whole chain is `&&`-joined, that also skipped the launcher
+  signature and the bundle seal (`Contents/_CodeSignature/CodeResources`), so the
+  app came out with only SwiftPM's own ad-hoc signature and `spctl` reported
+  *"code has no resources but signature indicates they must be present."* The
+  entitlements are read from the source path instead; a copy inside the bundle
+  is never needed at runtime.
+- Signing is three steps — nested `hollow-api`, launcher, then the bundle — and
+  the script verifies the seal with `codesign --verify --strict` afterwards.
 - **App Sandbox is off** on purpose so the shell can spawn `hollow-api` and reach the data directory (see threat ADR).
 - This is **not** Developer ID, not notarized, not App Store. Do not ship outside your own machines without a separate signing plan.
 
@@ -246,8 +267,12 @@ Workspace release profile (Cargo.toml): `opt-level = 3`, thin LTO, strip debugin
 | `bundle.sh` fails on cargo | Missing Rust toolchain | `rustup` / Homebrew rust; `rustc --version` |
 | Swift build fails | Old Xcode / wrong Swift | Install Xcode 16+; `xcode-select -s /Applications/Xcode.app` |
 | App opens then Server stays OFFLINE | `hollow-api` missing or crash | Check Logs tab; rebuild bundle; run `cargo run -p hollow-api` manually |
+| Every button is greyed out / does nothing | The API server is not running, and every control is gated on `serverState.isRunning` | Server tab → **Start** (retryable after a failed start since the `.failed`-guard fix); the Log tab says why the last start failed |
+| Status says online but every click errors | The server died after it was ready; the app reports the exit and drops its client, so press **Start** again and check the Log tab for the exit status |
 | “App is damaged” | Quarantine + unsigned | Ad-hoc resign via `bundle.sh`; clear quarantine: `xattr -dr com.apple.quarantine apps/HollowApp/build/Hollow.app` |
 | Chrome never launches | No engine found | Install Chrome or `just fetch-engine` with `HOLLOW_DATA_DIR` set |
+| `Could not launch that profile themed: no_vendored_engine` | `$HOLLOW_DATA_DIR/engines/current` is missing, and a themed launch refuses rather than silently ignoring the skin | `HOLLOW_DATA_DIR=~/Library/Application\ Support/Hollow just fetch-engine`, then press Start again; an *unthemed* launch still works on a system Chrome |
+| `Could not launch that profile: proxy … 407 Proxy Authentication Required` | The profile's proxy is up but wants credentials, and its record has none (`has_credentials: false`) | Add username/password in the Proxies tab (`PUT /proxies/{id}`), or clear the profile's proxy to browse direct |
 | Agent tasks fail model call | Wrong base URL / model | Point at OpenAI-compat `/v1`; confirm `…/chat/completions` |
 | Port already in use | Stale hollow-api | Quit Hollow.app; `pkill -f hollow-api` carefully |
 | e2e flakes | Parallel Chrome | Always `--test-threads=1` |

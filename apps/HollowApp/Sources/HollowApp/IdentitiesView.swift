@@ -139,6 +139,20 @@ struct IdentitiesView: View {
                 draft = IdentityDraft(identity: identity)
                 isNew = false
             }
+            Button("New Profile from Identity", systemImage: "person.crop.circle.badge.plus") {
+                Task {
+                    let preset = HardwareFootprintPreset.defaultFor(claimedOs: identity.claimedOs)
+                    let cityName = identity.timezone.split(separator: "/").last.map(String.init) ?? identity.timezone
+                    await model.createProfile(
+                        name: "\(cityName) (\(identity.claimedOs.label))",
+                        color: nil,
+                        proxyId: nil,
+                        identityId: identity.id,
+                        hardwarePreset: preset
+                    )
+                }
+            }
+            Divider()
             Button("Delete", systemImage: "trash", role: .destructive) {
                 confirmingDelete = identity
             }
@@ -180,6 +194,31 @@ struct IdentitiesView: View {
                         Text(isNew ? "Add a reusable geo identity" : draft.wrappedValue.title)
                             .font(Typo.title)
                             .foregroundStyle(Palette.text)
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        SectionLabel(text: "Quick presets")
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(GeoIdentityPreset.all) { preset in
+                                    let isMatch = draft.wrappedValue.timezone == preset.timezone
+                                    Button {
+                                        draft.wrappedValue.applyPreset(preset)
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Text(preset.countryCode)
+                                                .font(Typo.monoSmall)
+                                                .foregroundStyle(isMatch ? Palette.accent : Palette.textFaint)
+                                            Text(preset.city)
+                                                .font(Typo.small)
+                                                .foregroundStyle(isMatch ? Palette.text : Palette.textDim)
+                                        }
+                                    }
+                                    .buttonStyle(SlabButtonStyle(tint: isMatch ? Palette.accent : Palette.textDim, filled: isMatch))
+                                    .help("\(preset.timezone) · \(preset.language) · (\(preset.latitude), \(preset.longitude))")
+                                }
+                            }
+                        }
                     }
 
                     Card {
@@ -225,7 +264,7 @@ struct IdentitiesView: View {
                         }
                     }
 
-                    Text("At launch, an attached identity overrides free-form timezone / accept-languages on the profile.")
+                    Text("At launch, an attached identity overrides free-form timezone, accept-languages, andgeolocation, and automatically supplies a matching \(draft.wrappedValue.claimedOs.label) hardware & WebGL blueprint when the profile has not set its own.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textFaint)
                 }
@@ -249,6 +288,26 @@ struct IdentitiesView: View {
                 }
                 .buttonStyle(SlabButtonStyle(tint: Palette.failed))
                 .disabled(model.busy.contains(id))
+
+                Button {
+                    if let identity = model.identities.first(where: { $0.id == id }) {
+                        Task {
+                            let preset = HardwareFootprintPreset.defaultFor(claimedOs: identity.claimedOs)
+                            let cityName = identity.timezone.split(separator: "/").last.map(String.init) ?? identity.timezone
+                            await model.createProfile(
+                                name: "\(cityName) (\(identity.claimedOs.label))",
+                                color: nil,
+                                proxyId: nil,
+                                identityId: identity.id,
+                                hardwarePreset: preset
+                            )
+                        }
+                    }
+                } label: {
+                    Label("Create Profile from Identity", systemImage: "person.crop.circle.badge.plus")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                .disabled(!model.serverState.isRunning)
             }
 
             Spacer(minLength: 8)

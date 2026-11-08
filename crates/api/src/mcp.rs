@@ -173,11 +173,23 @@ impl Toolset {
         &self,
         Parameters(args): Parameters<ReplaceIdentity>,
     ) -> Result<CallToolResult, McpError> {
+        let id = identity_id(&args.id)?;
         let view = self
             .service
-            .update_identity(&identity_id(&args.id)?, args.identity)
+            .update_identity(&id, args.identity)
             .await
             .map_err(lookup)?;
+        if let Ok(profiles) = self.service.list_profiles().await {
+            for p in profiles.into_iter().filter(|p| p.identity_id == Some(id)) {
+                if self.launcher.is_running(&p.id).await == Some(true) {
+                    let upstream = self.service.profile_proxy(&p.id).await.ok().flatten();
+                    let identity = self.service.get_identity(&id).await.ok();
+                    self.launcher
+                        .refresh_running_profile(&p, upstream.as_ref(), identity.as_ref())
+                        .await;
+                }
+            }
+        }
         ok(serde_json::to_value(view).map_err(internal)?)
     }
 
@@ -259,6 +271,20 @@ impl Toolset {
         ok(serde_json::to_value(profiles).map_err(internal)?)
     }
 
+    /// Shows one browser profile.
+    #[tool]
+    pub async fn get_profile(
+        &self,
+        Parameters(args): Parameters<ByProfileId>,
+    ) -> Result<CallToolResult, McpError> {
+        let profile = self
+            .service
+            .get_profile(&profile_id(&args.id)?)
+            .await
+            .map_err(lookup)?;
+        ok(serde_json::to_value(profile).map_err(internal)?)
+    }
+
     /// Creates a browser profile.
     ///
     /// Takes the same specification as the HTTP route, deliberately: two
@@ -291,11 +317,22 @@ impl Toolset {
         Parameters(input): Parameters<UpdateProfile>,
     ) -> Result<CallToolResult, McpError> {
         let UpdateProfile { id, spec } = input;
+        let pid = profile_id(&id)?;
         let profile = self
             .service
-            .update_profile(&profile_id(&id)?, spec)
+            .update_profile(&pid, spec)
             .await
             .map_err(invalid)?;
+        if self.launcher.is_running(&pid).await == Some(true) {
+            let upstream = self.service.profile_proxy(&pid).await.ok().flatten();
+            let identity = match profile.identity_id {
+                Some(iid) => self.service.get_identity(&iid).await.ok(),
+                None => None,
+            };
+            self.launcher
+                .refresh_running_profile(&profile, upstream.as_ref(), identity.as_ref())
+                .await;
+        }
         ok(serde_json::to_value(profile).map_err(internal)?)
     }
 
@@ -305,10 +342,13 @@ impl Toolset {
         &self,
         Parameters(args): Parameters<ByProfileId>,
     ) -> Result<CallToolResult, McpError> {
-        self.service
-            .delete_profile(&profile_id(&args.id)?)
+        let id = profile_id(&args.id)?;
+        self.launcher
+            .stop(&id)
             .await
-            .map_err(lookup)?;
+            .map_err(|e| internal(e.to_string()))?;
+        self.service.delete_profile(&id).await.map_err(lookup)?;
+        self.launcher.forget_branding(&id);
         ok(json!({ "deleted": true }))
     }
 
@@ -345,7 +385,13 @@ impl Toolset {
             .launch(&profile, upstream.as_ref(), identity.as_ref(), themed)
             .await
         {
-            Ok(l) => ok(json!(l)),
+            Ok(l) => {
+                // The browser is up: drain staged cookie imports (an import
+                // made while the profile was stopped) before answering, so
+                // the jar is ready when the model sees the launch result.
+                crate::cookies::apply_staged(&self.service, &self.launcher, &id).await;
+                ok(json!(l))
+            }
             // Surfaced as tool output rather than a protocol error: a missing
             // engine is a fact about the machine, and a model that receives it
             // as data can tell the user what to do about it.
@@ -409,10 +455,12 @@ impl Toolset {
         }
     }
 
-    /// Imports a Netscape or JSON cookie file into a running profile.
+    /// Imports a Netscape or JSON cookie file into a profile, running or not.
     ///
     /// Format is detected from `content`. The result lists which cookies were
-    /// set and which lines or entries were refused, with a reason each.
+    /// set and which lines or entries were refused, with a reason each. A
+    /// stopped profile stages the import for its next launch instead of
+    /// refusing it; the result's `staged` field says which happened.
     #[tool]
     pub async fn import_cookies(
         &self,
@@ -420,7 +468,9 @@ impl Toolset {
     ) -> Result<CallToolResult, McpError> {
         let id = profile_id(&args.id)?;
         self.service.get_profile(&id).await.map_err(lookup)?;
-        match crate::cookies::import(&self.launcher, &id, args.content.as_bytes()).await {
+        match crate::cookies::import(&self.service, &self.launcher, &id, args.content.as_bytes())
+            .await
+        {
             Ok(result) => ok(json!(result)),
             Err(e) => Err(cookie_mcp_error(e)),
         }
@@ -561,6 +611,13 @@ impl Toolset {
             return ok(json!(view));
         }
         ok(json!(view))
+    }
+
+    /// Lists every agent task, newest first.
+    #[tool]
+    pub async fn list_tasks(&self) -> Result<CallToolResult, McpError> {
+        let tasks = self.agents.list().await;
+        ok(serde_json::to_value(tasks).map_err(internal)?)
     }
 
     /// Reads a task's current state, step list and result.
@@ -782,7 +839,7 @@ fn lookup(e: crate::service::ApiError) -> McpError {
     match e {
         crate::service::ApiError::NotFound(_) => ErrorData::invalid_params(e.to_string(), None),
         crate::service::ApiError::BadRequest(_) => ErrorData::invalid_params(e.to_string(), None),
-        crate::service::ApiError::Conflict(_) => ErrorData::invalid_params(e.to_string(), None),
+        crate::service::ApiError::Conflict { .. } => ErrorData::invalid_params(e.to_string(), None),
         other => internal(other),
     }
 }
@@ -843,12 +900,15 @@ fn archive_mcp_error(e: crate::archives::ArchiveOpError) -> McpError {
 
 fn cookie_mcp_error(e: crate::cookies::CookieOpError) -> McpError {
     // NotRunning and BadRequest are the caller's to fix; attach/CDP failures
-    // against a supposedly running browser are ours.
+    // against a supposedly running browser, and staged writes (hollow's own
+    // storage), are ours.
     use crate::cookies::CookieOpError as E;
     let message = e.to_string();
     match e {
-        E::NotRunning | E::BadRequest(_) => ErrorData::invalid_params(message, None),
-        E::Attach(_) | E::Cdp(_) => internal(message),
+        E::NotRunning | E::BadRequest(_) | E::TooLarge(_) => {
+            ErrorData::invalid_params(message, None)
+        }
+        E::Staging(_) | E::Attach(_) | E::Cdp(_) => internal(message),
     }
 }
 
@@ -1021,7 +1081,9 @@ mod tests {
             "update_persona",
             "delete_persona",
             "list_profiles",
+            "get_profile",
             "create_profile",
+            "update_profile",
             "delete_profile",
             "get_appearance",
             "set_appearance",
@@ -1036,6 +1098,12 @@ mod tests {
             "export_profile",
             "inspect_archive",
             "import_archive",
+            "run_task",
+            "list_tasks",
+            "get_task",
+            "cancel_task",
+            "get_agent_config",
+            "set_agent_config",
         ] {
             assert!(
                 names.contains(&expected),
@@ -1221,6 +1289,12 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
+
+        let got = t
+            .get_profile(Parameters(ByProfileId { id: id.clone() }))
+            .await
+            .unwrap();
+        assert_eq!(got.structured_content.unwrap()["name"], "alpha");
 
         let listed = t.list_profiles().await.unwrap();
         assert!(text(&listed).contains("alpha"));
@@ -1469,7 +1543,7 @@ mod launch_tool_tests {
         assert!(schema["properties"]["themed"].is_object(), "{schema}");
     }
 
-    /// Cookie tools against a stopped profile must refuse rather than claim an
+    /// Cookie reads against a stopped profile must refuse rather than claim an
     /// empty jar — same contract as fingerprint.
     #[tokio::test]
     async fn listing_cookies_of_a_stopped_profile_says_it_is_not_running() {
@@ -1491,6 +1565,59 @@ mod launch_tool_tests {
             err.message.contains("not running"),
             "message should say not running: {err}"
         );
+    }
+
+    /// An import into a stopped profile stages rather than refuses: the tool
+    /// answer says so, and the import is actually parked in the store for the
+    /// next launch to drain.
+    #[tokio::test]
+    async fn importing_cookies_into_a_stopped_profile_stages_them() {
+        let svc = service();
+        let t = Toolset::new(
+            svc.clone(),
+            test_launcher(),
+            test_runner(svc.clone(), test_launcher()),
+        );
+        let profile = svc.create_profile("mcp-stage".into()).await.unwrap();
+        let out = t
+            .import_cookies(Parameters(ImportCookies {
+                id: profile.id.to_string(),
+                content: "example.com\tFALSE\t/\tFALSE\t0\tsid\tsecret\n".into(),
+            }))
+            .await
+            .unwrap();
+        let v = out.structured_content.unwrap();
+        assert_eq!(v["staged"], true, "{v}");
+        assert_eq!(
+            v["cookies"].as_array().map(|a| a.len()),
+            Some(0),
+            "nothing is set in a browser that is not up: {v}"
+        );
+        let staged = svc.staged_cookie_import_count(&profile.id).await.unwrap();
+        assert_eq!(staged, 1, "import was not staged: {v}");
+    }
+
+    /// An unreadable body is refused even on a stopped profile: staging only
+    /// parks imports worth a launch, never garbage.
+    #[tokio::test]
+    async fn importing_an_unreadable_body_infos_the_caller() {
+        let svc = service();
+        let t = Toolset::new(
+            svc.clone(),
+            test_launcher(),
+            test_runner(svc.clone(), test_launcher()),
+        );
+        let profile = svc.create_profile("mcp-garbage".into()).await.unwrap();
+        let err = t
+            .import_cookies(Parameters(ImportCookies {
+                id: profile.id.to_string(),
+                content: "this is not a cookie file at all\n".into(),
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.0, -32602, "got {err}");
+        let staged = svc.staged_cookie_import_count(&profile.id).await.unwrap();
+        assert_eq!(staged, 0, "garbage must not be staged");
     }
 
     /// A fingerprint request for a profile that was never launched must say so
@@ -1658,6 +1785,12 @@ mod launch_tool_tests {
             .unwrap_or_else(|_| panic!("run_task did not return a task view: {body}"));
         assert_eq!(view.state, crate::agent::TaskState::Queued);
         let task_id = view.id.to_string();
+
+        let listed = text_of(t.list_tasks().await.unwrap());
+        assert!(
+            listed.contains(&task_id),
+            "list_tasks missed {task_id}: {listed}"
+        );
 
         // The task fails on its own, having never reached a browser.
         let mut final_state = String::new();

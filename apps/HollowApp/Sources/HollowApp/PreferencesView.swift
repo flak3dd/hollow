@@ -33,6 +33,7 @@ enum HollowPrefs {
 }
 
 struct PreferencesView: View {
+    var model: AppModel? = nil
     @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
     @AppStorage(HollowPrefs.autoStartServer) private var autoStartServer = true
     @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.full.rawValue
@@ -93,9 +94,10 @@ struct PreferencesView: View {
 
                             Button("Show getting-started tour again") {
                                 UserDefaults.standard.set(false, forKey: HollowPrefs.hasSeenFirstRunTour)
+                                model?.presentFirstRunTour = true
                             }
                             .buttonStyle(SlabButtonStyle())
-                            .help("Clears the dismissed flag so the tour appears on next launch")
+                            .help("Opens the getting-started tour immediately")
                         }
                     }
                 }

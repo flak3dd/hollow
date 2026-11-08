@@ -14,10 +14,11 @@
 //!
 //! # What this proves
 //!
-//! Unit tests in `hollow-api` cover the NotRunning → 409 contract without a
-//! browser. `browser.rs` can set cookies over CDP. What nothing else covers
+//! `#[ignore]`d unit tests in `hollow-api` cover staging without a browser.
+//! `browser.rs` can set cookies over CDP. What nothing else covers
 //! is the full product path: HTTP import → CDP jar → list / delete / clear
-//! against a running profile.
+//! against a running profile — and the staged path: import while stopped →
+//! `staged: true` → launch → the jar already has the cookie.
 
 use hollow_api::appearance::Appearance;
 use hollow_api::auth::token_path;
@@ -306,6 +307,57 @@ fn cookie_jar_import_list_delete_clear_via_http() {
         assert!(
             listed.as_array().map(|a| a.is_empty()).unwrap_or(false),
             "jar should be empty after clear: {body}"
+        );
+
+        f.shutdown().await;
+    });
+}
+
+/// Import while the profile is stopped, then launch: the staged cookie is in
+/// the jar without a second import, and the launch answer is ordinary.
+#[test]
+#[ignore = "launches a real Chrome"]
+fn staged_import_applies_on_next_launch_via_http() {
+    shared_rt().block_on(async {
+        let f = Fixture::boot().await;
+
+        // The profile is stopped: the import parks instead of refusing.
+        let (status, body) = f
+            .request(
+                "POST",
+                &format!("/profiles/{}/cookies/import", f.profile_id),
+                Some(host_only_netscape()),
+                Some("text/plain"),
+            )
+            .await;
+        assert_eq!(status, 200, "staged import: {body}");
+        let imported: Value = serde_json::from_str(&body).expect("import json");
+        assert_eq!(imported["staged"], true, "import must stage: {body}");
+        assert_eq!(imported["cookies"].as_array().unwrap().len(), 0, "{body}");
+
+        // Launch drains the staging table; the jar already has the cookie.
+        f.launch().await;
+        let (status, body) = f
+            .request(
+                "GET",
+                &format!("/profiles/{}/cookies", f.profile_id),
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "list after staged launch: {body}");
+        let listed: Value = serde_json::from_str(&body).expect("list json");
+        assert!(
+            listed
+                .as_array()
+                .expect("list is an array")
+                .iter()
+                .any(|c| {
+                    c["name"] == "hollow_e2e"
+                        && c["domain"] == "example.com"
+                        && c["value"] == "jar-probe"
+                }),
+            "staged cookie missing from the jar after launch: {body}"
         );
 
         f.shutdown().await;

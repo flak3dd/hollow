@@ -15,7 +15,7 @@ use hollow_api::appearance::Appearance;
 use hollow_api::auth;
 use hollow_api::launch;
 use hollow_api::{http, Service};
-use hollow_store::{default_key_sources, resolve_key, KeySource};
+use hollow_store::{default_key_sources, resolve_key_with_source, KeySource};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -35,8 +35,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // every sealed credential.
     let (sources, key_file) = default_key_sources(&data_root);
     let source_refs: Vec<&dyn KeySource> = sources.iter().map(|s| s.as_ref()).collect();
-    let key = resolve_key(&source_refs, &key_file)?;
-    let secrets = Arc::new(hollow_store::SecretBox::new(&key));
+    let resolved = resolve_key_with_source(&source_refs, &key_file)?;
+    // Named at startup because this is the line that explains both
+    // "the keychain stopped answering, so the file key is in use" and
+    // "the key changed, so sealed credentials will not open". App launches set
+    // RUST_LOG=info, so it lands in server.log rather than nowhere.
+    tracing::info!(source = %resolved.source, "master key resolved");
+    let secrets = Arc::new(hollow_store::SecretBox::new(&resolved.key));
 
     let conn = hollow_store::open(&data_root.join("hollow.db"), &secrets)?;
     let appearance = Arc::new(Appearance::load(&data_root));
@@ -47,6 +52,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         service.clone(),
         &data_root,
     ));
+
+    // Browsers launched from here get a task field in their pages, and what is
+    // typed into it arrives on this channel. Connected before the listener is
+    // served and before any launch, so a bar is never installed with nobody
+    // to answer it.
+    let (overlay_runs, overlay_receiver) = tokio::sync::mpsc::unbounded_channel();
+    launcher.set_overlay_runs(overlay_runs).await;
+    agents.clone().serve_overlay_runs(overlay_receiver);
 
     // The port is chosen first because the token is validated against the exact
     // `Host` the server answers on, which includes the port. Binding to 0 and

@@ -1110,3 +1110,199 @@ fn profile_helpers_produce_a_usable_data_dir() {
     assert!(mgr.user_data_dir(&p.id).is_dir());
     assert!(mgr.manifest_path(&p.id).is_file());
 }
+
+#[test]
+#[ignore = "launches a real Chrome"]
+fn cross_os_identity_footprint_passes_live_browser_and_validator_audit() {
+    let settings = BrowserSettings {
+        headless: true,
+        hide_automation: true,
+        canvas_noise: true,
+        audio_noise: true,
+        client_rects_noise: true,
+        media_devices_spoof: true,
+        ..Default::default()
+    };
+    let mut identity = hollow_core::GeoIdentity::new("Europe/Berlin", "de-DE", 52.52, 13.405);
+    identity.claimed_os = hollow_core::ClaimedOs::Windows;
+
+    let overrides = hollow_core::resolve_post_launch_overrides(&settings, Some(&identity), None);
+    let h = harness_with_settings(settings);
+
+    shared_rt().block_on(async {
+        hollow_gateway::apply_overrides(&h.client, &overrides)
+            .await
+            .expect("apply overrides");
+        h.client
+            .send("Page.reload", serde_json::json!({}))
+            .await
+            .expect("reload page");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        let check = h
+            .client
+            .evaluate(
+                r#"(() => {
+                    const c = document.createElement('canvas');
+                    const gl = c.getContext('webgl');
+                    const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
+                    const hcGetter = Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get;
+                    return {
+                        ua: navigator.userAgent,
+                        platform: navigator.platform,
+                        uadPlatform: navigator.userAgentData ? navigator.userAgentData.platform : null,
+                        hc: navigator.hardwareConcurrency,
+                        dm: navigator.deviceMemory,
+                        touch: navigator.maxTouchPoints,
+                        sw: screen.width,
+                        sh: screen.height,
+                        availH: screen.availHeight,
+                        vendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : null,
+                        renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : null,
+                        hcToString: hcGetter ? hcGetter.toString() : null,
+                        glToString: WebGLRenderingContext.prototype.getParameter.toString(),
+                    };
+                })()"#,
+            )
+            .await
+            .expect("evaluate footprint surface")
+            .value
+            .expect("value");
+
+        assert!(check["ua"].as_str().unwrap_or_default().contains("Windows NT 10.0"));
+        assert_eq!(check["platform"].as_str(), Some("Win32"));
+        assert_eq!(check["uadPlatform"].as_str(), Some("Windows"));
+        assert_eq!(check["hc"].as_u64(), Some(12));
+        assert_eq!(check["dm"].as_u64(), Some(16));
+        assert_eq!(check["touch"].as_u64(), Some(0));
+        assert_eq!(check["sw"].as_u64(), Some(1920));
+        assert_eq!(check["sh"].as_u64(), Some(1080));
+        assert_eq!(check["availH"].as_u64(), Some(1040));
+        assert_eq!(check["vendor"].as_str(), Some("Google Inc. (NVIDIA)"));
+        assert!(check["renderer"].as_str().unwrap_or_default().contains("RTX 3060"));
+        assert_eq!(
+            check["hcToString"].as_str(),
+            Some("function get hardwareConcurrency() { [native code] }")
+        );
+        assert_eq!(
+            check["glToString"].as_str(),
+            Some("function getParameter() { [native code] }")
+        );
+
+        let snap = hollow_validator::collect::collect(&h.client)
+            .await
+            .expect("collect validator snapshot");
+        let report = hollow_validator::check(
+            &snap,
+            &hollow_validator::Expectation {
+                host_os: "windows".to_string(),
+                headless_expected: true,
+                software_gpu_expected: false,
+            },
+        );
+        assert!(
+            report.findings.is_empty(),
+            "expected zero validator findings on coherent Windows blueprint, got: {:?}",
+            report.findings
+        );
+
+        // Now dynamically adjust footprint settings on the same running browser
+        // (e.g., switching to a Linux Radeon RX 6700 XT 16-core / 32GB / 2560x1440 blueprint)
+        // and verify hot-reapplication updates the live page and passes validation.
+        let mut adjusted_settings = BrowserSettings {
+            headless: true,
+            hide_automation: true,
+            user_agent: Some(
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36".into(),
+            ),
+            hardware_concurrency: Some(16),
+            device_memory: Some(32),
+            webgl_vendor: Some("Google Inc. (AMD)".into()),
+            webgl_renderer: Some(
+                "ANGLE (AMD, AMD Radeon RX 6700 XT (navi22, LLVM 15.0.7), OpenGL 4.6)".into(),
+            ),
+            screen_width: Some(2560),
+            screen_height: Some(1440),
+            canvas_noise: true,
+            audio_noise: true,
+            client_rects_noise: true,
+            media_devices_spoof: true,
+            noise_seed: Some(0x2222_3333),
+            ..Default::default()
+        };
+        let mut linux_identity = hollow_core::GeoIdentity::new(
+            "America/New_York",
+            "en-US",
+            40.7128,
+            -74.0060,
+        );
+        linux_identity.claimed_os = hollow_core::ClaimedOs::Linux;
+        let adjusted_overrides = hollow_core::resolve_post_launch_overrides(
+            &adjusted_settings,
+            Some(&linux_identity),
+            None,
+        );
+
+        hollow_gateway::apply_overrides(&h.client, &adjusted_overrides)
+            .await
+            .expect("apply adjusted overrides");
+        h.client
+            .send("Page.reload", serde_json::json!({}))
+            .await
+            .expect("reload after adjustment");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        let check_after = h
+            .client
+            .evaluate(
+                r#"(() => {
+                    const c = document.createElement('canvas');
+                    const gl = c.getContext('webgl');
+                    const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
+                    return {
+                        ua: navigator.userAgent,
+                        platform: navigator.platform,
+                        uadPlatform: navigator.userAgentData ? navigator.userAgentData.platform : null,
+                        hc: navigator.hardwareConcurrency,
+                        dm: navigator.deviceMemory,
+                        sw: screen.width,
+                        sh: screen.height,
+                        vendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : null,
+                        renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : null,
+                    };
+                })()"#,
+            )
+            .await
+            .expect("evaluate adjusted footprint")
+            .value
+            .expect("value");
+
+        assert!(check_after["ua"].as_str().unwrap_or_default().contains("X11; Linux x86_64"));
+        assert_eq!(check_after["platform"].as_str(), Some("Linux x86_64"));
+        assert_eq!(check_after["uadPlatform"].as_str(), Some("Linux"));
+        assert_eq!(check_after["hc"].as_u64(), Some(16));
+        assert_eq!(check_after["dm"].as_u64(), Some(32));
+        assert_eq!(check_after["sw"].as_u64(), Some(2560));
+        assert_eq!(check_after["sh"].as_u64(), Some(1440));
+        assert_eq!(check_after["vendor"].as_str(), Some("Google Inc. (AMD)"));
+        assert!(check_after["renderer"].as_str().unwrap_or_default().contains("Radeon RX 6700 XT"));
+
+        let snap_after = hollow_validator::collect::collect(&h.client)
+            .await
+            .expect("collect validator snapshot after adjustment");
+        let report_after = hollow_validator::check(
+            &snap_after,
+            &hollow_validator::Expectation {
+                host_os: "linux".to_string(),
+                headless_expected: true,
+                software_gpu_expected: false,
+            },
+        );
+        assert!(
+            report_after.findings.is_empty(),
+            "expected zero validator findings after adjusting to Linux blueprint, got: {:?}",
+            report_after.findings
+        );
+        let _ = &mut adjusted_settings;
+    });
+}

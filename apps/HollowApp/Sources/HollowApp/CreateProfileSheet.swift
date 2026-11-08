@@ -15,6 +15,9 @@ struct CreateProfileSheet: View {
     @State private var color = "#adb1eb"
     @State private var homepage = "https://amiunique.org/"
     @State private var proxyId: String? = nil
+    @State private var identityId: String? = nil
+    @State private var personaId: String? = nil
+    @State private var blueprintSelection: String = "host"
     @State private var creating = false
     @FocusState private var nameFocused: Bool
 
@@ -40,7 +43,7 @@ struct CreateProfileSheet: View {
             Rectangle().fill(Palette.stroke).frame(height: 1)
 
             VStack(alignment: .leading, spacing: 14) {
-                Text("Choose a name and optional proxy. You can attach identity and persona after create.")
+                Text("Choose a name and optional proxy, geo identity, and persona.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textFaint)
 
@@ -83,6 +86,41 @@ struct CreateProfileSheet: View {
                             .tint(Palette.accent)
                             .frame(maxWidth: 320)
                         }
+                        FieldRow(label: "Geo identity") {
+                            Picker("Geo identity", selection: $identityId) {
+                                Text("None").tag(String?.none)
+                                ForEach(model.identities) { identity in
+                                    Text("\(identity.timezone) · \(identity.language)").tag(String?.some(identity.id))
+                                }
+                            }
+                            .labelsHidden()
+                            .tint(Palette.accent)
+                            .frame(maxWidth: 320)
+                        }
+                        FieldRow(label: "Persona") {
+                            Picker("Persona", selection: $personaId) {
+                                Text("None").tag(String?.none)
+                                ForEach(model.personas) { persona in
+                                    Text(PersonaDraft(persona: persona).summary).tag(String?.some(persona.id))
+                                }
+                            }
+                            .labelsHidden()
+                            .tint(Palette.accent)
+                            .frame(maxWidth: 320)
+                        }
+                        FieldRow(label: "Footprint") {
+                            Picker("Footprint", selection: $blueprintSelection) {
+                                Text("Host Hardware (Default)").tag("host")
+                                Text("Randomize Blueprint").tag("random")
+                                Divider()
+                                ForEach(HardwareFootprintPreset.all) { preset in
+                                    Text("\(preset.platform) · \(preset.name)").tag(preset.id)
+                                }
+                            }
+                            .labelsHidden()
+                            .tint(Palette.accent)
+                            .frame(maxWidth: 320)
+                        }
                     }
                 }
             }
@@ -111,7 +149,7 @@ struct CreateProfileSheet: View {
             }
             .padding(18)
         }
-        .frame(width: 440, height: 410)
+        .frame(width: 440, height: 505)
         .background(Palette.panel)
         .environment(\.colorScheme, .dark)
         .onAppear { nameFocused = true }
@@ -120,11 +158,22 @@ struct CreateProfileSheet: View {
     private func create() async {
         creating = true
         defer { creating = false }
+        let resolvedBlueprint: HardwareFootprintPreset? = switch blueprintSelection {
+        case "host":
+            nil
+        case "random":
+            HardwareFootprintPreset.all.randomElement()
+        default:
+            HardwareFootprintPreset.all.first { $0.id == blueprintSelection }
+        }
         await model.createProfile(
             name: name,
             color: color.isEmpty ? nil : color,
             proxyId: proxyId,
-            homepage: homepage
+            homepage: homepage,
+            identityId: identityId,
+            personaId: personaId,
+            hardwarePreset: resolvedBlueprint
         )
         onDismiss()
     }

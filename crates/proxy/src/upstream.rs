@@ -19,7 +19,7 @@ use crate::error::ProxyError;
 use crate::socks5::{self, TargetAddr};
 use hollow_core::{ProxyConfig, ProxyKind};
 use std::io::{self, BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpStream};
 use std::time::Duration;
 
 /// How long to wait for the TCP connect and the handshake.
@@ -77,6 +77,68 @@ impl Destination {
             Destination::Host { name, .. } => name.clone(),
             Destination::Addr(a) => a.ip().to_string(),
         }
+    }
+
+    /// Why this destination is on the host's own network, if it is.
+    ///
+    /// The local endpoint refuses these, and that is what makes "proxied" mean
+    /// something: without it a page can ask for `127.0.0.1` or `localhost` and
+    /// have the *upstream* dial it - which reaches the host's own services
+    /// through the thing that is supposed to be isolating them, and on some
+    /// upstreams reaches a loopback interface on the proxy's machine, which is a
+    /// different network entirely and not the one the profile chose.
+    ///
+    /// Classification is on the address as the *client stated it*. A hostname
+    /// the upstream resolves to loopback is deliberately not caught here - the
+    /// upstream does the resolution, so the name is by definition not ours to
+    /// judge (see the module docs on remote DNS).
+    ///
+    /// The classification is of *this machine's* network neighbourhood, and a
+    /// proxy is exactly the case where that is the conservative side to err on:
+    /// a profile whose traffic never leaves the host has no business claiming to
+    /// be in another country.
+    pub fn host_network_reason(&self) -> Option<&'static str> {
+        match self {
+            Destination::Host { name, .. } => {
+                // A trailing dot is the absolute form of the same name, and
+                // `LOCALHOST` is the same name in another case; neither
+                // spelling is a different host.
+                let name = name.trim_end_matches('.').to_ascii_lowercase();
+                if name == "localhost" || name.ends_with(".localhost") {
+                    Some("the name is loopback")
+                } else {
+                    None
+                }
+            }
+            Destination::Addr(a) => host_network_ip(a.ip()),
+        }
+    }
+}
+
+/// Why `ip` is on the host's own network, if it is.
+///
+/// An IPv4-mapped IPv6 address is unwrapped first. `::ffff:127.0.0.1` is the
+/// same socket as `127.0.0.1`, so classifying it as IPv6 would let the mapped
+/// spelling through the check that refuses the plain one.
+fn host_network_ip(ip: IpAddr) -> Option<&'static str> {
+    let ip = match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        v4 => v4,
+    };
+    match ip {
+        IpAddr::V4(a) if a.is_loopback() => Some("the address is loopback"),
+        IpAddr::V4(a) if a.is_unspecified() => Some("the address is unspecified"),
+        IpAddr::V4(a) if a.is_link_local() => Some("the address is link-local"),
+        IpAddr::V4(a) if a.is_broadcast() => Some("the address is broadcast"),
+        IpAddr::V4(a) if a.is_multicast() => Some("the address is multicast"),
+        IpAddr::V6(a) if a.is_loopback() => Some("the address is loopback"),
+        IpAddr::V6(a) if a.is_unspecified() => Some("the address is unspecified"),
+        IpAddr::V6(a) if a.is_unicast_link_local() => Some("the address is link-local"),
+        IpAddr::V6(a) if a.is_multicast() => Some("the address is multicast"),
+        _ => None,
     }
 }
 
@@ -375,6 +437,92 @@ fn base64(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::SocketAddr;
+
+    /// The classification the local endpoint refuses on, as a pure function.
+    ///
+    /// Kept separate from the endpoint's test so the *set* of refused
+    /// destinations can be read at a glance: a check that missed one spelling
+    /// would still pass an endpoint test that only tried `127.0.0.1`.
+    #[test]
+    fn host_network_destinations_are_recognised() {
+        let refused = [
+            ("127.0.0.1", "v4 loopback"),
+            ("127.1.2.3", "the rest of 127.0.0.0/8"),
+            ("0.0.0.0", "the unspecified address"),
+            ("169.254.1.1", "v4 link-local"),
+            ("255.255.255.255", "broadcast"),
+            ("224.0.0.1", "v4 multicast"),
+            ("::1", "v6 loopback"),
+            ("::", "the v6 unspecified address"),
+            ("fe80::1", "v6 link-local"),
+            ("ff02::1", "v6 multicast"),
+            ("::ffff:127.0.0.1", "the mapped form of v4 loopback"),
+            ("::ffff:169.254.1.1", "the mapped form of v4 link-local"),
+        ];
+        for (ip, label) in refused {
+            let dest = Destination::Addr(SocketAddr::new(ip.parse().unwrap(), 443));
+            assert!(
+                dest.host_network_reason().is_some(),
+                "{label} ({ip}) must be refused"
+            );
+        }
+
+        for (name, label) in [
+            ("localhost", "the name localhost"),
+            ("LocalHost", "a differently-cased localhost"),
+            ("localhost.", "an absolute localhost"),
+            ("api.localhost", "a .localhost subdomain"),
+        ] {
+            assert!(
+                Destination::host_port(name, 443)
+                    .host_network_reason()
+                    .is_some(),
+                "{label} must be refused"
+            );
+        }
+    }
+
+    /// The other half: public destinations must be proxyable, or the check has
+    /// turned a proxy into an outage.
+    #[test]
+    fn public_destinations_are_not_refused() {
+        for ip in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111", "10.0.0.1"] {
+            let dest = Destination::Addr(SocketAddr::new(ip.parse().unwrap(), 443));
+            assert_eq!(
+                dest.host_network_reason(),
+                None,
+                "{ip} must be proxyable (a private address is still not the host's)"
+            );
+        }
+        for name in [
+            "example.com",
+            "localhost.example.com",
+            "notlocalhost",
+            "127.0.0.1.example.com",
+        ] {
+            assert_eq!(
+                Destination::host_port(name, 443).host_network_reason(),
+                None,
+                "{name} must be proxyable: the upstream resolves it, so its \
+                 neighbourhood is the upstream's to judge"
+            );
+        }
+    }
+
+    /// A hostname is only refused when the *name* is loopback. A name that
+    /// merely contains it, or that the upstream would resolve to loopback, is
+    /// the upstream's business - the audit trail has to show we asked for it.
+    #[test]
+    fn a_name_is_judged_by_its_suffix_not_by_containment() {
+        assert!(Destination::host_port("localhost.localhost", 80)
+            .host_network_reason()
+            .is_some());
+        assert_eq!(
+            Destination::host_port("mylocalhost", 80).host_network_reason(),
+            None
+        );
+    }
 
     #[test]
     fn base64_matches_rfc4648_vectors() {

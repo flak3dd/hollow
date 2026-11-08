@@ -252,6 +252,14 @@ mod tests {
     }
 
     #[test]
+    fn the_proxy_form_offers_only_valid_proxy_kinds() {
+        assert!(TEMPLATE.contains(r#"<option value="http">http</option>"#));
+        assert!(TEMPLATE.contains(r#"<option value="socks5">socks5</option>"#));
+        assert!(TEMPLATE.contains(r#"<option value="wire_guard">wire_guard</option>"#));
+        assert!(!TEMPLATE.contains(r#"<option value="https">"#));
+    }
+
+    #[test]
     fn the_response_is_not_cacheable_or_framable() {
         let resp = into_response("<!doctype html>".into());
         let h = resp.headers();

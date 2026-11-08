@@ -129,7 +129,9 @@ async fn main() -> ExitCode {
         }
     };
 
-    let snapshot = match collect(&client).await {
+    let snapshot = collect(&client).await;
+    client.close().await;
+    let snapshot = match snapshot {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: collect failed: {e}");

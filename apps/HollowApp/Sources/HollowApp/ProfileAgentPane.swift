@@ -19,8 +19,17 @@ struct ProfileAgentPane: View {
 
     @State private var prompt: String = ""
     @State private var targetUrl: String = ""
+    @State private var maxStepsInput: String = ""
     @State private var credentialEntries: [SiteCredentialModel] = []
     @State private var advancedExpanded = false
+    @State private var copiedResult = false
+
+    private static let starterRecipes: [(title: String, prompt: String)] = [
+        ("Audit fingerprint", "Open https://amiunique.org/fingerprint and summarize the reported browser platform, user agent, timezone, and WebGL renderer."),
+        ("Verify egress IP", "Open https://ipinfo.io/json and report the observed IP address, country, region, and ASN."),
+        ("Summarize page", "Summarize the main content and key takeaways of the active page."),
+        ("Extract links", "List the top navigation and content links on the active page with their titles and URLs."),
+    ]
 
     private var profile: Profile? {
         model.profiles.first { $0.id == profileId }
@@ -93,6 +102,25 @@ struct ProfileAgentPane: View {
                                 .strokeBorder(Palette.strokeStrong, lineWidth: 1)
                         )
                         .disabled(isRunning)
+
+                    if promptIsBlank && !isRunning {
+                        HStack(spacing: 6) {
+                            Text("RECIPES")
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(Palette.textFaint)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(Self.starterRecipes, id: \.title) { recipe in
+                                        Button(recipe.title) {
+                                            prompt = recipe.prompt
+                                        }
+                                        .buttonStyle(SlabButtonStyle())
+                                        .help(recipe.prompt)
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     promptHistoryPicker
 
@@ -231,6 +259,14 @@ struct ProfileAgentPane: View {
                         .disabled(isRunning)
                 }
 
+                FieldRow(label: "Max steps") {
+                    TextField("24 (max 64, optional)", text: $maxStepsInput)
+                        .textFieldStyle(.plain)
+                        .font(Typo.mono)
+                        .frame(maxWidth: 160)
+                        .disabled(isRunning)
+                }
+
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("Credentials")
@@ -351,6 +387,13 @@ struct ProfileAgentPane: View {
                                 .font(Typo.monoSmall)
                                 .foregroundStyle(Palette.textFaint)
                         }
+                        if !isRunning && !task.task.isEmpty {
+                            Button("Reuse prompt") {
+                                prompt = task.task
+                            }
+                            .buttonStyle(SlabButtonStyle())
+                            .help("Copy this task’s prompt back into the composer")
+                        }
                     }
 
                     if task.steps.isEmpty {
@@ -397,17 +440,41 @@ struct ProfileAgentPane: View {
                     }
 
                     if !task.isLive, let summary = task.error ?? task.result {
-                        Text(summary)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(task.isDone ? Palette.text : Palette.failed)
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Palette.inset)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
-                            )
-                            .textSelection(.enabled)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(task.isDone ? "RESULT" : "ERROR")
+                                    .font(Typo.monoSmall)
+                                    .foregroundStyle(Palette.textFaint)
+                                Spacer()
+                                Button {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(summary, forType: .string)
+                                    copiedResult = true
+                                    Task {
+                                        try? await Task.sleep(for: .seconds(2))
+                                        copiedResult = false
+                                    }
+                                } label: {
+                                    Label(
+                                        copiedResult ? "Copied" : "Copy",
+                                        systemImage: copiedResult ? "checkmark" : "doc.on.doc"
+                                    )
+                                    .font(Typo.monoSmall)
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: copiedResult ? Palette.live : Palette.textDim))
+                            }
+                            Text(summary)
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(task.isDone ? Palette.text : Palette.failed)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Palette.inset)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+                                )
+                                .textSelection(.enabled)
+                        }
                     }
                 }
             }
@@ -512,12 +579,15 @@ struct ProfileAgentPane: View {
         let task = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !task.isEmpty, liveTask == nil else { return }
         let url = targetUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedSteps = Int(maxStepsInput.trimmingCharacters(in: .whitespacesAndNewlines))
+        let maxSteps = parsedSteps.flatMap { $0 > 0 ? min($0, 64) : nil }
         let creds = credentialEntries.filter { !$0.site.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         Task {
             await model.startAgentTask(
                 profileId: profileId,
                 task: task,
                 url: url.isEmpty ? nil : url,
+                maxSteps: maxSteps,
                 credentials: creds
             )
         }
@@ -545,13 +615,13 @@ struct ProfileAgentPane: View {
                 do {
                     let text = try String(contentsOf: url, encoding: .utf8)
                     var entries: [SiteCredentialModel] = []
-                    for line in text.split(separator: "\n") where !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                    for line in text.split(whereSeparator: \.isNewline) where !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         let parts = line.split(separator: ",", omittingEmptySubsequences: false)
                         if parts.count >= 3 {
                             entries.append(SiteCredentialModel(
-                                site: String(parts[0]).trimmingCharacters(in: .whitespaces),
-                                username: String(parts[1]).trimmingCharacters(in: .whitespaces),
-                                password: String(parts[2]).trimmingCharacters(in: .whitespaces)
+                                site: String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines),
+                                username: String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines),
+                                password: String(parts[2]).trimmingCharacters(in: .whitespacesAndNewlines)
                             ))
                         }
                     }

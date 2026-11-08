@@ -122,6 +122,17 @@ struct BrowserSettings: Codable, Hashable, Sendable {
     /// values alone; an attached Identity still wins at launch.
     var autoAdjustFromProxyGeo: Bool
     var hideAutomation: Bool
+    var hardwareConcurrency: Int?
+    var deviceMemory: Int?
+    var webglVendor: String?
+    var webglRenderer: String?
+    var canvasNoise: Bool
+    var audioNoise: Bool
+    var clientRectsNoise: Bool
+    var mediaDevicesSpoof: Bool
+    var noiseSeed: UInt64?
+    var screenWidth: Int?
+    var screenHeight: Int?
     var extraArgs: [String]
     /// Unpacked extension directories to load alongside the profile.
     ///
@@ -129,6 +140,33 @@ struct BrowserSettings: Codable, Hashable, Sendable {
     /// extension `manifest.json`. At launch these are merged with Hollow's own
     /// extensions (the theme, if themed) into a single `--load-extension` flag.
     var extensions: [String]
+
+    var hasHardwareFootprint: Bool {
+        hardwareConcurrency != nil
+            || deviceMemory != nil
+            || (webglVendor != nil && !(webglVendor?.isEmpty ?? true))
+            || (webglRenderer != nil && !(webglRenderer?.isEmpty ?? true))
+            || screenWidth != nil
+            || screenHeight != nil
+            || canvasNoise
+            || audioNoise
+            || clientRectsNoise
+            || mediaDevicesSpoof
+    }
+
+    mutating func clearHardwareFootprint() {
+        hardwareConcurrency = nil
+        deviceMemory = nil
+        webglVendor = nil
+        webglRenderer = nil
+        screenWidth = nil
+        screenHeight = nil
+        canvasNoise = false
+        audioNoise = false
+        clientRectsNoise = false
+        mediaDevicesSpoof = false
+        noiseSeed = nil
+    }
 
     /// The server's defaults, used for a freshly created profile and as the
     /// starting point when the server ever sends a spec that omits a key.
@@ -146,7 +184,11 @@ struct BrowserSettings: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case headless, userAgent, acceptLanguages, timezone, homepage
-        case autoAdjustFromProxyGeo, hideAutomation, extraArgs, extensions
+        case autoAdjustFromProxyGeo, hideAutomation
+        case hardwareConcurrency, deviceMemory, webglVendor, webglRenderer
+        case canvasNoise, audioNoise, clientRectsNoise, mediaDevicesSpoof, noiseSeed
+        case screenWidth, screenHeight
+        case extraArgs, extensions
     }
 
     init(
@@ -157,6 +199,17 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         homepage: String? = nil,
         autoAdjustFromProxyGeo: Bool = false,
         hideAutomation: Bool,
+        hardwareConcurrency: Int? = nil,
+        deviceMemory: Int? = nil,
+        webglVendor: String? = nil,
+        webglRenderer: String? = nil,
+        canvasNoise: Bool = false,
+        audioNoise: Bool = false,
+        clientRectsNoise: Bool = false,
+        mediaDevicesSpoof: Bool = false,
+        noiseSeed: UInt64? = nil,
+        screenWidth: Int? = nil,
+        screenHeight: Int? = nil,
         extraArgs: [String],
         extensions: [String]
     ) {
@@ -167,6 +220,17 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         self.homepage = homepage
         self.autoAdjustFromProxyGeo = autoAdjustFromProxyGeo
         self.hideAutomation = hideAutomation
+        self.hardwareConcurrency = hardwareConcurrency
+        self.deviceMemory = deviceMemory
+        self.webglVendor = webglVendor
+        self.webglRenderer = webglRenderer
+        self.canvasNoise = canvasNoise
+        self.audioNoise = audioNoise
+        self.clientRectsNoise = clientRectsNoise
+        self.mediaDevicesSpoof = mediaDevicesSpoof
+        self.noiseSeed = noiseSeed
+        self.screenWidth = screenWidth
+        self.screenHeight = screenHeight
         self.extraArgs = extraArgs
         self.extensions = extensions
     }
@@ -177,12 +241,186 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         userAgent = try c.decodeIfPresent(String.self, forKey: .userAgent)
         acceptLanguages = try c.decodeIfPresent(String.self, forKey: .acceptLanguages)
         timezone = try c.decodeIfPresent(String.self, forKey: .timezone)
-        homepage = try c.decodeIfPresent(String.self, forKey: .homepage) ?? "https://amiunique.org/"
+        homepage = c.contains(.homepage)
+            ? try c.decode(String?.self, forKey: .homepage)
+            : "https://amiunique.org/"
         autoAdjustFromProxyGeo = try c.decodeIfPresent(Bool.self, forKey: .autoAdjustFromProxyGeo) ?? false
         hideAutomation = try c.decodeIfPresent(Bool.self, forKey: .hideAutomation) ?? true
+        hardwareConcurrency = try c.decodeIfPresent(Int.self, forKey: .hardwareConcurrency)
+        deviceMemory = try c.decodeIfPresent(Int.self, forKey: .deviceMemory)
+        webglVendor = try c.decodeIfPresent(String.self, forKey: .webglVendor)
+        webglRenderer = try c.decodeIfPresent(String.self, forKey: .webglRenderer)
+        canvasNoise = try c.decodeIfPresent(Bool.self, forKey: .canvasNoise) ?? false
+        audioNoise = try c.decodeIfPresent(Bool.self, forKey: .audioNoise) ?? false
+        clientRectsNoise = try c.decodeIfPresent(Bool.self, forKey: .clientRectsNoise) ?? false
+        mediaDevicesSpoof = try c.decodeIfPresent(Bool.self, forKey: .mediaDevicesSpoof) ?? false
+        noiseSeed = try c.decodeIfPresent(UInt64.self, forKey: .noiseSeed)
+        screenWidth = try c.decodeIfPresent(Int.self, forKey: .screenWidth)
+        screenHeight = try c.decodeIfPresent(Int.self, forKey: .screenHeight)
         extraArgs = try c.decodeIfPresent([String].self, forKey: .extraArgs) ?? []
         extensions = try c.decodeIfPresent([String].self, forKey: .extensions) ?? []
     }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(headless, forKey: .headless)
+        try c.encodeIfPresent(userAgent, forKey: .userAgent)
+        try c.encodeIfPresent(acceptLanguages, forKey: .acceptLanguages)
+        try c.encodeIfPresent(timezone, forKey: .timezone)
+        // Always encode homepage (emitting JSON null when nil) so clearing the
+        // homepage does not fall back to the server's `default_homepage`.
+        try c.encode(homepage, forKey: .homepage)
+        try c.encode(autoAdjustFromProxyGeo, forKey: .autoAdjustFromProxyGeo)
+        try c.encode(hideAutomation, forKey: .hideAutomation)
+        try c.encodeIfPresent(hardwareConcurrency, forKey: .hardwareConcurrency)
+        try c.encodeIfPresent(deviceMemory, forKey: .deviceMemory)
+        try c.encodeIfPresent(webglVendor, forKey: .webglVendor)
+        try c.encodeIfPresent(webglRenderer, forKey: .webglRenderer)
+        try c.encode(canvasNoise, forKey: .canvasNoise)
+        try c.encode(audioNoise, forKey: .audioNoise)
+        try c.encode(clientRectsNoise, forKey: .clientRectsNoise)
+        try c.encode(mediaDevicesSpoof, forKey: .mediaDevicesSpoof)
+        try c.encodeIfPresent(noiseSeed, forKey: .noiseSeed)
+        try c.encodeIfPresent(screenWidth, forKey: .screenWidth)
+        try c.encodeIfPresent(screenHeight, forKey: .screenHeight)
+        try c.encode(extraArgs, forKey: .extraArgs)
+        try c.encode(extensions, forKey: .extensions)
+    }
+}
+
+/// Coherent hardware & identity blueprints modelled after Octo Browser's
+/// real-device profile templates. Applying a blueprint sets matching
+/// User-Agent, CPU concurrency, device memory, WebGL vendor/renderer,
+/// window dimensions, and a deterministic per-profile noise seed.
+struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let platform: String
+    let icon: String
+    let userAgent: String
+    let hardwareConcurrency: Int
+    let deviceMemory: Int
+    let webglVendor: String
+    let webglRenderer: String
+    let windowWidth: Int
+    let windowHeight: Int
+
+    func apply(
+        to settings: inout BrowserSettings,
+        geometry: inout WindowGeometry,
+        enableNoise: Bool = true
+    ) {
+        settings.userAgent = userAgent
+        settings.hardwareConcurrency = hardwareConcurrency
+        settings.deviceMemory = deviceMemory
+        settings.webglVendor = webglVendor
+        settings.webglRenderer = webglRenderer
+        settings.screenWidth = windowWidth
+        settings.screenHeight = windowHeight
+        settings.canvasNoise = enableNoise
+        settings.audioNoise = enableNoise
+        settings.clientRectsNoise = enableNoise
+        settings.mediaDevicesSpoof = enableNoise
+        if settings.noiseSeed == nil {
+            settings.noiseSeed = Self.randomSeed()
+        }
+        geometry.maxWidth = windowWidth
+        geometry.maxHeight = windowHeight
+    }
+
+    static func defaultFor(claimedOs: ClaimedOs) -> HardwareFootprintPreset {
+        let target: String = switch claimedOs {
+        case .macos: "macOS"
+        case .windows: "Windows"
+        case .linux: "Linux"
+        }
+        return all.first { $0.platform == target } ?? all[0]
+    }
+
+    static func randomSeed() -> UInt64 {
+        UInt64(UInt32.random(in: 0x1000_0000...0xFFFF_FFFE))
+    }
+
+    static let all: [HardwareFootprintPreset] = [
+        HardwareFootprintPreset(
+            id: "macos-m3-pro",
+            name: "MacBook Pro M3 Pro",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            hardwareConcurrency: 12,
+            deviceMemory: 16,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)",
+            windowWidth: 1512,
+            windowHeight: 982
+        ),
+        HardwareFootprintPreset(
+            id: "macos-m2-air",
+            name: "MacBook Air M2",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+            windowWidth: 1440,
+            windowHeight: 900
+        ),
+        HardwareFootprintPreset(
+            id: "win11-rtx3060",
+            name: "RTX 3060 Desktop",
+            platform: "Windows",
+            icon: "desktopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            hardwareConcurrency: 12,
+            deviceMemory: 16,
+            webglVendor: "Google Inc. (NVIDIA)",
+            webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "win11-iris-xe",
+            name: "Intel Iris Xe Laptop",
+            platform: "Windows",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 16,
+            webglVendor: "Google Inc. (Intel)",
+            webglRenderer: "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1440,
+            windowHeight: 900
+        ),
+        HardwareFootprintPreset(
+            id: "linux-radeon",
+            name: "Radeon RX 6700 XT",
+            platform: "Linux",
+            icon: "terminal",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            hardwareConcurrency: 16,
+            deviceMemory: 32,
+            webglVendor: "Google Inc. (AMD)",
+            webglRenderer: "ANGLE (AMD, AMD Radeon RX 6700 XT (navi22, LLVM 15.0.7), OpenGL 4.6)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "android-pixel9",
+            name: "Pixel 9 Mobile",
+            platform: "Android",
+            icon: "phone",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (ARM)",
+            webglRenderer: "ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)",
+            windowWidth: 412,
+            windowHeight: 915
+        ),
+    ]
 }
 
 // MARK: - Launch
@@ -457,8 +695,8 @@ enum CookieExportFormat: String, Sendable, CaseIterable {
 /// `.convertToSnakeCase` / `.convertFromSnakeCase` strategy, so no
 /// `CodingKeys` are needed here.
 struct CookieItem: Codable, Identifiable, Hashable, Sendable {
-    /// Synthesised: domain + name is unique enough for a list row.
-    var id: String { "\(domain)/\(name)" }
+    /// Synthesised: domain + path + name uniquely identifies a cookie in RFC 6265.
+    var id: String { "\(domain)\(path)/\(name)" }
 
     var name: String
     var value: String
@@ -519,6 +757,11 @@ struct SkippedCookie: Codable, Sendable {
 struct CookieImportResult: Codable, Sendable {
     var cookies: [CookieItem]
     var skipped: [SkippedCookie]
+    /// True when the profile was stopped: the server parked the import for the
+    /// next launch, so `cookies` is empty and nothing is in a jar yet. The
+    /// server has always sent this; the app used to drop it, which made a
+    /// successful staged import look like an import of nothing.
+    var staged: Bool
 }
 
 // MARK: - Errors
@@ -529,8 +772,16 @@ struct CookieImportResult: Codable, Sendable {
 /// The server deliberately collapses internal faults to the literal string
 /// "internal error" and logs the real chain, so this is the most detail a
 /// client is entitled to and the message is shown to the user verbatim.
+///
+/// `code` / `subject_id` / `subject_name` are additive keys that appear only
+/// on failures the client can resolve itself (today: a proxy whose stored
+/// password no longer opens). They are optional because every other error
+/// shape — and every error from an older server — still decodes here.
 struct ServerErrorBody: Decodable, Sendable {
     let error: String
+    var code: String?
+    var subjectId: String?
+    var subjectName: String?
 }
 
 // MARK: - Agent

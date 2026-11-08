@@ -82,11 +82,13 @@ mod tests {
         r.insert(RunningInstance {
             profile_id: id,
             child: None,
+            pid: None,
             debug_port: 9222,
         });
         r.insert(RunningInstance {
             profile_id: id,
             child: None,
+            pid: None,
             debug_port: 9333,
         });
         assert_eq!(r.running_count(), 1);
@@ -100,6 +102,7 @@ mod tests {
         r.insert(RunningInstance {
             profile_id: id,
             child: None,
+            pid: None,
             debug_port: 1,
         });
         assert!(r.remove(&id).is_some());

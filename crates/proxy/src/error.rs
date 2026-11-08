@@ -31,4 +31,17 @@ pub enum ProxyError {
 
     #[error("timed out after {0:?}")]
     Timeout(std::time::Duration),
+
+    /// The client asked for a destination on the host's own network.
+    ///
+    /// Refused rather than dialled, because the point of the proxy is that the
+    /// browser is not on the host's network: a loopback request carried through
+    /// the upstream would come back at the host's own services, and a page could
+    /// reach them by asking for `127.0.0.1` directly. See
+    /// [`crate::upstream::Destination::host_network_reason`].
+    #[error("destination {destination} is not proxyable: {reason}")]
+    DestinationRefused {
+        destination: String,
+        reason: &'static str,
+    },
 }

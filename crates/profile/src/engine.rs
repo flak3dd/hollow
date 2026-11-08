@@ -25,6 +25,15 @@ pub enum EngineError {
         #[source]
         source: std::io::Error,
     },
+
+    /// The engine binary is not inside a macOS `.app`, so there is no bundle
+    /// to rename. A bare vendored executable is the case this happens for.
+    #[error("{path} is not inside a .app bundle, so it cannot be branded")]
+    NotABundle { path: PathBuf },
+
+    /// Building the per-profile copy failed, with what the copy step said.
+    #[error("branding {path}: {message}")]
+    Branding { path: PathBuf, message: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +149,11 @@ impl Engine {
     /// - `--proxy-server` and `--host-resolver-rules` are added only when
     ///   [`LaunchOptions::proxy_server`] is set; see [`LaunchOptions`] for why
     ///   the resolver rule matters as much as the proxy flag.
+    /// - A proxied launch also disables non-proxied UDP (WebRTC ICE) and QUIC.
+    ///   Both are the browser's own UDP sockets, which no SOCKS5 CONNECT can
+    ///   carry, and WebRTC in particular hands the host's real address to the
+    ///   page - a leak that looks correct from the outside because the HTTP
+    ///   traffic really is proxied.
     pub fn launch_args(&self, opts: &LaunchOptions<'_>) -> Vec<String> {
         let mut args = vec![
             format!("--user-data-dir={}", opts.user_data_dir.display()),
@@ -148,6 +162,11 @@ impl Engine {
             "--no-default-browser-check".into(),
             // Suppress the infobar that would otherwise reveal automation.
             "--disable-infobars".into(),
+            // Prevent macOS Keychain ("Chrome Safe Storage" / "Google Chrome
+            // for Testing Safe Storage") modal prompts and OSCrypt stalls that
+            // block NetworkService initialization across isolated profiles.
+            "--use-mock-keychain".into(),
+            "--password-store=basic".into(),
         ];
         if let Some(proxy) = opts.proxy_server {
             args.push(format!("--proxy-server={proxy}"));
@@ -158,6 +177,24 @@ impl Engine {
             // leak, and it defeats most of what the proxy is for. Loopback is
             // excluded so CDP and local dev servers still work.
             args.push(format!("--host-resolver-rules={HOST_RESOLVER_RULES}"));
+            // The two paths where Chrome opens its own UDP socket, and the one
+            // hole the flags above cannot close: a resolver rule governs names,
+            // and a proxy setting governs TCP.
+            //
+            // WebRTC ICE gathers host candidates over UDP from the host's own
+            // address and hands them to the page, so a proxied profile can
+            // still reveal the real IP through a STUN request. QUIC is UDP too,
+            // and whether Chrome uses it behind a SOCKS5 proxy depends on
+            // browser internals - our endpoint answers CONNECT and nothing
+            // else, so it can carry no UDP regardless. Disabling both makes the
+            // guarantee a property of the command line rather than of Chrome's
+            // version.
+            //
+            // Both are ordinary arguments, not reserved ones: a user who wants
+            // WebRTC can put the same flag in `extra_args`, which is applied
+            // after these and wins, because Chrome reads the last occurrence.
+            args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+            args.push("--disable-quic".into());
         }
         if let Some((w, h)) = opts.window {
             args.push(format!("--window-size={w},{h}"));
@@ -411,6 +448,13 @@ mod tests {
     }
 
     #[test]
+    fn launch_args_suppress_keychain_prompts() {
+        let args = engine().launch_args(&LaunchOptions::new(Path::new("/tmp/p"), 9222));
+        assert!(args.contains(&"--use-mock-keychain".to_string()));
+        assert!(args.contains(&"--password-store=basic".to_string()));
+    }
+
+    #[test]
     fn no_extensions_means_no_flag() {
         let args = engine().launch_args(&LaunchOptions::new(Path::new("/tmp/p"), 9222));
         assert!(
@@ -514,6 +558,66 @@ mod tests {
             .proxy_server("socks5://127.0.0.1:45001");
         let args = engine().launch_args(&opts);
         assert_eq!(args.last().unwrap(), "https://example.com");
+    }
+
+    /// A SOCKS5 proxy carries TCP and nothing else - our endpoint answers
+    /// CONNECT and has no UDP ASSOCIATE - so both of Chrome's own UDP paths
+    /// leave from the host's address. WebRTC is the visible one: ICE gathers
+    /// host candidates over UDP and hands them to the page, so a proxied
+    /// profile can reveal the real IP through STUN while every HTTP request
+    /// looks correctly proxied.
+    #[test]
+    fn a_proxied_launch_disables_non_proxied_udp() {
+        let opts =
+            LaunchOptions::new(Path::new("/tmp/p"), 9222).proxy_server("socks5://127.0.0.1:45001");
+        let args = engine().launch_args(&opts);
+        assert_eq!(
+            flag(&args, "--force-webrtc-ip-handling-policy="),
+            Some("disable_non_proxied_udp"),
+            "ICE would otherwise gather host candidates over UDP and hand the \
+             real address to the page"
+        );
+        assert!(
+            args.iter().any(|a| a == "--disable-quic"),
+            "QUIC is UDP as well, and a CONNECT-only endpoint cannot carry it: {args:?}"
+        );
+    }
+
+    /// Only a proxied launch pays for this. A profile with no proxy is on the
+    /// host's own network by design, so there is nothing to leak and no reason
+    /// to degrade its WebRTC.
+    #[test]
+    fn an_unproxied_launch_keeps_its_udp_transports() {
+        let args = engine().launch_args(&LaunchOptions::new(Path::new("/tmp/p"), 9222));
+        assert_eq!(flag(&args, "--force-webrtc-ip-handling-policy="), None);
+        assert!(!args.iter().any(|a| a == "--disable-quic"));
+    }
+
+    /// The flags are ordinary arguments, so a user who wants WebRTC can take
+    /// the restriction back through `extra_args`. That only works because the
+    /// user's arguments are appended *after* these and Chrome reads the last
+    /// occurrence - a test, because it silently stops being true if the order
+    /// ever changes.
+    #[test]
+    fn a_user_can_take_the_webrtc_restriction_back() {
+        let settings = hollow_core::BrowserSettings {
+            extra_args: vec!["--force-webrtc-ip-handling-policy=default".into()],
+            ..Default::default()
+        };
+        let opts = LaunchOptions::new(Path::new("/tmp/p"), 9222)
+            .proxy_server("socks5://127.0.0.1:45001")
+            .settings(&settings);
+        let args = engine().launch_args(&opts);
+
+        let policies: Vec<&str> = args
+            .iter()
+            .filter_map(|a| a.strip_prefix("--force-webrtc-ip-handling-policy="))
+            .collect();
+        assert_eq!(
+            policies,
+            ["disable_non_proxied_udp", "default"],
+            "the user's value must come last, or Chrome ignores it: {args:?}"
+        );
     }
 
     #[test]
@@ -696,7 +800,10 @@ mod tests {
         };
         assert_eq!(
             settings_args(&settings),
-            vec!["--homepage=https://amiunique.org/", "--user-data-directory-cache"]
+            vec![
+                "--homepage=https://amiunique.org/",
+                "--user-data-directory-cache"
+            ]
         );
     }
 

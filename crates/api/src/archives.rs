@@ -9,10 +9,27 @@
 //! **import** accept relative paths under that root, or absolute paths to an
 //! existing regular file anywhere on disk (so an Open panel can pick a zip from
 //! Desktop/Downloads). Any path containing `..` or NUL is refused.
+//!
+//! # An archive is untrusted input
+//!
+//! The library bounds the *shape* of an archive (entry names, expanded size,
+//! entry count). What is left for this layer is everything that depends on
+//! knowing what a profile is:
+//!
+//! * the manifest's values are checked against the same domain rules a locally
+//!   created profile has to satisfy, so an archive cannot smuggle a CRLF into a
+//!   header or a reserved Chrome argument into a launch;
+//! * attachment ids and extension paths that only mean something on the source
+//!   machine are dropped;
+//! * the scratch directory an import unpacks into, and the half-written zip an
+//!   export leaves if it dies, are swept on the next run;
+//! * every failure path removes what it created, so a refused import leaves no
+//!   directory without a row and no row without a directory.
 
 use hollow_core::{Profile, ProfileId};
 use hollow_profile::{export, inspect, unpack, ArchiveError, Inspected, Manifest};
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use crate::launch::Launcher;
@@ -43,8 +60,14 @@ impl From<ArchiveError> for ArchiveOpError {
             ArchiveError::Exists(p) => {
                 ArchiveOpError::Conflict(format!("archive already exists at {}", p.display()))
             }
+            // Everything an importer refuses about the *contents* is the
+            // caller's problem, not ours: a bad manifest, a traversal entry, a
+            // zip bomb, an archive from a newer build.
             ArchiveError::MissingManifest(_)
             | ArchiveError::VersionMismatch { .. }
+            | ArchiveError::UnsafePath(_)
+            | ArchiveError::TooManyEntries { .. }
+            | ArchiveError::TooLarge { .. }
             | ArchiveError::Zip(_) => ArchiveOpError::BadRequest(e.to_string()),
             ArchiveError::Io { .. } => ArchiveOpError::Archive(e.to_string()),
         }
@@ -56,7 +79,10 @@ impl From<ArchiveOpError> for ApiError {
         match e {
             ArchiveOpError::BadRequest(m) => ApiError::BadRequest(m),
             ArchiveOpError::NotFound(m) => ApiError::NotFound(m),
-            ArchiveOpError::Conflict(m) => ApiError::Conflict(m),
+            ArchiveOpError::Conflict(m) => ApiError::Conflict {
+                message: m,
+                detail: None,
+            },
             ArchiveOpError::Archive(m) | ArchiveOpError::Internal(m) => ApiError::Internal(m),
         }
     }
@@ -144,12 +170,35 @@ fn join_under_root(root: &Path, relative: &Path) -> PathBuf {
     out
 }
 
+/// Canonicalises the deepest ancestor of `path` that exists.
+///
+/// A destination that does not exist yet cannot be canonicalised, but its
+/// parent usually can — and a path with no `..` in it can still escape through
+/// a symlinked directory (`archives/link-out/x.zip`). Resolving the nearest
+/// real ancestor is what closes that hole.
+fn canonical_ancestor(path: &Path) -> PathBuf {
+    let mut cur = path.to_path_buf();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(&cur) {
+            return real;
+        }
+        let Some(parent) = cur.parent().map(Path::to_path_buf) else {
+            return cur;
+        };
+        if parent == cur {
+            return cur;
+        }
+        cur = parent;
+    }
+}
+
 /// Resolves `user_path` so the result is under `data_root`.
 ///
 /// Used for **export** destinations. Relative paths are joined to the root.
 /// Absolute paths are allowed only when they land inside the root. Any `..`
 /// component is refused up front so a missing target cannot be used to probe
-/// outside the tree.
+/// outside the tree, and symlinked directories are resolved before the check
+/// for the same reason.
 pub fn resolve_under_root(data_root: &Path, user_path: &str) -> Result<PathBuf, ArchiveOpError> {
     let raw = validate_user_path(user_path)?;
     let path = Path::new(raw);
@@ -166,7 +215,13 @@ pub fn resolve_under_root(data_root: &Path, user_path: &str) -> Result<PathBuf, 
             ArchiveOpError::Archive(format!("resolving {}: {source}", candidate.display()))
         })?
     } else {
-        candidate
+        match candidate.file_name() {
+            Some(name) => {
+                let parent = candidate.parent().unwrap_or(&root);
+                canonical_ancestor(parent).join(name)
+            }
+            None => canonical_ancestor(&candidate),
+        }
     };
 
     if !resolved.starts_with(&root) {
@@ -182,7 +237,10 @@ pub fn resolve_under_root(data_root: &Path, user_path: &str) -> Result<PathBuf, 
 /// Relative paths stay under `data_root` (same rules as [`resolve_under_root`]).
 /// Absolute paths may point anywhere on disk, but must canonicalize to an
 /// existing regular file. `..` and NUL are still refused.
-pub fn resolve_archive_source(data_root: &Path, user_path: &str) -> Result<PathBuf, ArchiveOpError> {
+pub fn resolve_archive_source(
+    data_root: &Path,
+    user_path: &str,
+) -> Result<PathBuf, ArchiveOpError> {
     let raw = validate_user_path(user_path)?;
     let path = Path::new(raw);
 
@@ -209,6 +267,10 @@ fn profile_dir(data_root: &Path, id: &ProfileId) -> PathBuf {
     data_root.join("profiles").join(id.to_string())
 }
 
+fn profiles_dir(data_root: &Path) -> PathBuf {
+    data_root.join("profiles")
+}
+
 fn user_data_dir(data_root: &Path, id: &ProfileId) -> PathBuf {
     profile_dir(data_root, id).join("data")
 }
@@ -216,7 +278,6 @@ fn user_data_dir(data_root: &Path, id: &ProfileId) -> PathBuf {
 fn archives_dir(data_root: &Path) -> PathBuf {
     data_root.join("archives")
 }
-
 
 /// Filenames (case-insensitive basename) that may carry a User-Agent string
 /// inside an uploaded archive. First non-empty line wins.
@@ -229,15 +290,20 @@ const USER_AGENT_FILE_NAMES: &[&str] = &[
     "useragent",
 ];
 
+/// How much of a user-agent file is read.
+///
+/// The value itself is capped at 512 bytes by [`looks_like_user_agent`]; this
+/// only stops a large file being pulled into memory to find one line of it,
+/// which matters because the file's size is chosen by whoever built the
+/// archive.
+const MAX_USER_AGENT_FILE_BYTES: u64 = 64 * 1024;
+
 fn looks_like_user_agent(s: &str) -> bool {
     let s = s.trim();
-    s.len() >= 20
-        && s.len() <= 512
-        && s.to_ascii_lowercase().contains("mozilla/")
+    s.len() >= 20 && s.len() <= 512 && s.to_ascii_lowercase().contains("mozilla/")
 }
 
 /// If the unpacked tree contains a dedicated user-agent file, return its text.
-
 fn read_user_agent_from_zip(archive: &Path) -> Option<String> {
     let file = std::fs::File::open(archive).ok()?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).ok()?;
@@ -256,8 +322,10 @@ fn read_user_agent_from_zip(archive: &Path) -> Option<String> {
         // Prefer root-level files over nested ones.
         let depth = name.matches('/').count() as u8;
         let mut buf = Vec::new();
-        use std::io::Read;
-        entry.read_to_end(&mut buf).ok()?;
+        (&mut entry)
+            .take(MAX_USER_AGENT_FILE_BYTES)
+            .read_to_end(&mut buf)
+            .ok()?;
         let text = String::from_utf8_lossy(&buf);
         if let Some(line) = text
             .lines()
@@ -285,11 +353,26 @@ fn read_user_agent_file(profile_root: &Path) -> Option<String> {
                 }
                 continue;
             }
-            let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+            // A non-UTF-8 sibling must not abandon the search: `?` here would
+            // end it for the whole tree.
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let name = name.to_ascii_lowercase();
             if !USER_AGENT_FILE_NAMES.iter().any(|n| *n == name) {
                 continue;
             }
-            let text = std::fs::read_to_string(&path).ok()?;
+            let Ok(file) = std::fs::File::open(&path) else {
+                continue;
+            };
+            let mut text = String::new();
+            if file
+                .take(MAX_USER_AGENT_FILE_BYTES)
+                .read_to_string(&mut text)
+                .is_err()
+            {
+                continue;
+            }
             let line = text
                 .lines()
                 .map(str::trim)
@@ -371,6 +454,101 @@ pub fn inspect_archive(
     Ok(ArchiveInspectView::from_inspected(&inspected))
 }
 
+/// How long a `.import-*` scratch directory may sit in `archives/` before the
+/// next import treats it as debris.
+const STALE_STAGING_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Removes scratch directories and half-written zips left by an import or an
+/// export that was killed mid-flight.
+///
+/// Best-effort by design: another operation may be using one of these right
+/// now, so only old ones are swept and every failure is ignored. Without this,
+/// a crash leaves a copy of a profile's data behind forever, invisible to the
+/// UI: an export writes `<name>.zip.tmp-<uuid>` and an import stages into
+/// `.import-<uuid>`.
+fn sweep_stale_staging(archives: &Path) {
+    sweep_staging_older_than(archives, std::time::SystemTime::now(), STALE_STAGING_AGE);
+}
+
+/// The testable half of [`sweep_stale_staging`].
+///
+/// `now` and `age` are parameters so a test can age a directory without
+/// waiting an hour for one.
+fn sweep_staging_older_than(archives: &Path, now: std::time::SystemTime, age: std::time::Duration) {
+    let Ok(read) = std::fs::read_dir(archives) else {
+        return;
+    };
+    for entry in read.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let is_staging_dir = meta.is_dir() && name.starts_with(".import-");
+        let is_partial_zip = meta.is_file() && name.contains(".tmp-");
+        if !is_staging_dir && !is_partial_zip {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        // A modification time in the future is not an error, it just means the
+        // entry is not old.
+        let stale = now
+            .duration_since(modified)
+            .map(|elapsed| elapsed > age)
+            .unwrap_or(false);
+        if !stale {
+            continue;
+        }
+        let _ = if is_staging_dir {
+            std::fs::remove_dir_all(entry.path())
+        } else {
+            std::fs::remove_file(entry.path())
+        };
+    }
+}
+
+/// Domain checks the library cannot make, applied to a manifest that arrived
+/// from another machine.
+///
+/// Everything here is a value a locally created profile could never hold: a
+/// blank or overlong name, a user agent with a CRLF in it, a reserved Chrome
+/// argument. Those are refused rather than quietly repaired, because silently
+/// changing a transfer is how a profile ends up not being what it says it is.
+/// The one exception is an extension path: it names a directory on the machine
+/// that made the archive, so a path that does not exist here is dropped.
+fn sanitise_imported_manifest(manifest: &mut Manifest) -> Result<(), ArchiveOpError> {
+    let name = manifest.profile.name.trim().to_string();
+    if name.is_empty() {
+        return Err(ArchiveOpError::BadRequest(
+            "archive profile has no name".into(),
+        ));
+    }
+    if name.len() > hollow_core::MAX_PROFILE_NAME_BYTES {
+        return Err(ArchiveOpError::BadRequest(format!(
+            "archive profile name is longer than {} bytes",
+            hollow_core::MAX_PROFILE_NAME_BYTES
+        )));
+    }
+    manifest.profile.name = name;
+
+    manifest
+        .profile
+        .settings
+        .validate()
+        .map_err(|e| ArchiveOpError::BadRequest(format!("archive profile settings: {e}")))?;
+
+    manifest
+        .profile
+        .settings
+        .extensions
+        .retain(|p| Path::new(p).is_dir());
+    Ok(())
+}
+
 /// Unpacks an archive into a new profile directory and inserts the store row.
 ///
 /// The imported profile always gets a fresh id (library rule). Proxy, identity,
@@ -389,6 +567,14 @@ pub async fn import_archive(
             user_path.trim()
         )));
     }
+    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) == 0 {
+        return Err(ArchiveOpError::BadRequest(format!(
+            "archive at {} is empty",
+            user_path.trim()
+        )));
+    }
+
+    sweep_stale_staging(&archives_dir(data_root));
 
     let inspected = inspect(&path)?;
 
@@ -399,41 +585,44 @@ pub async fn import_archive(
         ArchiveOpError::Internal(format!("creating import staging dir: {source}"))
     })?;
 
-    let manifest = match unpack(&inspected, &path, &staging) {
-        Ok(mut manifest) => {
-            manifest.profile.identity_id = None;
-            manifest.profile.persona_id = None;
-            manifest.profile.proxy_id = None;
-            manifest.profile.observed_egress_ip = None;
-            // Archives can carry unusable window sizes (e.g. 1×1). Reset to
-            // defaults so the first launch is actually visible.
-            let geo = &manifest.profile.geometry;
-            if geo.max_width < 400 || geo.max_height < 300 {
-                manifest.profile.geometry = hollow_core::WindowGeometry::default();
-            }
-            // Prefer an explicit user-agent file in the archive when the
-            // manifest has none (or empty). Manifest UA already set wins.
-            let need_ua = manifest
-                .profile
-                .settings
-                .user_agent
-                .as_ref()
-                .map(|s| s.trim().is_empty())
-                .unwrap_or(true);
-            if need_ua {
-                let from_zip = read_user_agent_from_zip(&path);
-                let from_tree = read_user_agent_file(&staging);
-                if let Some(ua) = from_zip.or(from_tree) {
-                    manifest.profile.settings.user_agent = Some(ua);
-                }
-            }
-            manifest
-        }
+    let mut manifest = match unpack(&inspected, &path, &staging) {
+        Ok(manifest) => manifest,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(e.into());
         }
     };
+
+    manifest.profile.identity_id = None;
+    manifest.profile.persona_id = None;
+    manifest.profile.proxy_id = None;
+    manifest.profile.observed_egress_ip = None;
+    // Archives can carry unusable window sizes (e.g. 1×1). Reset to
+    // defaults so the first launch is actually visible.
+    let geo = &manifest.profile.geometry;
+    if geo.max_width < 400 || geo.max_height < 300 {
+        manifest.profile.geometry = hollow_core::WindowGeometry::default();
+    }
+    // Prefer an explicit user-agent file in the archive when the
+    // manifest has none (or empty). Manifest UA already set wins.
+    let need_ua = manifest
+        .profile
+        .settings
+        .user_agent
+        .as_ref()
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true);
+    if need_ua {
+        let from_zip = read_user_agent_from_zip(&path);
+        let from_tree = read_user_agent_file(&staging);
+        if let Some(ua) = from_zip.or(from_tree) {
+            manifest.profile.settings.user_agent = Some(ua);
+        }
+    }
+    if let Err(e) = sanitise_imported_manifest(&mut manifest) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
 
     let dest = profile_dir(data_root, &manifest.profile.id);
     if dest.exists() {
@@ -443,6 +632,13 @@ pub async fn import_archive(
             dest.display()
         )));
     }
+    // The parent is created at boot for every other writer, but an import is
+    // the one path that renames a directory into place, and a rename into a
+    // missing parent fails with a bare ENOENT.
+    std::fs::create_dir_all(profiles_dir(data_root)).map_err(|source| {
+        let _ = std::fs::remove_dir_all(&staging);
+        ArchiveOpError::Internal(format!("creating profiles dir: {source}"))
+    })?;
 
     if let Err(source) = std::fs::rename(&staging, &dest) {
         let _ = std::fs::remove_dir_all(&staging);
@@ -456,14 +652,23 @@ pub async fn import_archive(
         return Err(e);
     }
 
-    let profile = service
+    let profile = match service
         .insert_imported_profile(manifest.profile.clone())
         .await
-        .map_err(|e| match e {
-            ApiError::BadRequest(m) => ArchiveOpError::BadRequest(m),
-            ApiError::Conflict(m) => ArchiveOpError::Conflict(m),
-            other => ArchiveOpError::Internal(other.to_string()),
-        })?;
+    {
+        Ok(profile) => profile,
+        Err(e) => {
+            // No row means nothing can ever refer to this directory: it would
+            // be invisible to every listing and every delete, while holding the
+            // archive's bytes on disk forever.
+            let _ = std::fs::remove_dir_all(&dest);
+            return Err(match e {
+                ApiError::BadRequest(m) => ArchiveOpError::BadRequest(m),
+                ApiError::Conflict { message: m, .. } => ArchiveOpError::Conflict(m),
+                other => ArchiveOpError::Internal(other.to_string()),
+            });
+        }
+    };
 
     Ok(profile)
 }
@@ -532,10 +737,7 @@ mod tests {
         let err = resolve_under_root(t.path(), outside.to_str().unwrap()).unwrap_err();
         let _ = std::fs::remove_file(&outside);
         assert!(matches!(err, ArchiveOpError::BadRequest(_)), "got {err}");
-        assert!(
-            format!("{err}").contains("data directory"),
-            "got {err}"
-        );
+        assert!(format!("{err}").contains("data directory"), "got {err}");
     }
 
     #[test]
@@ -559,10 +761,8 @@ mod tests {
     #[test]
     fn absolute_missing_source_is_not_found() {
         let t = Tmp::new();
-        let missing = std::env::temp_dir().join(format!(
-            "hollow-missing-{}.zip",
-            uuid::Uuid::new_v4()
-        ));
+        let missing =
+            std::env::temp_dir().join(format!("hollow-missing-{}.zip", uuid::Uuid::new_v4()));
         let err = resolve_archive_source(t.path(), missing.to_str().unwrap()).unwrap_err();
         assert!(matches!(err, ArchiveOpError::NotFound(_)), "got {err}");
     }
@@ -620,10 +820,8 @@ mod tests {
             .await
             .unwrap();
         let under_root = t.path().join(&exported.path);
-        let outside = std::env::temp_dir().join(format!(
-            "hollow-import-{}.zip",
-            uuid::Uuid::new_v4()
-        ));
+        let outside =
+            std::env::temp_dir().join(format!("hollow-import-{}.zip", uuid::Uuid::new_v4()));
         std::fs::copy(&under_root, &outside).unwrap();
 
         let abs = outside.to_str().unwrap();
@@ -656,5 +854,298 @@ mod tests {
         std::fs::create_dir_all(t.path().join("archives")).unwrap();
         let err = inspect_archive(t.path(), "archives/missing.zip").unwrap_err();
         assert!(matches!(err, ArchiveOpError::NotFound(_)), "got {err}");
+    }
+
+    // ---- hardening ----
+
+    /// Builds a zip from `(name, body)` pairs, so a test can write archives
+    /// our own exporter never would.
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let f = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(f);
+        for (name, body) in entries {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(body).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn manifest_json(m: &Manifest) -> Vec<u8> {
+        serde_json::to_vec(m).unwrap()
+    }
+
+    /// Scratch directories an interrupted import would have left behind.
+    fn staging_dirs(root: &Path) -> Vec<String> {
+        let archives = root.join("archives");
+        let Ok(read) = std::fs::read_dir(&archives) else {
+            return Vec::new();
+        };
+        read.flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".import-"))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_destination_cannot_escape_through_a_symlinked_directory() {
+        let t = Tmp::new();
+        let outside = Tmp::new();
+        std::os::unix::fs::symlink(outside.path(), t.path().join("archives")).unwrap();
+
+        // `archives` is a link, so the missing child is only outside the root
+        // once the link is resolved. A `..` check alone would let it through.
+        let err = resolve_under_root(t.path(), "archives/x.zip").unwrap_err();
+        assert!(matches!(err, ArchiveOpError::BadRequest(_)), "got {err}");
+        assert!(format!("{err}").contains("data directory"), "got {err}");
+    }
+
+    #[test]
+    fn archive_content_errors_are_bad_requests() {
+        for e in [
+            ArchiveError::TooLarge {
+                what: "contents",
+                limit: 1,
+            },
+            ArchiveError::TooManyEntries { got: 2, limit: 1 },
+            ArchiveError::UnsafePath("data/../x".into()),
+            ArchiveError::MissingManifest("manifest.json"),
+            ArchiveError::VersionMismatch {
+                found: 99,
+                expected: 1,
+            },
+        ] {
+            let op: ArchiveOpError = e.into();
+            assert!(matches!(op, ArchiveOpError::BadRequest(_)), "got {op}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_staging_is_swept_and_fresh_staging_is_kept() {
+        let t = Tmp::new();
+        let archives = t.path().join("archives");
+        let old = archives.join(".import-old");
+        let fresh = archives.join(".import-fresh");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&fresh).unwrap();
+        // A real profile directory must survive: only `.import-` is ours.
+        std::fs::create_dir_all(archives.join("keepme")).unwrap();
+        // As must an archive that has finished being written, and one that is
+        // still being written right now.
+        let done = archives.join("abc.zip");
+        std::fs::write(&done, b"zip").unwrap();
+        let abandoned = archives.join("abc.zip.tmp-1234");
+        std::fs::write(&abandoned, b"half").unwrap();
+
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+        for path in [&old, &abandoned] {
+            std::fs::File::open(path)
+                .unwrap()
+                .set_modified(two_hours_ago)
+                .unwrap();
+        }
+
+        sweep_stale_staging(&archives);
+
+        assert!(
+            !old.exists(),
+            "an hour-old scratch dir should have been swept"
+        );
+        assert!(
+            !abandoned.exists(),
+            "a half-written zip from a killed export should have been swept"
+        );
+        assert!(
+            fresh.exists(),
+            "a fresh scratch dir may belong to a live import"
+        );
+        assert!(done.is_file(), "a finished archive must never be swept");
+        assert!(archives.join("keepme").is_dir());
+    }
+
+    #[tokio::test]
+    async fn import_rejects_an_empty_archive() {
+        let t = Tmp::new();
+        let (service, launcher) = service_and_launcher(t.path());
+        std::fs::create_dir_all(t.path().join("archives")).unwrap();
+        let arc = t.path().join("archives/empty.zip");
+        std::fs::write(&arc, b"").unwrap();
+
+        let err = import_archive(&service, &launcher, "archives/empty.zip")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ArchiveOpError::BadRequest(_)), "got {err}");
+        assert!(format!("{err}").contains("empty"), "got {err}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_import_leaves_no_staging_directory() {
+        let t = Tmp::new();
+        let (service, launcher) = service_and_launcher(t.path());
+        let profile = service.create_profile("evil".into()).await.unwrap();
+        let m = Manifest::new(profile, None, None);
+
+        std::fs::create_dir_all(t.path().join("archives")).unwrap();
+        let arc = t.path().join("archives/evil.zip");
+        let json = manifest_json(&m);
+        write_zip(
+            &arc,
+            &[("manifest.json", &json), ("data/../../escape", b"pwned")],
+        );
+
+        let err = import_archive(&service, &launcher, "archives/evil.zip")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ArchiveOpError::BadRequest(_)), "got {err}");
+        let left = staging_dirs(t.path());
+        assert!(left.is_empty(), "staging directories left behind: {left:?}");
+    }
+
+    #[tokio::test]
+    async fn import_trims_a_padded_name() {
+        let t = Tmp::new();
+        let (service, launcher) = service_and_launcher(t.path());
+        let mut profile = service.create_profile("padded".into()).await.unwrap();
+        profile.name = "  padded  ".into();
+        let m = Manifest::new(profile, None, None);
+
+        std::fs::create_dir_all(t.path().join("archives")).unwrap();
+        let arc = t.path().join("archives/name.zip");
+        let json = manifest_json(&m);
+        write_zip(&arc, &[("manifest.json", &json)]);
+
+        let imported = import_archive(&service, &launcher, "archives/name.zip")
+            .await
+            .unwrap();
+        assert_eq!(imported.name, "padded");
+    }
+
+    #[tokio::test]
+    async fn import_refuses_a_blank_or_overlong_name() {
+        let t = Tmp::new();
+        let (service, launcher) = service_and_launcher(t.path());
+        std::fs::create_dir_all(t.path().join("archives")).unwrap();
+
+        for (i, bad) in [
+            "   ".to_string(),
+            "x".repeat(hollow_core::MAX_PROFILE_NAME_BYTES + 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut profile = service.create_profile("named".into()).await.unwrap();
+            profile.name = bad;
+            let m = Manifest::new(profile, None, None);
+            let rel = format!("archives/name-{i}.zip");
+            let json = manifest_json(&m);
+            write_zip(&t.path().join(&rel), &[("manifest.json", &json)]);
+
+            let err = import_archive(&service, &launcher, &rel).await.unwrap_err();
+            assert!(matches!(err, ArchiveOpError::BadRequest(_)), "got {err}");
+            assert!(format!("{err}").contains("name"), "got {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn import_refuses_settings_that_would_inject_a_header() {
+        let t = Tmp::new();
+        let (service, launcher) = service_and_launcher(t.path());
+        let mut profile = service.create_profile("faked".into()).await.unwrap();
+        // A CRLF in the user agent is header splitting, not cosmetics: this
+        // string reaches the engine as a header value.
+        profile.settings.user_agent = Some("Mozilla/5.0\r\nX-Injected: 1".into());
+        let m = Manifest::new(profile, None, None);
+
+        std::fs::create_dir_all(t.path().join("archives")).unwrap();
+        let arc = t.path().join("archives/ua.zip");
+        let json = manifest_json(&m);
+        write_zip(&arc, &[("manifest.json", &json)]);
+
+        let err = import_archive(&service, &launcher, "archives/ua.zip")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ArchiveOpError::BadRequest(_)), "got {err}");
+        assert!(format!("{err}").contains("settings"), "got {err}");
+        // Nothing was inserted, so the archive left no profile behind.
+        assert_eq!(service.list_profiles().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn import_drops_extension_paths_missing_on_this_machine() {
+        let t = Tmp::new();
+        let (service, launcher) = service_and_launcher(t.path());
+        let ext = t.path().join("ext-on-this-machine");
+        std::fs::create_dir_all(&ext).unwrap();
+        let here = ext.to_string_lossy().into_owned();
+        let mut profile = service.create_profile("exts".into()).await.unwrap();
+        profile.settings.extensions = vec![here.clone(), "/from/another/machine/ext".into()];
+        let m = Manifest::new(profile, None, None);
+
+        std::fs::create_dir_all(t.path().join("archives")).unwrap();
+        let arc = t.path().join("archives/ext.zip");
+        let json = manifest_json(&m);
+        write_zip(&arc, &[("manifest.json", &json)]);
+
+        let imported = import_archive(&service, &launcher, "archives/ext.zip")
+            .await
+            .unwrap();
+        assert_eq!(imported.settings.extensions, vec![here]);
+    }
+
+    #[tokio::test]
+    async fn import_takes_a_user_agent_from_a_file_in_the_archive() {
+        let t = Tmp::new();
+        let (service, launcher) = service_and_launcher(t.path());
+        let profile = service.create_profile("ua-file".into()).await.unwrap();
+        let data = user_data_dir(t.path(), &profile.id);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(
+            data.join("user_agent.txt"),
+            b"# carried over from the source profile\nMozilla/5.0 (Macintosh) HollowTest/1.0\n",
+        )
+        .unwrap();
+
+        let exported = export_profile(&service, &launcher, &profile.id)
+            .await
+            .unwrap();
+        let imported = import_archive(&service, &launcher, &exported.path)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            imported.settings.user_agent.as_deref(),
+            Some("Mozilla/5.0 (Macintosh) HollowTest/1.0")
+        );
+        assert!(
+            staging_dirs(t.path()).is_empty(),
+            "a successful import must clean up its staging directory"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_overlong_user_agent_line_is_ignored() {
+        let t = Tmp::new();
+        let (service, launcher) = service_and_launcher(t.path());
+        let profile = service.create_profile("ua-long".into()).await.unwrap();
+        let data = user_data_dir(t.path(), &profile.id);
+        std::fs::create_dir_all(&data).unwrap();
+        // Longer than any header value the API will accept, so it is not a user
+        // agent: leaving it unset is better than importing a truncated one.
+        std::fs::write(
+            data.join("user_agent.txt"),
+            format!("Mozilla/5.0 {}\n", "x".repeat(2000)),
+        )
+        .unwrap();
+
+        let exported = export_profile(&service, &launcher, &profile.id)
+            .await
+            .unwrap();
+        let imported = import_archive(&service, &launcher, &exported.path)
+            .await
+            .unwrap();
+        assert!(imported.settings.user_agent.is_none());
     }
 }

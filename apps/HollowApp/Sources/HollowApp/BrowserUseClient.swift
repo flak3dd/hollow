@@ -202,12 +202,14 @@ struct BrowserUseClient: Sendable {
     let apiKey: String
     private let baseURL = URL(string: "https://api.browser-use.com/api/v4")!
 
-    private var session: URLSession {
+    private static let sharedSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 300
         return URLSession(configuration: config)
-    }
+    }()
+
+    private var session: URLSession { Self.sharedSession }
 
     private var decoder: JSONDecoder {
         let d = JSONDecoder()

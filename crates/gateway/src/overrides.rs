@@ -22,7 +22,7 @@
 //! [`apply_overrides`] does - they leave every later tab reporting the host's
 //! real user agent, platform, locale and timezone while the first page claims
 //! the profile's. A browser that contradicts itself across tabs is exactly
-//! what a fingerprinting page looks for, so [`supervise_overrides`] keeps a
+//! what a fingerprinting page looks for, so [`supervise`] keeps a
 //! browser-level watcher that applies the same set to each page and iframe as
 //! it appears, and the [`OverrideWatch`] it returns is held by whatever owns
 //! the browser, for exactly as long as the browser lives.
@@ -30,10 +30,22 @@
 //! New targets are attached with `waitForDebuggerOnStart`, so the overrides
 //! land *before* the target's first navigation rather than racing it, and are
 //! released (`Runtime.runIfWaitingForDebugger`) once they have.
+//!
+//! # The watcher carries the in-page bar too
+//!
+//! `waitForDebuggerOnStart` is the one moment a page is guaranteed to be
+//! paused before its own scripts run, which is exactly when an injected
+//! control has to be registered to be there for the first paint. So the same
+//! attach that applies a profile's overrides also installs the agent bar
+//! ([`super::overlay`]) and listens for the calls it makes. Two watchers on
+//! one browser would be two auto-attach clients on the same targets, each
+//! waiting for the other's release; this is one.
 
-use hollow_cdp::CdpClient;
+use hollow_cdp::{CdpClient, CdpEvent, EventHandler};
 use hollow_core::PostLaunchOverrides;
 use serde_json::json;
+
+use crate::overlay::{self, OverlayTap};
 
 /// A CDP command failed while applying overrides.
 #[derive(Debug, thiserror::Error)]
@@ -53,6 +65,21 @@ pub fn has_any(overrides: &PostLaunchOverrides) -> bool {
         || overrides.accept_languages.is_some()
         || overrides.timezone.is_some()
         || overrides.geolocation.is_some()
+        || has_hardware_footprint(overrides)
+}
+
+/// Whether any hardware or WebGL footprint override is configured.
+pub fn has_hardware_footprint(overrides: &PostLaunchOverrides) -> bool {
+    overrides.hardware_concurrency.is_some()
+        || overrides.device_memory.is_some()
+        || overrides.webgl_vendor.is_some()
+        || overrides.webgl_renderer.is_some()
+        || overrides.screen_width.is_some()
+        || overrides.screen_height.is_some()
+        || overrides.canvas_noise
+        || overrides.audio_noise
+        || overrides.client_rects_noise
+        || overrides.media_devices_spoof
 }
 
 /// Applies every override to the client's own target, reporting the first that
@@ -70,6 +97,16 @@ pub async fn apply_overrides(
     overrides: &PostLaunchOverrides,
 ) -> Result<(), OverrideError> {
     apply_via(client, None, overrides, false).await
+}
+
+/// Applies the profile's overrides on an auxiliary CDP connection (such as the
+/// agent runner or fingerprint inspector attaching to an already-supervised tab),
+/// tolerating renderer-singleton refusals (`"already in effect"`).
+pub async fn apply_overrides_tolerant(
+    client: &CdpClient,
+    overrides: &PostLaunchOverrides,
+) -> Result<(), OverrideError> {
+    apply_via(client, None, overrides, true).await
 }
 
 /// Sends `method` on the connection itself, or inside a flattened session.
@@ -188,6 +225,50 @@ async fn apply_via(
         .await?;
     }
 
+    if let Some(ua) = &overrides.user_agent {
+        if is_mobile_user_agent(ua) {
+            let _ = send_via(
+                client,
+                session,
+                "Emulation.setTouchEmulationEnabled",
+                json!({ "enabled": true, "maxTouchPoints": 5 }),
+            )
+            .await;
+        }
+    }
+
+    if let Some(cores) = overrides.hardware_concurrency {
+        let _ = send_via(
+            client,
+            session,
+            "Emulation.setHardwareConcurrencyOverride",
+            json!({ "hardwareConcurrency": cores }),
+        )
+        .await;
+    }
+
+    if let Some(source) = build_footprint_script(overrides) {
+        let _ = send_via(client, session, "Page.enable", json!({})).await;
+        send_override(
+            client,
+            session,
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": source }),
+            "hardware_footprint",
+            tolerant,
+        )
+        .await?;
+        if session.is_none() {
+            let _ = send_via(
+                client,
+                session,
+                "Runtime.evaluate",
+                json!({ "expression": source, "returnByValue": false }),
+            )
+            .await;
+        }
+    }
+
     Ok(())
 }
 
@@ -280,7 +361,27 @@ impl Drop for OverrideWatch {
     }
 }
 
-/// Watches a browser for targets that appear later, and overrides each one.
+/// Everything a browser-level attach has to do for one launch.
+enum WatchEvent {
+    /// A target was attached, and is waiting for the debugger.
+    Attached(CdpEvent),
+    /// A page called the bar's binding.
+    Binding(CdpEvent),
+}
+
+/// [`supervise`] with no bar: overrides and nothing else.
+///
+/// Its own entry point rather than `None` at the gateway session's call site,
+/// because that path has no task registry to hand a task to and the absence is
+/// a property of the caller, not of the watcher.
+pub async fn supervise_overrides(
+    port: u16,
+    overrides: &PostLaunchOverrides,
+) -> Result<OverrideWatch, OverrideError> {
+    supervise(port, overrides, None).await
+}
+
+/// Watches a browser for targets that appear later, and prepares each one.
 ///
 /// This is the other half of [`apply_overrides`]: that reaches the target the
 /// caller is attached to, this reaches everything the browser opens
@@ -296,9 +397,14 @@ impl Drop for OverrideWatch {
 ///
 /// Existing targets are attached too, the moment auto-attach is turned on, so
 /// the browser is consistent from this call rather than from its next tab.
-pub async fn supervise_overrides(
+///
+/// `tap` additionally puts the agent bar on every page and forwards what is
+/// typed into it; the tap is held for the life of the watch, because the
+/// bar's identity is part of what each new tab is given.
+pub async fn supervise(
     port: u16,
     overrides: &PostLaunchOverrides,
+    tap: Option<&OverlayTap>,
 ) -> Result<OverrideWatch, OverrideError> {
     let info = hollow_cdp::browser_endpoint(port)
         .await
@@ -318,6 +424,13 @@ pub async fn supervise_overrides(
     // work. Subscribing afterwards would race them, and a tab opened in the
     // gap would run unoverridden.
     let mut events = client.subscribe("Target.attachedToTarget").await;
+    // The bar's channel rides the same connection: a page's
+    // `Runtime.bindingCalled` is tagged with the session that added the
+    // binding, so one watcher serves every tab.
+    let mut bindings = match tap.is_some() {
+        true => Some(client.subscribe("Runtime.bindingCalled").await),
+        false => None,
+    };
     client
         .send(
             "Target.setAutoAttach",
@@ -331,18 +444,37 @@ pub async fn supervise_overrides(
 
     let (stop, mut stop_rx) = tokio::sync::watch::channel(false);
     let supervised = overrides.clone();
+    let supervised_tap = tap.cloned();
     let task_client = client.clone();
     tokio::spawn(async move {
         loop {
             let ev = tokio::select! {
                 ev = events.recv() => match ev {
-                    Some(e) => e,
+                    Some(e) => WatchEvent::Attached(e),
                     // The connection is gone; nothing left to watch.
+                    None => break,
+                },
+                ev = next_binding(&mut bindings) => match ev {
+                    Some(e) => WatchEvent::Binding(e),
                     None => break,
                 },
                 _ = stop_rx.changed() => break,
             };
-            apply_to_attached(&task_client, &supervised, ev.params).await;
+            match ev {
+                WatchEvent::Attached(ev) => {
+                    let c = task_client.clone();
+                    let ov = supervised.clone();
+                    let t = supervised_tap.clone();
+                    tokio::spawn(async move {
+                        apply_to_attached(&c, &ov, t.as_ref(), ev.params).await;
+                    });
+                }
+                WatchEvent::Binding(ev) => {
+                    if let Some(tap) = supervised_tap.as_ref() {
+                        handle_binding(&task_client, tap, ev).await;
+                    }
+                }
+            }
         }
         // Closing rather than merely dropping: the reader task holds the socket
         // half open until the remote closes, and a browser that outlives the
@@ -354,10 +486,65 @@ pub async fn supervise_overrides(
     Ok(OverrideWatch { stop })
 }
 
-/// Overrides one newly attached target, then releases it.
+/// Waits for the next binding call, or forever when there is no bar.
+async fn next_binding(rx: &mut Option<EventHandler>) -> Option<CdpEvent> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Forwards one binding call to the task registry, then answers the page.
+///
+/// The answer is awaited in its own task so a slow start - a profile whose
+/// browser has to come up, a database write - does not hold the watcher's
+/// loop, and with it every other tab's attach.
+async fn handle_binding(client: &CdpClient, tap: &OverlayTap, ev: CdpEvent) {
+    if ev.params.get("name").and_then(|n| n.as_str()) != Some(overlay::BINDING) {
+        return;
+    }
+    let Some(session) = ev.session_id.clone() else {
+        // A call without a session did not come from a page this watcher
+        // attached, so there is no page to answer.
+        return;
+    };
+    let payload = ev
+        .params
+        .get("payload")
+        .and_then(|p| p.as_str())
+        .unwrap_or_default()
+        .to_string();
+
+    let answer = match tap.dispatch(&payload) {
+        Ok(answer) => answer,
+        Err(e) => {
+            overlay::report(client, &session, false, e.message()).await;
+            return;
+        }
+    };
+
+    let client = client.clone();
+    tokio::spawn(async move {
+        let (ok, message) = match answer.await {
+            Ok(Ok(message)) => (true, message),
+            Ok(Err(message)) => (false, message),
+            // The registry dropped its half without replying, which means it
+            // went away mid-start.
+            Err(_) => (
+                false,
+                "Hollow dropped the task before it started.".to_string(),
+            ),
+        };
+        overlay::report(&client, &session, ok, &message).await;
+    });
+}
+
+/// Overrides one newly attached target, installs the bar if it is a page, and
+/// then releases it.
 async fn apply_to_attached(
     client: &CdpClient,
     overrides: &PostLaunchOverrides,
+    tap: Option<&OverlayTap>,
     params: serde_json::Value,
 ) {
     let Some(session) = params.get("sessionId").and_then(|s| s.as_str()) else {
@@ -367,6 +554,14 @@ async fn apply_to_attached(
         .pointer("/targetInfo/type")
         .and_then(|t| t.as_str())
         .unwrap_or_default();
+    let url = params
+        .pointer("/targetInfo/url")
+        .and_then(|u| u.as_str())
+        .unwrap_or_default();
+    let waiting_for_debugger = params
+        .get("waitingForDebugger")
+        .and_then(|w| w.as_bool())
+        .unwrap_or(false);
 
     // Pages and out-of-process iframes carry a `navigator` a page can read;
     // workers and the browser's own plumbing do not, so only these two pay
@@ -383,14 +578,64 @@ async fn apply_to_attached(
         }
     }
 
+    // The bar goes on pages only. An iframe is part of the page above it, and
+    // a bar per frame would be a bar per ad slot.
+    if kind == "page" {
+        if let Some(tap) = tap {
+            if let Err(e) = overlay::install(client, session, tap.overlay()).await {
+                tracing::warn!(session, error = %e, "could not install the agent bar on a new tab");
+            }
+        }
+    }
+
     // A target attached with `waitForDebuggerOnStart` is paused until this
     // lands. It goes to every attached target, not only pages: a service
-    // worker left waiting would stall the page that asked for it.
+    // worker left waiting would stall the page that asked for it, and any
+    // `Runtime.evaluate` sent before this would deadlock waiting for the
+    // debugger release.
     if let Err(e) = client
         .send_in_session(session, "Runtime.runIfWaitingForDebugger", json!({}))
         .await
     {
         tracing::debug!(session, error = %e, "could not release a waiting target");
+    }
+
+    // Targets attached with `waitingForDebugger == true` have not started their
+    // document yet, so `Page.addScriptToEvaluateOnNewDocument` registered above
+    // will run automatically as soon as the document is created. Only targets
+    // that were already running before `supervise` attached (`!waiting_for_debugger`)
+    // need their existing document updated or reloaded.
+    if !waiting_for_debugger {
+        if kind == "page" || kind == "iframe" {
+            if let Some(source) = build_footprint_script(overrides) {
+                let _ = client
+                    .send_in_session(
+                        session,
+                        "Runtime.evaluate",
+                        json!({ "expression": source, "returnByValue": false }),
+                    )
+                    .await;
+            }
+        }
+        if kind == "page" {
+            if let Some(tap) = tap {
+                if let Err(e) = overlay::evaluate_current(client, session, tap.overlay()).await {
+                    tracing::debug!(
+                        session,
+                        error = %e,
+                        "could not evaluate agent bar in current document"
+                    );
+                }
+            }
+        }
+        let should_reload_http = kind == "page"
+            && has_any(overrides)
+            && (url.starts_with("http://") || url.starts_with("https://"));
+        if should_reload_http {
+            let _ = client
+                .send_in_session(session, "Page.reload", json!({}))
+                .await;
+        }
     }
 }
 
@@ -615,6 +860,316 @@ fn primary_locale(header: &str) -> &str {
         .trim()
 }
 
+/// Whether a user-agent string represents a touch-first mobile/tablet device.
+fn is_mobile_user_agent(ua: &str) -> bool {
+    let lower = ua.to_ascii_lowercase();
+    lower.contains("iphone")
+        || lower.contains("ipad")
+        || lower.contains("ipod")
+        || lower.contains("android")
+}
+
+/// Builds the document-start hardware footprint script for `Page.addScriptToEvaluateOnNewDocument`.
+///
+/// Returns `None` when no hardware or WebGL footprint fields are enabled so an
+/// unconfigured profile injects nothing into pages.
+pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String> {
+    if !has_hardware_footprint(overrides) {
+        return None;
+    }
+
+    let raw64 = overrides.noise_seed.unwrap_or(0x9E37_79B9);
+    let folded = ((raw64 >> 32) as u32) ^ (raw64 as u32);
+    let seed = if folded == 0 { 0x9E37_79B9 } else { folded };
+    let touch_points: Option<u32> =
+        overrides
+            .user_agent
+            .as_deref()
+            .map(|ua| if is_mobile_user_agent(ua) { 5 } else { 0 });
+    let taskbar_inset: u32 = match overrides.user_agent.as_deref() {
+        Some(ua) if is_mobile_user_agent(ua) => 0,
+        Some(ua)
+            if ua.to_ascii_lowercase().contains("macintosh")
+                || ua.to_ascii_lowercase().contains("mac os x") =>
+        {
+            25
+        }
+        _ => 40,
+    };
+    let platform: Option<&'static str> = overrides
+        .user_agent
+        .as_deref()
+        .map(derive_platform)
+        .filter(|p| !p.is_empty());
+    let cfg = json!({
+        "userAgent": overrides.user_agent,
+        "platform": platform,
+        "cores": overrides.hardware_concurrency,
+        "memory": overrides.device_memory,
+        "touchPoints": touch_points,
+        "webglVendor": overrides.webgl_vendor,
+        "webglRenderer": overrides.webgl_renderer,
+        "screenWidth": overrides.screen_width,
+        "screenHeight": overrides.screen_height,
+        "taskbarInset": taskbar_inset,
+        "canvasNoise": overrides.canvas_noise,
+        "audioNoise": overrides.audio_noise,
+        "clientRectsNoise": overrides.client_rects_noise,
+        "mediaDevicesSpoof": overrides.media_devices_spoof,
+        "seed": if seed == 0 { 0x9E37_79B9u32 } else { seed },
+    });
+
+    Some(format!(
+        r#"(() => {{
+  const nextCfg = {cfg};
+  if (window.__hollowFootprintState) {{
+    window.__hollowFootprintState.apply(nextCfg);
+    return;
+  }}
+  const nativeToString = Function.prototype.toString;
+  const cloaked = new WeakMap();
+  const markNative = (fn, name) => {{
+    if (typeof fn === 'function') {{
+      cloaked.set(fn, `function ${{name}}() {{ [native code] }}`);
+    }}
+    return fn;
+  }};
+  const patchedToString = markNative(function toString() {{
+    if (typeof this === 'function' && cloaked.has(this)) {{
+      return cloaked.get(this);
+    }}
+    return nativeToString.apply(this, arguments);
+  }}, 'toString');
+  Object.defineProperty(Function.prototype, 'toString', {{
+    value: patchedToString,
+    writable: true,
+    configurable: true,
+    enumerable: false
+  }});
+  const defineGetter = (proto, prop, val) => {{
+    if (!proto) return;
+    const getter = markNative(function () {{ return val; }}, `get ${{prop}}`);
+    Object.defineProperty(proto, prop, {{
+      get: getter,
+      enumerable: true,
+      configurable: true
+    }});
+  }};
+  const state = {{
+    cfg: nextCfg,
+    webglPatched: false,
+    canvasPatched: false,
+    audioPatched: false,
+    rectsPatched: false,
+    mediaPatched: false,
+    apply(cfg) {{
+      this.cfg = cfg;
+      if (typeof Navigator !== 'undefined' && Navigator.prototype) {{
+        if (cfg.userAgent != null) {{
+          defineGetter(Navigator.prototype, 'userAgent', cfg.userAgent);
+          const appVer = cfg.userAgent.startsWith('Mozilla/') ? cfg.userAgent.slice(8) : cfg.userAgent;
+          defineGetter(Navigator.prototype, 'appVersion', appVer);
+        }}
+        if (cfg.platform != null) defineGetter(Navigator.prototype, 'platform', cfg.platform);
+        if (cfg.cores != null) defineGetter(Navigator.prototype, 'hardwareConcurrency', cfg.cores);
+        if (cfg.memory != null) defineGetter(Navigator.prototype, 'deviceMemory', cfg.memory);
+        if (cfg.touchPoints != null) defineGetter(Navigator.prototype, 'maxTouchPoints', cfg.touchPoints);
+      }}
+      if ((cfg.screenWidth != null || cfg.screenHeight != null) && typeof Screen !== 'undefined' && Screen.prototype) {{
+        const sw = cfg.screenWidth != null ? cfg.screenWidth : window.screen.width;
+        const sh = cfg.screenHeight != null ? cfg.screenHeight : window.screen.height;
+        const ah = Math.max(100, sh - (cfg.taskbarInset || 0));
+        defineGetter(Screen.prototype, 'width', sw);
+        defineGetter(Screen.prototype, 'height', sh);
+        defineGetter(Screen.prototype, 'availWidth', sw);
+        defineGetter(Screen.prototype, 'availHeight', ah);
+        defineGetter(Screen.prototype, 'colorDepth', 24);
+        defineGetter(Screen.prototype, 'pixelDepth', 24);
+      }}
+      if (!this.webglPatched && (cfg.webglVendor != null || cfg.webglRenderer != null)) {{
+        this.webglPatched = true;
+        const patchWebGL = (proto) => {{
+          if (!proto || typeof proto.getParameter !== 'function') return;
+          const orig = proto.getParameter;
+          const wrapped = markNative(function getParameter(pname) {{
+            const c = state.cfg;
+            if (pname === 37445 && c.webglVendor != null) return c.webglVendor;
+            if (pname === 37446 && c.webglRenderer != null) return c.webglRenderer;
+            return orig.apply(this, arguments);
+          }}, 'getParameter');
+          Object.defineProperty(proto, 'getParameter', {{
+            value: wrapped,
+            writable: true,
+            configurable: true
+          }});
+        }};
+        if (typeof WebGLRenderingContext !== 'undefined') patchWebGL(WebGLRenderingContext.prototype);
+        if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext.prototype);
+      }}
+      if (!this.canvasPatched && cfg.canvasNoise && typeof CanvasRenderingContext2D !== 'undefined') {{
+        this.canvasPatched = true;
+        const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+        const perturbImageData = (img) => {{
+          const c = state.cfg;
+          if (!c.canvasNoise || !img || !img.data || img.data.length < 4) return img;
+          let s = (c.seed >>> 0) || 0x9e3779b9;
+          const step = Math.max(4, ((s & 0x3f) + 8) * 4);
+          for (let i = 0; i < img.data.length; i += step) {{
+            s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+            img.data[i] = (img.data[i] ^ (s & 1)) & 0xff;
+          }}
+          return img;
+        }};
+        const wrappedGetImageData = markNative(function getImageData() {{
+          return perturbImageData(origGetImageData.apply(this, arguments));
+        }}, 'getImageData');
+        Object.defineProperty(CanvasRenderingContext2D.prototype, 'getImageData', {{
+          value: wrappedGetImageData,
+          writable: true,
+          configurable: true
+        }});
+        if (typeof HTMLCanvasElement !== 'undefined') {{
+          const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+          const wrappedToDataURL = markNative(function toDataURL() {{
+            if (state.cfg.canvasNoise) {{
+              try {{
+                const ctx = this.getContext('2d');
+                if (ctx && this.width > 0 && this.height > 0) {{
+                  const w = Math.min(this.width, 16);
+                  const h = Math.min(this.height, 16);
+                  const img = origGetImageData.call(ctx, 0, 0, w, h);
+                  perturbImageData(img);
+                  ctx.putImageData(img, 0, 0);
+                }}
+              }} catch (_) {{}}
+            }}
+            return origToDataURL.apply(this, arguments);
+          }}, 'toDataURL');
+          Object.defineProperty(HTMLCanvasElement.prototype, 'toDataURL', {{
+            value: wrappedToDataURL,
+            writable: true,
+            configurable: true
+          }});
+        }}
+      }}
+      if (!this.audioPatched && cfg.audioNoise && typeof AudioBuffer !== 'undefined' && AudioBuffer.prototype) {{
+        this.audioPatched = true;
+        const origGetChannelData = AudioBuffer.prototype.getChannelData;
+        const wrappedGetChannelData = markNative(function getChannelData() {{
+          const data = origGetChannelData.apply(this, arguments);
+          const c = state.cfg;
+          if (c.audioNoise && data && data.length > 0 && data.__hollowNoisedSeed !== c.seed) {{
+            Object.defineProperty(data, '__hollowNoisedSeed', {{ value: c.seed, configurable: true, writable: true, enumerable: false }});
+            let s = (c.seed >>> 0) || 0x9e3779b9;
+            const step = Math.max(1, (s & 0x1f) + 7);
+            for (let i = 0; i < data.length; i += step) {{
+              s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+              data[i] += ((s & 0x0f) - 8) * 1e-7;
+            }}
+          }}
+          return data;
+        }}, 'getChannelData');
+        Object.defineProperty(AudioBuffer.prototype, 'getChannelData', {{
+          value: wrappedGetChannelData,
+          writable: true,
+          configurable: true
+        }});
+      }}
+      if (!this.rectsPatched && cfg.clientRectsNoise && typeof Element !== 'undefined' && typeof DOMRect !== 'undefined') {{
+        this.rectsPatched = true;
+        const perturbRect = (r) => {{
+          const c = state.cfg;
+          if (!c.clientRectsNoise || !r || (r.width === 0 && r.height === 0)) return r;
+          const delta = (((c.seed & 0xff) - 128) || 7) * 1e-6;
+          return new DOMRect(r.x + delta, r.y + delta, r.width + delta, r.height + delta);
+        }};
+        const patchRects = (proto) => {{
+          if (!proto) return;
+          if (typeof proto.getBoundingClientRect === 'function') {{
+            const origBCR = proto.getBoundingClientRect;
+            const wrappedBCR = markNative(function getBoundingClientRect() {{
+              return perturbRect(origBCR.apply(this, arguments));
+            }}, 'getBoundingClientRect');
+            Object.defineProperty(proto, 'getBoundingClientRect', {{
+              value: wrappedBCR,
+              writable: true,
+              configurable: true
+            }});
+          }}
+          if (typeof proto.getClientRects === 'function') {{
+            const origCR = proto.getClientRects;
+            const wrappedCR = markNative(function getClientRects() {{
+              const list = origCR.apply(this, arguments);
+              if (!state.cfg.clientRectsNoise || !list || !list.length) return list;
+              for (let i = 0; i < list.length; i++) {{
+                const p = perturbRect(list[i]);
+                try {{
+                  Object.defineProperties(list[i], {{
+                    x: {{ value: p.x, configurable: true }},
+                    y: {{ value: p.y, configurable: true }},
+                    width: {{ value: p.width, configurable: true }},
+                    height: {{ value: p.height, configurable: true }},
+                    top: {{ value: p.top, configurable: true }},
+                    right: {{ value: p.right, configurable: true }},
+                    bottom: {{ value: p.bottom, configurable: true }},
+                    left: {{ value: p.left, configurable: true }}
+                  }});
+                }} catch (_) {{}}
+              }}
+              return list;
+            }}, 'getClientRects');
+            Object.defineProperty(proto, 'getClientRects', {{
+              value: wrappedCR,
+              writable: true,
+              configurable: true
+            }});
+          }}
+        }};
+        patchRects(Element.prototype);
+        if (typeof Range !== 'undefined') patchRects(Range.prototype);
+      }}
+      if (!this.mediaPatched && cfg.mediaDevicesSpoof && typeof MediaDevices !== 'undefined' && MediaDevices.prototype) {{
+        this.mediaPatched = true;
+        const origEnumerate = MediaDevices.prototype.enumerateDevices;
+        const wrappedEnumerate = markNative(function enumerateDevices() {{
+          const c = state.cfg;
+          if (!c.mediaDevicesSpoof) return origEnumerate.apply(this, arguments);
+          const hexId = (salt) => {{
+            let s = ((c.seed ^ salt) >>> 0) || 0x9e3779b9;
+            let out = '';
+            for (let i = 0; i < 8; i++) {{
+              s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+              out += (s >>> 0).toString(16).padStart(8, '0');
+            }}
+            return out;
+          }};
+          const grp = hexId(0x13579bdf);
+          const devices = [
+            {{ deviceId: 'default', kind: 'audioinput', label: '', groupId: grp, toJSON() {{ return this; }} }},
+            {{ deviceId: hexId(0x2468ace0), kind: 'videoinput', label: '', groupId: hexId(0x11223344), toJSON() {{ return this; }} }},
+            {{ deviceId: 'default', kind: 'audiooutput', label: '', groupId: grp, toJSON() {{ return this; }} }}
+          ];
+          return Promise.resolve(devices.map((d) => Object.assign({{}}, d)));
+        }}, 'enumerateDevices');
+        Object.defineProperty(MediaDevices.prototype, 'enumerateDevices', {{
+          value: wrappedEnumerate,
+          writable: true,
+          configurable: true
+        }});
+      }}
+    }}
+  }};
+  Object.defineProperty(window, '__hollowFootprintState', {{
+    value: state,
+    configurable: false,
+    enumerable: false,
+    writable: false
+  }});
+  state.apply(nextCfg);
+}})();"#
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -682,6 +1237,19 @@ mod tests {
             ..Default::default()
         };
         assert!(has_any(&geo));
+
+        let hw = PostLaunchOverrides {
+            hardware_concurrency: Some(8),
+            webgl_renderer: Some(
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)".into(),
+            ),
+            ..Default::default()
+        };
+        assert!(has_any(&hw));
+        let script = build_footprint_script(&hw).expect("footprint script generated");
+        assert!(script.contains("hardwareConcurrency"));
+        assert!(script.contains("RTX 3060"));
+        assert!(build_footprint_script(&PostLaunchOverrides::default()).is_none());
     }
 
     #[test]
@@ -849,5 +1417,18 @@ mod tests {
             data: None,
         };
         assert!(!is_harmless_refusal(&real));
+    }
+
+    #[test]
+    fn footprint_script_folds_64bit_noise_seed_and_patches_client_rects() {
+        let mut o = PostLaunchOverrides::default();
+        o.client_rects_noise = true;
+        // Upper 32 bits non-zero, lower 32 bits zero: folding keeps the upper bits.
+        o.noise_seed = Some(0x1234_5678_0000_0000);
+        let script = build_footprint_script(&o).expect("footprint script");
+        assert!(script.contains("305419896")); // 0x1234_5678
+        assert!(script.contains("getBoundingClientRect"));
+        assert!(script.contains("getClientRects"));
+        assert!(script.contains("Range.prototype"));
     }
 }

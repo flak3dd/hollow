@@ -488,6 +488,48 @@ fn gpu(s: &Snapshot, expect: &Expectation, out: &mut Vec<Finding>) {
             }),
         );
     }
+
+    if let Some(ua) = &s.user_agent {
+        if let Some(ua_os) = ua_os_token(ua) {
+            let renderer_looks_apple = renderer.contains("apple") || renderer.contains("metal");
+            let renderer_looks_d3d = renderer.contains("direct3d") || renderer.contains("d3d11");
+            if (ua_os == "windows" || ua_os == "linux" || ua_os == "android")
+                && renderer_looks_apple
+            {
+                out.push(
+                    Finding::new(
+                        "gpu.os_renderer_mismatch",
+                        Severity::Fatal,
+                        "WebGL renderer names an Apple GPU while the user agent claims a non-Apple OS",
+                    )
+                    .observed(format!(
+                        "user agent says {ua_os}, WebGL renderer is {}",
+                        s.webgl_renderer.as_deref().unwrap_or_default()
+                    ))
+                    .expected("a WebGL renderer consistent with the claimed operating system")
+                    .remedy(
+                        "select a matching Hardware & WebGL Blueprint on the profile's Browser tab so the unmasked renderer agrees with the User-Agent OS",
+                    ),
+                );
+            } else if (ua_os == "macos" || ua_os == "ios") && renderer_looks_d3d {
+                out.push(
+                    Finding::new(
+                        "gpu.os_renderer_mismatch",
+                        Severity::Fatal,
+                        "WebGL renderer names Direct3D while the user agent claims an Apple OS",
+                    )
+                    .observed(format!(
+                        "user agent says {ua_os}, WebGL renderer is {}",
+                        s.webgl_renderer.as_deref().unwrap_or_default()
+                    ))
+                    .expected("an Apple/Metal or OpenGL WebGL renderer consistent with macOS/iOS")
+                    .remedy(
+                        "select a matching Hardware & WebGL Blueprint on the profile's Browser tab so the unmasked renderer agrees with the User-Agent OS",
+                    ),
+                );
+            }
+        }
+    }
 }
 
 fn plugins(s: &Snapshot, out: &mut Vec<Finding>) {
@@ -692,6 +734,20 @@ fn sane_numbers(s: &Snapshot, out: &mut Vec<Finding>) {
             );
         }
     }
+    if let (Some(ua), Some(0)) = (&s.user_agent, s.max_touch_points) {
+        if matches!(ua_os_token(ua), Some("android" | "ios")) {
+            out.push(
+                Finding::new(
+                    "os.touch_points_mismatch",
+                    Severity::Warning,
+                    "navigator.maxTouchPoints is 0 while the user agent claims a mobile device",
+                )
+                .observed("0 touch points")
+                .expected("at least 5 touch points for a mobile device")
+                .remedy("enable touch emulation for mobile User-Agent profiles"),
+            );
+        }
+    }
 }
 
 fn screen(s: &Snapshot, out: &mut Vec<Finding>) {
@@ -842,8 +898,10 @@ fn ua_os_token(ua: &str) -> Option<&'static str> {
 fn expected_os_token(expect: &Expectation) -> Option<&'static str> {
     match expect.host_os.as_str() {
         "macos" => Some("macos"),
-        "linux" | "android" => Some("linux"),
+        "linux" => Some("linux"),
         "windows" => Some("windows"),
+        "android" => Some("android"),
+        "ios" => Some("ios"),
         _ => None,
     }
 }
@@ -1113,6 +1171,28 @@ mod tests {
         let mut s = clean();
         s.webgl_renderer = Some("ANGLE (Apple, Apple M2 Pro, OpenGL 4.1)".into());
         assert!(!has(&report(&s), "gpu.software_renderer"));
+    }
+
+    #[test]
+    fn webgl_renderer_contradicting_user_agent_os_is_fatal() {
+        let mut s = clean();
+        s.user_agent = Some(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+                .into(),
+        );
+        s.app_version = Some(
+            "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+                .into(),
+        );
+        s.platform = Some("Win32".into());
+        s.ua_platform = Some("Windows".into());
+        // Leave webgl_renderer as Apple M2 Pro -> contradicts Windows UA!
+        let r = report(&s);
+        assert!(has(&r, "gpu.os_renderer_mismatch"));
+        assert_eq!(
+            severity_of(&r, "gpu.os_renderer_mismatch"),
+            Some(Severity::Fatal)
+        );
     }
 
     #[test]

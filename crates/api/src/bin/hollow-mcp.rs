@@ -17,7 +17,7 @@ use std::sync::Arc;
 use hollow_api::appearance::Appearance;
 use hollow_api::launch;
 use hollow_api::{mcp, Service};
-use hollow_store::{default_key_sources, resolve_key, EnvKeySource, KeySource};
+use hollow_store::{default_key_sources, resolve_key_with_source, EnvKeySource, KeySource};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -46,7 +46,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // misconfiguration.
     let (sources, key_file) = default_key_sources(&data_root);
     let source_refs: Vec<&dyn KeySource> = sources.iter().map(|s| s.as_ref()).collect();
-    let key = resolve_key(&source_refs, &key_file)?;
+    let resolved = resolve_key_with_source(&source_refs, &key_file)?;
+    tracing::info!(source = %resolved.source, "master key resolved");
+    let key = resolved.key;
     let env = EnvKeySource::new(EnvKeySource::DEFAULT_VAR);
     if env.load()?.is_some() {
         // Env is set but a higher-priority source may have won. Say so, because

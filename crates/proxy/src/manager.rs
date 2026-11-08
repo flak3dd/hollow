@@ -23,6 +23,22 @@
 //! Endpoints are keyed by [`ProfileId`] and live until explicitly stopped. A
 //! stopped endpoint's port is released, so a restarted profile gets a fresh one
 //! rather than inheriting a stale listener.
+//!
+//! Replacement is the awkward case, and it is why each endpoint carries a
+//! generation number. `start` for a profile that is already running stops the
+//! old endpoint and installs a new one, but the *old handle* still exists - in
+//! a launcher that restarted the profile, say - and its `Drop` runs later. If a
+//! handle stopped "its" profile by id alone, the successor would be torn down
+//! and the browser left pointed at a port nothing listens on. A handle therefore
+//! stops the entry only if it is still the generation that handle started.
+//!
+//! # Poisoning
+//!
+//! The map is behind one mutex, and a panic while it was held would otherwise
+//! poison it and make every later call panic - one failed connection thread
+//! turning into a manager that can neither report nor stop any profile's proxy.
+//! The contents are still valid (every mutation is a single insert or remove),
+//! so the poison is cleared rather than propagated.
 
 use crate::error::ProxyError;
 use crate::geo::{self, Expectations};
@@ -30,7 +46,7 @@ use crate::local::{self, LocalEndpoint};
 use crate::upstream;
 use hollow_core::{ProfileId, ProxyConfig, ProxyId};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// Options for bringing a profile's proxy up.
@@ -75,15 +91,23 @@ pub struct ActiveProxy {
     upstream: ProxyConfig,
     /// `None` when verification was skipped.
     egress: Option<geo::Egress>,
+    /// Which `start` produced this entry. A handle compares it against its own
+    /// before stopping, so a superseded handle cannot stop its successor.
+    generation: u64,
 }
 
 /// A handle that stops its endpoint when dropped.
 ///
 /// This is the safety net: a proxy that outlives its profile is a listener
 /// that outlives it, and dropping a handle is the natural place to prevent that.
+///
+/// The handle only stops *its* endpoint. If the profile's proxy was replaced
+/// while this handle was alive, the entry under the profile belongs to someone
+/// else and is left running - see the module docs on generations.
 #[derive(Debug)]
 pub struct ProxyHandle {
     profile: ProfileId,
+    generation: u64,
     manager: ProxyManager,
 }
 
@@ -107,25 +131,44 @@ impl ProxyHandle {
 
     /// Stops the endpoint now rather than at drop.
     pub fn stop(self) {
-        self.manager.stop(self.profile);
+        self.manager.stop_if_current(self.profile, self.generation);
     }
 }
 
 impl Drop for ProxyHandle {
     fn drop(&mut self) {
-        self.manager.stop(self.profile);
+        self.manager.stop_if_current(self.profile, self.generation);
     }
+}
+
+/// The manager's map, plus the counter that makes a stale handle detectable.
+#[derive(Debug, Default)]
+struct State {
+    endpoints: HashMap<ProfileId, ActiveProxy>,
+    /// Bumped for every endpoint ever started in this manager.
+    next_generation: u64,
 }
 
 /// Tracks local endpoints by profile.
 #[derive(Clone, Debug, Default)]
 pub struct ProxyManager {
-    inner: Arc<Mutex<HashMap<ProfileId, ActiveProxy>>>,
+    inner: Arc<Mutex<State>>,
 }
 
 impl ProxyManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The map, with a poisoned lock recovered rather than propagated.
+    ///
+    /// Only this module mutates the map, and every mutation is a single insert
+    /// or remove, so the contents are consistent even if the previous holder
+    /// panicked mid-call. Propagating the poison would turn one panic into a
+    /// manager where every later call panics - including `stop`, which is what
+    /// would clean up the endpoints.
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Verifies egress, then starts a local endpoint for `profile`.
@@ -188,19 +231,28 @@ impl ProxyManager {
         };
 
         let endpoint = local::start(upstream)?;
+        let loopback_port = endpoint.port();
         let proxy_id = upstream.id;
 
-        self.inner.lock().expect("proxy map poisoned").insert(
-            profile,
-            ActiveProxy {
-                endpoint,
-                upstream: upstream.clone(),
-                egress: egress.clone(),
-            },
-        );
+        let generation = {
+            let mut state = self.state();
+            state.next_generation += 1;
+            let generation = state.next_generation;
+            state.endpoints.insert(
+                profile,
+                ActiveProxy {
+                    endpoint,
+                    upstream: upstream.clone(),
+                    egress: egress.clone(),
+                    generation,
+                },
+            );
+            generation
+        };
         tracing::info!(
             profile = %profile,
             proxy = %proxy_id,
+            port = loopback_port,
             egress = egress.as_ref().map(|e| e.ip.as_str()).unwrap_or("unverified"),
             "profile proxy is live"
         );
@@ -208,6 +260,7 @@ impl ProxyManager {
         Ok((
             ProxyHandle {
                 profile,
+                generation,
                 manager: self.clone(),
             },
             upstream.clone(),
@@ -216,11 +269,26 @@ impl ProxyManager {
 
     /// Stops and forgets the endpoint for `profile`. No-op if there is none.
     pub fn stop(&self, profile: ProfileId) {
-        let removed = self
-            .inner
-            .lock()
-            .expect("proxy map poisoned")
-            .remove(&profile);
+        let removed = self.state().endpoints.remove(&profile);
+        if let Some(a) = removed {
+            a.endpoint.stop();
+            tracing::info!(%profile, "profile proxy stopped");
+        }
+    }
+
+    /// Stops the endpoint for `profile` only if it is still `generation`'s.
+    ///
+    /// This is what a [`ProxyHandle`] calls on drop. When the endpoint has been
+    /// replaced, the entry belongs to the replacement and stopping it would
+    /// leave a live browser pointed at a dead port.
+    fn stop_if_current(&self, profile: ProfileId, generation: u64) {
+        let removed = {
+            let mut state = self.state();
+            match state.endpoints.get(&profile) {
+                Some(a) if a.generation == generation => state.endpoints.remove(&profile),
+                _ => None,
+            }
+        };
         if let Some(a) = removed {
             a.endpoint.stop();
             tracing::info!(%profile, "profile proxy stopped");
@@ -229,26 +297,23 @@ impl ProxyManager {
 
     /// The proxy a profile is currently bound to, if any.
     pub fn upstream_for(&self, profile: ProfileId) -> Option<ProxyConfig> {
-        self.inner
-            .lock()
-            .expect("proxy map poisoned")
+        self.state()
+            .endpoints
             .get(&profile)
             .map(|a| a.upstream.clone())
     }
 
     /// The local port assigned to a profile, if it has one.
     pub fn port_for(&self, profile: ProfileId) -> Option<u16> {
-        self.inner
-            .lock()
-            .expect("proxy map poisoned")
+        self.state()
+            .endpoints
             .get(&profile)
             .map(|a| a.endpoint.port())
     }
 
     fn endpoint_for(&self, profile: ProfileId) -> Option<LocalEndpointView> {
-        self.inner
-            .lock()
-            .expect("proxy map poisoned")
+        self.state()
+            .endpoints
             .get(&profile)
             .map(|a| LocalEndpointView {
                 port: a.endpoint.port(),
@@ -256,32 +321,20 @@ impl ProxyManager {
     }
 
     fn egress_for(&self, profile: ProfileId) -> Option<geo::Egress> {
-        self.inner
-            .lock()
-            .expect("proxy map poisoned")
+        self.state()
+            .endpoints
             .get(&profile)
             .and_then(|a| a.egress.clone())
     }
 
     /// Profiles with a live proxy.
     pub fn active_profiles(&self) -> Vec<ProfileId> {
-        self.inner
-            .lock()
-            .expect("proxy map poisoned")
-            .keys()
-            .copied()
-            .collect()
+        self.state().endpoints.keys().copied().collect()
     }
 
     /// Stops every endpoint. Used on shutdown and in tests.
     pub fn stop_all(&self) {
-        let drained: Vec<ActiveProxy> = self
-            .inner
-            .lock()
-            .expect("proxy map poisoned")
-            .drain()
-            .map(|(_, v)| v)
-            .collect();
+        let drained: Vec<ActiveProxy> = self.state().endpoints.drain().map(|(_, v)| v).collect();
         for a in drained {
             a.endpoint.stop();
         }
@@ -582,6 +635,82 @@ mod tests {
         assert!(m.port_for(p).is_none(), "endpoint outlived its handle");
         // And the port is free again.
         TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).unwrap();
+    }
+
+    /// The bug the generation counter exists for.
+    ///
+    /// `start` on a profile that already has an endpoint replaces it. The old
+    /// handle outlives that replacement - a launcher that restarts a profile
+    /// still holds the first one - and its `Drop` then runs. Stopping by
+    /// profile id alone would take down the *new* endpoint, leaving a browser
+    /// pointed at a port nothing listens on: every request fails with no
+    /// visible cause and the proxy looks healthy in the registry.
+    #[test]
+    fn dropping_a_superseded_handle_leaves_the_successor_listening() {
+        let m = ProxyManager::new();
+        let p = ProfileId::new();
+        let (cfg, opts) = startable();
+
+        let (h1, _) = m.start(p, &cfg, &opts).unwrap();
+        let (h2, _) = m.start(p, &cfg, &opts).unwrap();
+        let live = m.port_for(p).expect("the replacement endpoint");
+
+        drop(h1);
+
+        assert_eq!(
+            m.port_for(p),
+            Some(live),
+            "the superseded handle stopped its successor's endpoint"
+        );
+        drop(h2);
+        assert!(
+            m.port_for(p).is_none(),
+            "the current handle must still stop"
+        );
+    }
+
+    /// The same for an explicit `stop`, which shares the code path.
+    #[test]
+    fn stopping_a_superseded_handle_leaves_the_successor_listening() {
+        let m = ProxyManager::new();
+        let p = ProfileId::new();
+        let (cfg, opts) = startable();
+
+        let (h1, _) = m.start(p, &cfg, &opts).unwrap();
+        let (h2, _) = m.start(p, &cfg, &opts).unwrap();
+        let live = m.port_for(p).expect("the replacement endpoint");
+
+        h1.stop();
+
+        assert_eq!(m.port_for(p), Some(live));
+        h2.stop();
+        assert!(m.port_for(p).is_none());
+    }
+
+    /// One panic while the map was held must not disable the manager.
+    ///
+    /// `expect` on the lock would make every later call panic - so a single
+    /// failed thread would take `stop` with it, and every endpoint would be
+    /// stranded. The map is consistent after a panic (mutations are single
+    /// inserts and removes), so the poison is cleared.
+    #[test]
+    fn a_poisoned_map_does_not_disable_the_manager() {
+        let m = ProxyManager::new();
+        let poisoner = m.clone();
+        let _ = thread::spawn(move || {
+            let _held = poisoner.inner.lock().unwrap();
+            panic!("panic while the proxy map is held");
+        })
+        .join();
+
+        let p = ProfileId::new();
+        let (cfg, opts) = startable();
+        let (h, _) = m
+            .start(p, &cfg, &opts)
+            .expect("a poisoned map must still accept an endpoint");
+        assert!(m.port_for(p).is_some());
+        drop(h);
+        assert!(m.port_for(p).is_none(), "the manager could not stop");
     }
 
     #[test]

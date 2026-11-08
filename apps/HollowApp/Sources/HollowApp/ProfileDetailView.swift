@@ -14,17 +14,15 @@
 import SwiftUI
 
 enum ProfileDetailTab: String, Hashable, CaseIterable {
-    case overview, agent, browser, network, cookies, fingerprint, advanced
+    case overview, agent, browser, cookies, fingerprint
 
     var title: String {
         switch self {
         case .overview: "Overview"
         case .agent: "Agent"
         case .browser: "Browser"
-        case .network: "Network"
         case .cookies: "Cookies"
         case .fingerprint: "Fingerprint"
-        case .advanced: "Advanced"
         }
     }
 }
@@ -107,8 +105,15 @@ struct ProfileDetailView: View {
                 isBusy: isBusy,
                 isDirty: isDirty,
                 serverUp: model.serverState.isRunning,
-                onLaunch: { themed in Task { await model.launchSelected(themed: themed) } },
-                onStop: { Task { await model.stopSelected() } },
+                onLaunch: { themed in
+                    Task {
+                        if isDirty {
+                            guard await model.save(profileId: profileId, spec: draft.wrappedValue.spec) else { return }
+                        }
+                        await model.launch(profileId: profileId, themed: themed)
+                    }
+                },
+                onStop: { Task { await model.stop(profileId: profileId) } },
                 onSave: { Task { await model.save(profileId: profileId, spec: draft.wrappedValue.spec) } },
                 onDuplicate: { Task { await model.duplicateProfile(id: profileId) } },
                 onDelete: { showingDeleteConfirm = true }
@@ -124,16 +129,17 @@ struct ProfileDetailView: View {
                     switch tab {
                     case .overview:
                         identityCard(draft: draft)
-                        attachmentsCard(draft: draft)
+                        attachmentsAndNetworkCard(draft: draft)
+                        advancedCard(profile: profile)
+                        identifiersCard(profile: profile)
                     case .agent:
                         ProfileAgentPane(model: model, profileId: profileId)
                     case .browser:
+                        hardwareFootprintCard(draft: draft)
                         userAgentCard(draft: draft)
                         windowCard(draft: draft)
                         browserCard(draft: draft)
                         extensionsCard(draft: draft)
-                    case .network:
-                        networkCard(draft: draft)
                     case .cookies:
                         // Closures remain gated on CookiesBackend.ready so a
                         // temporary flip to false cannot fire network calls.
@@ -171,11 +177,9 @@ struct ProfileDetailView: View {
                             isRunning: isRunning,
                             isChecking: model.checkingFingerprint.contains(profileId),
                             report: model.fingerprints[profileId],
-                            onCheck: { Task { await model.inspectFingerprint(profileId: profileId) } }
+                            onCheck: { Task { await model.inspectFingerprint(profileId: profileId) } },
+                            onOpenBrowserSettings: { tab = .browser }
                         )
-                    case .advanced:
-                        identifiersCard(profile: profile)
-                        advancedCard(profile: profile)
                     }
                 }
                 .padding(18)
@@ -195,7 +199,7 @@ struct ProfileDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes the profile and its settings. A browser already running keeps going until stopped.")
+            Text("This removes the profile and its settings. Its browser and proxy endpoint are stopped first — a delete that could not stop them is refused rather than leaving them running.")
         }
     }
 
@@ -227,16 +231,32 @@ struct ProfileDetailView: View {
                                 .foregroundStyle(Palette.textDim)
                         }
                     }
+                    FieldRow(label: "Homepage") {
+                        MonoField(placeholder: "https://amiunique.org/", text: optionalBinding(draft, \.homepage))
+                            .frame(maxWidth: 320)
+                    }
                 }
             }
         }
     }
 
-    private func attachmentsCard(draft: Binding<ProfileDraft>) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Attachments")
+    private func attachmentsAndNetworkCard(draft: Binding<ProfileDraft>) -> some View {
+        let hasIdentity = draft.wrappedValue.identityId != nil
+        return VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Attachments, Network & Locale")
             Card {
                 VStack(alignment: .leading, spacing: 11) {
+                    FieldRow(label: "Proxy") {
+                        Picker("Proxy", selection: draft.proxyId) {
+                            Text("None — connect directly").tag(String?.none)
+                            ForEach(model.proxies) { proxy in
+                                Text("\(proxy.name) · \(proxy.kind.label)").tag(String?.some(proxy.id))
+                            }
+                        }
+                        .labelsHidden()
+                        .tint(Palette.accent)
+                        .frame(maxWidth: 320)
+                    }
                     FieldRow(label: "Identity") {
                         Picker("Identity", selection: draft.identityId) {
                             Text("None").tag(String?.none)
@@ -260,20 +280,52 @@ struct ProfileDetailView: View {
                         .frame(maxWidth: 320)
                     }
 
+                    Rectangle().fill(Palette.stroke).frame(height: 1)
+
+                    Toggle("Match language & timezone to proxy country", isOn: draft.settings.autoAdjustFromProxyGeo)
+                        .toggleStyle(.switch)
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.textDim)
+                        .help("Uses the attached proxy's expected country. Off by default. An attached Identity still wins at launch.")
+                    Text(proxyGeoHelp(draft.wrappedValue))
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textFaint)
+
                     if let identityId = draft.wrappedValue.identityId,
                        let identity = model.identities.first(where: { $0.id == identityId }) {
-                        HStack(alignment: .top, spacing: 6) {
-                            Image(systemName: "info.circle")
+                        HStack(alignment: .center, spacing: 8) {
+                            Image(systemName: "info.circle.fill")
                                 .font(.system(size: 10))
-                            Text("Inherited geo: \(identity.timezone), \(identity.language), \(String(format: "%.4f", identity.latitude)), \(String(format: "%.4f", identity.longitude)). Overrides free-form timezone / languages at launch.")
+                                .foregroundStyle(Palette.accent)
+                            Text("Identity geo active (\(identity.timezone) · \(identity.language) · \(identity.claimedOs.label) · \(String(format: "%.4f", identity.latitude)), \(String(format: "%.4f", identity.longitude))). Overrides free-form language, time zone, and unset hardware OS defaults at launch.")
                                 .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                            Spacer(minLength: 8)
+                            Button("Sync \(identity.claimedOs.label) Blueprint") {
+                                let preset = HardwareFootprintPreset.defaultFor(claimedOs: identity.claimedOs)
+                                var updated = draft.wrappedValue
+                                preset.apply(to: &updated.settings, geometry: &updated.geometry)
+                                draft.wrappedValue = updated
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent))
                         }
-                        .foregroundStyle(Palette.textDim)
-                    } else {
-                        Text("Create identities and personas under Library, then attach them here.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textFaint)
                     }
+
+                    FieldRow(label: "Languages") {
+                        MonoField(placeholder: "en-GB,en", text: optionalBinding(draft, \.acceptLanguages))
+                            .frame(maxWidth: 320)
+                            .opacity(hasIdentity ? 0.55 : 1.0)
+                    }
+                    FieldRow(label: "Time zone") {
+                        MonoField(placeholder: "Europe/London", text: optionalBinding(draft, \.timezone))
+                            .frame(maxWidth: 320)
+                            .opacity(hasIdentity ? 0.55 : 1.0)
+                    }
+
+                    Text("A proxied launch disables non-proxied WebRTC UDP and QUIC at launch, and refuses loopback/link-local destinations.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textFaint)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -281,12 +333,20 @@ struct ProfileDetailView: View {
 
     private func advancedCard(profile: Profile) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Advanced")
+            SectionLabel(text: "Archive")
             Card {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Export a portable archive of this profile’s data directory. Archives are unsigned.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Export a portable archive of this profile’s data directory. Archives are unsigned.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textFaint)
+                        if isRunning {
+                            Text("Stop the browser before exporting.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.starting)
+                        }
+                    }
+                    Spacer()
                     Button {
                         Task { _ = await model.exportArchive(profileId: profile.id) }
                     } label: {
@@ -294,18 +354,14 @@ struct ProfileDetailView: View {
                     }
                     .buttonStyle(SlabButtonStyle(tint: Palette.accent))
                     .disabled(!model.serverState.isRunning || model.busy.contains(profile.id) || isRunning)
-                    if isRunning {
-                        Text("Stop the browser before exporting.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textFaint)
-                    }
                 }
             }
         }
     }
 
     private func userAgentCard(draft: Binding<ProfileDraft>) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let mismatch = claimedOsMismatch(draft.wrappedValue)
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
                 SectionLabel(text: "User Agent")
                 Spacer()
@@ -316,16 +372,424 @@ struct ProfileDetailView: View {
                 }
             }
             Card {
-                UserAgentStudio(userAgent: draft.settings.userAgent)
+                VStack(alignment: .leading, spacing: 12) {
+                    if let mismatch {
+                        HStack(alignment: .center, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Palette.starting)
+                            Text("Attached identity claims \(mismatch.claimed.label), but this user agent reports \(mismatch.uaPlatform). Sites may flag the platform mismatch.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button("Match \(mismatch.claimed.label)") {
+                                let targetPlatform: String = switch mismatch.claimed {
+                                case .macos: "macOS"
+                                case .windows: "Windows"
+                                case .linux: "Linux"
+                                }
+                                if let preset = UserAgentPreset.all.first(where: { $0.platform == targetPlatform }) {
+                                    draft.wrappedValue.settings.userAgent = preset.userAgent
+                                }
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: true))
+                        }
+                        .padding(8)
+                        .background(Palette.starting.opacity(0.10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(Palette.starting.opacity(0.4), lineWidth: 1)
+                        )
+                    }
+                    UserAgentStudio(userAgent: draft.settings.userAgent)
+                }
             }
         }
     }
+
+    private func claimedOsMismatch(_ draft: ProfileDraft) -> (claimed: ClaimedOs, uaPlatform: String)? {
+        guard let identityId = draft.identityId,
+              let identity = model.identities.first(where: { $0.id == identityId }),
+              let ua = draft.settings.userAgent, !ua.isEmpty else {
+            return nil
+        }
+        let lower = ua.lowercased()
+        let uaOs: ClaimedOs?
+        let uaLabel: String
+        if lower.contains("windows") {
+            uaOs = .windows
+            uaLabel = "Windows"
+        } else if lower.contains("iphone") || lower.contains("ipad") {
+            uaOs = nil
+            uaLabel = "iOS"
+        } else if lower.contains("android") {
+            uaOs = nil
+            uaLabel = "Android"
+        } else if lower.contains("macintosh") || lower.contains("mac os x") {
+            uaOs = .macos
+            uaLabel = "macOS"
+        } else if lower.contains("linux") || lower.contains("x11") {
+            uaOs = .linux
+            uaLabel = "Linux"
+        } else {
+            return nil
+        }
+        if uaOs != identity.claimedOs {
+            return (identity.claimedOs, uaLabel)
+        }
+        return nil
+    }
+
+    private static let cpuCoreOptions: [Int?] = [nil, 4, 6, 8, 10, 12, 16, 24, 32]
+    private static let deviceMemoryOptions: [Int?] = [nil, 4, 8, 16, 32, 64]
+
+    private func hardwareFootprintCard(draft: Binding<ProfileDraft>) -> some View {
+        let s = draft.wrappedValue.settings
+        let gpuWarning = webglOsMismatch(draft.wrappedValue)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                SectionLabel(text: "Hardware & WebGL Footprint")
+                Spacer()
+                if s.hasHardwareFootprint {
+                    PillBadge(text: "CUSTOM FOOTPRINT", tint: Palette.accent)
+                } else {
+                    PillBadge(text: "HOST HARDWARE", tint: Palette.textDim)
+                }
+            }
+            Card {
+                VStack(alignment: .leading, spacing: 13) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text("Apply a coherent device blueprint (User-Agent, CPU cores, RAM, WebGL GPU, window size & deterministic noise seed) or tune individual signals.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textFaint)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button {
+                            randomizeHardwareFootprint(draft: draft)
+                        } label: {
+                            Label("Randomize Blueprint", systemImage: "dice")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+
+                        if s.hasHardwareFootprint {
+                            Button {
+                                draft.wrappedValue.settings.clearHardwareFootprint()
+                            } label: {
+                                Label("Reset to Host", systemImage: "arrow.counterclockwise")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
+                        }
+                    }
+
+                    if let gpuWarning {
+                        HStack(alignment: .center, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Palette.starting)
+                            Text(gpuWarning.message)
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button("Apply \(gpuWarning.preset.name)") {
+                                var updated = draft.wrappedValue
+                                gpuWarning.preset.apply(
+                                    to: &updated.settings,
+                                    geometry: &updated.geometry
+                                )
+                                draft.wrappedValue = updated
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: true))
+                        }
+                        .padding(8)
+                        .background(Palette.starting.opacity(0.10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(Palette.starting.opacity(0.4), lineWidth: 1)
+                        )
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("DEVICE BLUEPRINTS")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textFaint)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(HardwareFootprintPreset.all) { preset in
+                                    let isSelected = s.userAgent == preset.userAgent
+                                        && s.webglRenderer == preset.webglRenderer
+                                        && s.hardwareConcurrency == preset.hardwareConcurrency
+                                    Button {
+                                        var updated = draft.wrappedValue
+                                        preset.apply(
+                                            to: &updated.settings,
+                                            geometry: &updated.geometry
+                                        )
+                                        draft.wrappedValue = updated
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: preset.icon)
+                                                .font(.system(size: 11))
+                                            Text("\(preset.platform) · \(preset.name)")
+                                                .font(Typo.small)
+                                            if isSelected {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 9, weight: .bold))
+                                            }
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                    }
+                                    .buttonStyle(SlabButtonStyle(
+                                        tint: isSelected ? Palette.accent : Palette.textDim
+                                    ))
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+
+                    Rectangle().fill(Palette.stroke).frame(height: 1)
+
+                    HStack(spacing: 18) {
+                        FieldRow(label: "CPU cores") {
+                            Picker("CPU cores", selection: draft.settings.hardwareConcurrency) {
+                               ForEach(Self.cpuCoreOptions, id: \.self) { cores in
+                                    if let cores {
+                                        Text("\(cores) cores").tag(Int?.some(cores))
+                                    } else {
+                                        Text("Host default").tag(Int?.none)
+                                    }
+                                }
+                            }
+                            .labelsHidden()
+                            .tint(Palette.accent)
+                            .frame(width: 150)
+                        }
+                        FieldRow(label: "Device RAM") {
+                            Picker("Device RAM", selection: draft.settings.deviceMemory) {
+                                ForEach(Self.deviceMemoryOptions, id: \.self) { mem in
+                                    if let mem {
+                                        Text("\(mem) GB").tag(Int?.some(mem))
+                                    } else {
+                                        Text("Host default").tag(Int?.none)
+                                    }
+                                }
+                            }
+                            .labelsHidden()
+                            .tint(Palette.accent)
+                            .frame(width: 150)
+                        }
+                    }
+
+                    HStack(spacing: 18) {
+                        FieldRow(label: "Screen width") {
+                            IntField(value: draft.settings.screenWidth).frame(width: 96)
+                        }
+                        FieldRow(label: "Screen height") {
+                            IntField(value: draft.settings.screenHeight).frame(width: 96)
+                        }
+                    }
+
+                    FieldRow(label: "WebGL vendor") {
+                        MonoField(
+                            placeholder: "Host GPU vendor (e.g. Google Inc. (Apple))",
+                            text: optionalBinding(draft, \.webglVendor)
+                        )
+                        .frame(maxWidth: 420)
+                    }
+                    FieldRow(label: "WebGL renderer") {
+                        MonoField(
+                            placeholder: "Host GPU renderer (e.g. ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, ...))",
+                            text: optionalBinding(draft, \.webglRenderer)
+                        )
+                        .frame(maxWidth: 480)
+                    }
+
+                    Rectangle().fill(Palette.stroke).frame(height: 1)
+
+                    VStack(alignment: .leading, spacing: 9) {
+                        let syncNoiseSeed: () -> Void = {
+                            let st = draft.wrappedValue.settings
+                            let anyNoise = st.canvasNoise || st.audioNoise || st.clientRectsNoise || st.mediaDevicesSpoof
+                            if anyNoise {
+                                if draft.wrappedValue.settings.noiseSeed == nil {
+                                    draft.wrappedValue.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
+                                }
+                            } else {
+                                draft.wrappedValue.settings.noiseSeed = profile?.settings.noiseSeed
+                            }
+                        }
+                        HStack(spacing: 18) {
+                            Toggle("Canvas 2D noise", isOn: Binding(
+                                get: { draft.wrappedValue.settings.canvasNoise },
+                                set: { on in
+                                    draft.wrappedValue.settings.canvasNoise = on
+                                    syncNoiseSeed()
+                                }
+                            ))
+                            .toggleStyle(.switch)
+                            .font(Typo.body)
+                            .foregroundStyle(Palette.textDim)
+
+                            Toggle("AudioContext noise", isOn: Binding(
+                                get: { draft.wrappedValue.settings.audioNoise },
+                                set: { on in
+                                    draft.wrappedValue.settings.audioNoise = on
+                                    syncNoiseSeed()
+                                }
+                            ))
+                            .toggleStyle(.switch)
+                            .font(Typo.body)
+                            .foregroundStyle(Palette.textDim)
+
+                            Spacer()
+                        }
+
+                        HStack(spacing: 18) {
+                            Toggle("ClientRects sub-pixel noise", isOn: Binding(
+                                get: { draft.wrappedValue.settings.clientRectsNoise },
+                                set: { on in
+                                    draft.wrappedValue.settings.clientRectsNoise = on
+                                    syncNoiseSeed()
+                                }
+                            ))
+                            .toggleStyle(.switch)
+                            .font(Typo.body)
+                            .foregroundStyle(Palette.textDim)
+
+                            Toggle("MediaDevices ID spoofing", isOn: Binding(
+                                get: { draft.wrappedValue.settings.mediaDevicesSpoof },
+                                set: { on in
+                                    draft.wrappedValue.settings.mediaDevicesSpoof = on
+                                    syncNoiseSeed()
+                                }
+                            ))
+                            .toggleStyle(.switch)
+                            .font(Typo.body)
+                            .foregroundStyle(Palette.textDim)
+
+                            Spacer()
+
+                            if s.canvasNoise || s.audioNoise || s.clientRectsNoise || s.mediaDevicesSpoof {
+                                let seedHex = String(format: "0x%08X", UInt32(truncatingIfNeeded: s.noiseSeed ?? 0x9E37_79B9))
+                                Text("SEED \(seedHex)")
+                                    .font(Typo.monoSmall)
+                                    .foregroundStyle(Palette.textDim)
+                                Button("New Seed") {
+                                    draft.wrappedValue.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                            }
+                        }
+                    }
+
+                    Text("All overrides are cloaked with native Function.prototype.toString descriptors and applied before page scripts run across all tabs and iframes.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textFaint)
+                }
+            }
+        }
+    }
+
+    private func randomizeHardwareFootprint(draft: Binding<ProfileDraft>) {
+        let claimed: ClaimedOs? = draft.wrappedValue.identityId.flatMap { id in
+            model.identities.first(where: { $0.id == id })?.claimedOs
+        }
+        let pool: [HardwareFootprintPreset]
+        switch claimed {
+        case .macos:
+            pool = HardwareFootprintPreset.all.filter { $0.platform == "macOS" }
+        case .windows:
+            pool = HardwareFootprintPreset.all.filter { $0.platform == "Windows" }
+        case .linux:
+            pool = HardwareFootprintPreset.all.filter { $0.platform == "Linux" }
+        case nil:
+            pool = HardwareFootprintPreset.all
+        }
+        if let chosen = pool.randomElement() ?? HardwareFootprintPreset.all.first {
+            var updated = draft.wrappedValue
+            updated.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
+            chosen.apply(
+                to: &updated.settings,
+                geometry: &updated.geometry,
+                enableNoise: true
+            )
+            draft.wrappedValue = updated
+        }
+    }
+
+    private func webglOsMismatch(_ draft: ProfileDraft) -> (message: String, preset: HardwareFootprintPreset)? {
+        guard let ua = draft.settings.userAgent?.lowercased(), !ua.isEmpty else { return nil }
+        let renderer = (draft.settings.webglRenderer ?? "").lowercased()
+        if ua.contains("windows") {
+            if renderer.isEmpty || renderer.contains("apple") || renderer.contains("metal") {
+                if let winPreset = HardwareFootprintPreset.all.first(where: { $0.platform == "Windows" }) {
+                    return (
+                        "User agent claims Windows, but WebGL renderer is \(renderer.isEmpty ? "still exposing the macOS host GPU" : "set to an Apple GPU"). Fingerprinting sites will flag this OS/GPU contradiction.",
+                        winPreset
+                    )
+                }
+            }
+        } else if ua.contains("x11") || (ua.contains("linux") && !ua.contains("android")) {
+            if renderer.isEmpty || renderer.contains("apple") || renderer.contains("metal") || renderer.contains("direct3d") {
+                if let linuxPreset = HardwareFootprintPreset.all.first(where: { $0.platform == "Linux" }) {
+                    return (
+                        "User agent claims Linux, but WebGL renderer does not match a Linux OpenGL/Mesa GPU.",
+                        linuxPreset
+                    )
+                }
+            }
+        } else if ua.contains("macintosh") || ua.contains("mac os x") {
+            if renderer.contains("direct3d") || renderer.contains("d3d11") {
+                if let macPreset = HardwareFootprintPreset.all.first(where: { $0.platform == "macOS" }) {
+                    return (
+                        "User agent claims macOS, but WebGL renderer names Direct3D (Windows).",
+                        macPreset
+                    )
+                }
+            }
+        }
+        return nil
+    }
+
+    private static let resolutionPresets: [(label: String, width: Int?, height: Int?)] = [
+        ("Default", nil, nil),
+        ("1280×800", 1280, 800),
+        ("1440×900", 1440, 900),
+        ("1512×982", 1512, 982),
+        ("1920×1080", 1920, 1080),
+    ]
 
     private func windowCard(draft: Binding<ProfileDraft>) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel(text: "Window")
             Card {
                 VStack(alignment: .leading, spacing: 11) {
+                    HStack(spacing: 6) {
+                        Text("PRESETS")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textFaint)
+                            .padding(.trailing, 4)
+                        ForEach(Self.resolutionPresets, id: \.label) { preset in
+                            let isSelected = draft.wrappedValue.geometry.maxWidth == preset.width
+                                && draft.wrappedValue.geometry.maxHeight == preset.height
+                            Button(preset.label) {
+                                draft.wrappedValue.geometry.maxWidth = preset.width
+                                draft.wrappedValue.geometry.maxHeight = preset.height
+                                if preset.width == nil {
+                                    draft.wrappedValue.geometry.minWidth = nil
+                                    draft.wrappedValue.geometry.minHeight = nil
+                                }
+                            }
+                            .buttonStyle(SlabButtonStyle(
+                                tint: isSelected ? Palette.accent : Palette.textDim,
+                                filled: isSelected
+                            ))
+                        }
+                    }
                     HStack(spacing: 18) {
                         FieldRow(label: "Max width") {
                             IntField(value: draft.geometry.maxWidth).frame(width: 96)
@@ -352,7 +816,7 @@ struct ProfileDetailView: View {
 
     private func browserCard(draft: Binding<ProfileDraft>) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Browser")
+            SectionLabel(text: "Engine & Flags")
             Card {
                 VStack(alignment: .leading, spacing: 11) {
                     Toggle("Run headless", isOn: draft.settings.headless)
@@ -363,28 +827,9 @@ struct ProfileDetailView: View {
                         .toggleStyle(.switch)
                         .font(Typo.body)
                         .foregroundStyle(Palette.textDim)
-                    Toggle("Match language & timezone to proxy country", isOn: draft.settings.autoAdjustFromProxyGeo)
-                        .toggleStyle(.switch)
-                        .font(Typo.body)
-                        .foregroundStyle(Palette.textDim)
-                        .help("Uses the attached proxy's expected country. Off by default. An attached Identity still wins at launch.")
-                    Text(proxyGeoHelp(draft.wrappedValue))
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
-                    FieldRow(label: "Languages") {
-                        MonoField(placeholder: "en-GB,en", text: optionalBinding(draft, \.acceptLanguages))
-                            .frame(maxWidth: 300)
-                    }
-                    FieldRow(label: "Time zone") {
-                        MonoField(placeholder: "Europe/London", text: optionalBinding(draft, \.timezone))
-                            .frame(maxWidth: 300)
-                    }
-                    FieldRow(label: "Homepage") {
-                        MonoField(placeholder: "https://amiunique.org/", text: optionalBinding(draft, \.homepage))
-                            .frame(maxWidth: 300)
-                    }
+
                     FieldRow(label: "Extra arguments") {
                         TextField(
                             "One per line",
@@ -413,7 +858,7 @@ struct ProfileDetailView: View {
                         .frame(maxWidth: 300)
                     }
 
-                    Text("Language and time zone are applied over CDP as the browser launches. Identity geo overrides these when attached. Homepage sets Chrome --homepage, Preferences startup URLs, and the first window.")
+                    Text("To re-enable non-proxied WebRTC or QUIC on a proxied profile, add --force-webrtc-ip-handling-policy=default or --enable-quic under Extra arguments.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textFaint)
                 }
@@ -482,29 +927,6 @@ struct ProfileDetailView: View {
                         .font(Typo.small)
                         .foregroundStyle(Palette.textFaint)
                 }
-            }
-        }
-    }
-
-    private func networkCard(draft: Binding<ProfileDraft>) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Network")
-            Card {
-                FieldRow(label: "Proxy") {
-                    Picker("Proxy", selection: draft.proxyId) {
-                        Text("None — connect directly").tag(String?.none)
-                        ForEach(model.proxies) { proxy in
-                            Text("\(proxy.name) · \(proxy.kind.label)").tag(String?.some(proxy.id))
-                        }
-                    }
-                    .labelsHidden()
-                    .tint(Palette.accent)
-                    .frame(maxWidth: 300)
-                }
-                Text("A profile's proxy is resolved at launch time and cannot be overridden per call. Set Expected country on the proxy for geo checks and for Match language & timezone.")
-                    .font(Typo.small)
-                    .foregroundStyle(Palette.textFaint)
-                    .padding(.top, 2)
             }
         }
     }
@@ -635,12 +1057,18 @@ private struct ProfileHeader: View {
             } else {
                 // Menu must not use SlabButtonStyle — custom ButtonStyle swallows
                 // the menu trigger. Style the label only.
+                let primaryTitle = defaultLaunchThemed
+                    ? (isDirty ? "Save & Launch themed" : "Launch themed")
+                    : (isDirty ? "Save & Launch" : "Launch")
+                let altTitle = defaultLaunchThemed
+                    ? (isDirty ? "Save & Launch plain" : "Launch plain")
+                    : (isDirty ? "Save & Launch themed" : "Launch themed")
                 Menu {
                     Button {
                         onLaunch(defaultLaunchThemed)
                     } label: {
                         Label(
-                            defaultLaunchThemed ? "Launch themed" : "Launch",
+                            primaryTitle,
                             systemImage: defaultLaunchThemed ? "paintpalette.fill" : "play.fill"
                         )
                     }
@@ -648,13 +1076,13 @@ private struct ProfileHeader: View {
                         onLaunch(!defaultLaunchThemed)
                     } label: {
                         Label(
-                            defaultLaunchThemed ? "Launch plain" : "Launch themed",
+                            altTitle,
                             systemImage: defaultLaunchThemed ? "play.fill" : "paintpalette.fill"
                         )
                     }
                 } label: {
                     Label(
-                        defaultLaunchThemed ? "Launch themed" : "Launch",
+                        primaryTitle,
                         systemImage: defaultLaunchThemed ? "paintpalette.fill" : "play.fill"
                     )
                     .slabMenuLabel(tint: Palette.live, filled: true)
@@ -662,7 +1090,7 @@ private struct ProfileHeader: View {
                 .menuStyle(.borderlessButton)
                 .disabled(isBusy || !serverUp)
                 .help("Default launch follows Preferences → Launch themed by default")
-                .accessibilityLabel(defaultLaunchThemed ? "Launch themed" : "Launch")
+                .accessibilityLabel(primaryTitle)
             }
 
             Button(action: onSave) {
@@ -744,7 +1172,7 @@ private struct IntField: View {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty {
             value = nil
-        } else if let parsed = Int(trimmed) {
+        } else if let parsed = Int(trimmed), parsed > 0 {
             value = parsed
         }
         // Partial / non-numeric text keeps the last good value until blur.
@@ -754,11 +1182,11 @@ private struct IntField: View {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty {
             value = nil
-        } else if let parsed = Int(trimmed) {
+        } else if let parsed = Int(trimmed), parsed > 0 {
             value = parsed
         } else {
-            // Not a number: restore the last good value rather than silently
-            // clearing the field.
+            // Not a positive number: restore the last good value rather than
+            // silently clearing the field.
             syncFromValue()
         }
     }

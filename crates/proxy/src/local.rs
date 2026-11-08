@@ -23,6 +23,16 @@
 //! entire point of the proxy and is invisible to the user - a profile configured
 //! for Australia quietly browsing from the office is worse than one that will
 //! not start.
+//!
+//! # No host-network destinations
+//!
+//! A request for a loopback, link-local, unspecified, multicast or broadcast
+//! destination is refused before the upstream is asked (`REP_NOT_ALLOWED`). The
+//! upstream *could* dial one - and on a proxy running elsewhere it would reach
+//! that machine's loopback rather than the host's - but the profile's promise is
+//! that its traffic is not on the host's network, and a page that can reach
+//! `127.0.0.1` through the proxy has been walked back onto it. See
+//! [`Destination::host_network_reason`].
 
 use crate::error::ProxyError;
 use crate::socks5::{self, TargetAddr};
@@ -220,6 +230,24 @@ fn bridge(client: &mut TcpStream, upstream: &ProxyConfig) -> Result<(), ProxyErr
         TargetAddr::Domain(d) => Destination::host_port(d.clone(), port),
     };
 
+    // Checked before the upstream is asked, so a refused destination costs no
+    // round trip and no upstream connection: the client learns the answer from
+    // the reply code alone. See `Destination::host_network_reason` for why a
+    // loopback destination is refused rather than dialled.
+    //
+    // Logged at `info`, unlike the other connection failures: the app's log
+    // pane runs the server at `info`, and a refusal is the one proxy failure
+    // with no other visible trace - the browser shows a generic connection
+    // error, and the operator has nothing to say why.
+    if let Some(reason) = dest.host_network_reason() {
+        let destination = format!("{}:{}", dest.host(), dest.port());
+        tracing::info!(%destination, reason, "refused a host-network destination");
+        return Err(ProxyError::DestinationRefused {
+            destination,
+            reason,
+        });
+    }
+
     // The upstream dial is where a failure is decided. No fallback branch
     // exists, and that is deliberate - see the module docs.
     let remote = upstream::open_tunnel(upstream, &dest, upstream::CONNECT_TIMEOUT)?;
@@ -251,6 +279,10 @@ fn reply_code(e: &ProxyError) -> u8 {
         ProxyError::Wire(socks5::WireError::Refused(code)) => *code,
         // Credentials that were rejected upstream are not a destination problem.
         ProxyError::Wire(socks5::WireError::CredentialsRejected) => socks5::rep::NOT_ALLOWED,
+        // A destination we refused ourselves. "Not allowed" is exactly what RFC
+        // 1928 says this code means, and it is the one case where the caller's
+        // request - not the network - is the problem.
+        ProxyError::DestinationRefused { .. } => socks5::rep::NOT_ALLOWED,
         // Nothing answered, or the handshake itself was malformed.
         ProxyError::Io(_) => socks5::rep::HOST_UNREACHABLE,
         _ => socks5::rep::GENERAL_FAILURE,
@@ -404,6 +436,52 @@ mod tests {
         s
     }
 
+    /// A SOCKS5 upstream that echoes like [`fake_upstream`], and counts how many
+    /// connections it was ever asked to serve.
+    ///
+    /// The count is what proves a refusal happened *before* the upstream: a
+    /// listener that was dialled and then refused would be indistinguishable
+    /// from one that was never asked, from the client's side alone.
+    fn counting_upstream() -> (u16, Arc<AtomicU64>) {
+        let l = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicU64::new(0));
+        let counter = accepted.clone();
+        thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                counter.fetch_add(1, Ordering::SeqCst);
+                thread::spawn(move || {
+                    let _ = socks5::read_greeting(&mut c);
+                    let _ = socks5::write_method(&mut c, socks5::METHOD_NONE);
+                    if socks5::read_connect(&mut c).is_ok() {
+                        let _ = socks5::write_reply(
+                            &mut c,
+                            socks5::REP_SUCCEEDED,
+                            "127.0.0.1:0".parse().unwrap(),
+                        );
+                    }
+                    let _ = c.shutdown(Shutdown::Write);
+                });
+            }
+        });
+        (port, accepted)
+    }
+
+    /// Walks the local handshake for `target` and returns the reply code,
+    /// without asserting it: the code is the thing under test.
+    fn reply_for(ep: &LocalEndpoint, target: TargetAddr, port: u16) -> u8 {
+        let mut c = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, ep.port())))
+            .expect("connect to local endpoint");
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        socks5::write_greeting(&mut c, &[socks5::METHOD_NONE]).unwrap();
+        assert_eq!(socks5::read_method(&mut c).unwrap(), socks5::METHOD_NONE);
+        socks5::write_connect(&mut c, &target, port).unwrap();
+        // A `Truncated` here would mean the endpoint dropped the socket without
+        // answering, which is the failure mode the reply code exists to avoid.
+        socks5::read_reply(&mut c).expect("the endpoint must answer with a reply code")
+    }
+
     #[test]
     fn traffic_reaches_the_upstream_and_comes_back() {
         let upstream_port = fake_upstream(false);
@@ -454,6 +532,86 @@ mod tests {
         );
     }
 
+    /// A page can ask the proxy for `127.0.0.1` and, without this check, the
+    /// upstream dutifully dials it - so a profile claiming to be in another
+    /// country reaches the host's own services through the proxy. This is the
+    /// test for the README's "refuses to proxy to a loopback address".
+    #[test]
+    fn a_loopback_destination_is_refused_before_the_upstream_is_asked() {
+        let (upstream_port, accepted) = counting_upstream();
+        let ep = start(&socks_config(upstream_port)).unwrap();
+
+        let rep = reply_for(&ep, TargetAddr::V4(Ipv4Addr::LOCALHOST), 8080);
+
+        assert_eq!(
+            rep,
+            socks5::rep::NOT_ALLOWED,
+            "expected NOT_ALLOWED, got {} - a healthy upstream is not the point",
+            socks5::rep_name(rep)
+        );
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            0,
+            "the upstream was dialled for a destination that should never have reached it"
+        );
+    }
+
+    /// Every spelling of the same address has to be refused, or the check is a
+    /// formality: `::ffff:127.0.0.1` is the mapped form of `127.0.0.1`, and
+    /// `localhost` (with a trailing dot, in another case) is the same host.
+    #[test]
+    fn every_spelling_of_loopback_is_refused() {
+        let (upstream_port, accepted) = counting_upstream();
+        let ep = start(&socks_config(upstream_port)).unwrap();
+        let mapped: std::net::Ipv6Addr = "::ffff:127.0.0.1".parse().unwrap();
+
+        for (target, label) in [
+            (TargetAddr::V6("::1".parse().unwrap()), "the IPv6 loopback"),
+            (TargetAddr::V6(mapped), "a mapped IPv4 loopback"),
+            (TargetAddr::Domain("localhost".into()), "the name localhost"),
+            (
+                TargetAddr::Domain("LOCALHOST.".into()),
+                "an absolute, upper-case localhost",
+            ),
+            (
+                TargetAddr::Domain("api.localhost".into()),
+                "a .localhost subdomain",
+            ),
+        ] {
+            let rep = reply_for(&ep, target, 443);
+            assert_eq!(
+                rep,
+                socks5::rep::NOT_ALLOWED,
+                "{label} was not refused: {}",
+                socks5::rep_name(rep)
+            );
+        }
+        assert_eq!(accepted.load(Ordering::SeqCst), 0);
+    }
+
+    /// Link-local is refused for the same reason as loopback: `169.254.0.0/16`
+    /// is the host's own network, not the internet.
+    #[test]
+    fn a_link_local_destination_is_refused() {
+        let (upstream_port, _accepted) = counting_upstream();
+        let ep = start(&socks_config(upstream_port)).unwrap();
+        let rep = reply_for(&ep, TargetAddr::V4("169.254.1.1".parse().unwrap()), 80);
+        assert_eq!(rep, socks5::rep::NOT_ALLOWED, "{}", socks5::rep_name(rep));
+    }
+
+    /// The refusal must not be so broad that ordinary traffic stops working: a
+    /// public address still goes through the upstream and connects.
+    #[test]
+    fn a_public_address_still_reaches_the_upstream() {
+        let (upstream_port, accepted) = counting_upstream();
+        let ep = start(&socks_config(upstream_port)).unwrap();
+
+        let rep = reply_for(&ep, TargetAddr::V4("1.1.1.1".parse().unwrap()), 443);
+
+        assert_eq!(rep, socks5::REP_SUCCEEDED, "{}", socks5::rep_name(rep));
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    }
+
     /// A real echo destination proves the relay moves real bytes, not just the
     /// handshake. The upstream here echoes, so a payload survives the round trip.
     #[test]
@@ -482,11 +640,12 @@ mod tests {
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         socks5::write_greeting(&mut c, &[socks5::METHOD_NONE]).unwrap();
         socks5::read_method(&mut c).unwrap();
-        let echo_ip = match echo.ip() {
-            std::net::IpAddr::V4(a) => a,
-            std::net::IpAddr::V6(a) => a.to_ipv4_mapped().expect("echo listener on v4"),
-        };
-        socks5::write_connect(&mut c, &TargetAddr::V4(echo_ip), echo.port()).unwrap();
+        // A name, not the echo listener's address: a numeric loopback
+        // destination is refused before the upstream is asked, so the echo has
+        // to be reached the way a real one would be - through a name the
+        // upstream resolves. See `a_loopback_destination_is_refused`.
+        socks5::write_connect(&mut c, &TargetAddr::Domain("echo.test".into()), echo.port())
+            .unwrap();
         assert_eq!(socks5::read_reply(&mut c).unwrap(), socks5::REP_SUCCEEDED);
 
         c.write_all(b"hello-relay").unwrap();

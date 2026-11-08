@@ -108,9 +108,10 @@ mod tests {
         )
         .unwrap();
         apply_homepage_prefs(&dir, "https://hollow.test/").unwrap();
-        let v: Value =
-            serde_json::from_str(&std::fs::read_to_string(default_dir.join("Preferences")).unwrap())
-                .unwrap();
+        let v: Value = serde_json::from_str(
+            &std::fs::read_to_string(default_dir.join("Preferences")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(v["profile"]["name"], "Person 1");
         assert_eq!(v["session"]["some_other"], true);
         assert_eq!(

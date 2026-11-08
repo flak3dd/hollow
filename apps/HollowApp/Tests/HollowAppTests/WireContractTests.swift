@@ -203,6 +203,54 @@ struct WireContractTests {
         #expect(body.error == "profile name must not be empty")
     }
 
+    /// Captured from `POST /profiles/{id}/launch` after the proxy row's
+    /// credentials were resealed under a different master key. The `error`
+    /// sentence is the contract every older client reads; `code` / `subject_id`
+    /// / `subject_name` are the additive keys that let the app open the right
+    /// proxy editor instead of naming it in prose.
+    @Test("a proxy-credential 409 decodes to a typed case with the fix target")
+    func decodesProxyCredential409() throws {
+        let json = """
+        {
+          "error": "the stored credentials for proxy 'residential' could not be opened with this installation's key; re-enter the proxy's password and try again",
+          "code": "proxy_credential_unlock",
+          "subject_id": "0d9a4c2e-6f0b-4c1a-9d3e-7b2f8a5c1d40",
+          "subject_name": "residential"
+        }
+        """
+        let body = try decoder.decode(ServerErrorBody.self, from: Data(json.utf8))
+        #expect(body.error.contains("re-enter"))
+        #expect(body.code == "proxy_credential_unlock")
+        #expect(body.subjectId == "0d9a4c2e-6f0b-4c1a-9d3e-7b2f8a5c1d40")
+        #expect(body.subjectName == "residential")
+
+        // The same body through APIClient's error path — the exact mapping
+        // `raw()` uses: the typed case carries the id (which editor to open)
+        // and the name (button label).
+        let apiErr = HollowAPIError.from(status: 409, body: body)
+        guard case let .proxyCredential(status, message, proxyId, proxyName) = apiErr else {
+            Issue.record("expected .proxyCredential, got \(apiErr)")
+            return
+        }
+        #expect(status == 409)
+        #expect(message == body.error)
+        #expect(proxyId == body.subjectId)
+        #expect(proxyName == "residential")
+        #expect(apiErr.isConflict)
+    }
+
+    /// A 409 from a server that predates the additive keys — or any other
+    /// error shape — must decode exactly as it always did, with no typed case
+    /// invented for it.
+    @Test("a plain conflict body decodes with no fix fields")
+    func decodesPlainConflict() throws {
+        let body = try decoder.decode(ServerErrorBody.self, from: Data(#"{"error":"proxy is used by 2 profile(s)"}"#.utf8))
+        #expect(body.error == "proxy is used by 2 profile(s)")
+        #expect(body.code == nil)
+        #expect(body.subjectId == nil)
+        #expect(body.subjectName == nil)
+    }
+
 
     // MARK: - Cookies
 
@@ -259,7 +307,8 @@ struct WireContractTests {
           ],
           "skipped": [
             { "line": 2, "name": "bad", "reason": "cookie name is empty" }
-          ]
+          ],
+          "staged": false
         }
         """
         let result = try decoder.decode(CookieImportResult.self, from: Data(json.utf8))
@@ -270,6 +319,28 @@ struct WireContractTests {
         #expect(result.skipped[0].line == 2)
         #expect(result.skipped[0].name == "bad")
         #expect(result.skipped[0].reason == "cookie name is empty")
+        #expect(!result.staged)
+    }
+
+    /// The stopped-profile shape: no cookies in a jar, and `staged` saying so.
+    /// Captured from `POST /profiles/{id}/cookies/import` on a stopped profile.
+    @Test("a staged cookie import result says it was staged")
+    func decodesStagedCookieImportResult() throws {
+        let json = """
+        {
+          "cookies": [],
+          "skipped": [
+            { "line": 3, "name": null, "reason": "expiry is not a number" }
+          ],
+          "staged": true
+        }
+        """
+        let result = try decoder.decode(CookieImportResult.self, from: Data(json.utf8))
+        #expect(result.staged)
+        #expect(result.cookies.isEmpty)
+        #expect(result.skipped.count == 1)
+        #expect(result.skipped[0].line == 3)
+        #expect(result.skipped[0].name == nil)
     }
 
     @Test("a not-running cookie error body matches the shared error shape")
@@ -650,6 +721,186 @@ struct WireContractTests {
         #expect(CookieExportFormat.netscape.rawValue == "netscape")
         #expect(CookieExportFormat.json.rawValue == "json")
         #expect(CookieExportFormat.netscape.fileExtension == "txt")
+    }
+
+    @Test("MCP binary resolution resolves hollow-mcp rather than hollow-api")
+    func mcpBinaryResolution() {
+        let mcpBinary = ServerController.resolveMcpBinary()
+        #expect(mcpBinary?.lastPathComponent == "hollow-mcp")
+    }
+
+    @Test("MCP tool catalogue lists all 39 server tools")
+    @MainActor
+    func mcpToolsCatalogueParity() {
+        let names = Set(AgentsView.mcpTools.map(\.0))
+        #expect(AgentsView.mcpTools.count == 39)
+        #expect(names.count == 39)
+        for expected in [
+            "list_profiles", "get_profile", "create_profile", "update_profile", "delete_profile",
+            "launch_profile", "stop_profile", "fingerprint_profile",
+            "list_proxies", "get_proxy", "create_proxy", "update_proxy", "delete_proxy",
+            "list_identities", "get_identity", "create_identity", "update_identity", "delete_identity",
+            "list_personas", "get_persona", "create_persona", "update_persona", "delete_persona",
+            "list_cookies", "import_cookies", "delete_cookie", "clear_cookies", "export_cookies",
+            "export_profile", "inspect_archive", "import_archive",
+            "get_appearance", "set_appearance",
+            "run_task", "list_tasks", "get_task", "cancel_task",
+            "get_agent_config", "set_agent_config",
+        ] {
+            #expect(names.contains(expected), "missing \(expected)")
+        }
+    }
+
+    @Test("an agent task spec encodes max_steps when set")
+    func encodesAgentTaskSpecWithMaxSteps() throws {
+        let spec = AgentTaskSpec(
+            task: "open example",
+            url: "https://example.com",
+            maxSteps: 15,
+            credentials: []
+        )
+        let json = String(decoding: try encoder.encode(spec), as: UTF8.self)
+        #expect(json.contains(#""max_steps":15"#))
+        #expect(json.contains(#""url":"https:\/\/example.com""#) || json.contains(#""url":"https://example.com""#))
+    }
+
+    @Test("proxy quick-paste parser handles URI, user:pass@host:port, host:port:user:pass, and host:port")
+    func proxyQuickPasteParsing() {
+        var socks = ProxyDraft()
+        let okSocks = socks.applyQuickPaste("socks5://alice:s3cret@198.51.100.12:1080")
+        #expect(okSocks)
+        #expect(socks.kind == .socks5)
+        #expect(socks.socksRemoteDns)
+        #expect(socks.host == "198.51.100.12")
+        #expect(socks.port == "1080")
+        #expect(socks.username == "alice")
+        #expect(socks.password == "s3cret")
+        #expect(socks.name == "198.51.100.12")
+        #expect(socks.input != nil)
+
+        var colonFormat = ProxyDraft()
+        colonFormat.name = "Residential DE"
+        let okColon = colonFormat.applyQuickPaste("de.proxy.example:8080:user123:pass:with:colons")
+        #expect(okColon)
+        #expect(colonFormat.name == "Residential DE")
+        #expect(colonFormat.host == "de.proxy.example")
+        #expect(colonFormat.port == "8080")
+        #expect(colonFormat.username == "user123")
+        #expect(colonFormat.password == "pass:with:colons")
+        #expect(colonFormat.input != nil)
+
+        var atFormat = ProxyDraft()
+        let okAt = atFormat.applyQuickPaste("bob:hunter2@proxy.internal:3128")
+        #expect(okAt)
+        #expect(atFormat.host == "proxy.internal")
+        #expect(atFormat.port == "3128")
+        #expect(atFormat.username == "bob")
+        #expect(atFormat.password == "hunter2")
+
+        var hostPortOnly = ProxyDraft()
+        let okWg = hostPortOnly.applyQuickPaste("wireguard://10.8.0.1:51820")
+        #expect(okWg)
+        #expect(hostPortOnly.kind == .wireGuard)
+        #expect(hostPortOnly.host == "10.8.0.1")
+        #expect(hostPortOnly.port == "51820")
+        #expect(hostPortOnly.username.isEmpty)
+        #expect(hostPortOnly.password.isEmpty)
+
+        var invalid = ProxyDraft()
+        let badEmpty = invalid.applyQuickPaste("")
+        let badHost = invalid.applyQuickPaste("not-a-proxy")
+        let badPort = invalid.applyQuickPaste("host:99999")
+        let badScheme = invalid.applyQuickPaste("ftp://host:21")
+        #expect(!badEmpty)
+        #expect(!badHost)
+        #expect(!badPort)
+        #expect(!badScheme)
+    }
+
+    @Test("geo identity presets populate valid IdentityInput payloads")
+    func geoIdentityPresetsValid() {
+        #expect(GeoIdentityPreset.all.count == 10)
+        for preset in GeoIdentityPreset.all {
+            var draft = IdentityDraft()
+            draft.applyPreset(preset)
+            let input = draft.input
+            #expect(input != nil, "preset \(preset.id) must produce a valid IdentityInput")
+            #expect(input?.timezone == preset.timezone)
+            #expect(input?.language == preset.language)
+        }
+    }
+
+    @Test("ProfileDetailTab consolidates into 5 tabs")
+    func profileDetailTabConsolidation() {
+        #expect(ProfileDetailTab.allCases == [.overview, .agent, .browser, .cookies, .fingerprint])
+    }
+
+    @Test("HardwareFootprintPreset applies coherent settings and round-trips snake_case JSON")
+    func hardwareFootprintPresetsRoundTrip() throws {
+        #expect(HardwareFootprintPreset.all.count == 6)
+        var settings = BrowserSettings.default
+        var geometry = WindowGeometry(maxWidth: nil, maxHeight: nil, minWidth: nil, minHeight: nil)
+        #expect(!settings.hasHardwareFootprint)
+
+        let preset = try #require(HardwareFootprintPreset.all.first { $0.id == "win11-rtx3060" })
+        preset.apply(to: &settings, geometry: &geometry, enableNoise: true)
+
+        #expect(settings.hasHardwareFootprint)
+        #expect(settings.hardwareConcurrency == 12)
+        #expect(settings.deviceMemory == 16)
+        #expect(settings.webglVendor == "Google Inc. (NVIDIA)")
+        #expect(settings.webglRenderer?.contains("RTX 3060") == true)
+        #expect(settings.canvasNoise)
+        #expect(settings.audioNoise)
+        #expect(settings.clientRectsNoise)
+        #expect(settings.mediaDevicesSpoof)
+        #expect(settings.screenWidth == 1920)
+        #expect(settings.screenHeight == 1080)
+        #expect(settings.noiseSeed != nil)
+        #expect(geometry.maxWidth == 1920)
+        #expect(geometry.maxHeight == 1080)
+
+        let data = try encoder.encode(settings)
+        let jsonString = try #require(String(data: data, encoding: .utf8))
+        #expect(jsonString.contains("\"hardware_concurrency\":12"))
+        #expect(jsonString.contains("\"device_memory\":16"))
+        #expect(jsonString.contains("\"webgl_vendor\":\"Google Inc. (NVIDIA)\""))
+        #expect(jsonString.contains("\"canvas_noise\":true"))
+        #expect(jsonString.contains("\"audio_noise\":true"))
+        #expect(jsonString.contains("\"client_rects_noise\":true"))
+        #expect(jsonString.contains("\"media_devices_spoof\":true"))
+        #expect(jsonString.contains("\"screen_width\":1920"))
+        #expect(jsonString.contains("\"screen_height\":1080"))
+
+        let decoded = try decoder.decode(BrowserSettings.self, from: data)
+        #expect(decoded == settings)
+
+        #expect(HardwareFootprintPreset.defaultFor(claimedOs: .macos).id == "macos-m3-pro")
+        #expect(HardwareFootprintPreset.defaultFor(claimedOs: .windows).id == "win11-rtx3060")
+        #expect(HardwareFootprintPreset.defaultFor(claimedOs: .linux).id == "linux-radeon")
+
+        settings.clearHardwareFootprint()
+        #expect(!settings.hasHardwareFootprint)
+        #expect(settings.screenWidth == nil)
+        #expect(settings.screenHeight == nil)
+        #expect(!settings.clientRectsNoise)
+        #expect(!settings.mediaDevicesSpoof)
+    }
+
+    @Test("BrowserSettings encodes nil homepage as explicit null and preserves it on decode")
+    func browserSettingsHomepageNullRoundTrip() throws {
+        var settings = BrowserSettings.default
+        settings.homepage = nil
+        let encoded = try encoder.encode(settings)
+        let json = try #require(String(data: encoded, encoding: .utf8))
+        #expect(json.contains(#""homepage":null"#))
+
+        let decoded = try decoder.decode(BrowserSettings.self, from: encoded)
+        #expect(decoded.homepage == nil)
+
+        // Legacy payload omitting `homepage` still defaults to amiunique.org.
+        let legacy = try decoder.decode(BrowserSettings.self, from: Data(#"{}"#.utf8))
+        #expect(legacy.homepage == "https://amiunique.org/")
     }
 
 }

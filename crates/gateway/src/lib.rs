@@ -43,11 +43,16 @@
 //!   forgotten browser does not outlive the task that wanted it.
 
 mod budget;
+mod overlay;
 mod overrides;
 mod session;
 
 pub use budget::{ActionBudget, BudgetError};
-pub use overrides::{apply_overrides, has_any, supervise_overrides, OverrideError, OverrideWatch};
+pub use overlay::{DispatchError, Overlay, OverlayRun, OverlayTap};
+pub use overrides::{
+    apply_overrides, apply_overrides_tolerant, has_any, supervise, supervise_overrides,
+    OverrideError, OverrideWatch,
+};
 pub use session::{Session, SessionId, SessionManager, SessionManagerError, SessionStatus};
 
 /// What a caller can choose about a launch.

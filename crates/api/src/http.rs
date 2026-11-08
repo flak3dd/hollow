@@ -29,6 +29,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use hollow_core::cookie::MAX_COOKIE_FILE_BYTES;
 use hollow_core::{IdentityId, PersonaId, ProfileId, ProxyId, Skin};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -87,6 +88,7 @@ pub fn router(
                 .delete(delete_profile),
         )
         .route("/appearance", get(get_appearance).put(put_appearance))
+        .route("/running", get(list_running))
         .route("/profiles/{id}/launch", post(launch_profile))
         .route("/profiles/{id}/stop", post(stop_profile))
         .route("/profiles/{id}/fingerprint", post(fingerprint_profile))
@@ -177,6 +179,11 @@ async fn healthz() -> Response {
     (StatusCode::OK, "ok").into_response()
 }
 
+/// Every live browser profile and its CDP debug port (`{ "<profile_id>": port }`).
+async fn list_running(State(s): State<AppState>) -> Response {
+    Json(s.launcher.running_ports().await).into_response()
+}
+
 async fn list_proxies(State(s): State<AppState>) -> Response {
     match s.service.list_proxies().await {
         Ok(v) => Json(v).into_response(),
@@ -257,7 +264,20 @@ async fn update_identity(
     match parse_identity_id(&id) {
         Err(e) => e.into_response(),
         Ok(id) => match s.service.update_identity(&id, input).await {
-            Ok(v) => Json(v).into_response(),
+            Ok(v) => {
+                if let Ok(profiles) = s.service.list_profiles().await {
+                    for p in profiles.into_iter().filter(|p| p.identity_id == Some(id)) {
+                        if s.launcher.is_running(&p.id).await == Some(true) {
+                            let upstream = s.service.profile_proxy(&p.id).await.ok().flatten();
+                            let identity = s.service.get_identity(&id).await.ok();
+                            s.launcher
+                                .refresh_running_profile(&p, upstream.as_ref(), identity.as_ref())
+                                .await;
+                        }
+                    }
+                }
+                Json(v).into_response()
+            }
             Err(e) => e.into_response(),
         },
     }
@@ -359,19 +379,61 @@ async fn update_profile(
     match parse_id(&id) {
         Err(e) => e.into_response(),
         Ok(id) => match s.service.update_profile(&id, spec).await {
-            Ok(v) => Json(v).into_response(),
+            Ok(v) => {
+                if s.launcher.is_running(&id).await == Some(true) {
+                    let upstream = s.service.profile_proxy(&id).await.ok().flatten();
+                    let identity = match v.identity_id {
+                        Some(iid) => s.service.get_identity(&iid).await.ok(),
+                        None => None,
+                    };
+                    s.launcher
+                        .refresh_running_profile(&v, upstream.as_ref(), identity.as_ref())
+                        .await;
+                }
+                Json(v).into_response()
+            }
             Err(e) => e.into_response(),
         },
     }
 }
 
+/// Deletes a profile, stopping its browser and proxy endpoint first.
+///
+/// The stop is not a courtesy to the client, it is an invariant the server
+/// owns. A deleted profile whose browser is still running is an orphan in the
+/// most literal sense: the row that named it is gone, so nothing can ever stop
+/// it again, and it keeps writing to a data directory nothing owns - while its
+/// local proxy endpoint stays in the launcher's registry, holding a port and an
+/// open connection to the upstream.
+///
+/// The paths that ran before this fix did stop the profile first, but from the
+/// client side (`AppModel` stops, then deletes). A crash or a second API client
+/// between those two calls left the orphan behind. Doing it here means the
+/// ordering holds for every caller, including a bare `curl`.
+///
+/// A failure to stop is reported rather than ignored, and the row is kept: a
+/// 500 says "this profile still has a browser, try again", whereas deleting
+/// anyway reports success for a delete that left a process running.
 async fn delete_profile(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match parse_id(&id) {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    // Best effort is not enough here: `stop` is a no-op for a profile that is
+    // not running, so an error is a real failure to terminate.
+    if let Err(e) = s.launcher.stop(&id).await {
+        tracing::warn!(profile = %id, %e, "could not stop a profile before deleting it");
+        return launch_error_response(&e);
+    }
+    match s.service.delete_profile(&id).await {
+        Ok(()) => {
+            // The profile's own directory went with the row; the branded copy
+            // of the browser lives outside it and has to go too, or it is a
+            // couple of gigabytes named after a profile nobody can open.
+            s.launcher.forget_branding(&id);
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => e.into_response(),
-        Ok(id) => match s.service.delete_profile(&id).await {
-            Ok(()) => StatusCode::NO_CONTENT.into_response(),
-            Err(e) => e.into_response(),
-        },
     }
 }
 
@@ -415,7 +477,13 @@ async fn launch_profile(
         .launch(&profile, upstream.as_ref(), identity.as_ref(), req.themed)
         .await
     {
-        Ok(l) => (StatusCode::OK, Json(l)).into_response(),
+        Ok(l) => {
+            // The browser is up: drain staged cookie imports (an import made
+            // while the profile was stopped) before responding, so the jar is
+            // ready when the caller gets its launch answer.
+            crate::cookies::apply_staged(&s.service, &s.launcher, &id).await;
+            (StatusCode::OK, Json(l)).into_response()
+        }
         Err(e) => launch_error_response(&e),
     }
 }
@@ -480,15 +548,22 @@ async fn list_cookies(State(s): State<AppState>, Path(id): Path<String>) -> Resp
     }
 }
 
-/// Imports a Netscape or JSON cookie file into a running profile.
+/// Imports a Netscape or JSON cookie file into a profile.
 ///
 /// The body is raw text; format is detected from content. Content-Type is
 /// ignored so a client that always sends `application/json` (HollowApp) still
-/// works for a `cookies.txt` upload.
+/// works for a `cookies.txt` upload. A stopped profile stages the import for
+/// its next launch instead of refusing it; the result's `staged` flag says
+/// which happened.
+///
+/// The body is buffered here, rather than extracted as `String`: axum's default
+/// body limit is 2 MB — far under the documented cookie cap — and its own
+/// rejection is plain text, which no client here can decode into a message.
+/// Reading here makes the cap the documented one and the rejection one of ours.
 async fn import_cookies(
     State(s): State<AppState>,
     Path(id): Path<String>,
-    body: String,
+    req: axum::extract::Request,
 ) -> Response {
     let id = match parse_id(&id) {
         Ok(id) => id,
@@ -497,7 +572,26 @@ async fn import_cookies(
     if let Err(e) = s.service.get_profile(&id).await {
         return e.into_response();
     }
-    match crate::cookies::import(&s.launcher, &id, body.as_bytes()).await {
+    // Twice the cap, so a plausible oversize upload is *consumed* before the
+    // refusal. Answering 413 with the rest of the body unread makes the close
+    // a reset, and a reset can swallow the response the caller needs to see —
+    // so the budget buys a deliverable error. Past that budget the read stops
+    // mid-body; the caller sent something absurd and a reset is its answer.
+    let body = match axum::body::to_bytes(req.into_body(), MAX_COOKIE_FILE_BYTES * 2).await {
+        Ok(body) => body,
+        Err(e) => {
+            return cookie_error_response(crate::cookies::CookieOpError::TooLarge(format!(
+                "cookie file is larger than the {MAX_COOKIE_FILE_BYTES} byte limit ({e})"
+            )))
+        }
+    };
+    if body.len() > MAX_COOKIE_FILE_BYTES {
+        return cookie_error_response(crate::cookies::CookieOpError::TooLarge(format!(
+            "cookie file is {} bytes, past the {MAX_COOKIE_FILE_BYTES} byte limit",
+            body.len()
+        )));
+    }
+    match crate::cookies::import(&s.service, &s.launcher, &id, &body).await {
         Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(e) => cookie_error_response(e),
     }
@@ -597,6 +691,10 @@ fn cookie_error_response(e: crate::cookies::CookieOpError) -> Response {
     let status = match &e {
         E::NotRunning => StatusCode::CONFLICT,
         E::BadRequest(_) => StatusCode::BAD_REQUEST,
+        E::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+        // A staged write is hollow's own storage, not the browser upstream,
+        // so it is an internal fault rather than a bad gateway.
+        E::Staging(_) => StatusCode::INTERNAL_SERVER_ERROR,
         E::Attach(_) | E::Cdp(_) => StatusCode::BAD_GATEWAY,
     };
     (status, Json(serde_json::json!({ "error": e.to_string() }))).into_response()
@@ -907,6 +1005,17 @@ mod tests {
 
     /// Boots a real server on an ephemeral loopback port.
     pub(super) async fn boot() -> (ServerHandle, String, TempDir) {
+        let (handle, token, dir, _launcher) = boot_full().await;
+        (handle, token, dir)
+    }
+
+    /// The same, plus the launcher.
+    ///
+    /// Returned rather than exposed through the API because the launcher knows
+    /// things the API deliberately does not report - whether a browser is
+    /// actually tracked, whether a proxy endpoint is still listening - and those
+    /// are exactly the facts a test about orphans has to check.
+    pub(super) async fn boot_full() -> (ServerHandle, String, TempDir, Arc<Launcher>) {
         let dir = TempDir::new();
         let secrets = Arc::new(SecretBox::new(&MasterKey::from_bytes([3u8; 32])));
         let conn = hollow_store::open_in_memory(&secrets).unwrap();
@@ -918,9 +1027,11 @@ mod tests {
             service.clone(),
             &dir.0,
         ));
-        let handle = serve(service, &dir.0, 0, launcher, agents).await.unwrap();
+        let handle = serve(service, &dir.0, 0, launcher.clone(), agents)
+            .await
+            .unwrap();
         let token = std::fs::read_to_string(crate::auth::token_path(&dir.0)).unwrap();
-        (handle, token.trim().to_string(), dir)
+        (handle, token.trim().to_string(), dir, launcher)
     }
 
     #[tokio::test]
@@ -1989,6 +2100,46 @@ mod cookie_route_tests {
         (status, body.to_string())
     }
 
+    /// Like [`send_text`], but reads the response *while* the body is written
+    /// and tolerates a write that fails because the server answered and closed
+    /// first. A 413 answers in the middle of an upload, so a response read only
+    /// after the write finished races the teardown that follows it.
+    ///
+    /// The write half is deliberately left open: shutting it down mid-upload
+    /// makes hyper treat the request as truncated, which is a different failure
+    /// from the one under test.
+    async fn post_tolerantly(
+        addr: std::net::SocketAddr,
+        path: &str,
+        authorization: &str,
+        body: String,
+    ) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (mut rx, mut tx) = stream.into_split();
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: {authorization}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let reader = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = rx.read_to_end(&mut buf).await;
+            buf
+        });
+        let _ = tx.write_all(head.as_bytes()).await;
+        let _ = tx.write_all(body.as_bytes()).await;
+        let buf = reader.await.unwrap();
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        (status, body.to_string())
+    }
+
     /// Cookie routes are auth-gated like everything else.
     #[tokio::test]
     async fn a_cookie_request_without_a_token_is_rejected() {
@@ -2028,10 +2179,11 @@ mod cookie_route_tests {
         handle.shutdown().await;
     }
 
-    /// A cookie import against a stopped profile is a conflict: the remedy is
-    /// to launch it. This is also the smoke that proves the route exists.
+    /// A cookie import against a stopped profile is staged, not refused: the
+    /// answer says `staged` and names nothing as set. This is also the smoke
+    /// that proves the route exists.
     #[tokio::test]
-    async fn importing_cookies_for_a_stopped_profile_is_a_conflict() {
+    async fn importing_cookies_into_a_stopped_profile_stages_them() {
         let (handle, token, _dir) = boot().await;
         let svc = handle.service().clone();
         let profile = svc.create_profile("cookie-idle".into()).await.unwrap();
@@ -2045,8 +2197,154 @@ mod cookie_route_tests {
             "text/plain",
         )
         .await;
-        assert_eq!(status, 409, "{body}");
-        assert!(body.contains("not running"), "{body}");
+        assert_eq!(status, 200, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["staged"], true, "{body}");
+        assert_eq!(
+            v["cookies"].as_array().map(|a| a.len()),
+            Some(0),
+            "nothing is set in a browser that is not up: {body}"
+        );
+        // The staged import has to actually be in the store: the response
+        // would be cheap to fake, the store is not.
+        let staged = svc.staged_cookie_import_count(&profile.id).await.unwrap();
+        assert_eq!(staged, 1, "import was not staged: {body}");
+        handle.shutdown().await;
+    }
+
+    /// A body the parser cannot read at all is a bad request, running or not —
+    /// staging would only park garbage for the next launch.
+    #[tokio::test]
+    async fn importing_an_unreadable_body_into_a_stopped_profile_is_a_bad_request() {
+        let (handle, token, _dir) = boot().await;
+        let svc = handle.service().clone();
+        let profile = svc.create_profile("cookie-garbage".into()).await.unwrap();
+        let (status, body) = send_text(
+            handle.local_addr(),
+            "POST",
+            &format!("/profiles/{}/cookies/import", profile.id),
+            &format!("Bearer {token}"),
+            "this is not a cookie file at all\n",
+            "text/plain",
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("no cookies recognised"), "{body}");
+        let staged = svc.staged_cookie_import_count(&profile.id).await.unwrap();
+        assert_eq!(staged, 0, "garbage must not be staged");
+        handle.shutdown().await;
+    }
+
+    /// A body beyond the size cap is rejected before it is ever parsed or
+    /// staged, so an oversized upload cannot park itself in the store.
+    #[tokio::test]
+    async fn importing_an_oversized_body_is_rejected() {
+        let (handle, _token, dir) = boot().await;
+        let svc = handle.service().clone();
+        let launcher = crate::launch::Launcher::new(dir.path());
+        let profile = svc.create_profile("cookie-huge".into()).await.unwrap();
+        let one = "example.com\tFALSE\t/\tFALSE\t0\tsid\tsecret\n";
+        let huge = one.repeat(hollow_core::cookie::MAX_COOKIE_FILE_BYTES / one.len() + 1);
+        let res = crate::cookies::import(&svc, &launcher, &profile.id, huge.as_bytes()).await;
+        assert!(res.is_err(), "oversized body must be rejected");
+        let staged = svc.staged_cookie_import_count(&profile.id).await.unwrap();
+        assert_eq!(staged, 0, "an oversized body must not be staged");
+        handle.shutdown().await;
+    }
+
+    /// A drain that cannot attach must not consume the imports. Attaching
+    /// before taking is load-bearing: the reverse order deletes every parked
+    /// row and applies nothing, which is how a launch that lost its browser
+    /// also lost the cookies the user had queued for it.
+    #[tokio::test]
+    async fn a_failed_attach_leaves_staged_imports_parked() {
+        let (handle, token, dir) = boot().await;
+        let svc = handle.service().clone();
+        let profile = svc.create_profile("cookie-parked".into()).await.unwrap();
+        for value in ["one", "two"] {
+            let (status, body) = send_text(
+                handle.local_addr(),
+                "POST",
+                &format!("/profiles/{}/cookies/import", profile.id),
+                &format!("Bearer {token}"),
+                &format!("example.com\tFALSE\t/\tFALSE\t0\tsid\t{value}\n"),
+                "text/plain",
+            )
+            .await;
+            assert_eq!(status, 200, "{body}");
+        }
+        let staged = svc.staged_cookie_import_count(&profile.id).await.unwrap();
+        assert_eq!(staged, 2, "both imports should be parked");
+
+        // No browser was ever launched, so the drain cannot attach.
+        let launcher = crate::launch::Launcher::new(dir.path());
+        crate::cookies::apply_staged(&svc, &launcher, &profile.id).await;
+
+        let staged = svc.staged_cookie_import_count(&profile.id).await.unwrap();
+        assert_eq!(
+            staged, 2,
+            "a drain that could not attach must leave the imports parked"
+        );
+        handle.shutdown().await;
+    }
+
+    /// A file between axum's 2 MB default and the documented cookie cap is a
+    /// legal import. The route buffers with the cookie limit, so the cap the
+    /// docs promise is the cap a client meets — before this the body extractor
+    /// refused such a file with a plain-text 413 the parser never saw.
+    #[tokio::test]
+    async fn a_cookie_file_past_axums_default_limit_is_accepted() {
+        let (handle, token, _dir) = boot().await;
+        let svc = handle.service().clone();
+        let profile = svc.create_profile("cookie-bulky".into()).await.unwrap();
+        // 3 MB of comments plus one real cookie: over the default limit,
+        // inside the cap, and cheap for the parser.
+        let mut file = String::with_capacity(3 * 1024 * 1024 + 64);
+        while file.len() < 3 * 1024 * 1024 {
+            file.push_str("# a comment line that pads the file out\n");
+        }
+        file.push_str("example.com\tFALSE\t/\tFALSE\t0\tsid\tsecret\n");
+        let (status, body) = send_text(
+            handle.local_addr(),
+            "POST",
+            &format!("/profiles/{}/cookies/import", profile.id),
+            &format!("Bearer {token}"),
+            &file,
+            "text/plain",
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let staged = svc.staged_cookie_import_count(&profile.id).await.unwrap();
+        assert_eq!(staged, 1, "the import was refused, not staged: {body}");
+        handle.shutdown().await;
+    }
+
+    /// Past the documented cap the answer is a JSON 413, not the HTTP stack's
+    /// plain-text one, so a client can show the caller why.
+    #[tokio::test]
+    async fn a_cookie_file_past_the_cap_is_a_json_413() {
+        let (handle, token, _dir) = boot().await;
+        let svc = handle.service().clone();
+        let profile = svc.create_profile("cookie-oversize".into()).await.unwrap();
+        let one = "example.com\tFALSE\t/\tFALSE\t0\tsid\tsecret\n";
+        // Only just over the cap, so the server has read essentially the whole
+        // body when it refuses: a client that still has megabytes in flight
+        // gets a reset on teardown, which can swallow the response.
+        let huge = one.repeat(hollow_core::cookie::MAX_COOKIE_FILE_BYTES / one.len() + 1);
+        let (status, body) = post_tolerantly(
+            handle.local_addr(),
+            &format!("/profiles/{}/cookies/import", profile.id),
+            &format!("Bearer {token}"),
+            huge,
+        )
+        .await;
+        assert_eq!(status, 413, "{body}");
+        assert!(
+            body.contains("\"error\""),
+            "the status alone is not a message: {body}"
+        );
+        let staged = svc.staged_cookie_import_count(&profile.id).await.unwrap();
+        assert_eq!(staged, 0, "an oversized body must not be staged");
         handle.shutdown().await;
     }
 }
@@ -2432,6 +2730,70 @@ mod archive_route_tests {
     }
 
     #[tokio::test]
+    async fn a_traversal_entry_in_an_archive_is_a_bad_request() {
+        let (handle, token, dir) = boot().await;
+        let auth = format!("Bearer {token}");
+        let svc = handle.service().clone();
+
+        let profile = svc.create_profile("evil".into()).await.unwrap();
+        let manifest = hollow_profile::Manifest::new(profile, None, None);
+        let json = serde_json::to_vec(&manifest).unwrap();
+        let archives = dir.path().join("archives");
+        std::fs::create_dir_all(&archives).unwrap();
+        {
+            use std::io::Write;
+            let f = std::fs::File::create(archives.join("evil.zip")).unwrap();
+            let mut zip = zip::ZipWriter::new(f);
+            for (name, body) in [
+                ("manifest.json".to_string(), json.as_slice()),
+                ("data/../../escape".to_string(), b"pwned".as_slice()),
+            ] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(body).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+
+        let (status, body) = send(
+            handle.local_addr(),
+            "POST",
+            "/archives/import",
+            &auth,
+            Some(&serde_json::json!({ "path": "archives/evil.zip" })),
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("unsafe path"), "{body}");
+        assert_eq!(
+            svc.list_profiles().await.unwrap().len(),
+            1,
+            "a refused import must not insert a row"
+        );
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_empty_archive_is_a_bad_request() {
+        let (handle, token, dir) = boot().await;
+        std::fs::create_dir_all(dir.path().join("archives")).unwrap();
+        std::fs::write(dir.path().join("archives/empty.zip"), b"").unwrap();
+
+        let (status, body) = send(
+            handle.local_addr(),
+            "POST",
+            "/archives/import",
+            &format!("Bearer {token}"),
+            Some(&serde_json::json!({ "path": "archives/empty.zip" })),
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("empty"), "{body}");
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn archive_routes_need_the_token() {
         let (handle, _, _dir) = boot().await;
         let svc = handle.service().clone();
@@ -2452,6 +2814,176 @@ mod archive_route_tests {
             let (status, _) = send(handle.local_addr(), method, &path, "", body.as_ref()).await;
             assert_eq!(status, 403, "{method} {path} reachable without a token");
         }
+        handle.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod delete_profile_tests {
+    // Named explicitly rather than globbed: `super::*` also brings axum's `get`
+    // routing helper, which collides with the test client of the same name.
+    use super::tests::{boot_full, get, send};
+    use crate::http::parse_id;
+    use std::net::SocketAddr;
+
+    /// A SOCKS5 upstream that answers a handshake and a CONNECT with success.
+    ///
+    /// Enough for a launch: `ProxyManager::start` probes the upstream before
+    /// binding, and the profile here has no egress expectations, so nothing
+    /// reaches the network.
+    fn live_upstream() -> u16 {
+        use hollow_proxy::socks5;
+        use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+
+        let l = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                std::thread::spawn(move || {
+                    let _ = socks5::read_greeting(&mut c);
+                    let _ = socks5::write_method(&mut c, socks5::METHOD_NONE);
+                    if socks5::read_connect(&mut c).is_ok() {
+                        let _ = socks5::write_reply(
+                            &mut c,
+                            socks5::REP_SUCCEEDED,
+                            "127.0.0.1:0".parse().unwrap(),
+                        );
+                    }
+                    let _ = c.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+        port
+    }
+
+    /// Creates a proxy and a profile attached to it over the wire, and returns
+    /// the profile's id as a string.
+    async fn profile_on_a_proxy(addr: SocketAddr, auth: &str, name: &str) -> String {
+        let created = send(
+            addr,
+            "POST",
+            "/proxies",
+            auth,
+            Some(&serde_json::json!({
+                "name": "upstream",
+                "kind": "socks5",
+                "host": "127.0.0.1",
+                "port": live_upstream(),
+            })),
+        )
+        .await;
+        assert_eq!(created.0, 201, "proxy create failed: {}", created.1);
+        let proxy_id = serde_json::from_str::<serde_json::Value>(&created.1).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let created = send(
+            addr,
+            "POST",
+            "/profiles",
+            auth,
+            Some(&serde_json::json!({ "name": name, "proxy_id": proxy_id })),
+        )
+        .await;
+        assert_eq!(created.0, 201, "profile create failed: {}", created.1);
+        serde_json::from_str::<serde_json::Value>(&created.1).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// Deleting a running profile must stop its browser and its proxy endpoint.
+    ///
+    /// The bug this pins: `DELETE /profiles/{id}` removed the row and left the
+    /// browser running. Nothing can stop it afterwards - the row that named it
+    /// is gone - and its local proxy endpoint stayed in the launcher's registry
+    /// holding a port and a connection to the upstream. The clients that ran
+    /// before this stopped the profile first, from the client side; a crash or
+    /// any other API caller in between produced the orphan. The ordering
+    /// belongs on the server, where every caller gets it.
+    #[tokio::test]
+    async fn deleting_a_running_profile_stops_its_browser_and_proxy() {
+        let (handle, token, dir, launcher) = boot_full().await;
+        let addr = handle.local_addr();
+        let auth = format!("Bearer {token}");
+
+        // A stand-in engine: a launch must not need a real Chrome.
+        let log = dir.path().join("args.log");
+        let binary = crate::launch::tests::stub_engine(&dir.path().join("src"), &log);
+        crate::launch::tests::pin(dir.path(), &binary);
+
+        let id = profile_on_a_proxy(addr, &auth, "doomed").await;
+        let pid = parse_id(&id).unwrap();
+
+        let launched = send(
+            addr,
+            "POST",
+            &format!("/profiles/{id}/launch"),
+            &auth,
+            Some(&serde_json::json!({ "themed": false })),
+        )
+        .await;
+        assert_eq!(launched.0, 200, "launch failed: {}", launched.1);
+        assert_eq!(
+            launcher.is_running(&pid).await,
+            Some(true),
+            "the browser should be tracked before the delete"
+        );
+        assert!(
+            launcher.has_live_proxy(pid),
+            "the launch should have left a local proxy endpoint"
+        );
+
+        let deleted = send(addr, "DELETE", &format!("/profiles/{id}"), &auth, None).await;
+        assert_eq!(deleted.0, 204, "delete failed: {}", deleted.1);
+
+        assert_eq!(
+            launcher.is_running(&pid).await,
+            None,
+            "the browser outlived the row that named it"
+        );
+        assert!(
+            !launcher.has_live_proxy(pid),
+            "the proxy endpoint outlived the profile, still holding its port"
+        );
+        let gone = get(
+            addr,
+            &[("authorization", &auth)],
+            &format!("/profiles/{id}"),
+        )
+        .await;
+        assert_eq!(gone.0, 404, "the row should be gone: {}", gone.1);
+
+        handle.shutdown().await;
+    }
+
+    /// Deleting a profile that is not running must still work: `stop` on an
+    /// untracked profile succeeds, so the new ordering cannot turn an ordinary
+    /// delete into an error.
+    #[tokio::test]
+    async fn deleting_a_stopped_profile_still_succeeds() {
+        let (handle, token, _dir, _launcher) = boot_full().await;
+        let addr = handle.local_addr();
+        let auth = format!("Bearer {token}");
+
+        let created = send(
+            addr,
+            "POST",
+            "/profiles",
+            &auth,
+            Some(&serde_json::json!({ "name": "never-launched" })),
+        )
+        .await;
+        assert_eq!(created.0, 201, "create failed: {}", created.1);
+        let id = serde_json::from_str::<serde_json::Value>(&created.1).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let deleted = send(addr, "DELETE", &format!("/profiles/{id}"), &auth, None).await;
+        assert_eq!(deleted.0, 204, "{}", deleted.1);
         handle.shutdown().await;
     }
 }

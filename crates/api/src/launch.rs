@@ -20,9 +20,7 @@
 //! rule that Hollow treats it as opaque holds for the theme as much as for
 //! anything else.
 
-use hollow_core::{
-    BrowserSettings, GeoIdentity, GeolocationOverride, PostLaunchOverrides, Profile, ProfileId,
-};
+use hollow_core::{BrowserSettings, GeoIdentity, PostLaunchOverrides, Profile, ProfileId};
 use hollow_profile::{Engine, EngineError};
 use hollow_proxy::{ProxyHandle, ProxyManager, StartOptions};
 use hollow_supervisor::{LaunchRequest, RunningInstance, Supervisor};
@@ -101,17 +99,24 @@ pub fn pinned_engine_version(data_root: &Path) -> Option<String> {
 /// A browser this launcher started, plus what has to stay alive alongside it.
 struct Tracked {
     instance: RunningInstance,
+    /// The operating system token this profile is expected to report (`macos`,
+    /// `windows`, `linux`, `android`, `ios`), derived from its effective
+    /// overrides or attached [`GeoIdentity`].
+    expected_os: String,
+    /// Whether this profile was launched in headless mode.
+    headless_expected: bool,
     /// Held so the proxy endpoint outlives the browser, and stops when this is
     /// dropped. See the note in `hollow-proxy`: a proxy that outlives its
     /// profile is a listener that outlives it. That is also why this is
     /// underscore-prefixed rather than simply read somewhere: it is read by
     /// nobody and exists entirely for its `Drop`.
     _proxy: Option<ProxyHandle>,
-    /// Held so the override watcher outlives the browser, and stops when this
-    /// is dropped, for the same reason as the proxy: a watch that outlives
-    /// its browser is a connection - and a set of held-open targets - with
-    /// nothing left to watch.
-    _overrides: Option<hollow_gateway::OverrideWatch>,
+    /// Held so the override watcher - and the in-page agent bar it installs -
+    /// outlives the browser, and stops when this is dropped, for the same
+    /// reason as the proxy: a watch that outlives its browser is a connection
+    /// with nothing left to watch, and a bar whose Run button reaches a task
+    /// registry that no longer exists.
+    _watch: Option<hollow_gateway::OverrideWatch>,
 }
 
 /// Whether a launch has to confirm the proxy's egress before starting a browser.
@@ -125,10 +130,36 @@ fn verifies_egress(upstream: &hollow_core::ProxyConfig) -> bool {
     upstream.expected_country.is_some() || upstream.expected_ip.is_some()
 }
 
+/// Terminates an orphaned Chrome instance still holding `SingletonLock` on
+/// `user_data_dir` from a previous `hollow-api` process, and removes stale
+/// singleton lock symlinks so the new launch does not hand off into a dead
+/// debugger session and exit.
+fn cleanup_stale_singleton_lock(user_data_dir: &Path) {
+    let lock_path = user_data_dir.join("SingletonLock");
+    if let Ok(target) = std::fs::read_link(&lock_path) {
+        if let Some(target_str) = target.to_str() {
+            if let Some((_, pid_str)) = target_str.rsplit_once('-') {
+                if let Ok(pid) = pid_str.parse::<u32>() {
+                    #[cfg(unix)]
+                    {
+                        let _ = std::process::Command::new("/bin/kill")
+                            .args(["-9", &pid.to_string()])
+                            .status();
+                    }
+                }
+            }
+        }
+    }
+    for name in ["SingletonLock", "SingletonCookie", "SingletonSocket"] {
+        let _ = std::fs::remove_file(user_data_dir.join(name));
+    }
+}
+
 /// Attaches to a freshly spawned browser and applies the profile's overrides.
 ///
-/// Returns `Ok(None)` without doing anything when the profile configures none,
-/// so an unconfigured profile pays no attach round trips on the launch path.
+/// Returns `Ok(None)` without doing anything when the profile configures none
+/// and there is no agent bar to install, so an unconfigured profile with no
+/// launcher to hand tasks to pays no attach round trips on the launch path.
 ///
 /// The attach has a grace period rather than being instant because the browser
 /// process exists before its debugging port answers, and attaching the moment
@@ -164,29 +195,35 @@ pub(crate) fn post_launch_overrides_for(
     identity: Option<&GeoIdentity>,
     proxy_country: Option<&str>,
 ) -> PostLaunchOverrides {
-    let mut effective = settings.clone();
-    // Apply proxy geo into a working copy first so identity can still win.
-    let _ = hollow_core::apply_proxy_geo_to_settings(&mut effective, proxy_country);
-    let mut overrides = effective.post_launch_overrides();
-    let Some(identity) = identity else {
-        return overrides;
-    };
-    overrides.timezone = Some(identity.timezone.clone());
-    overrides.accept_languages = Some(accept_language_header(identity));
-    overrides.geolocation = Some(GeolocationOverride {
-        latitude: identity.latitude,
-        longitude: identity.longitude,
-        accuracy_metres: identity.accuracy_metres as f64,
-    });
-    overrides
+    hollow_core::resolve_post_launch_overrides(settings, identity, proxy_country)
 }
 
-/// `Accept-Language` header value from an identity's language list.
-fn accept_language_header(identity: &GeoIdentity) -> String {
-    if identity.languages.is_empty() {
-        return identity.language.clone();
+/// Infers the OS token (`macos`, `windows`, `linux`, `android`, `ios`) a
+/// running profile is expected to present based on its resolved overrides and
+/// attached identity.
+fn infer_expected_os(overrides: &PostLaunchOverrides, identity: Option<&GeoIdentity>) -> String {
+    if let Some(ua) = overrides.user_agent.as_deref() {
+        let lower = ua.to_ascii_lowercase();
+        if lower.contains("android") {
+            return "android".to_string();
+        }
+        if lower.contains("iphone") || lower.contains("ipad") || lower.contains("ipod") {
+            return "ios".to_string();
+        }
+        if lower.contains("windows") {
+            return "windows".to_string();
+        }
+        if lower.contains("mac os x") || lower.contains("macintosh") {
+            return "macos".to_string();
+        }
+        if lower.contains("linux") || lower.contains("x11") || lower.contains("cros") {
+            return "linux".to_string();
+        }
     }
-    identity.languages.join(",")
+    if let Some(id) = identity {
+        return id.claimed_os.as_str().to_string();
+    }
+    std::env::consts::OS.to_string()
 }
 
 /// Applies free-form settings, proxy-geo defaults when enabled, then identity.
@@ -197,9 +234,12 @@ async fn apply_identity_overrides(
     settings: &BrowserSettings,
     identity: Option<&GeoIdentity>,
     proxy_country: Option<&str>,
+    tap: Option<&hollow_gateway::OverlayTap>,
 ) -> Result<Option<hollow_gateway::OverrideWatch>, String> {
     let overrides = post_launch_overrides_for(settings, identity, proxy_country);
-    if !hollow_gateway::has_any(&overrides) {
+    // Either half alone is a reason to watch: a profile with no overrides but
+    // a task field still needs the bar in its pages.
+    if !hollow_gateway::has_any(&overrides) && tap.is_none() {
         return Ok(None);
     }
 
@@ -210,15 +250,19 @@ async fn apply_identity_overrides(
         .await
         .map_err(|e| format!("could not open a CDP session: {e}"))?;
 
-    client
-        .setup()
-        .await
-        .map_err(|e| format!("could not enable the CDP domains: {e}"))?;
-    hollow_gateway::apply_overrides(&client, &overrides)
-        .await
-        .map_err(|e| e.to_string())?;
+    if let Err(e) = client.setup().await {
+        client.close().await;
+        return Err(format!("could not enable the CDP domains: {e}"));
+    }
+    let apply_res = hollow_gateway::apply_overrides(&client, &overrides).await;
+    // Close the validation session before `supervise` attaches its persistent
+    // browser-level session. Otherwise `client` still holds Chrome's
+    // per-renderer locale/timezone override lock when `Target.setAutoAttach`
+    // fires, and dropping `client` on return reverts them.
+    client.close().await;
+    apply_res.map_err(|e| e.to_string())?;
 
-    let watch = hollow_gateway::supervise_overrides(port, &overrides)
+    let watch = hollow_gateway::supervise(port, &overrides, tap)
         .await
         .map_err(|e| e.to_string())?;
     Ok(Some(watch))
@@ -235,6 +279,13 @@ pub struct Launcher {
     /// The running instances, kept so a stop has something to act on.
     running: Mutex<std::collections::HashMap<ProfileId, Tracked>>,
     data_root: PathBuf,
+    /// Where a task typed into a launched browser's in-page bar goes.
+    ///
+    /// `None` until somebody sets it, and that is a supported state: the MCP
+    /// binary launches browsers without any task registry of its own to hand a
+    /// task to, and its browsers simply have no bar. Set once at startup by
+    /// whichever process does own a registry.
+    overlay_runs: Mutex<Option<tokio::sync::mpsc::UnboundedSender<hollow_gateway::OverlayRun>>>,
 }
 
 impl Launcher {
@@ -244,7 +295,30 @@ impl Launcher {
             proxies: ProxyManager::new(),
             running: Mutex::new(std::collections::HashMap::new()),
             data_root: data_root.into(),
+            overlay_runs: Mutex::new(None),
         }
+    }
+
+    /// Connects launched browsers' in-page bars to a task registry.
+    ///
+    /// Taken by value and cloned per launch, so the receiver is the caller's
+    /// to hold - see `AgentRunner::serve_overlay_runs`. Called once, before
+    /// the first launch; a second call replaces the first, which would strand
+    /// a receiver, so the last writer wins by design rather than by accident.
+    pub async fn set_overlay_runs(
+        &self,
+        runs: tokio::sync::mpsc::UnboundedSender<hollow_gateway::OverlayRun>,
+    ) {
+        *self.overlay_runs.lock().await = Some(runs);
+    }
+
+    /// The bar for one profile, if there is a registry listening.
+    async fn overlay_tap(&self, profile: &Profile) -> Option<hollow_gateway::OverlayTap> {
+        let runs = self.overlay_runs.lock().await.clone()?;
+        Some(hollow_gateway::OverlayTap::new(
+            hollow_gateway::Overlay::new(profile.id, profile.name.clone()),
+            runs,
+        ))
     }
 
     pub fn data_root(&self) -> &Path {
@@ -270,6 +344,106 @@ impl Launcher {
             return Ok(Engine::vendored(&self.data_root, &version)?);
         }
         Ok(Engine::discover_system()?)
+    }
+
+    /// The engine a launch should actually run: the profile's own branded copy
+    /// of the browser where one can be built.
+    ///
+    /// # Why every launch, not just the first
+    ///
+    /// Branding is cheap when nothing changed - a stamp comparison - and the
+    /// call is what notices a profile that was renamed, a browser that was
+    /// updated, or an icon that moved. Caching the decision in the launcher
+    /// instead would mean a rename took effect on the next restart.
+    ///
+    /// # Best effort by design
+    ///
+    /// The menu bar name identifies the window; a browser that starts under
+    /// the browser's own name is still a usable browser, while one that does
+    /// not start because a cosmetic step failed is not. So a failure here warns
+    /// and launches unbranded. The one exception to the noise level is a bare
+    /// executable with no bundle around it - a vendored engine can legitimately
+    /// be one - which is a known shape rather than a problem, and is logged at
+    /// debug.
+    fn branded_engine(&self, engine: Engine, profile: &Profile) -> Engine {
+        let dir = self.data_root.join("branded").join(profile.id.to_string());
+        let icon = self.brand_icon();
+        match hollow_profile::brand(&engine, &profile.name, &dir, icon.as_deref()) {
+            Ok(branded) => {
+                tracing::info!(
+                    profile = %profile.name,
+                    bundle = %branded.bundle.display(),
+                    reused = branded.reused,
+                    iconed = branded.iconed,
+                    "browser branded for this profile"
+                );
+                branded.engine
+            }
+            Err(e @ EngineError::NotABundle { .. }) => {
+                tracing::debug!(
+                    profile = %profile.name,
+                    error = %e,
+                    "the engine is not inside a .app bundle, so it cannot be named for \
+                     this profile"
+                );
+                engine
+            }
+            Err(e) => {
+                tracing::warn!(
+                    profile = %profile.name,
+                    error = %e,
+                    "could not brand the browser for this profile; its window will carry \
+                     the browser's own name"
+                );
+                engine
+            }
+        }
+    }
+
+    /// Hollow's icon, wherever this build of the server put it.
+    ///
+    /// The app bundle is the shipped case: `hollow-api` lives in
+    /// `Hollow.app/Contents/Resources/`, beside `AppIcon.icns`, so the icon is
+    /// found by looking next to the running binary rather than by hard-coding
+    /// an install path. The rest of the list covers a server run out of
+    /// `target/` during development and a data root a user keeps their own
+    /// copy in. A missing icon is not fatal - the copy still gets the profile's
+    /// name - so the first existing candidate wins and `None` is a normal
+    /// answer.
+    fn brand_icon(&self) -> Option<PathBuf> {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(from_env) = std::env::var_os("HOLLOW_BRAND_ICON") {
+            candidates.push(PathBuf::from(from_env));
+        }
+        candidates.push(self.data_root.join("AppIcon.icns"));
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(bin_dir) = exe.parent() {
+                candidates.push(bin_dir.join("AppIcon.icns"));
+                // target/debug/hollow-api -> the source tree it was built from.
+                candidates.push(bin_dir.join("../../../apps/HollowApp/Resources/AppIcon.icns"));
+            }
+        }
+        candidates.push(PathBuf::from("apps/HollowApp/Resources/AppIcon.icns"));
+        candidates.into_iter().find(|p| p.is_file())
+    }
+
+    /// Removes a deleted profile's branded copy.
+    ///
+    /// It lives outside `profiles/<id>/` because it is not the profile's data:
+    /// it is a whole browser, and the profile directory is meant to hold what
+    /// the profile owns rather than a copy of the engine. Left behind, it is a
+    /// couple of gigabytes named after a profile that no longer exists.
+    pub fn forget_branding(&self, id: &ProfileId) {
+        let dir = self.data_root.join("branded").join(id.to_string());
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(
+                    profile = %id,
+                    error = %e,
+                    "could not remove a deleted profile's branded browser"
+                );
+            }
+        }
     }
 
     /// Starts a profile's browser.
@@ -298,16 +472,24 @@ impl Launcher {
         }
 
         let engine = self.resolve_engine(themed)?;
+        // Named after the profile, so ten open windows are ten identifiable
+        // menu bar entries rather than ten browsers called "Chrome". See
+        // `branded_engine` for why this is best effort.
+        let engine = self.branded_engine(engine, profile);
 
         // Only regenerate when themed, so an unthemed launch on a read-only data
         // root still works. A failure to write the theme is not fatal either:
         // the panel is themed regardless, and the browser is better off running
         // unthemed than not at all.
         let mut extensions: Vec<PathBuf> = Vec::new();
+        let mut theme_written = false;
         if themed {
             let skin = self.current_skin().await;
             match crate::theme_extension::write_theme_extension(&self.data_root, &skin) {
-                Ok(dir) => extensions.push(dir),
+                Ok(dir) => {
+                    extensions.push(dir);
+                    theme_written = true;
+                }
                 Err(e) => {
                     tracing::warn!(%e, "could not write the theme extension; launching unthemed")
                 }
@@ -373,6 +555,8 @@ impl Launcher {
             extensions,
         };
 
+        cleanup_stale_singleton_lock(&req.user_data_dir);
+
         let instance = match self.spawn_after_port(&req).await {
             Ok(instance) => instance,
             Err(e) => {
@@ -389,7 +573,9 @@ impl Launcher {
         // Overrides cannot be command-line flags - a user agent on the command
         // line is visible in the process table - so they are applied here, once
         // there is a browser to apply them to. The result also carries the
-        // tab watcher, which has to outlive this call and does so in `Tracked`.
+        // tab watcher, which has to outlive this call and does so in `Tracked`,
+        // and the watcher is also what puts the agent bar on every page: the
+        // task field in the browser is installed here or nowhere.
         //
         // A failure is warned about and swallowed rather than failing the
         // launch. The browser is up and usable, the user asked for a window, and
@@ -398,11 +584,15 @@ impl Launcher {
         // though: the profile's own validator run will report the resulting
         // disagreement, which is the honest place for the user to see it.
         let proxy_country = upstream.and_then(|u| u.expected_country.as_deref());
-        let overrides_watch = match apply_identity_overrides(
+        // The bar is built from the profile as it was launched, and is what
+        // makes the launched browser's task field answer for *this* profile.
+        let tap = self.overlay_tap(profile).await;
+        let watch = match apply_identity_overrides(
             port,
             &req.settings,
             identity,
             proxy_country,
+            tap.as_ref(),
         )
         .await
         {
@@ -413,13 +603,22 @@ impl Launcher {
             }
         };
 
-        let themed = !req.extensions.is_empty();
+        // What was actually passed, not what was asked for: the theme
+        // extension is one of possibly several in `req.extensions`, so the
+        // profile's own extensions must not be able to make an unthemed launch
+        // report itself themed — nor a failed theme write hide behind them.
+        let themed = theme_written;
+        let resolved_overrides = post_launch_overrides_for(&req.settings, identity, proxy_country);
+        let expected_os = infer_expected_os(&resolved_overrides, identity);
+        let headless_expected = req.settings.headless;
         self.running.lock().await.insert(
             profile.id,
             Tracked {
                 instance,
+                expected_os,
+                headless_expected,
                 _proxy: proxy,
-                _overrides: overrides_watch,
+                _watch: watch,
             },
         );
 
@@ -429,6 +628,60 @@ impl Launcher {
             debug_port: port,
             themed,
         })
+    }
+
+    /// Re-applies post-launch overrides and refreshes the target watcher on a
+    /// running profile when its settings or attached identity change.
+    pub async fn refresh_running_profile(
+        &self,
+        profile: &Profile,
+        upstream: Option<&hollow_core::ProxyConfig>,
+        identity: Option<&GeoIdentity>,
+    ) {
+        self.reap().await;
+        let port = {
+            let mut running = self.running.lock().await;
+            let Some(tracked) = running.get_mut(&profile.id) else {
+                return;
+            };
+            // Drop the existing watch first so its browser-level CDP session
+            // closes and releases per-renderer locale/timezone locks.
+            tracked._watch = None;
+            tracked.instance.debug_port
+        };
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let proxy_country = upstream.and_then(|u| u.expected_country.as_deref());
+        let tap = self.overlay_tap(profile).await;
+        let watch = match apply_identity_overrides(
+            port,
+            &profile.settings,
+            identity,
+            proxy_country,
+            tap.as_ref(),
+        )
+        .await
+        {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!(
+                    profile = %profile.id,
+                    %e,
+                    "could not refresh overrides on running profile"
+                );
+                None
+            }
+        };
+
+        let resolved_overrides =
+            post_launch_overrides_for(&profile.settings, identity, proxy_country);
+        let expected_os = infer_expected_os(&resolved_overrides, identity);
+        let headless_expected = profile.settings.headless;
+        if let Some(tracked) = self.running.lock().await.get_mut(&profile.id) {
+            tracked.expected_os = expected_os;
+            tracked.headless_expected = headless_expected;
+            tracked._watch = watch;
+        }
     }
 
     /// Everything from the data directory onwards, so that a failure here can be
@@ -512,6 +765,15 @@ impl Launcher {
         Ok(())
     }
 
+    /// Whether a profile has a live local proxy endpoint.
+    ///
+    /// Exposed for the same reason [`is_running`] is: an endpoint that outlives
+    /// its profile has no other observable symptom. It still holds its port and
+    /// its connection to the upstream, and nothing in the API would report it.
+    pub fn has_live_proxy(&self, id: ProfileId) -> bool {
+        self.proxies.port_for(id).is_some()
+    }
+
     /// Whether a profile has a browser this launcher started.
     ///
     /// `None` for a process this launcher did not start - including one started
@@ -523,6 +785,25 @@ impl Launcher {
             .await
             .get_mut(id)
             .map(|t| !t.instance.has_exited())
+    }
+
+    /// Every live profile and its CDP debug port.
+    ///
+    /// Reaps first so a browser that exited on its own is not reported as
+    /// running.
+    pub async fn running_ports(&self) -> std::collections::HashMap<ProfileId, u16> {
+        self.reap().await;
+        let mut running = self.running.lock().await;
+        running
+            .iter_mut()
+            .filter_map(|(id, t)| {
+                if t.instance.has_exited() {
+                    None
+                } else {
+                    Some((*id, t.instance.debug_port))
+                }
+            })
+            .collect()
     }
 
     /// The CDP port of a live instance, or `None` if the profile is not
@@ -540,6 +821,15 @@ impl Launcher {
             return None;
         }
         Some(tracked.instance.debug_port)
+    }
+
+    /// Returns `(expected_os, headless_expected)` for a running profile so the
+    /// validator checks the browser against the profile's own configured
+    /// target OS and headless state rather than always assuming the host's.
+    pub async fn expected_environment(&self, id: &ProfileId) -> Option<(String, bool)> {
+        let running = self.running.lock().await;
+        let tracked = running.get(id)?;
+        Some((tracked.expected_os.clone(), tracked.headless_expected))
     }
 
     fn user_data_dir(&self, id: &ProfileId) -> PathBuf {
@@ -586,7 +876,7 @@ impl Launcher {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use hollow_core::{Accent, Theme};
 
@@ -642,14 +932,14 @@ mod tests {
     /// A real browser would make these tests slow and would need a display; what
     /// the launch path is responsible for is the command line, not Chrome's
     /// behaviour, so a script that records its arguments tests exactly that.
-    pub(super) fn stub_engine(dir: &Path, log: &Path) -> PathBuf {
+    pub(crate) fn stub_engine(dir: &Path, log: &Path) -> PathBuf {
         std::fs::create_dir_all(dir).unwrap();
         let p = dir.join("stub-engine");
         std::fs::write(
             &p,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nsleep 30\n",
-                log.display()
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.tmp' && mv '{log}.tmp' '{log}'\nsleep 30\n",
+                log = log.display()
             ),
         )
         .unwrap();
@@ -670,8 +960,8 @@ mod tests {
         std::fs::write(
             &p,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 0\n",
-                log.display()
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.tmp' && mv '{log}.tmp' '{log}'\nexit 0\n",
+                log = log.display()
             ),
         )
         .unwrap();
@@ -680,11 +970,64 @@ mod tests {
         p
     }
 
-    pub(super) fn pin(root: &Path, binary: &Path) {
+    pub(crate) fn pin(root: &Path, binary: &Path) {
         let dir = root.join("engines").join("test-1");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::copy(binary, dir.join("stub-engine")).unwrap();
         std::fs::write(root.join("engines").join("current"), "test-1\n").unwrap();
+    }
+
+    /// A stand-in engine that lives inside a `.app`, pinned as `bundled`.
+    ///
+    /// The bare stubs above cannot exercise branding at all: there is no
+    /// bundle to copy, so every launch falls back to the unbranded engine. This
+    /// is the shape the launch path actually meets on macOS - a browser inside
+    /// a bundle - with a script instead of Chrome behind it.
+    pub(super) fn stub_bundle(root: &Path, name: &str, log: &Path) -> PathBuf {
+        let bundle = root
+            .join("engines")
+            .join("bundled")
+            .join(format!("{name}.app"));
+        let macos = bundle.join("Contents").join("MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(bundle.join("Contents").join("Resources")).unwrap();
+        let exe = macos.join(name);
+        std::fs::write(
+            &exe,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.tmp' && mv '{log}.tmp' '{log}'\nsleep 30\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            bundle.join("Contents").join("Info.plist"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                 <plist version=\"1.0\"><dict>\
+                 <key>CFBundleExecutable</key><string>{name}</string>\
+                 <key>CFBundleIdentifier</key><string>com.example.browser</string>\
+                 <key>CFBundleName</key><string>{name}</string>\
+                 <key>CFBundleDisplayName</key><string>{name}</string>\
+                 </dict></plist>\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(root.join("engines").join("current"), "bundled\n").unwrap();
+        exe
+    }
+
+    /// The name a profile's branded copy is recorded under.
+    fn branded_name(root: &Path, id: &ProfileId, name: &str) -> Option<String> {
+        let plist = root
+            .join("branded")
+            .join(id.to_string())
+            .join(format!("{name}.app"))
+            .join("Contents")
+            .join("Info.plist");
+        std::fs::read_to_string(plist).ok()
     }
 
     /// The arguments the stub recorded.
@@ -1016,6 +1359,136 @@ mod tests {
             "unexpected files in the browser's data dir: {entries:?}"
         );
         l.stop(&profile.id).await.unwrap();
+    }
+
+    /// The menu bar name comes from the bundle, so a launch has to run the
+    /// profile's own copy of the browser rather than the shared one.
+    #[tokio::test]
+    async fn a_launch_runs_the_copy_named_after_the_profile() {
+        let r = root("branded");
+        let log = r.join("args.log");
+        stub_bundle(&r, "Test Browser", &log);
+
+        let l = Launcher::new(&r);
+        let profile = Profile::new("Work Two".into()).unwrap();
+        let launched = l.launch(&profile, None, None, false).await.unwrap();
+
+        // The stub writes its log only once it runs, so recorded arguments are
+        // proof that the copy's own executable was the one started.
+        let args = args_of(&log);
+        assert!(
+            args.iter().any(|a| a.starts_with("--user-data-dir=")),
+            "the branded copy was not launched: {args:?}"
+        );
+        assert!(
+            launched.engine.starts_with("Work Two"),
+            "the launch did not report the branded name: {}",
+            launched.engine
+        );
+
+        let plist = branded_name(&r, &profile.id, "Work Two")
+            .expect("the launch produced no copy named after the profile");
+        // plutil rewrites the file, so the check is on values rather than on
+        // the exact bytes: both name keys the menu bar and the Dock read have
+        // to carry the profile's name.
+        for key in ["CFBundleName", "CFBundleDisplayName"] {
+            assert!(
+                plist.contains(&format!("<key>{key}</key>")),
+                "the copy has no {key}: {plist}"
+            );
+        }
+        assert_eq!(
+            plist.matches("<string>Work Two</string>").count(),
+            2,
+            "the copy is not named for the menu bar: {plist}"
+        );
+        // The inner binary keeps the browser's name, so the bundle can be
+        // renamed without Chrome failing to find itself.
+        let exe = r
+            .join("branded")
+            .join(profile.id.to_string())
+            .join("Work Two.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("Test Browser");
+        assert!(exe.is_file(), "the copy has no executable at {exe:?}");
+
+        let _ = l.stop(&profile.id).await;
+    }
+
+    /// Renaming a profile has to rename its copy, or the menu bar keeps
+    /// showing a name the user has already changed.
+    #[tokio::test]
+    async fn a_renamed_profile_gets_its_copy_renamed() {
+        let r = root("branded-rename");
+        let log = r.join("args.log");
+        stub_bundle(&r, "Test Browser", &log);
+
+        let l = Launcher::new(&r);
+        let mut profile = Profile::new("Alice".into()).unwrap();
+        l.launch(&profile, None, None, false).await.unwrap();
+        let _ = l.stop(&profile.id).await;
+        assert!(branded_name(&r, &profile.id, "Alice").is_some());
+
+        profile.name = "Bob".into();
+        l.launch(&profile, None, None, false).await.unwrap();
+
+        assert!(
+            branded_name(&r, &profile.id, "Bob").is_some(),
+            "the renamed profile did not get a copy under its new name"
+        );
+        assert!(
+            branded_name(&r, &profile.id, "Alice").is_none(),
+            "the old name's copy is still on disk"
+        );
+        let _ = l.stop(&profile.id).await;
+    }
+
+    /// Branding is cosmetic: an engine with no bundle around it must still
+    /// launch, under the browser's own name.
+    #[tokio::test]
+    async fn an_engine_that_cannot_be_branded_still_launches() {
+        let r = root("unbranded");
+        let log = r.join("args.log");
+        let binary = stub_engine(&r.join("src"), &log);
+        pin(&r, &binary);
+
+        let l = Launcher::new(&r);
+        let profile = Profile::new("Plain".into()).unwrap();
+        let launched = l.launch(&profile, None, None, false).await.unwrap();
+
+        assert!(
+            launched.engine.contains("hollow-engine"),
+            "{}",
+            launched.engine
+        );
+        assert!(
+            !r.join("branded").exists(),
+            "a bare engine produced a branded copy"
+        );
+        args_of(&log);
+        let _ = l.stop(&profile.id).await;
+    }
+
+    /// A deleted profile's copy is a whole browser named after a profile that
+    /// no longer exists, so deleting the profile has to take it with it.
+    #[test]
+    fn deleting_a_profile_forgets_its_branded_copy() {
+        let r = root("branded-forget");
+        let l = Launcher::new(&r);
+        let profile = Profile::new("Gone".into()).unwrap();
+        let dir = r
+            .join("branded")
+            .join(profile.id.to_string())
+            .join("Gone.app");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        l.forget_branding(&profile.id);
+
+        assert!(!r.join("branded").join(profile.id.to_string()).exists());
+        // A client that retries a delete must not get an error for the second
+        // one: there is simply nothing left to remove.
+        l.forget_branding(&profile.id);
     }
 
     /// Every variant needs a machine-readable kind, because a front end that
@@ -1390,10 +1863,7 @@ mod proxy_lifetime_tests {
         let o = post_launch_overrides_for(&settings, None, Some("DE"));
         assert_eq!(o.timezone.as_deref(), Some("Europe/Berlin"));
         assert!(
-            o.accept_languages
-                .as_deref()
-                .unwrap()
-                .starts_with("de-DE"),
+            o.accept_languages.as_deref().unwrap().starts_with("de-DE"),
             "{:?}",
             o.accept_languages
         );

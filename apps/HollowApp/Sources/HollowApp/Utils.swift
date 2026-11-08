@@ -22,6 +22,10 @@ extension HollowAPIError {
             if status == 429 { return "Too many requests. Please wait and try again." }
             if status >= 500 { return "Server error. Please try again later." }
             return message
+        case let .proxyCredential(_, message, _, _):
+            // The sentence already names the proxy and the remedy; the fix is a
+            // button elsewhere, not a rewording here.
+            return message
         case let .transport(detail):
             if detail.contains("Could not reach") { return "Cannot connect to the server. Make sure it's running." }
             if detail.contains("timeout") { return "Request timed out. The server may be overloaded." }

@@ -18,6 +18,8 @@ struct ArchivesView: View {
     @State private var inspectResult: ArchiveInspectView?
     @State private var inspectPath: String?
     @State private var busyImport = false
+    @State private var busyExport = false
+    @State private var exportProfileId: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -43,6 +45,48 @@ struct ArchivesView: View {
                 }
                 .buttonStyle(SlabButtonStyle())
                 .disabled(!model.serverState.isRunning)
+            }
+
+            if !model.profiles.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionLabel(text: "Export profile")
+                    Card {
+                        HStack(spacing: 10) {
+                            Picker("Profile", selection: $exportProfileId) {
+                                Text("Select a profile…").tag(String?.none)
+                                ForEach(model.profiles) { profile in
+                                    Text(model.running[profile.id] != nil ? "\(profile.name) (running)" : profile.name)
+                                        .tag(String?.some(profile.id))
+                                }
+                            }
+                            .labelsHidden()
+                            .tint(Palette.accent)
+                            .frame(maxWidth: 260)
+
+                            let targetId = exportProfileId ?? model.selectedProfileId
+                            let isTargetRunning = targetId.map { model.running[$0] != nil } ?? false
+                            Button {
+                                guard let id = targetId else { return }
+                                Task {
+                                    busyExport = true
+                                    defer { busyExport = false }
+                                    _ = await model.exportArchive(profileId: id)
+                                }
+                            } label: {
+                                Label(busyExport ? "Exporting…" : "Export archive", systemImage: "archivebox")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                            .disabled(!model.serverState.isRunning || busyExport || targetId == nil || isTargetRunning)
+
+                            if isTargetRunning {
+                                Text("Stop the profile before exporting.")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textFaint)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
             }
 
             if let inspectResult, let inspectPath {
@@ -94,6 +138,11 @@ struct ArchivesView: View {
                                         }
                                     }
                                     .buttonStyle(SlabButtonStyle())
+                                    Button("Reveal") {
+                                        revealArchive(path: item.path)
+                                    }
+                                    .buttonStyle(SlabButtonStyle())
+                                    .help("Reveal archive file in Finder")
                                     Button("Import") {
                                         Task {
                                             busyImport = true
@@ -114,6 +163,21 @@ struct ArchivesView: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear {
+            if exportProfileId == nil {
+                exportProfileId = model.selectedProfileId ?? model.profiles.first?.id
+            }
+        }
+    }
+
+    private func revealArchive(path: String) {
+        let url: URL
+        if path.hasPrefix("/") {
+            url = URL(filePath: path)
+        } else {
+            url = model.server.dataRoot.appending(path: path)
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     private func meta(_ label: String, _ value: String) -> some View {
@@ -156,6 +220,7 @@ struct ArchivesView: View {
         panel.allowsMultipleSelection = false
         panel.message = "Choose a Hollow profile archive"
         panel.allowedContentTypes = [
+            .zip,
             UTType(filenameExtension: "hollow") ?? .data,
             UTType(filenameExtension: "tar") ?? .data,
             UTType(filenameExtension: "gz") ?? .data,

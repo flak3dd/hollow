@@ -17,6 +17,11 @@ use crate::crypto::MasterKey;
 use crate::StoreError;
 use std::path::{Path, PathBuf};
 
+// Only the keychain source needs a clock, and only it (and the tests of the
+// deadline it uses) should pull one into a build that has no keychain.
+#[cfg(any(all(target_os = "macos", feature = "keychain"), test))]
+use std::time::Duration;
+
 /// A place a master key can be read from and written to.
 pub trait KeySource {
     /// A human-readable name, used in error messages. An error that says "no
@@ -172,6 +177,71 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     })
 }
 
+/// How long a keychain call may take before startup stops waiting for it.
+///
+/// The keychain is reached through synchronous IPC into securityd, which stops
+/// answering while it is waiting for a prompt the caller can never show. On the
+/// machine this was diagnosed on, `security show-keychain-info` took 5.8s and
+/// the key read never returned at all, so *both* keychain calls need a bound.
+///
+/// One second, because a healthy keychain answers in tens of milliseconds and
+/// this budget is paid before the server writes its token file: the app gives a
+/// starting server twelve seconds for that file and for `/healthz`, and giving
+/// up here has to leave the file key - which is the same key, seeded alongside
+/// the keychain on first run - enough room to answer inside it.
+#[cfg(all(target_os = "macos", feature = "keychain"))]
+const KEYCHAIN_DEADLINE: Duration = Duration::from_secs(1);
+
+/// Set to switch the keychain off even when one is compiled in and reachable.
+///
+/// The one legitimate use is a run where the key must be the file's: CI, a
+/// container, a scripted install whose master key comes from
+/// `HOLLOW_MASTER_KEY`, or an SSH session where the probe is only latency.
+/// Named for what it does rather than for the platform it applies to, and
+/// checked before the probe so it costs nothing.
+#[allow(dead_code)]
+pub const NO_KEYCHAIN: &str = "HOLLOW_NO_KEYCHAIN";
+
+/// Whether an on/off environment variable is set to something like "yes".
+///
+/// Absent means off. `1`, `true`, `yes` and `on` (any case) mean on, so an
+/// operator does not have to remember that this one variable wants a literal
+/// "1" - the reason the opt-in switch existed was exactly that guessing game.
+#[cfg(any(all(target_os = "macos", feature = "keychain"), test))]
+fn env_flag(name: &str) -> bool {
+    match std::env::var(name) {
+        Ok(v) => matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Err(_) => false,
+    }
+}
+
+/// Runs `work` on a helper thread and waits at most `deadline` for the result.
+///
+/// The call this wraps cannot be cancelled, so giving up abandons the thread
+/// rather than interrupting it. That is the point: the alternative is holding
+/// the whole process hostage to a prompt that may never be answered, which is
+/// how `hollow-api` came to bind no port and answer no `/healthz` while the app
+/// that launched it counted down to "the server timed out".
+#[cfg(any(all(target_os = "macos", feature = "keychain"), test))]
+fn bounded<T: Send + 'static>(
+    deadline: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("hollow-keychain".into())
+        .spawn(move || {
+            // A send failure only means the caller stopped waiting; the value
+            // is dropped and the thread ends.
+            let _ = tx.send(work());
+        })
+        .ok()?;
+    rx.recv_timeout(deadline).ok()
+}
+
 /// A key in the macOS login keychain, via `/usr/bin/security`.
 ///
 /// Optional at the crate level: a machine with no usable keychain still has to
@@ -180,6 +250,14 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 pub struct KeychainKeySource {
     service: String,
     account: String,
+    /// Set once a call in this process has already run out its deadline.
+    ///
+    /// A first run generates a key and also seeds the keychain. Without this,
+    /// a keychain that never answers would spend the deadline twice on that
+    /// first start - once to find nothing, once to try to write - and the
+    /// second two seconds is enough to push the token file past the wait the
+    /// app gives it before deciding the server is never coming up.
+    wedged: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(all(target_os = "macos", feature = "keychain"))]
@@ -188,6 +266,7 @@ impl KeychainKeySource {
         Self {
             service: service.into(),
             account: account.into(),
+            wedged: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -196,11 +275,52 @@ impl KeychainKeySource {
     /// Worth asking before committing to this source, because a headless or SSH
     /// session commonly has no unlocked login keychain and the failure
     /// otherwise surfaces as an opaque `security` exit code.
+    ///
+    /// Bounded and judged on the exit status. It shells out to `security`,
+    /// which talks to the same securityd the key read does, so the question
+    /// can hang exactly like the read it is meant to gate; and `security`
+    /// exiting non-zero has answered "no keychain", which is not available.
+    ///
+    /// Asking is opt-*out*: the keychain is preferred whenever it answers,
+    /// which is what the documentation promises and what a GUI launch on a
+    /// logged-in Mac looks like. The old opt-in switch (`HOLLOW_USE_KEYCHAIN`)
+    /// was set by nothing in the tree, so this source was reachable only in
+    /// tests - the file key always answered in practice. [`NO_KEYCHAIN`] is
+    /// the escape hatch, for CI, containers, and an SSH session where the
+    /// probe is pure latency.
     pub fn is_available() -> bool {
-        std::process::Command::new("/usr/bin/security")
-            .arg("show-keychain-info")
-            .output()
-            .is_ok()
+        if env_flag(NO_KEYCHAIN) {
+            return false;
+        }
+        let answered = bounded(KEYCHAIN_DEADLINE, || {
+            std::process::Command::new("/usr/bin/security")
+                .arg("show-keychain-info")
+                .output()
+                .map(|out| out.status.success())
+                .unwrap_or(false)
+        });
+        match answered {
+            Some(true) => true,
+            // Answered "no keychain": the headless / SSH case. Worth one line,
+            // because the source of the key is otherwise invisible until a
+            // credential fails to unseal.
+            Some(false) => {
+                tracing::info!("no reachable login keychain; the key file answers instead");
+                false
+            }
+            None => {
+                tracing::warn!(
+                    deadline = ?KEYCHAIN_DEADLINE,
+                    "the keychain did not answer; the key file answers instead"
+                );
+                false
+            }
+        }
+    }
+
+    /// True once this process has already given up on the keychain.
+    fn already_wedged(&self) -> bool {
+        self.wedged.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -211,32 +331,90 @@ impl KeySource for KeychainKeySource {
     }
 
     fn load(&self) -> Result<Option<MasterKey>, StoreError> {
-        let entry = keyring::Entry::new(&self.service, &self.account).map_err(|e| {
-            StoreError::Crypto(crate::CryptoError::KeyStore(format!(
-                "opening keychain entry: {e}"
-            )))
-        })?;
-        match entry.get_password() {
-            Ok(hex) => Ok(Some(MasterKey::from_hex(&hex)?)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(StoreError::Crypto(crate::CryptoError::KeyStore(format!(
-                "reading keychain: {e}"
-            )))),
+        if self.already_wedged() {
+            return Ok(None);
+        }
+        let service = self.service.clone();
+        let account = self.account.clone();
+        match bounded(KEYCHAIN_DEADLINE, move || read_password(&service, &account)) {
+            Some(Ok(Some(hex))) => Ok(Some(MasterKey::from_hex(&hex)?)),
+            Some(Ok(None)) => Ok(None),
+            Some(Err(e)) => Err(key_error(e)),
+            None => {
+                // Reported as "this source has nothing", which is what lets the
+                // file key behind it answer and the server bind. Saying so
+                // matters: the key in use is then not the one this source
+                // would have given, and this line is the only thing that says
+                // why. Sticky, so the seeding write on first run does not
+                // spend the deadline a second time.
+                self.wedged
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                tracing::warn!(
+                    deadline = ?KEYCHAIN_DEADLINE,
+                    "the keychain did not answer; falling through to the next key source"
+                );
+                Ok(None)
+            }
         }
     }
 
     fn store(&self, key: &MasterKey) -> Result<(), StoreError> {
-        let entry = keyring::Entry::new(&self.service, &self.account).map_err(|e| {
-            StoreError::Crypto(crate::CryptoError::KeyStore(format!(
-                "opening keychain entry: {e}"
-            )))
-        })?;
-        entry.set_password(&key.to_hex()).map_err(|e| {
-            StoreError::Crypto(crate::CryptoError::KeyStore(format!(
-                "writing keychain: {e}"
-            )))
-        })
+        if self.already_wedged() {
+            return Err(key_error(format!(
+                "the keychain did not answer within {KEYCHAIN_DEADLINE:?}; not written to it"
+            )));
+        }
+        let service = self.service.clone();
+        let account = self.account.clone();
+        let hex = key.to_hex();
+        match bounded(KEYCHAIN_DEADLINE, move || {
+            write_password(&service, &account, &hex)
+        }) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(e)) => Err(key_error(e)),
+            None => {
+                self.wedged
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                tracing::warn!(
+                    deadline = ?KEYCHAIN_DEADLINE,
+                    "the keychain did not answer; the key was not written to it"
+                );
+                Err(key_error(format!(
+                    "the keychain did not answer within {KEYCHAIN_DEADLINE:?}"
+                )))
+            }
+        }
     }
+}
+
+/// A key-store error naming the source, so a failure says where it came from.
+#[cfg(all(target_os = "macos", feature = "keychain"))]
+fn key_error(message: impl Into<String>) -> StoreError {
+    StoreError::Crypto(crate::CryptoError::KeyStore(message.into()))
+}
+
+/// Reads the stored key, or `None` when the entry does not exist.
+///
+/// The error is flattened to a `String` so the result can cross the helper
+/// thread in [`bounded`] without pulling `keyring`'s error type into its bounds.
+#[cfg(all(target_os = "macos", feature = "keychain"))]
+fn read_password(service: &str, account: &str) -> Result<Option<String>, String> {
+    let entry = keyring::Entry::new(service, account)
+        .map_err(|e| format!("opening keychain entry: {e}"))?;
+    match entry.get_password() {
+        Ok(hex) => Ok(Some(hex)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("reading keychain: {e}")),
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "keychain"))]
+fn write_password(service: &str, account: &str, hex: &str) -> Result<(), String> {
+    let entry = keyring::Entry::new(service, account)
+        .map_err(|e| format!("opening keychain entry: {e}"))?;
+    entry
+        .set_password(hex)
+        .map_err(|e| format!("writing keychain: {e}"))
 }
 
 /// A key supplied through an environment variable, as hex.
@@ -295,9 +473,37 @@ pub fn resolve_key(
     sources: &[&dyn KeySource],
     persist_to: &dyn KeySource,
 ) -> Result<MasterKey, StoreError> {
+    Ok(resolve_key_with_source(sources, persist_to)?.key)
+}
+
+/// The key, plus where it came from.
+///
+/// The source matters because the two obvious failures have opposite fixes: a
+/// key that stopped coming from the keychain (a locked login keychain, a prompt
+/// nobody answered, a `HOLLOW_NO_KEYCHAIN` in the environment) means the file
+/// key is in use, and a key that changed means every sealed value written
+/// before the change is unopenable. Both used to be invisible - the only
+/// symptom was a proxy credential failing to unseal much later. Naming the
+/// source lets a caller say which of the two it is looking at.
+#[derive(Debug, Clone)]
+pub struct ResolvedKey {
+    pub key: MasterKey,
+    /// The [`KeySource::name`] that answered, or a description of the
+    /// first-run generation.
+    pub source: String,
+}
+
+/// As [`resolve_key`], keeping the name of the source that answered.
+pub fn resolve_key_with_source(
+    sources: &[&dyn KeySource],
+    persist_to: &dyn KeySource,
+) -> Result<ResolvedKey, StoreError> {
     for s in sources {
-        if let Some(k) = s.load()? {
-            return Ok(k);
+        if let Some(key) = s.load()? {
+            return Ok(ResolvedKey {
+                key,
+                source: s.name().to_string(),
+            });
         }
     }
     let generated = MasterKey::generate();
@@ -308,7 +514,10 @@ pub fn resolve_key(
             let _ = s.store(&generated);
         }
     }
-    Ok(generated)
+    Ok(ResolvedKey {
+        key: generated,
+        source: format!("newly generated (persisted to {})", persist_to.name()),
+    })
 }
 
 /// Default master-key sources for the `hollow-api` and `hollow-mcp` bins.
@@ -323,17 +532,23 @@ pub fn resolve_key(
 /// outlive the process.
 pub fn default_key_sources(data_root: &Path) -> (Vec<Box<dyn KeySource>>, FileKeySource) {
     let persist = FileKeySource::new(data_root.join("master.key"));
-    let mut sources: Vec<Box<dyn KeySource>> = Vec::new();
 
+    // The keychain leads when one is compiled in and actually answers. It is
+    // the only source that survives the data root being copied or moved, so it
+    // should win when it can; when it cannot, the file is asked next and the
+    // result is identical to a build without the feature.
     #[cfg(all(target_os = "macos", feature = "keychain"))]
-    {
-        if KeychainKeySource::is_available() {
-            sources.push(Box::new(KeychainKeySource::new("hollow", "master-key")));
-        }
-    }
+    let keychain: Option<Box<dyn KeySource>> = if KeychainKeySource::is_available() {
+        Some(Box::new(KeychainKeySource::new("hollow", "master-key")))
+    } else {
+        None
+    };
+    #[cfg(not(all(target_os = "macos", feature = "keychain")))]
+    let keychain: Option<Box<dyn KeySource>> = None;
 
-    sources.push(Box::new(FileKeySource::new(persist.path().to_path_buf())));
-    sources.push(Box::new(EnvKeySource::new(EnvKeySource::DEFAULT_VAR)));
+    let file: Box<dyn KeySource> = Box::new(FileKeySource::new(persist.path().to_path_buf()));
+    let env: Box<dyn KeySource> = Box::new(EnvKeySource::new(EnvKeySource::DEFAULT_VAR));
+    let sources: Vec<Box<dyn KeySource>> = keychain.into_iter().chain([file, env]).collect();
     (sources, persist)
 }
 
@@ -504,5 +719,115 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The switch that turns the keychain off has to read the spellings people
+    /// actually export, not just a literal "1": the old opt-*in* switch was one
+    /// of the reasons nothing ever used the keychain.
+    #[test]
+    fn an_on_off_variable_reads_the_usual_spellings() {
+        let name = "HOLLOW_ENV_FLAG_TEST";
+        assert!(!env_flag(name), "absent means off");
+        for on in ["1", "true", "TRUE", " yes ", "on"] {
+            std::env::set_var(name, on);
+            assert!(env_flag(name), "{on:?} must mean on");
+        }
+        for off in ["0", "false", "no", "", "2"] {
+            std::env::set_var(name, off);
+            assert!(!env_flag(name), "{off:?} must mean off");
+        }
+        std::env::remove_var(name);
+    }
+
+    /// A caller that logs where the key came from must get the source that
+    /// actually answered - this is the line that distinguishes "the keychain
+    /// stopped answering" from "the key changed".
+    #[test]
+    fn the_source_that_answered_is_named() {
+        let hit = MemoryKeySource::with_key(MasterKey::from_bytes([3u8; 32]));
+        let empty = MemoryKeySource::new();
+        let persist = MemoryKeySource::new();
+
+        let r = resolve_key_with_source(&[&empty, &hit], &persist).unwrap();
+        assert_eq!(r.source, "memory");
+        assert_eq!(r.key.as_bytes(), &[3u8; 32]);
+    }
+
+    /// First run names the *persist* target, because that is what the next
+    /// launch will read from.
+    #[test]
+    fn a_generated_key_names_where_it_was_persisted() {
+        let empty = MemoryKeySource::new();
+        let persist = MemoryKeySource::new();
+        let r = resolve_key_with_source(&[&empty], &persist).unwrap();
+        assert!(
+            r.source.starts_with("newly generated"),
+            "got {:?}",
+            r.source
+        );
+        assert!(r.source.contains("memory"), "got {:?}", r.source);
+        assert_eq!(
+            persist.load().unwrap().unwrap().as_bytes(),
+            r.key.as_bytes()
+        );
+    }
+
+    /// The deadline is the whole fix: a call that never returns must not be
+    /// waited on for longer than it is worth.
+    #[test]
+    fn a_bounded_call_returns_a_result_that_arrives_in_time() {
+        assert_eq!(bounded(Duration::from_secs(5), || 7u8), Some(7));
+    }
+
+    /// A keychain that never answers costs the deadline, not the startup.
+    #[test]
+    fn a_bounded_call_gives_up_on_a_call_that_never_returns() {
+        let start = std::time::Instant::now();
+        let got = bounded(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_secs(30));
+            7u8
+        });
+        assert_eq!(got, None, "a call that never returns must not produce one");
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the wait must end at the deadline, not with the call: {:?}",
+            start.elapsed()
+        );
+    }
+
+    /// The fault this deadline exists for, at the level the bins see it: a
+    /// keychain that stops answering is treated as an empty source, so the file
+    /// key behind it is what the server starts with.
+    #[test]
+    fn a_wedged_keychain_falls_through_to_the_file_key() {
+        struct Wedged;
+        impl KeySource for Wedged {
+            fn name(&self) -> &str {
+                "macOS keychain"
+            }
+            fn load(&self) -> Result<Option<MasterKey>, StoreError> {
+                Ok(bounded(Duration::from_millis(50), || {
+                    std::thread::sleep(Duration::from_secs(30));
+                    MasterKey::from_bytes([9u8; 32])
+                }))
+            }
+            fn store(&self, _key: &MasterKey) -> Result<(), StoreError> {
+                Ok(())
+            }
+        }
+
+        let wedged = Wedged;
+        let file = MemoryKeySource::with_key(MasterKey::from_bytes([4u8; 32]));
+        let persist = MemoryKeySource::new();
+        let k = resolve_key(&[&wedged, &file], &persist).unwrap();
+        assert_eq!(
+            k.as_bytes(),
+            &[4u8; 32],
+            "the file key must answer when the keychain does not"
+        );
+        assert!(
+            persist.load().unwrap().is_none(),
+            "falling through is not a reason to generate and persist a second key"
+        );
     }
 }

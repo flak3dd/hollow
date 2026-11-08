@@ -36,3 +36,11 @@ api.token
 # App / agent secrets that may be copied into the tree by mistake.
 **/browser-use-config.json
 **/agent.json
+
+# Cookie-jar exports dumped at the repo root during testing. Live session
+# cookies, never commit them.
+/cookies.txt
+
+# Scratch script from an unrelated engagement that lives in this folder.
+/attack_chain.py
+

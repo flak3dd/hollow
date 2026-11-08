@@ -22,6 +22,10 @@ The Agents tab is a global settings + run console disconnected from the profile 
 - Starting Browser Use Cloud runs from the profile pane.
 - Changing CDP step semantics or the LLM agent loop in Rust.
 
+> The second is now built: an **in-page bar** (task field + Run) is injected
+> into every page of a launched profile by the gateway's tab watcher. See
+> `crates/gateway/src/overlay.js` and README § *Agentic automation*.
+
 ## Decision summary
 
 | Choice | Decision |

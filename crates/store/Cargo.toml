@@ -26,5 +26,11 @@ zeroize.workspace = true
 keyring = { workspace = true, optional = true }
 
 [features]
+# On by default, because the shipped binary is built with a plain
+# `cargo build --workspace`. Leaving this opt-in meant `keyring` was not in
+# `hollow-api`'s dependency graph at all, so the documented resolution order
+# ("keychain first on macOS") described code that was never compiled into the
+# product. Off macOS the feature is inert: `keyring` is a macOS-only
+# dependency and every use of it is behind `cfg(target_os = "macos")`.
 default = ["keychain"]
 keychain = ["dep:keyring"]

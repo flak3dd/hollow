@@ -133,6 +133,10 @@ struct AgentsView: View {
         .onChange(of: model.selectedProfileId) { _, id in
             if recipeApplyProfileId == nil { recipeApplyProfileId = id }
         }
+        .onDisappear {
+            buPollingTask?.cancel()
+            buPollingTask = nil
+        }
     }
 
     // MARK: - Headline
@@ -165,7 +169,7 @@ struct AgentsView: View {
                         row("STATUS", "Online", tint: Palette.live)
                         row("API", "http://127.0.0.1:\(port)")
                         row("MCP", "stdio · hollow-mcp")
-                        row("TOOLS", "18 MCP tools available")
+                        row("TOOLS", "\(Self.mcpTools.count) MCP tools available")
                     } else {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.circle")
@@ -289,7 +293,7 @@ struct AgentsView: View {
                     }
 
                     FieldRow(label: "Base URL") {
-                        TextField("http://gx10.local:8002/v1", text: $agentBaseUrlInput)
+                        TextField("http://100.67.13.78:9999/v1", text: $agentBaseUrlInput)
                             .textFieldStyle(.plain)
                             .font(Typo.mono)
                             .frame(maxWidth: 260)
@@ -948,7 +952,7 @@ struct AgentsView: View {
         guard let cfg = model.agentConfig else {
             agentEndpointNameInput = "Default"
             agentModelInput = "UI-Venus"
-            agentBaseUrlInput = "http://gx10.local:8002/v1"
+            agentBaseUrlInput = "http://100.67.13.78:9999/v1"
             agentApiKeyInput = ""
             editingEndpointId = "default"
             return
@@ -1218,7 +1222,7 @@ struct AgentsView: View {
 
     private var claudeDesktopConfig: String {
         let dataRoot = model.server.dataRoot.path
-        let binary = ServerController.resolveServerBinary()?.path ?? "/path/to/hollow-mcp"
+        let binary = ServerController.resolveMcpBinary()?.path ?? "/path/to/hollow-mcp"
         return """
         {
           "mcpServers": {
@@ -1235,7 +1239,7 @@ struct AgentsView: View {
 
     private var cursorConfig: String {
         let dataRoot = model.server.dataRoot.path
-        let binary = ServerController.resolveServerBinary()?.path ?? "/path/to/hollow-mcp"
+        let binary = ServerController.resolveMcpBinary()?.path ?? "/path/to/hollow-mcp"
         return """
         {
           "hollow": {
@@ -1249,35 +1253,56 @@ struct AgentsView: View {
         """
     }
 
+    static let mcpTools: [(String, String)] = [
+        ("list_profiles", "List all browser profiles"),
+        ("get_profile", "Inspect a single profile"),
+        ("create_profile", "Create a new profile"),
+        ("update_profile", "Update profile settings or attachments"),
+        ("delete_profile", "Delete a profile"),
+        ("launch_profile", "Start a profile's browser"),
+        ("stop_profile", "Stop a profile's browser"),
+        ("fingerprint_profile", "Probe a running browser"),
+        ("list_proxies", "List configured proxies"),
+        ("get_proxy", "Read one proxy's config"),
+        ("create_proxy", "Store a new proxy"),
+        ("update_proxy", "Replace a proxy's config"),
+        ("delete_proxy", "Remove a proxy"),
+        ("list_identities", "List geo identities"),
+        ("get_identity", "Read one geo identity"),
+        ("create_identity", "Store a new geo identity"),
+        ("update_identity", "Replace a geo identity"),
+        ("delete_identity", "Remove a geo identity"),
+        ("list_personas", "List personas"),
+        ("get_persona", "Read one persona"),
+        ("create_persona", "Store a new persona"),
+        ("update_persona", "Replace a persona"),
+        ("delete_persona", "Remove a persona"),
+        ("list_cookies", "List cookies in a running profile"),
+        ("import_cookies", "Import or stage Netscape/JSON cookies"),
+        ("delete_cookie", "Delete one cookie by name and domain"),
+        ("clear_cookies", "Clear all cookies in a running profile"),
+        ("export_cookies", "Export cookies as Netscape or JSON"),
+        ("export_profile", "Export a stopped profile to an archive"),
+        ("inspect_archive", "Read an archive manifest"),
+        ("import_archive", "Import an archive as a new profile"),
+        ("get_appearance", "Read the panel skin"),
+        ("set_appearance", "Change the panel skin"),
+        ("run_task", "Run an agent task on a profile"),
+        ("list_tasks", "List all agent tasks"),
+        ("get_task", "Read a task's steps and result"),
+        ("cancel_task", "Cancel a running task"),
+        ("get_agent_config", "Read the model provider settings"),
+        ("set_agent_config", "Change the model provider"),
+    ]
+
     private var toolsList: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Available MCP Tools")
+            Text("Available MCP Tools (\(Self.mcpTools.count))")
                 .font(Typo.heading)
                 .foregroundStyle(Palette.text)
 
-            let tools: [(String, String)] = [
-                ("list_profiles", "List all browser profiles"),
-                ("create_profile", "Create a new profile"),
-                ("delete_profile", "Delete a profile"),
-                ("launch_profile", "Start a profile's browser"),
-                ("stop_profile", "Stop a profile's browser"),
-                ("fingerprint_profile", "Probe a running browser"),
-                ("run_task", "Run an agent task on a profile"),
-                ("get_task", "Read a task's steps and result"),
-                ("cancel_task", "Cancel a running task"),
-                ("list_proxies", "List configured proxies"),
-                ("get_proxy", "Read one proxy's config"),
-                ("create_proxy", "Store a new proxy"),
-                ("update_proxy", "Replace a proxy's config"),
-                ("delete_proxy", "Remove a proxy"),
-                ("get_appearance", "Read the panel skin"),
-                ("set_appearance", "Change the panel skin"),
-                ("get_agent_config", "Read the model provider settings"),
-                ("set_agent_config", "Change the model provider"),
-            ]
-
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 4) {
-                ForEach(tools, id: \.0) { tool, desc in
+                ForEach(Self.mcpTools, id: \.0) { tool, desc in
                     HStack(spacing: 6) {
                         Text(tool)
                             .font(Typo.monoSmall)

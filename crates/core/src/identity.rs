@@ -87,6 +87,79 @@ pub enum ClaimedOs {
     Linux,
 }
 
+impl ClaimedOs {
+    /// Lowercase OS token matching `std::env::consts::OS` and `hollow_validator`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Macos => "macos",
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+        }
+    }
+
+    /// Canonical desktop Chrome User-Agent for this operating system.
+    pub fn default_user_agent(&self) -> &'static str {
+        match self {
+            Self::Macos => {
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+            }
+            Self::Windows => {
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+            }
+            Self::Linux => {
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+            }
+        }
+    }
+
+    /// Canonical WebGL `UNMASKED_VENDOR_WEBGL` for this operating system.
+    pub fn default_webgl_vendor(&self) -> &'static str {
+        match self {
+            Self::Macos => "Google Inc. (Apple)",
+            Self::Windows => "Google Inc. (NVIDIA)",
+            Self::Linux => "Google Inc. (AMD)",
+        }
+    }
+
+    /// Canonical WebGL `UNMASKED_RENDERER_WEBGL` for this operating system.
+    pub fn default_webgl_renderer(&self) -> &'static str {
+        match self {
+            Self::Macos => "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)",
+            Self::Windows => {
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+            }
+            Self::Linux => "ANGLE (AMD, AMD Radeon RX 6700 XT (navi22, LLVM 15.0.7), OpenGL 4.6)",
+        }
+    }
+
+    /// Default logical CPU core count for this operating system blueprint.
+    pub fn default_hardware_concurrency(&self) -> u32 {
+        match self {
+            Self::Macos => 12,
+            Self::Windows => 12,
+            Self::Linux => 16,
+        }
+    }
+
+    /// Default device memory (in GB) for this operating system blueprint.
+    pub fn default_device_memory(&self) -> u32 {
+        match self {
+            Self::Macos => 16,
+            Self::Windows => 16,
+            Self::Linux => 32,
+        }
+    }
+
+    /// Default screen resolution `(width, height)` for this operating system blueprint.
+    pub fn default_screen_size(&self) -> (u32, u32) {
+        match self {
+            Self::Macos => (1512, 982),
+            Self::Windows => (1920, 1080),
+            Self::Linux => (1920, 1080),
+        }
+    }
+}
+
 impl GeoIdentity {
     pub fn new(
         timezone: impl Into<String>,

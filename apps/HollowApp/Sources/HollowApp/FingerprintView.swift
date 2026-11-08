@@ -75,6 +75,11 @@ enum FingerprintCheckCatalog {
             detail: "WebGL renderer must not look like a software GPU unless that is expected."
         ),
         .init(
+            check: "gpu.os_renderer_mismatch",
+            title: "GPU vs user agent OS",
+            detail: "WebGL unmasked renderer must agree with the operating system claimed by the user agent."
+        ),
+        .init(
             check: "gpu.no_debug_renderer_info",
             title: "WebGL debug renderer info",
             detail: "WEBGL_debug_renderer_info should be available."
@@ -120,6 +125,11 @@ enum FingerprintCheckCatalog {
             detail: "navigator.deviceMemory should be a positive value when exposed."
         ),
         .init(
+            check: "os.touch_points_mismatch",
+            title: "Mobile touch points",
+            detail: "Mobile user agents should report positive navigator.maxTouchPoints."
+        ),
+        .init(
             check: "os.no_screen",
             title: "Screen readable",
             detail: "Screen dimensions should be readable."
@@ -158,6 +168,7 @@ struct FingerprintView: View {
     let isChecking: Bool
     let report: FingerprintReport?
     let onCheck: () -> Void
+    var onOpenBrowserSettings: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -305,7 +316,16 @@ struct FingerprintView: View {
 
     private func findingsDetail(_ report: FingerprintReport) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            SectionLabel(text: "Failed checks (\(report.findings.count))")
+            HStack(alignment: .center, spacing: 8) {
+                SectionLabel(text: "Failed checks (\(report.findings.count))")
+                Spacer()
+                if let onOpenBrowserSettings {
+                    Button(action: onOpenBrowserSettings) {
+                        Label("Configure in Browser tab", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                }
+            }
             Text("Same findings as above, listed for quick scan.")
                 .font(Typo.small)
                 .foregroundStyle(Palette.textFaint)

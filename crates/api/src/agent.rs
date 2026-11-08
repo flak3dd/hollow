@@ -87,12 +87,17 @@ const HISTORY_FOR_PROMPT: usize = 8;
 /// Element lines the prompt will carry, after the snapshot's own cap.
 const ELEMENT_LINES_FOR_PROMPT: usize = 150;
 
-/// Page text the prompt will carry. The snapshot holds up to 8 000; most of
-/// it is navigation chrome a model does not need repeated at full length.
-const TEXT_FOR_PROMPT: usize = 2_000;
+/// Page text the prompt will carry. The snapshot holds up to 8 000; 3 200
+/// covers full diagnostic tables (such as AmIUnique's HTTP + JS + WebGL
+/// attributes) in a single observation without needing a follow-up extract.
+const TEXT_FOR_PROMPT: usize = 3_200;
+
+/// Maximum characters of a step outcome (e.g. an `extract` result) carried
+/// into the history and next-step prompt.
+const EXTRACT_CHARS_FOR_PROMPT: usize = 3_200;
 
 /// How long one model call may take before the task fails.
-const LLM_TIMEOUT: Duration = Duration::from_secs(60);
+const LLM_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Finished tasks kept for reading back, so a list is a history and not a
 /// ledger that grows forever. Pruned oldest-first.
@@ -237,6 +242,12 @@ impl Decision {
 /// diagnosable in a step list in a way "internal error" is not.
 pub fn parse_decision(reply: &str) -> Result<Decision, String> {
     let mut body = reply.trim();
+    if let Some((_, after_think)) = body.rsplit_once("</think>") {
+        let trimmed = after_think.trim();
+        if trimmed.contains('{') {
+            body = trimmed;
+        }
+    }
     // A fenced answer: ```json {...} ``` or ``` {...} ```.
     if body.starts_with("```") {
         body = body.trim_start_matches('`');
@@ -248,17 +259,37 @@ pub fn parse_decision(reply: &str) -> Result<Decision, String> {
         }
         body = body.trim_end_matches('`').trim();
     }
-    // Prose around the object: take the outermost braces.
-    let start = body.find('{').ok_or("the reply contained no JSON object")?;
-    let end = body.rfind('}').ok_or("the reply's JSON was not closed")?;
-    if end < start {
+    let first_open = body.find('{').ok_or("the reply contained no JSON object")?;
+    let last_close = body.rfind('}').ok_or("the reply's JSON was not closed")?;
+    if last_close < first_open {
         return Err("the reply's JSON was not closed".into());
     }
-    let slice = &body[start..=end];
-    let decision: Decision = serde_json::from_str(slice)
-        .map_err(|e| format!("could not read the action ({e}): {reply}"))?;
-    decision.validate()?;
-    Ok(decision)
+
+    // Scan each `{` offset with a streaming deserializer so replies wrapped in
+    // doubled template braces (`{{"action":...}` or `{{"action":...}}`),
+    // preceded by prose with braces, or carrying JS expressions with `{...}`
+    // still resolve to the first valid `Decision` object.
+    let mut last_err = None;
+    for (idx, _) in body.match_indices('{') {
+        let mut stream = serde_json::Deserializer::from_str(&body[idx..]).into_iter::<Decision>();
+        if let Some(res) = stream.next() {
+            match res {
+                Ok(decision) => {
+                    decision.validate()?;
+                    return Ok(decision);
+                }
+                Err(e) => {
+                    if last_err.is_none() || body[idx..].starts_with("{\"action\"") {
+                        last_err = Some(e);
+                    }
+                }
+            }
+        }
+    }
+
+    let slice = &body[first_open..=last_close];
+    let err = last_err.unwrap_or_else(|| serde_json::from_str::<Decision>(slice).unwrap_err());
+    Err(format!("could not read the action ({err}): {reply}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -344,7 +375,7 @@ fn describe_page(page: &PageSnapshot) -> String {
         let text: String = page.text.chars().take(TEXT_FOR_PROMPT).collect();
         out.push_str("text: ");
         out.push_str(&text.replace('\n', " "));
-        if page.text.len() > TEXT_FOR_PROMPT {
+        if page.text.chars().count() > TEXT_FOR_PROMPT {
             out.push_str(" [text truncated]");
         }
         out.push('\n');
@@ -418,7 +449,11 @@ fn describe_history(history: &[StepRecord], limit: usize) -> String {
                 out.push_str(&format!(" - {thought}"));
             }
         }
-        let outcome: String = step.outcome.chars().take(500).collect();
+        let outcome: String = step
+            .outcome
+            .chars()
+            .take(EXTRACT_CHARS_FOR_PROMPT)
+            .collect();
         out.push_str(&format!("\n   -> {outcome}\n"));
     }
     out
@@ -484,9 +519,17 @@ impl PageDriver for CdpClient {
             // A generous timeout: the loop's own step budget, not this
             // navigation, is what bounds the task, and a slow first load on a
             // cold proxy is not the same failure as a dead one.
-            self.navigate(url, Duration::from_secs(45))
+            let landed = self
+                .navigate(url, Duration::from_secs(45))
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            if url.starts_with("http://") || url.starts_with("https://") {
+                // Allow client-rendered SPAs (such as AmIUnique's fingerprint
+                // view) a short hydration window after `loadEventFired` so the
+                // immediately following `observe()` sees the populated DOM.
+                tokio::time::sleep(Duration::from_millis(2500)).await;
+            }
+            Ok(landed)
         }
     }
     fn click(
@@ -600,13 +643,15 @@ impl Decider for LlmDecider {
         history: &[StepRecord],
     ) -> impl std::future::Future<Output = Result<Decision, String>> + Send {
         async {
-            let reply = self
-                .chat(
-                    SYSTEM_PROMPT,
-                    &build_user_message(&self.task, history, page, &self.credentials),
-                )
-                .await?;
-            parse_decision(&reply)
+            let user_msg = build_user_message(&self.task, history, page, &self.credentials);
+            let reply = self.chat(SYSTEM_PROMPT, &user_msg).await?;
+            match parse_decision(&reply) {
+                Ok(d) => Ok(d),
+                Err(_) => {
+                    let retry_reply = self.chat(SYSTEM_PROMPT, &user_msg).await?;
+                    parse_decision(&retry_reply)
+                }
+            }
         }
     }
 }
@@ -719,7 +764,15 @@ pub struct AgentConfig {
     pub active_endpoint_id: Option<String>,
 }
 
-pub const DEFAULT_BASE_URL: &str = "http://gx10.local:8002/v1";
+/// The agent's default endpoint: the raw tailnet address of the gx10 box,
+/// whose `:9999` port serves an OpenAI-compatible router.
+///
+/// A tailnet IP, not a name, because every name for that box is a trap: mDNS
+/// does not cross the tailnet, so `gx10.local` never resolved from the Mac
+/// (NXDOMAIN), and the MagicDNS short name `gx10` resolves to a second,
+/// long-offline device of the same name. The IP is the device's tailnet
+/// address and does not depend on DNS at all.
+pub const DEFAULT_BASE_URL: &str = "http://100.67.13.78:9999/v1";
 pub const DEFAULT_MODEL: &str = "UI-Venus";
 pub const DEFAULT_ENDPOINT_ID: &str = "default";
 pub const DEFAULT_ENDPOINT_NAME: &str = "Default";
@@ -863,10 +916,7 @@ impl AgentConfig {
                     name: e.name.clone(),
                     base_url: e.base_url.clone(),
                     model: e.model.clone(),
-                    has_api_key: e
-                        .api_key
-                        .as_deref()
-                        .is_some_and(|k| !k.trim().is_empty()),
+                    has_api_key: e.api_key.as_deref().is_some_and(|k| !k.trim().is_empty()),
                 })
                 .collect(),
             active_endpoint_id: self.active_endpoint_id.clone(),
@@ -1116,18 +1166,40 @@ impl TaskSpec {
             }
             Some(n) => n,
         };
+        let explicit_url = self
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_string)
+            .or_else(|| extract_url_from_task(&task));
         Ok(TaskSpec {
             task,
-            url: self
-                .url
-                .as_deref()
-                .map(str::trim)
-                .filter(|u| !u.is_empty())
-                .map(str::to_string),
+            url: explicit_url,
             max_steps: Some(max_steps),
             credentials: self.credentials.clone(),
         })
     }
+}
+
+/// Extracts the first `http(s)://` URL mentioned in a task prompt when the
+/// caller omitted the separate `url` field (e.g. `"Open https://amiunique.org/fingerprint and summarize..."`).
+fn extract_url_from_task(task: &str) -> Option<String> {
+    for token in task.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| {
+            matches!(
+                c,
+                '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | '.'
+            )
+        });
+        if (cleaned.starts_with("https://") || cleaned.starts_with("http://"))
+            && cleaned.len() > "https://".len()
+            && cleaned.len() <= 2048
+        {
+            return Some(cleaned.to_string());
+        }
+    }
+    None
 }
 
 /// One recorded step: what the model chose, and what happened.
@@ -1298,6 +1370,23 @@ pub enum AgentError {
     ConfigStore(String),
 }
 
+/// The bar's version of a start failure.
+///
+/// The bar is one line of text at the bottom of a page, not a client that can
+/// render a typed error, so every variant becomes a sentence. A variant that
+/// carries a message keeps it; the ones that carry an id drop it, because the
+/// user is looking at the browser for that profile and does not need its UUID.
+fn overlay_refusal(e: AgentError) -> String {
+    match e {
+        AgentError::TaskAlreadyRunning(_) => {
+            "A task is already running on this profile. Cancel it first.".to_string()
+        }
+        AgentError::NoSuchProfile => "That profile no longer exists.".to_string(),
+        AgentError::BadRequest(message) => message,
+        other => other.to_string(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The runner
 // ---------------------------------------------------------------------------
@@ -1380,6 +1469,55 @@ impl AgentRunner {
         decider: impl Decider + 'static,
     ) -> Result<TaskView, AgentError> {
         self.register_and_spawn(profile_id, spec, decider).await
+    }
+
+    /// Runs the in-page bar's tasks: the loop behind `Launcher::set_overlay_runs`.
+    ///
+    /// Spawned rather than stored, because the receiver is a stream of work
+    /// and the launcher already holds the sending half for the life of the
+    /// process. Call this once, right after connecting the two, and before any
+    /// browser is launched - a bar installed with nobody listening says so in
+    /// the page rather than swallowing the task.
+    ///
+    /// A failure comes back as one sentence, because it is rendered in a small
+    /// strip at the bottom of somebody else's web page: an error type name or
+    /// a UUID is noise there.
+    pub fn serve_overlay_runs(
+        self: Arc<Self>,
+        mut runs: tokio::sync::mpsc::UnboundedReceiver<hollow_gateway::OverlayRun>,
+    ) {
+        tokio::spawn(async move {
+            while let Some(run) = runs.recv().await {
+                // Checked before the task is registered, because the failure
+                // this catches is the common first one - a browser launched
+                // before any endpoint was configured - and a task that shows
+                // "Started" and then fails on its first step reads as a broken
+                // agent rather than a missing setting.
+                let config = self.config();
+                if config.base_url.trim().is_empty() || config.model.trim().is_empty() {
+                    let _ = run.reply.send(Err(
+                        "No model endpoint yet. Add one in Hollow, on the Agents tab.".to_string(),
+                    ));
+                    continue;
+                }
+                let outcome = self
+                    .start(
+                        run.profile,
+                        TaskSpec {
+                            task: run.task,
+                            url: run.url,
+                            max_steps: None,
+                            credentials: Vec::new(),
+                        },
+                    )
+                    .await
+                    .map(|_| "Started. The steps appear in Hollow, on the Agent tab.".to_string())
+                    .map_err(overlay_refusal);
+                // A closed receiver means the page navigated away between the
+                // click and now, which is not a failure worth logging.
+                let _ = run.reply.send(outcome);
+            }
+        });
     }
 
     async fn register_and_spawn<D>(
@@ -1553,7 +1691,14 @@ async fn run_task<D: Decider + Send>(
                 .launch(&profile, upstream.as_ref(), identity.as_ref(), false)
                 .await
             {
-                Ok(l) => l.debug_port,
+                Ok(l) => {
+                    // The task launched the browser, so it drains staged
+                    // cookie imports before the first page is attached — the
+                    // same drain the launch route and tool do.
+                    crate::cookies::apply_staged(&ctx.service, &ctx.launcher, &shared.profile_id)
+                        .await;
+                    l.debug_port
+                }
                 Err(e) => {
                     shared
                         .finish(
@@ -1573,7 +1718,10 @@ async fn run_task<D: Decider + Send>(
     let attached = async {
         let target = hollow_cdp::attach_first_page(port, Duration::from_secs(20)).await?;
         let client = CdpClient::connect(&target.ws_url).await?;
-        client.setup().await?;
+        if let Err(e) = client.setup().await {
+            client.close().await;
+            return Err(e);
+        }
         let _ = hollow_cdp::DialogWatcher::spawn(
             &client,
             hollow_cdp::DialogPolicy::Accept,
@@ -1597,6 +1745,7 @@ async fn run_task<D: Decider + Send>(
     };
 
     drive_to_completion(&client, &mut decider, &spec, &shared).await;
+    client.close().await;
 }
 
 /// How a loop ends.
@@ -1737,8 +1886,8 @@ async fn execute(driver: &impl PageDriver, refs: &RefTable, decision: &Decision)
         },
         Decision::Extract { expression, .. } => match driver.extract(expression).await {
             Ok(value) => {
-                let shown: String = value.chars().take(500).collect();
-                if value.len() > 500 {
+                let shown: String = value.chars().take(EXTRACT_CHARS_FOR_PROMPT).collect();
+                if value.chars().count() > EXTRACT_CHARS_FOR_PROMPT {
                     format!("{shown} [value truncated]")
                 } else {
                     shown
@@ -1780,6 +1929,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(d.kind(), "navigate");
+    }
+
+    #[test]
+    fn double_braced_and_think_wrapped_replies_parse() {
+        let d = parse_decision(
+            r#"{{"action":"extract","expression":"document.body.innerText.slice(0,3000)","thought":"The snapshot shows no elements; read the page text to find the fingerprint attributes."}"#,
+        )
+        .unwrap();
+        assert_eq!(d.kind(), "extract");
+        assert_eq!(
+            d.thought(),
+            Some("The snapshot shows no elements; read the page text to find the fingerprint attributes.")
+        );
+
+        let d2 =
+            parse_decision(r#"{{"action":"done","result":"Platform: Win32, UA: Chrome/133"}}"#)
+                .unwrap();
+        assert_eq!(d2.kind(), "done");
+
+        let d3 = parse_decision(
+            r#"<think>Let us inspect {a: 1} first.</think>{{"action":"extract","expression":"(() => { return { ok: true }; })()","thought":"check"}}"#,
+        )
+        .unwrap();
+        assert_eq!(d3.kind(), "extract");
     }
 
     #[test]
@@ -2138,6 +2311,19 @@ mod tests {
         assert!(spec.url.is_none(), "a blank url means 'wherever it is'");
         assert_eq!(spec.max_steps, Some(DEFAULT_MAX_STEPS));
 
+        let with_inline_url = TaskSpec {
+            task: "Open https://amiunique.org/fingerprint and summarize the reported browser platform.".into(),
+            url: None,
+            max_steps: None,
+            credentials: vec![],
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(
+            with_inline_url.url.as_deref(),
+            Some("https://amiunique.org/fingerprint")
+        );
+
         assert!(TaskSpec {
             task: "   ".into(),
             ..Default::default()
@@ -2489,5 +2675,24 @@ mod tests {
                 .unwrap_err(),
             AgentError::NoSuchProfile
         ));
+    }
+
+    /// The bar shows sentences, not error types. The two failures a user meets
+    /// first - a second task on a busy profile, and a profile that has gone -
+    /// must therefore read as instructions rather than as debug output.
+    #[test]
+    fn a_refusal_is_a_sentence_for_the_bar() {
+        let busy = overlay_refusal(AgentError::TaskAlreadyRunning(TaskId::new().to_string()));
+        assert!(busy.contains("already running"), "{busy}");
+        assert!(
+            !busy.contains(&TaskId::new().to_string()),
+            "an id is noise in a strip at the bottom of a page: {busy}"
+        );
+        assert!(overlay_refusal(AgentError::NoSuchProfile).contains("no longer exists"));
+        // A message that already names the problem is passed through as it is.
+        assert_eq!(
+            overlay_refusal(AgentError::BadRequest("the task is empty".into())),
+            "the task is empty"
+        );
     }
 }
