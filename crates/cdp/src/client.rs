@@ -213,9 +213,13 @@ impl CdpClient {
             }
             Err(_) => {
                 self.inner.pending.lock().await.remove(&id);
-                // A timeout means the browser is hung. Tearing the connection
-                // down stops later commands queueing behind a dead socket.
-                self.poison();
+                // A timeout on the root connection means the browser socket is
+                // hung. A timeout inside a child `sessionId` only means that one
+                // attached target/iframe did not answer in time and must not
+                // poison the shared browser-level watcher connection.
+                if session.is_none() {
+                    self.poison();
+                }
                 Err(CdpError::Timeout {
                     method: method.to_string(),
                     timeout,

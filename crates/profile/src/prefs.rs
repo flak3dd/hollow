@@ -48,6 +48,17 @@ pub fn apply_homepage_prefs(user_data_dir: &Path, homepage: &str) -> std::io::Re
     session["restore_on_startup"] = Value::Number(RESTORE_OPEN_URLS.into());
     session["startup_urls"] = json!([homepage]);
 
+    let profile = root
+        .as_object_mut()
+        .expect("root is object")
+        .entry("profile")
+        .or_insert_with(|| json!({}));
+    if !profile.is_object() {
+        *profile = json!({});
+    }
+    profile["exit_type"] = Value::String("Normal".into());
+    profile["exited_cleanly"] = Value::Bool(true);
+
     write_atomic(&path, &root)
 }
 

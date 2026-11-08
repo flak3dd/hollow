@@ -87,14 +87,14 @@ const HISTORY_FOR_PROMPT: usize = 8;
 /// Element lines the prompt will carry, after the snapshot's own cap.
 const ELEMENT_LINES_FOR_PROMPT: usize = 150;
 
-/// Page text the prompt will carry. The snapshot holds up to 8 000; 3 200
+/// Page text the prompt will carry. The snapshot holds up to 8 000; 4 800
 /// covers full diagnostic tables (such as AmIUnique's HTTP + JS + WebGL
 /// attributes) in a single observation without needing a follow-up extract.
-const TEXT_FOR_PROMPT: usize = 3_200;
+const TEXT_FOR_PROMPT: usize = 4_800;
 
 /// Maximum characters of a step outcome (e.g. an `extract` result) carried
 /// into the history and next-step prompt.
-const EXTRACT_CHARS_FOR_PROMPT: usize = 3_200;
+const EXTRACT_CHARS_FOR_PROMPT: usize = 4_800;
 
 /// How long one model call may take before the task fails.
 const LLM_TIMEOUT: Duration = Duration::from_secs(120);
@@ -271,17 +271,18 @@ pub fn parse_decision(reply: &str) -> Result<Decision, String> {
     // still resolve to the first valid `Decision` object.
     let mut last_err = None;
     for (idx, _) in body.match_indices('{') {
-        let mut stream = serde_json::Deserializer::from_str(&body[idx..]).into_iter::<Decision>();
-        if let Some(res) = stream.next() {
-            match res {
-                Ok(decision) => {
-                    decision.validate()?;
+        let tail = &body[idx..];
+        if let Some(decision) = try_parse_decision_candidate(tail, &mut last_err)? {
+            return Ok(decision);
+        }
+        // Repair a missing closing quote before the final `}` that some local
+        // fine-tuned models omit at the end of a long `thought` string.
+        if tail.ends_with('}') && !tail.ends_with("\"}}") {
+            let without_brace = tail[..tail.len() - 1].trim_end();
+            if !without_brace.ends_with('"') {
+                let repaired = format!("{without_brace}\"}}");
+                if let Some(decision) = try_parse_decision_candidate(&repaired, &mut last_err)? {
                     return Ok(decision);
-                }
-                Err(e) => {
-                    if last_err.is_none() || body[idx..].starts_with("{\"action\"") {
-                        last_err = Some(e);
-                    }
                 }
             }
         }
@@ -290,6 +291,55 @@ pub fn parse_decision(reply: &str) -> Result<Decision, String> {
     let slice = &body[first_open..=last_close];
     let err = last_err.unwrap_or_else(|| serde_json::from_str::<Decision>(slice).unwrap_err());
     Err(format!("could not read the action ({err}): {reply}"))
+}
+
+fn try_parse_decision_candidate(
+    candidate: &str,
+    last_err: &mut Option<serde_json::Error>,
+) -> Result<Option<Decision>, String> {
+    let mut stream = serde_json::Deserializer::from_str(candidate).into_iter::<Decision>();
+    if let Some(res) = stream.next() {
+        match res {
+            Ok(decision) => {
+                decision.validate()?;
+                return Ok(Some(decision));
+            }
+            Err(e) => {
+                // Fine-tuned browser-agent models (such as UI-Venus) sometimes
+                // emit `{"action":"screenshot",...}`, `{"action":"wait",...}`, or
+                // `{"action":"scroll",...}` when waiting for an SPA to hydrate.
+                // Map those non-destructive observation verbs to an `extract` of
+                // the visible body text so the task advances to the next snapshot.
+                let mut val_stream =
+                    serde_json::Deserializer::from_str(candidate).into_iter::<serde_json::Value>();
+                if let Some(Ok(v)) = val_stream.next() {
+                    if let Some(action) = v.get("action").and_then(|a| a.as_str()) {
+                        if matches!(action, "screenshot" | "wait" | "scroll") {
+                            let thought = v
+                                .get("thought")
+                                .and_then(|t| t.as_str())
+                                .map(str::to_string);
+                            let expression = if action == "wait" {
+                                "/*wait*/ document.body ? document.body.innerText.slice(0, 4000) : ''"
+                            } else {
+                                "document.body ? document.body.innerText.slice(0, 4000) : ''"
+                            };
+                            let decision = Decision::Extract {
+                                expression: expression.into(),
+                                thought,
+                            };
+                            decision.validate()?;
+                            return Ok(Some(decision));
+                        }
+                    }
+                }
+                if last_err.is_none() || candidate.starts_with("{\"action\"") {
+                    *last_err = Some(e);
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 // ---------------------------------------------------------------------------
@@ -516,18 +566,75 @@ impl PageDriver for CdpClient {
         url: &str,
     ) -> impl std::future::Future<Output = Result<String, String>> + Send {
         async {
-            // A generous timeout: the loop's own step budget, not this
-            // navigation, is what bounds the task, and a slow first load on a
-            // cold proxy is not the same failure as a dead one.
-            let landed = self
-                .navigate(url, Duration::from_secs(45))
+            // If the browser is already at `url` (e.g. opened as the profile's
+            // homepage at launch), skip issuing a duplicate `Page.navigate` that
+            // would race in-flight overrides/reloads and wait for hydration instead.
+            let already_there = self
+                .current_url()
                 .await
-                .map_err(|e| e.to_string())?;
+                .map(|cur| cur.trim_end_matches('/') == url.trim_end_matches('/'))
+                .unwrap_or(false);
+            let landed = if already_there {
+                url.to_string()
+            } else {
+                // A generous timeout: the loop's own step budget, not this
+                // navigation, is what bounds the task, and a slow first load on a
+                // cold proxy is not the same failure as a dead one.
+                match self.navigate(url, Duration::from_secs(45)).await {
+                    Ok(u) => u,
+                    Err(e) => {
+                        let cur = self.current_url().await.unwrap_or_default();
+                        if !cur.is_empty() && cur.trim_end_matches('/') == url.trim_end_matches('/')
+                        {
+                            cur
+                        } else {
+                            return Err(e.to_string());
+                        }
+                    }
+                }
+            };
             if url.starts_with("http://") || url.starts_with("https://") {
                 // Allow client-rendered SPAs (such as AmIUnique's fingerprint
-                // view) a short hydration window after `loadEventFired` so the
-                // immediately following `observe()` sees the populated DOM.
-                tokio::time::sleep(Duration::from_millis(2500)).await;
+                // view) to finish hydrating their DOM text before `observe()`
+                // takes the snapshot.
+                let hydration_expr = "(() => { if (document.readyState !== 'complete' || !document.body) return 0; const t = (document.body.innerText || '').trim(); if (t.includes('Content is loading')) return 1; return t.length; })()";
+                tokio::time::sleep(Duration::from_millis(2000)).await;
+                let mut prev_len: usize = 0;
+                let mut stable_ticks: u8 = 0;
+                for _ in 0..15 {
+                    let len = self
+                        .extract_text(hydration_expr)
+                        .await
+                        .ok()
+                        .and_then(|e| e.value.as_u64())
+                        .unwrap_or(0) as usize;
+                    if len >= 2000 || (len >= 200 && len == prev_len && stable_ticks >= 1) {
+                        break;
+                    }
+                    if len > 1 && len == prev_len {
+                        stable_ticks += 1;
+                    } else {
+                        stable_ticks = 0;
+                    }
+                    prev_len = len;
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                }
+                if already_there && prev_len <= 1 {
+                    let _ = self.navigate(url, Duration::from_secs(30)).await;
+                    tokio::time::sleep(Duration::from_millis(2000)).await;
+                    for _ in 0..10 {
+                        let len = self
+                            .extract_text(hydration_expr)
+                            .await
+                            .ok()
+                            .and_then(|e| e.value.as_u64())
+                            .unwrap_or(0) as usize;
+                        if len >= 200 {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                    }
+                }
             }
             Ok(landed)
         }
@@ -561,6 +668,9 @@ impl PageDriver for CdpClient {
         expression: &str,
     ) -> impl std::future::Future<Output = Result<String, String>> + Send {
         async {
+            if expression.starts_with("/*wait*/") {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
             self.extract_text(expression)
                 .await
                 .map(|e| {
@@ -664,6 +774,25 @@ impl LlmDecider {
     /// members reject the field; a provider that does should still get to
     /// answer, with the prompt's own "JSON only" doing the enforcing.
     async fn chat(&self, system: &str, user: &str) -> Result<String, String> {
+        let content = self
+            .chat_with_model(&self.config.model, system, user)
+            .await?;
+        if content.trim_start().starts_with("[Specialist unavailable")
+            && self.config.model != "SMART:DEEP>FLASH>V2L"
+        {
+            return self
+                .chat_with_model("SMART:DEEP>FLASH>V2L", system, user)
+                .await;
+        }
+        Ok(content)
+    }
+
+    async fn chat_with_model(
+        &self,
+        model: &str,
+        system: &str,
+        user: &str,
+    ) -> Result<String, String> {
         let url = format!(
             "{}/chat/completions",
             self.config.base_url.trim_end_matches('/')
@@ -674,7 +803,7 @@ impl LlmDecider {
         ]);
 
         let with_format = serde_json::json!({
-            "model": self.config.model,
+            "model": model,
             "messages": messages,
             "temperature": 0.1,
             "max_tokens": 900,
@@ -683,7 +812,7 @@ impl LlmDecider {
         let mut resp = self.post_json(&url, with_format).await?;
         if resp.status().as_u16() == 400 {
             let plain = serde_json::json!({
-                "model": self.config.model,
+                "model": model,
                 "messages": messages,
                 "temperature": 0.1,
                 "max_tokens": 900,
@@ -1953,6 +2082,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(d3.kind(), "extract");
+
+        let d4 = parse_decision(
+            r#"{"action":"screenshot","thought":"Navigation completed but the text snapshot is empty. Capturing now.}"#,
+        )
+        .unwrap();
+        assert_eq!(d4.kind(), "extract");
     }
 
     #[test]
