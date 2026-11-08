@@ -83,6 +83,10 @@ tree crate="":
 app-test:
     cd apps/HollowApp && swift test
 
+# Regenerate the app icon (Resources/AppIcon.icns) from its SVG source.
+icon:
+    ./apps/HollowApp/Scripts/make-icon.sh
+
 # Assemble a double-clickable Hollow.app (ad-hoc codesign). Default: release.
 # Pass `debug` for a faster local smoke: `just bundle debug`.
 bundle config="release":
