@@ -22,7 +22,7 @@ struct HelpView: View {
                             .font(Typo.heading)
                             .foregroundStyle(Palette.text)
                         bullet("Start the local server from the sidebar or Server pane.")
-                        bullet("Create a profile, attach a proxy / identity / persona if needed.")
+                        bullet("Create a profile, attach a proxy / identity if needed.")
                         bullet("Launch (or Launch themed). The cookie list and the fingerprint report need a live browser; importing cookies while a profile is stopped stages them for its next launch.")
                         bullet("A proxied profile sends its HTTP through the proxy only. WebRTC's non-proxied UDP and QUIC are disabled at launch, and loopback / link-local destinations are refused, so the page cannot reach this machine around it.")
                         bullet("Deleting a profile stops its browser and its proxy endpoint first.")

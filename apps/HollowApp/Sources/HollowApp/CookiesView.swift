@@ -41,12 +41,14 @@ struct CookiesView: View {
     let onClear: () -> Void
     /// Returns cookie bytes for the chosen format, or `nil` on failure.
     let onExport: (CookieExportFormat) async -> Data?
+    var onLaunchAndLoad: (() -> Void)? = nil
 
     @State private var showingFilePicker = false
     @State private var showingClearConfirm = false
     @State private var searchText = ""
     @State private var showSkipped = false
     @State private var isExporting = false
+    @State private var copiedCookieKey: String? = nil
 
     private var filtered: [CookieItem] {
         if searchText.isEmpty { return cookies }
@@ -90,12 +92,20 @@ struct CookiesView: View {
     }
 
     private var liveBody: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Cookies", trailing: cookies.isEmpty ? nil : "\(cookies.count)")
+        let domainCount = Set(cookies.map(\.domain)).count
+        let trailingSummary = cookies.isEmpty
+            ? nil
+            : "\(cookies.count) cookie\(cookies.count == 1 ? "" : "s") · \(domainCount) domain\(domainCount == 1 ? "" : "s")"
+        return VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Cookies", trailing: trailingSummary)
 
             Card {
                 VStack(alignment: .leading, spacing: 12) {
                     toolbar
+
+                    if !cookies.isEmpty {
+                        summaryBar
+                    }
 
                     if !isRunning {
                         notRunning
@@ -103,6 +113,8 @@ struct CookiesView: View {
                         loading
                     } else if cookies.isEmpty {
                         empty
+                    } else if filtered.isEmpty {
+                        noFilterMatches
                     } else {
                         cookieList
                     }
@@ -126,15 +138,50 @@ struct CookiesView: View {
         }
     }
 
+    private var summaryBar: some View {
+        let domainCount = Set(cookies.map(\.domain)).count
+        let secureCount = cookies.filter(\.secure).count
+        let sessionCount = cookies.filter(\.session).count
+        let httpOnlyCount = cookies.filter(\.httpOnly).count
+        return HStack(spacing: 6) {
+            PillBadge(text: "\(cookies.count) TOTAL", tint: Palette.accent)
+            PillBadge(text: "\(domainCount) DOMAINS", tint: Palette.textDim)
+            PillBadge(text: "\(secureCount) SECURE", tint: Palette.live)
+            PillBadge(text: "\(httpOnlyCount) HTTPONLY", tint: Palette.accent)
+            if sessionCount > 0 {
+                PillBadge(text: "\(sessionCount) SESSION", tint: Palette.starting)
+            }
+            Spacer()
+            if !searchText.isEmpty {
+                Text("Showing \(filtered.count) of \(cookies.count)")
+                    .font(Typo.monoSmall)
+                    .foregroundStyle(Palette.textDim)
+            }
+        }
+    }
+
     // MARK: - Toolbar
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            Button(action: onLoad) {
-                Label(isLoading ? "Loading…" : "Load", systemImage: "arrow.clockwise")
+            if isRunning {
+                Button(action: onLoad) {
+                    Label(isLoading ? "Loading…" : "Load", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: cookies.isEmpty))
+                .disabled(isLoading)
+            } else if let onLaunchAndLoad {
+                Button(action: onLaunchAndLoad) {
+                    Label("Launch & Load", systemImage: "play.fill")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+            } else {
+                Button(action: onLoad) {
+                    Label("Load", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(SlabButtonStyle())
+                .disabled(true)
             }
-            .buttonStyle(SlabButtonStyle())
-            .disabled(!isRunning || isLoading)
 
             Button {
                 showingFilePicker = true
@@ -167,8 +214,9 @@ struct CookiesView: View {
                 }
             } label: {
                 Label(isExporting ? "Exporting…" : "Export", systemImage: "square.and.arrow.up")
+                    .slabMenuLabel(tint: Palette.accent)
             }
-            .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+            .menuStyle(.borderlessButton)
             .disabled(!isRunning || isExporting || cookies.isEmpty)
 
             Spacer(minLength: 8)
@@ -179,11 +227,21 @@ struct CookiesView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 10))
                         .foregroundStyle(Palette.textFaint)
-                    TextField("Filter", text: $searchText)
+                    TextField("Filter domain or name", text: $searchText)
                         .textFieldStyle(.plain)
                         .font(Typo.mono)
                         .foregroundStyle(Palette.text)
-                        .frame(maxWidth: 160)
+                        .frame(maxWidth: 180)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Palette.textFaint)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
@@ -215,14 +273,39 @@ struct CookiesView: View {
     // MARK: - States
 
     private var notRunning: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Image(systemName: "exclamationmark.circle")
+                .font(.system(size: 13))
+                .foregroundStyle(Palette.textDim)
+            Text("Launch this profile to view live browser cookies. Importing while stopped stages cookies for the next launch.")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+            Spacer()
+            if let onLaunchAndLoad {
+                Button(action: onLaunchAndLoad) {
+                    Label("Launch & Load Cookies", systemImage: "play.fill")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+            }
+        }
+        .padding(10)
+        .background(Palette.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    private var noFilterMatches: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
                 .font(.system(size: 12))
                 .foregroundStyle(Palette.textFaint)
-            Text("Launch this profile to view cookies. Importing while it is stopped stages them for the next launch.")
+            Text("No cookies match “\(searchText)”.")
                 .font(Typo.small)
-                .foregroundStyle(Palette.textFaint)
+                .foregroundStyle(Palette.textDim)
+            Button("Clear filter") {
+                searchText = ""
+            }
+            .buttonStyle(SlabButtonStyle(tint: Palette.accent))
         }
+        .padding(.vertical, 6)
     }
 
     /// What a staged import looks like: no jar, so no rows — say plainly that
@@ -269,33 +352,39 @@ struct CookiesView: View {
                 Text("DOMAIN / NAME")
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text("VALUE")
-                    .frame(width: 120, alignment: .leading)
+                    .frame(width: 170, alignment: .leading)
                 Text("EXPIRES")
-                    .frame(width: 100, alignment: .leading)
+                    .frame(width: 115, alignment: .leading)
                 Text("FLAGS")
-                    .frame(width: 80, alignment: .leading)
-                Spacer().frame(width: 28)
+                    .frame(width: 86, alignment: .leading)
+                Spacer().frame(width: 52)
             }
             .font(Typo.monoSmall)
             .tracking(0.8)
             .foregroundStyle(Palette.textFaint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Palette.inset)
 
             Rectangle().fill(Palette.stroke).frame(height: 1)
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(grouped, id: \.domain) { group in
-                        domainHeader(group.domain, count: group.cookies.count)
-                        ForEach(group.cookies) { cookie in
-                            cookieRow(cookie)
-                        }
+            // Placed directly in a VStack (no nested ScrollView) because
+            // ProfileDetailView already wraps the tab pane in a ScrollView;
+            // a nested ScrollView + LazyVStack without minHeight collapses to 0pt.
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(grouped, id: \.domain) { group in
+                    domainHeader(group.domain, count: group.cookies.count)
+                    ForEach(Array(group.cookies.enumerated()), id: \.offset) { idx, cookie in
+                        cookieRow(cookie, rowKey: "\(group.domain)#\(idx)")
                     }
                 }
             }
-            .frame(maxHeight: 320)
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Palette.stroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
 
@@ -331,56 +420,84 @@ struct CookiesView: View {
     private func domainHeader(_ domain: String, count: Int) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "globe")
-                .font(.system(size: 9))
+                .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(Palette.accent)
             Text(domain)
-                .font(Typo.mono)
+                .font(Typo.mono.weight(.semibold))
                 .foregroundStyle(Palette.text)
-            Text("(\(count))")
-                .font(Typo.monoSmall)
-                .foregroundStyle(Palette.textFaint)
+            PillBadge(text: "\(count)", tint: Palette.accent)
+            Spacer()
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Palette.raised.opacity(0.5))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Palette.elevated.opacity(0.65))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Palette.stroke).frame(height: 1)
+        }
     }
 
-    private func cookieRow(_ cookie: CookieItem) -> some View {
+    private func cookieRow(_ cookie: CookieItem, rowKey: String) -> some View {
         HStack(spacing: 0) {
-            Text(cookie.name)
-                .font(Typo.mono)
-                .foregroundStyle(cookie.isExpired ? Palette.textFaint : Palette.textDim)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 6) {
+                Text(cookie.name)
+                    .font(Typo.mono)
+                    .foregroundStyle(cookie.isExpired ? Palette.textFaint : Palette.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if cookie.path != "/" {
+                    Text(cookie.path)
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textFaint)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(cookie.value.prefix(20) + (cookie.value.count > 20 ? "…" : ""))
+            Text(cookie.value.isEmpty ? "—" : String(cookie.value.prefix(24)) + (cookie.value.count > 24 ? "…" : ""))
                 .font(Typo.monoSmall)
-                .foregroundStyle(Palette.textFaint)
+                .foregroundStyle(Palette.textDim)
                 .lineLimit(1)
-                .frame(width: 120, alignment: .leading)
+                .frame(width: 170, alignment: .leading)
+                .help(cookie.value)
 
             Text(cookie.expiryLabel)
                 .font(Typo.monoSmall)
-                .foregroundStyle(cookie.isExpired ? Palette.failed : Palette.textFaint)
+                .foregroundStyle(cookie.isExpired ? Palette.failed : Palette.textDim)
                 .lineLimit(1)
-                .frame(width: 100, alignment: .leading)
+                .frame(width: 115, alignment: .leading)
 
             flags(for: cookie)
-                .frame(width: 80, alignment: .leading)
+                .frame(width: 86, alignment: .leading)
 
-            Button {
-                onDelete(cookie.name, cookie.domain)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(Palette.textFaint)
+            HStack(spacing: 4) {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(cookie.value, forType: .string)
+                    copiedCookieKey = rowKey
+                } label: {
+                    Image(systemName: copiedCookieKey == rowKey ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(copiedCookieKey == rowKey ? Palette.live : Palette.textDim)
+                }
+                .buttonStyle(.plain)
+                .frame(width: 22)
+                .help("Copy cookie value")
+
+                Button {
+                    onDelete(cookie.name, cookie.domain)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Palette.textFaint)
+                }
+                .buttonStyle(.plain)
+                .frame(width: 22)
+                .help("Delete cookie")
             }
-            .buttonStyle(.plain)
-            .frame(width: 28)
+            .frame(width: 52, alignment: .trailing)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Palette.stroke).frame(height: 0.5)
         }

@@ -167,6 +167,11 @@ impl Engine {
             // block NetworkService initialization across isolated profiles.
             "--use-mock-keychain".into(),
             "--password-store=basic".into(),
+            // Chrome for Testing 157 enables JXLImageFormat by default, which
+            // injects `image/jxl` into the HTTP Accept header and drops
+            // AmIUnique Accept similarity to 0.39%. Disabling it restores
+            // standard stable Chrome Accept headers.
+            "--disable-features=JXLImageFormat".into(),
         ];
         if let Some(proxy) = opts.proxy_server {
             args.push(format!("--proxy-server={proxy}"));

@@ -25,6 +25,16 @@ enum ProfileDetailTab: String, Hashable, CaseIterable {
         case .fingerprint: "Fingerprint"
         }
     }
+
+    var icon: String {
+        switch self {
+        case .overview: "square.grid.2x2"
+        case .agent: "brain.head.profile"
+        case .browser: "slider.horizontal.3"
+        case .cookies: "birthday.cake"
+        case .fingerprint: "checkmark.shield"
+        }
+    }
 }
 
 struct ProfileDetailView: View {
@@ -33,6 +43,7 @@ struct ProfileDetailView: View {
 
     @State private var draft: ProfileDraft?
     @State private var showingDeleteConfirm = false
+    @State private var showIdentifiers = false
     @State private var tab: ProfileDetailTab = .overview
 
     private var profile: Profile? { model.profiles.first { $0.id == profileId } }
@@ -58,6 +69,20 @@ struct ProfileDetailView: View {
                 model.pendingOpenProfileAgent = nil
             } else {
                 tab = .overview
+            }
+            await model.syncRunningFromServer()
+            if isRunning && CookiesBackend.ready && model.cookies[profileId] == nil {
+                await model.loadCookies(profileId: profileId, silent: true)
+            }
+        }
+        .task(id: "\(profileId)-\(isRunning)") {
+            if isRunning && CookiesBackend.ready && model.cookies[profileId] == nil {
+                await model.loadCookies(profileId: profileId, silent: true)
+            }
+        }
+        .onChange(of: tab) { _, newTab in
+            if newTab == .cookies && CookiesBackend.ready {
+                Task { await model.loadCookies(profileId: profileId, silent: true) }
             }
         }
         // A refresh that changed this profile must be reflected, but not while
@@ -96,10 +121,73 @@ struct ProfileDetailView: View {
 
     // MARK: - Layout
 
+    private func subnavItems(draft: ProfileDraft) -> [SubnavTabItem<ProfileDetailTab>] {
+        let cookieCount = model.cookies[profileId]?.count
+        let fpReport = model.fingerprints[profileId]
+        let hasLiveAgent = model.agentTasks.contains { $0.profileId == profileId && $0.isLive }
+        return ProfileDetailTab.allCases.map { item in
+            switch item {
+            case .overview:
+                return SubnavTabItem(tab: item, title: item.title, icon: item.icon)
+            case .agent:
+                return SubnavTabItem(
+                    tab: item,
+                    title: item.title,
+                    icon: item.icon,
+                    badge: hasLiveAgent ? "LIVE" : nil,
+                    badgeTint: Palette.live
+                )
+            case .browser:
+                return SubnavTabItem(
+                    tab: item,
+                    title: item.title,
+                    icon: item.icon,
+                    badge: draft.settings.hasHardwareFootprint ? "CUSTOM" : nil,
+                    badgeTint: Palette.accent
+                )
+            case .cookies:
+                return SubnavTabItem(
+                    tab: item,
+                    title: item.title,
+                    icon: item.icon,
+                    badge: cookieCount.flatMap { $0 > 0 ? "\($0)" : nil },
+                    badgeTint: Palette.textDim
+                )
+            case .fingerprint:
+                let fpBadge: String?
+                let fpTint: Color
+                if let fpReport, fpReport.verified {
+                    if fpReport.isCoherent {
+                        fpBadge = "OK"
+                        fpTint = Palette.live
+                    } else {
+                        fpBadge = "!\(fpReport.findings.count)"
+                        fpTint = fpReport.fatalCount > 0 ? Palette.failed : Palette.starting
+                    }
+                } else {
+                    fpBadge = nil
+                    fpTint = Palette.textDim
+                }
+                return SubnavTabItem(
+                    tab: item,
+                    title: item.title,
+                    icon: item.icon,
+                    badge: fpBadge,
+                    badgeTint: fpTint
+                )
+            }
+        }
+    }
+
     private func content(draft: Binding<ProfileDraft>, profile: Profile) -> some View {
-        VStack(spacing: 0) {
+        let proxyName: String? = draft.wrappedValue.proxyId.flatMap { pid in
+            model.proxies.first(where: { $0.id == pid })?.name
+        }
+        return VStack(spacing: 0) {
             ProfileHeader(
                 profile: profile,
+                draft: draft.wrappedValue,
+                proxyName: proxyName,
                 isRunning: isRunning,
                 debugPort: model.running[profileId],
                 isBusy: isBusy,
@@ -115,12 +203,17 @@ struct ProfileDetailView: View {
                 },
                 onStop: { Task { await model.stop(profileId: profileId) } },
                 onSave: { Task { await model.save(profileId: profileId, spec: draft.wrappedValue.spec) } },
+                onRevert: { reload() },
+                onVerify: {
+                    tab = .fingerprint
+                    Task { await model.inspectFingerprint(profileId: profileId) }
+                },
                 onDuplicate: { Task { await model.duplicateProfile(id: profileId) } },
                 onDelete: { showingDeleteConfirm = true }
             )
 
             SubnavTabBar(
-                tabs: ProfileDetailTab.allCases.map { ($0, $0.title) },
+                items: subnavItems(draft: draft.wrappedValue),
                 selection: $tab
             )
 
@@ -128,6 +221,7 @@ struct ProfileDetailView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     switch tab {
                     case .overview:
+                        footprintSummaryCard(draft: draft)
                         identityCard(draft: draft)
                         attachmentsAndNetworkCard(draft: draft)
                         advancedCard(profile: profile)
@@ -169,6 +263,13 @@ struct ProfileDetailView: View {
                             onExport: { format in
                                 guard CookiesBackend.ready else { return nil }
                                 return await model.exportCookies(profileId: profileId, format: format)
+                            },
+                            onLaunchAndLoad: {
+                                Task {
+                                    let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
+                                    await model.launch(profileId: profileId, themed: themed)
+                                    await model.loadCookies(profileId: profileId)
+                                }
                             }
                         )
                     case .fingerprint:
@@ -205,6 +306,110 @@ struct ProfileDetailView: View {
 
     // MARK: - Cards
 
+    private static let colorPresets = [
+        "#4f8ef7", "#38e09b", "#ffc43d", "#ff6b6b", "#a78bfa", "#f472b6",
+    ]
+
+    private func footprintSummaryCard(draft: Binding<ProfileDraft>) -> some View {
+        let s = draft.wrappedValue.settings
+        let columns = [
+            GridItem(.flexible(minimum: 180), spacing: 10),
+            GridItem(.flexible(minimum: 180), spacing: 10),
+        ]
+        let osPlatform: String = {
+            if let ua = s.userAgent?.lowercased(), !ua.isEmpty {
+                if ua.contains("windows") { return "Windows · Chrome" }
+                if ua.contains("macintosh") || ua.contains("mac os x") {
+                    return ua.contains("version/") && !ua.contains("chrome/") ? "macOS · Safari" : "macOS · Chrome"
+                }
+                if ua.contains("linux") { return "Linux · Chrome" }
+            }
+            return "Host Default (macOS)"
+        }()
+        let gpuSummary: String = {
+            if let r = s.webglRenderer, !r.isEmpty {
+                return r
+            }
+            return "Host Apple Silicon / Metal"
+        }()
+        let cpuRamSummary: String = {
+            let cores = s.hardwareConcurrency.map { "\($0) cores" } ?? "8 cores (default)"
+            let mem = s.deviceMemory.map { "\($0) GB RAM" } ?? "8 GB RAM"
+            return "\(cores) · \(mem)"
+        }()
+        let screenSummary: String = {
+            if let w = s.screenWidth, let h = s.screenHeight {
+                return "\(w)×\(h)"
+            }
+            return "1440×900 / 1920×1080"
+        }()
+        let noiseSummary: String = {
+            var enabled: [String] = []
+            if s.canvasNoise { enabled.append("Canvas") }
+            if s.audioNoise { enabled.append("Audio") }
+            if s.clientRectsNoise { enabled.append("Rects") }
+            if s.mediaDevicesSpoof { enabled.append("Media") }
+            return enabled.isEmpty ? "Noise: Off" : "Noise: \(enabled.joined(separator: " + "))"
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                SectionLabel(text: "Active Footprint")
+                if s.hasHardwareFootprint {
+                    PillBadge(text: "COMMON CROWD BLUEPRINT", tint: Palette.accent)
+                } else {
+                    PillBadge(text: "HOST DEFAULT", tint: Palette.textDim)
+                }
+                Spacer()
+                Button {
+                    randomizeHardwareFootprint(draft: draft)
+                } label: {
+                    Label("Randomize Common", systemImage: "dice")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                .help("Pick a coherent common crowd fingerprint (UA, WebGL GPU, CPU/RAM, screen & noise seed)")
+
+                Button {
+                    tab = .browser
+                } label: {
+                    Label("Customize in Browser →", systemImage: "slider.horizontal.3")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
+            }
+
+            LazyVGrid(columns: columns, spacing: 10) {
+                MetricTile(
+                    icon: "desktopcomputer",
+                    label: "Platform & Browser",
+                    value: osPlatform,
+                    detail: s.userAgent ?? "Uses native Chrome user-agent",
+                    tint: Palette.accent
+                )
+                MetricTile(
+                    icon: "cpu",
+                    label: "CPU & Memory",
+                    value: cpuRamSummary,
+                    detail: "Common crowd hardware bucket",
+                    tint: Palette.live
+                )
+                MetricTile(
+                    icon: "cube.transparent",
+                    label: "WebGL GPU",
+                    value: s.webglVendor ?? "Google Inc.",
+                    detail: gpuSummary,
+                    tint: Palette.accent
+                )
+                MetricTile(
+                    icon: "display",
+                    label: "Display & Anti-Fingerprinting",
+                    value: screenSummary,
+                    detail: noiseSummary,
+                    tint: s.canvasNoise ? Palette.live : Palette.textDim
+                )
+            }
+        }
+    }
+
     private func identityCard(draft: Binding<ProfileDraft>) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel(text: "Profile")
@@ -215,7 +420,7 @@ struct ProfileDetailView: View {
                             .frame(maxWidth: 280)
                     }
                     FieldRow(label: "Colour") {
-                        HStack(spacing: 9) {
+                        HStack(spacing: 8) {
                             ColorPicker(
                                 "",
                                 selection: Binding(
@@ -225,9 +430,27 @@ struct ProfileDetailView: View {
                                 supportsOpacity: false
                             )
                             .labelsHidden()
-                            .frame(width: 60)
+                            .frame(width: 44)
+
+                            ForEach(Self.colorPresets, id: \.self) { swatch in
+                                let isSelected = draft.wrappedValue.color.lowercased() == swatch.lowercased()
+                                Button {
+                                    draft.wrappedValue.color = swatch
+                                } label: {
+                                    Circle()
+                                        .fill(Color(hex: swatch) ?? Palette.accent)
+                                        .frame(width: 16, height: 16)
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(isSelected ? Palette.text : Palette.strokeStrong, lineWidth: isSelected ? 2 : 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .help("Select \(swatch)")
+                            }
+
                             Text(draft.wrappedValue.color.uppercased())
-                                .font(Typo.mono)
+                                .font(Typo.monoSmall)
                                 .foregroundStyle(Palette.textDim)
                         }
                     }
@@ -266,17 +489,6 @@ struct ProfileDetailView: View {
                             Text("None").tag(String?.none)
                             ForEach(model.identities) { identity in
                                 Text("\(identity.timezone) · \(identity.language)").tag(String?.some(identity.id))
-                            }
-                        }
-                        .labelsHidden()
-                        .tint(Palette.accent)
-                        .frame(maxWidth: 320)
-                    }
-                    FieldRow(label: "Persona") {
-                        Picker("Persona", selection: draft.personaId) {
-                            Text("None").tag(String?.none)
-                            ForEach(model.personas) { persona in
-                                Text(PersonaDraft(persona: persona).summary).tag(String?.some(persona.id))
                             }
                         }
                         .labelsHidden()
@@ -365,6 +577,9 @@ struct ProfileDetailView: View {
 
     private func userAgentCard(draft: Binding<ProfileDraft>) -> some View {
         let mismatch = claimedOsMismatch(draft.wrappedValue)
+        let claimedOs: ClaimedOs? = draft.wrappedValue.identityId.flatMap { id in
+            model.identities.first(where: { $0.id == id })?.claimedOs
+        }
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
                 SectionLabel(text: "User Agent")
@@ -388,14 +603,14 @@ struct ProfileDetailView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
                             Button("Match \(mismatch.claimed.label)") {
-                                let targetPlatform: String = switch mismatch.claimed {
-                                case .macos: "macOS"
-                                case .windows: "Windows"
-                                case .linux: "Linux"
-                                }
-                                if let preset = UserAgentPreset.all.first(where: { $0.platform == targetPlatform }) {
-                                    draft.wrappedValue.settings.userAgent = preset.userAgent
-                                }
+                                let common = HardwareFootprintPreset.randomCommon(
+                                    for: mismatch.claimed,
+                                    avoidingUserAgent: draft.wrappedValue.settings.userAgent,
+                                    avoidingRenderer: draft.wrappedValue.settings.webglRenderer
+                                )
+                                var updated = draft.wrappedValue
+                                common.apply(to: &updated.settings, geometry: &updated.geometry, enableNoise: true)
+                                draft.wrappedValue = updated
                             }
                             .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: true))
                         }
@@ -406,7 +621,21 @@ struct ProfileDetailView: View {
                                 .strokeBorder(Palette.starting.opacity(0.4), lineWidth: 1)
                         )
                     }
-                    UserAgentStudio(userAgent: draft.settings.userAgent)
+                    UserAgentStudio(
+                        userAgent: draft.settings.userAgent,
+                        claimedOs: claimedOs,
+                        currentRenderer: draft.wrappedValue.settings.webglRenderer,
+                        onApplyFootprint: { footprint in
+                            var updated = draft.wrappedValue
+                            updated.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
+                            footprint.apply(
+                                to: &updated.settings,
+                                geometry: &updated.geometry,
+                                enableNoise: true
+                            )
+                            draft.wrappedValue = updated
+                        }
+                    )
                 }
             }
         }
@@ -702,27 +931,19 @@ struct ProfileDetailView: View {
         let claimed: ClaimedOs? = draft.wrappedValue.identityId.flatMap { id in
             model.identities.first(where: { $0.id == id })?.claimedOs
         }
-        let pool: [HardwareFootprintPreset]
-        switch claimed {
-        case .macos:
-            pool = HardwareFootprintPreset.all.filter { $0.platform == "macOS" }
-        case .windows:
-            pool = HardwareFootprintPreset.all.filter { $0.platform == "Windows" }
-        case .linux:
-            pool = HardwareFootprintPreset.all.filter { $0.platform == "Linux" }
-        case nil:
-            pool = HardwareFootprintPreset.all
-        }
-        if let chosen = pool.randomElement() ?? HardwareFootprintPreset.all.first {
-            var updated = draft.wrappedValue
-            updated.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
-            chosen.apply(
-                to: &updated.settings,
-                geometry: &updated.geometry,
-                enableNoise: true
-            )
-            draft.wrappedValue = updated
-        }
+        let chosen = HardwareFootprintPreset.randomCommon(
+            for: claimed,
+            avoidingUserAgent: draft.wrappedValue.settings.userAgent,
+            avoidingRenderer: draft.wrappedValue.settings.webglRenderer
+        )
+        var updated = draft.wrappedValue
+        updated.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
+        chosen.apply(
+            to: &updated.settings,
+            geometry: &updated.geometry,
+            enableNoise: true
+        )
+        draft.wrappedValue = updated
     }
 
     private func webglOsMismatch(_ draft: ProfileDraft) -> (message: String, preset: HardwareFootprintPreset)? {
@@ -938,21 +1159,36 @@ struct ProfileDetailView: View {
     /// The identifiers a user needs when reporting something, kept monospaced
     /// so they can be copied without a transcription slip.
     private func identifiersCard(profile: Profile) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Identifiers")
-            Card {
+        Card {
+            DisclosureGroup(isExpanded: $showIdentifiers) {
                 VStack(alignment: .leading, spacing: 8) {
                     idRow("ID", profile.id)
                     if let identityId = profile.identityId {
                         idRow("IDENTITY", identityId)
                     }
-                    if let personaId = profile.personaId {
-                        idRow("PERSONA", personaId)
-                    }
                     if let ip = profile.observedEgressIp {
                         idRow("EGRESS", ip)
                     }
                     idRow("CREATED", profile.createdAt)
+                }
+                .padding(.top, 8)
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Technical Identifiers")
+                        .font(Typo.small.weight(.medium))
+                        .foregroundStyle(Palette.textDim)
+                    Text(String(profile.id.prefix(8)))
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textFaint)
+                    Spacer()
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(profile.id, forType: .string)
+                    } label: {
+                        Label("Copy ID", systemImage: "doc.on.doc")
+                            .font(Typo.monoSmall)
+                    }
+                    .buttonStyle(SlabButtonStyle())
                 }
             }
         }
@@ -1013,6 +1249,8 @@ struct ProfileDetailView: View {
 
 private struct ProfileHeader: View {
     let profile: Profile
+    let draft: ProfileDraft
+    let proxyName: String?
     let isRunning: Bool
     let debugPort: Int?
     let isBusy: Bool
@@ -1021,42 +1259,65 @@ private struct ProfileHeader: View {
     let onLaunch: (Bool) -> Void
     let onStop: () -> Void
     let onSave: () -> Void
+    let onRevert: () -> Void
+    let onVerify: () -> Void
     let onDuplicate: () -> Void
     let onDelete: () -> Void
 
     @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
 
+    private var osLabel: String {
+        if let ua = draft.settings.userAgent?.lowercased(), !ua.isEmpty {
+            if ua.contains("windows") { return "WINDOWS" }
+            if ua.contains("macintosh") || ua.contains("mac os x") { return "MACOS" }
+            if ua.contains("linux") { return "LINUX" }
+        }
+        return "HOST OS"
+    }
+
     var body: some View {
         HStack(spacing: 12) {
-            profileLamp(profile.color, running: isRunning, size: 11)
+            profileLamp(draft.color, running: isRunning, size: 12)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(profile.name)
-                    .font(Typo.title)
-                    .foregroundStyle(Palette.text)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(draft.name.isEmpty ? profile.name : draft.name)
+                        .font(Typo.title)
+                        .foregroundStyle(Palette.text)
+                    if isDirty {
+                        PillBadge(text: "UNSAVED EDITS", tint: Palette.starting)
+                    }
+                }
                 HStack(spacing: 6) {
                     if isRunning, let debugPort {
-                        Text("RUNNING")
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.live)
-                        Text("cdp://127.0.0.1:\(debugPort)")
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
+                        PillBadge(text: "RUNNING · :\(debugPort)", tint: Palette.live)
                     } else {
-                        Text("STOPPED")
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
+                        PillBadge(text: "READY", tint: Palette.textDim)
                     }
+                    PillBadge(
+                        text: proxyName.map { "PROXY · \($0.uppercased())" } ?? "DIRECT",
+                        tint: proxyName != nil ? Palette.accent : Palette.textDim
+                    )
+                    PillBadge(
+                        text: osLabel,
+                        tint: draft.settings.hasHardwareFootprint ? Palette.accent : Palette.textDim
+                    )
                 }
             }
 
             Spacer(minLength: 12)
 
             if isRunning {
+                Button(action: onVerify) {
+                    Label("Verify", systemImage: "checkmark.shield")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                .help("Probe the live browser's fingerprint consistency")
+
                 Button(action: onStop) {
                     Label("Stop", systemImage: "stop.fill")
                 }
-                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                .buttonStyle(SlabButtonStyle(tint: Palette.failed, filled: true))
                 .disabled(isBusy)
             } else {
                 // Menu must not use SlabButtonStyle — custom ButtonStyle swallows
@@ -1095,6 +1356,14 @@ private struct ProfileHeader: View {
                 .disabled(isBusy || !serverUp)
                 .help("Default launch follows Preferences → Launch themed by default")
                 .accessibilityLabel(primaryTitle)
+            }
+
+            if isDirty {
+                Button(action: onRevert) {
+                    Text("Revert")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
+                .help("Discard unsaved changes")
             }
 
             Button(action: onSave) {
@@ -1204,62 +1473,157 @@ struct UserAgentPreset: Identifiable, Hashable, Sendable {
     let platform: String
     let icon: String
     let userAgent: String
+    let footprint: HardwareFootprintPreset
 
     static let all: [UserAgentPreset] = [
         UserAgentPreset(
-            id: "macos-chrome",
-            name: "Chrome 133 (macOS)",
-            platform: "macOS",
-            icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
-        ),
-        UserAgentPreset(
-            id: "macos-safari",
-            name: "Safari 18.3 (macOS)",
-            platform: "macOS",
-            icon: "safari",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15"
-        ),
-        UserAgentPreset(
             id: "win-chrome",
-            name: "Chrome 133 (Windows 11)",
+            name: "Chrome 131 (Windows 11)",
             platform: "Windows",
             icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            footprint: HardwareFootprintPreset(
+                id: "win-chrome",
+                name: "Chrome 131 · Intel UHD Graphics",
+                platform: "Windows",
+                icon: "desktopcomputer",
+                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                hardwareConcurrency: 8,
+                deviceMemory: 8,
+                webglVendor: "Google Inc. (Intel)",
+                webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                windowWidth: 1920,
+                windowHeight: 1080
+            )
+        ),
+        UserAgentPreset(
+            id: "win-chrome-134",
+            name: "Chrome 134 (Windows 11)",
+            platform: "Windows",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+            footprint: HardwareFootprintPreset(
+                id: "win-chrome-134",
+                name: "Chrome 134 · Intel Iris Xe",
+                platform: "Windows",
+                icon: "laptopcomputer",
+                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+                hardwareConcurrency: 8,
+                deviceMemory: 8,
+                webglVendor: "Google Inc. (Intel)",
+                webglRenderer: "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                windowWidth: 1920,
+                windowHeight: 1080
+            )
+        ),
+        UserAgentPreset(
+            id: "macos-chrome",
+            name: "Chrome 131 (macOS)",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            footprint: HardwareFootprintPreset(
+                id: "macos-chrome",
+                name: "Chrome 131 · Apple M1",
+                platform: "macOS",
+                icon: "laptopcomputer",
+                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                hardwareConcurrency: 8,
+                deviceMemory: 8,
+                webglVendor: "Google Inc. (Apple)",
+                webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
+                windowWidth: 1440,
+                windowHeight: 900
+            )
+        ),
+        UserAgentPreset(
+            id: "macos-chrome-134",
+            name: "Chrome 134 (macOS)",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+            footprint: HardwareFootprintPreset(
+                id: "macos-chrome-134",
+                name: "Chrome 134 · Apple M1",
+                platform: "macOS",
+                icon: "laptopcomputer",
+                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+                hardwareConcurrency: 8,
+                deviceMemory: 8,
+                webglVendor: "Google Inc. (Apple)",
+                webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
+                windowWidth: 1440,
+                windowHeight: 900
+            )
         ),
         UserAgentPreset(
             id: "win-edge",
-            name: "Edge 133 (Windows 11)",
+            name: "Edge 131 (Windows 11)",
             platform: "Windows",
             icon: "window.shade.closed",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36 Edg/133.0.0.0"
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+            footprint: HardwareFootprintPreset(
+                id: "win-edge",
+                name: "Edge 131 · Intel UHD Graphics",
+                platform: "Windows",
+                icon: "window.shade.closed",
+                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+                hardwareConcurrency: 8,
+                deviceMemory: 8,
+                webglVendor: "Google Inc. (Intel)",
+                webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                windowWidth: 1920,
+                windowHeight: 1080
+            )
         ),
         UserAgentPreset(
             id: "linux-chrome",
-            name: "Chrome 133 (Linux)",
+            name: "Chrome 131 (Linux)",
             platform: "Linux",
             icon: "terminal",
-            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
-        ),
-        UserAgentPreset(
-            id: "ios-safari",
-            name: "Safari 18.3 (iPhone 16 Pro)",
-            platform: "iOS",
-            icon: "iphone",
-            userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            footprint: HardwareFootprintPreset(
+                id: "linux-chrome",
+                name: "Chrome 131 · Mesa Intel UHD 620",
+                platform: "Linux",
+                icon: "terminal",
+                userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                hardwareConcurrency: 8,
+                deviceMemory: 8,
+                webglVendor: "Google Inc. (Intel)",
+                webglRenderer: "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)",
+                windowWidth: 1920,
+                windowHeight: 1080
+            )
         ),
         UserAgentPreset(
             id: "android-chrome",
-            name: "Chrome 133 (Pixel 9)",
+            name: "Chrome 131 (Pixel 9)",
             platform: "Android",
             icon: "phone",
-            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
+            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+            footprint: HardwareFootprintPreset(
+                id: "android-chrome",
+                name: "Pixel 9 Mobile",
+                platform: "Android",
+                icon: "phone",
+                userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+                hardwareConcurrency: 8,
+                deviceMemory: 8,
+                webglVendor: "Google Inc. (ARM)",
+                webglRenderer: "ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)",
+                windowWidth: 412,
+                windowHeight: 915
+            )
         ),
     ]
 }
 
 struct UserAgentStudio: View {
     @Binding var userAgent: String?
+    var claimedOs: ClaimedOs? = nil
+    var currentRenderer: String? = nil
+    var onApplyFootprint: ((HardwareFootprintPreset) -> Void)? = nil
     @State private var copied: Bool = false
 
     private var isOverridden: Binding<Bool> {
@@ -1269,7 +1633,16 @@ struct UserAgentStudio: View {
                 withAnimation(Harmonica.spring()) {
                     if enabled {
                         if userAgent == nil || (userAgent?.isEmpty ?? true) {
-                            userAgent = UserAgentPreset.all.first?.userAgent
+                            let common = HardwareFootprintPreset.randomCommon(
+                                for: claimedOs,
+                                avoidingUserAgent: userAgent,
+                                avoidingRenderer: currentRenderer
+                            )
+                            if let onApplyFootprint {
+                                onApplyFootprint(common)
+                            } else {
+                                userAgent = common.userAgent
+                            }
                         }
                     } else {
                         userAgent = nil
@@ -1287,13 +1660,32 @@ struct UserAgentStudio: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             // Mode Header Row
-            HStack {
+            HStack(spacing: 8) {
                 Toggle("Override user agent string", isOn: isOverridden)
                     .toggleStyle(.switch)
                     .font(Typo.body)
                     .foregroundStyle(Palette.text)
 
                 Spacer()
+
+                Button {
+                    withAnimation(Harmonica.spring()) {
+                        let common = HardwareFootprintPreset.randomCommon(
+                            for: claimedOs,
+                            avoidingUserAgent: userAgent,
+                            avoidingRenderer: currentRenderer
+                        )
+                        if let onApplyFootprint {
+                            onApplyFootprint(common)
+                        } else {
+                            userAgent = common.userAgent
+                        }
+                    }
+                } label: {
+                    Label("Randomize Common", systemImage: "dice")
+                        .font(Typo.monoSmall)
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
 
                 if isOverridden.wrappedValue {
                     Button {
@@ -1343,7 +1735,11 @@ struct UserAgentStudio: View {
                             let isSelected = userAgent == preset.userAgent
                             Button {
                                 withAnimation(Harmonica.spring()) {
-                                    userAgent = preset.userAgent
+                                    if let onApplyFootprint {
+                                        onApplyFootprint(preset.footprint)
+                                    } else {
+                                        userAgent = preset.userAgent
+                                    }
                                 }
                             } label: {
                                 HStack(spacing: 6) {

@@ -110,8 +110,6 @@ pub struct ArchiveInspectView {
     pub file_count: usize,
     /// True when the archive carries an embedded identity section.
     pub has_identity: bool,
-    /// True when the archive carries an embedded persona section.
-    pub has_persona: bool,
 }
 
 impl ArchiveInspectView {
@@ -122,7 +120,6 @@ impl ArchiveInspectView {
             source_profile_id: inspected.manifest.profile.id,
             file_count: inspected.file_count,
             has_identity: inspected.manifest.identity.is_some(),
-            has_persona: inspected.manifest.persona.is_some(),
         }
     }
 }
@@ -418,7 +415,7 @@ pub async fn export_profile(
 
     let data_root = launcher.data_root();
     let data_dir = user_data_dir(data_root, id);
-    let manifest = Manifest::new(profile.clone(), None, None);
+    let manifest = Manifest::new(profile.clone(), None);
 
     std::fs::create_dir_all(archives_dir(data_root))
         .map_err(|source| ArchiveOpError::Internal(format!("creating archives dir: {source}")))?;
@@ -551,8 +548,8 @@ fn sanitise_imported_manifest(manifest: &mut Manifest) -> Result<(), ArchiveOpEr
 
 /// Unpacks an archive into a new profile directory and inserts the store row.
 ///
-/// The imported profile always gets a fresh id (library rule). Proxy, identity,
-/// and persona attachments are cleared so a transfer cannot leave dangling
+/// The imported profile always gets a fresh id (library rule). Proxy and
+/// identity attachments are cleared so a transfer cannot leave dangling
 /// foreign keys on the destination machine.
 pub async fn import_archive(
     service: &Service,
@@ -594,7 +591,6 @@ pub async fn import_archive(
     };
 
     manifest.profile.identity_id = None;
-    manifest.profile.persona_id = None;
     manifest.profile.proxy_id = None;
     manifest.profile.observed_egress_ip = None;
     // Archives can carry unusable window sizes (e.g. 1×1). Reset to
@@ -986,7 +982,7 @@ mod tests {
         let t = Tmp::new();
         let (service, launcher) = service_and_launcher(t.path());
         let profile = service.create_profile("evil".into()).await.unwrap();
-        let m = Manifest::new(profile, None, None);
+        let m = Manifest::new(profile, None);
 
         std::fs::create_dir_all(t.path().join("archives")).unwrap();
         let arc = t.path().join("archives/evil.zip");
@@ -1010,7 +1006,7 @@ mod tests {
         let (service, launcher) = service_and_launcher(t.path());
         let mut profile = service.create_profile("padded".into()).await.unwrap();
         profile.name = "  padded  ".into();
-        let m = Manifest::new(profile, None, None);
+        let m = Manifest::new(profile, None);
 
         std::fs::create_dir_all(t.path().join("archives")).unwrap();
         let arc = t.path().join("archives/name.zip");
@@ -1038,7 +1034,7 @@ mod tests {
         {
             let mut profile = service.create_profile("named".into()).await.unwrap();
             profile.name = bad;
-            let m = Manifest::new(profile, None, None);
+            let m = Manifest::new(profile, None);
             let rel = format!("archives/name-{i}.zip");
             let json = manifest_json(&m);
             write_zip(&t.path().join(&rel), &[("manifest.json", &json)]);
@@ -1057,7 +1053,7 @@ mod tests {
         // A CRLF in the user agent is header splitting, not cosmetics: this
         // string reaches the engine as a header value.
         profile.settings.user_agent = Some("Mozilla/5.0\r\nX-Injected: 1".into());
-        let m = Manifest::new(profile, None, None);
+        let m = Manifest::new(profile, None);
 
         std::fs::create_dir_all(t.path().join("archives")).unwrap();
         let arc = t.path().join("archives/ua.zip");
@@ -1082,7 +1078,7 @@ mod tests {
         let here = ext.to_string_lossy().into_owned();
         let mut profile = service.create_profile("exts".into()).await.unwrap();
         profile.settings.extensions = vec![here.clone(), "/from/another/machine/ext".into()];
-        let m = Manifest::new(profile, None, None);
+        let m = Manifest::new(profile, None);
 
         std::fs::create_dir_all(t.path().join("archives")).unwrap();
         let arc = t.path().join("archives/ext.zip");

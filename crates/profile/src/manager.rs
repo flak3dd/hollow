@@ -83,21 +83,14 @@ impl<'a> ProfileManager<'a> {
         &self,
         name: String,
         identity: Option<hollow_core::GeoIdentity>,
-        persona: Option<hollow_core::Persona>,
     ) -> Result<Profile, ProfileError> {
         if let Some(i) = &identity {
             i.validate()?;
-        }
-        if let Some(p) = &persona {
-            p.validate()?;
         }
 
         let mut profile = Profile::new(name)?;
         if let Some(i) = &identity {
             profile = profile.with_identity(i);
-        }
-        if let Some(p) = &persona {
-            profile.persona_id = Some(p.id);
         }
 
         let dir = self.profile_dir(&profile.id);
@@ -109,7 +102,7 @@ impl<'a> ProfileManager<'a> {
             path: data_dir.clone(),
             source,
         })?;
-        self.write_manifest(&Manifest::new(profile.clone(), identity, persona))?;
+        self.write_manifest(&Manifest::new(profile.clone(), identity))?;
 
         store::upsert_profile(self.conn, &profile)?;
         Ok(profile)
@@ -123,7 +116,7 @@ impl<'a> ProfileManager<'a> {
         }
         p.name = name;
         p.touch();
-        // Carry identity/persona across from the existing manifest, but with
+        // Carry the identity across from the existing manifest, but with
         // the *updated* profile - writing the old manifest back would silently
         // revert the rename on disk while the row said otherwise.
         let mut manifest = self.read_manifest_or_current(&p)?;
@@ -196,7 +189,7 @@ impl<'a> ProfileManager<'a> {
                 })
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Ok(Manifest::new(profile.clone(), None, None))
+                Ok(Manifest::new(profile.clone(), None))
             }
             Err(source) => Err(ProfileError::Io { path, source }),
         }
@@ -281,21 +274,12 @@ mod tests {
     fn create_materialises_directory_and_row() {
         let f = Fixture::new();
         let m = f.mgr();
-        let p = m.create("alpha".into(), None, None).unwrap();
+        let p = m.create("alpha".into(), None).unwrap();
 
         assert!(m.user_data_dir(&p.id).is_dir());
         assert!(m.manifest_path(&p.id).is_file());
         assert_eq!(m.get(&p.id).unwrap().name, "alpha");
         assert_eq!(store::count_profiles(&f.conn).unwrap(), 1);
-    }
-
-    #[test]
-    fn invalid_persona_is_rejected_before_any_write() {
-        let f = Fixture::new();
-        let m = f.mgr();
-        let bad = hollow_core::Persona::new().with_field("email", "nope");
-        assert!(m.create("alpha".into(), None, Some(bad)).is_err());
-        assert_eq!(store::count_profiles(&f.conn).unwrap(), 0);
     }
 
     #[test]
@@ -306,7 +290,7 @@ mod tests {
             timezone: "bad zone".to_string(),
             ..Default::default()
         };
-        assert!(m.create("alpha".into(), Some(id), None).is_err());
+        assert!(m.create("alpha".into(), Some(id)).is_err());
         assert_eq!(store::count_profiles(&f.conn).unwrap(), 0);
     }
 
@@ -315,21 +299,17 @@ mod tests {
         let f = Fixture::new();
         let m = f.mgr();
         let ident = hollow_core::GeoIdentity::new("Australia/Melbourne", "en-AU", -37.8, 144.9);
-        let persona = hollow_core::Persona::new().with_field("email", "a@example.com");
-        let p = m
-            .create("alpha".into(), Some(ident), Some(persona))
-            .unwrap();
+        let p = m.create("alpha".into(), Some(ident)).unwrap();
 
         let loaded = m.read_manifest_or_current(&p).unwrap();
         assert_eq!(loaded.identity.unwrap().language, "en-AU");
-        assert_eq!(loaded.persona.unwrap().get("email"), Some("a@example.com"));
     }
 
     #[test]
     fn rename_persists_to_both_row_and_manifest() {
         let f = Fixture::new();
         let m = f.mgr();
-        let p = m.create("alpha".into(), None, None).unwrap();
+        let p = m.create("alpha".into(), None).unwrap();
         let renamed = m.rename(&p.id, "beta".into()).unwrap();
         assert_eq!(renamed.name, "beta");
         assert_eq!(m.get(&p.id).unwrap().name, "beta");
@@ -341,7 +321,7 @@ mod tests {
     fn delete_removes_disk_and_row() {
         let f = Fixture::new();
         let m = f.mgr();
-        let p = m.create("alpha".into(), None, None).unwrap();
+        let p = m.create("alpha".into(), None).unwrap();
         let dir = m.profile_dir(&p.id);
         m.delete(&p.id).unwrap();
         assert!(!dir.exists());
@@ -371,7 +351,7 @@ mod tests {
     #[test]
     fn delete_of_an_existing_profile_succeeds() {
         let f = Fixture::new();
-        let p = f.mgr().create("alpha".into(), None, None).unwrap();
+        let p = f.mgr().create("alpha".into(), None).unwrap();
         assert!(f.mgr().delete(&p.id).is_ok());
         assert!(f.mgr().delete(&p.id).is_err());
     }
@@ -380,7 +360,7 @@ mod tests {
     fn missing_manifest_degrades_instead_of_failing() {
         let f = Fixture::new();
         let m = f.mgr();
-        let p = m.create("alpha".into(), None, None).unwrap();
+        let p = m.create("alpha".into(), None).unwrap();
         std::fs::remove_file(m.manifest_path(&p.id)).unwrap();
 
         let loaded = m.read_manifest_or_current(&p).unwrap();
@@ -392,7 +372,7 @@ mod tests {
     fn corrupt_manifest_is_an_error_not_a_silent_reset() {
         let f = Fixture::new();
         let m = f.mgr();
-        let p = m.create("alpha".into(), None, None).unwrap();
+        let p = m.create("alpha".into(), None).unwrap();
         std::fs::write(m.manifest_path(&p.id), b"{ not json").unwrap();
         assert!(m.read_manifest_or_current(&p).is_err());
     }
@@ -401,7 +381,7 @@ mod tests {
     fn future_manifest_version_is_refused() {
         let f = Fixture::new();
         let m = f.mgr();
-        let p = m.create("alpha".into(), None, None).unwrap();
+        let p = m.create("alpha".into(), None).unwrap();
         std::fs::write(
             m.manifest_path(&p.id),
             br#"{"manifest_version":99,"profile":{}}"#,
@@ -417,8 +397,8 @@ mod tests {
     fn list_marks_running_profiles() {
         let f = Fixture::new();
         let m = f.mgr();
-        let a = m.create("alpha".into(), None, None).unwrap();
-        let b = m.create("beta".into(), None, None).unwrap();
+        let a = m.create("alpha".into(), None).unwrap();
+        let b = m.create("beta".into(), None).unwrap();
 
         let listed = m.list(&[b.id]).unwrap();
         let by_id: std::collections::HashMap<_, _> =
@@ -431,8 +411,8 @@ mod tests {
     fn profile_dirs_are_unique_per_profile() {
         let f = Fixture::new();
         let m = f.mgr();
-        let a = m.create("same-name".into(), None, None).unwrap();
-        let b = m.create("same-name".into(), None, None).unwrap();
+        let a = m.create("same-name".into(), None).unwrap();
+        let b = m.create("same-name".into(), None).unwrap();
         assert_ne!(a.id, b.id);
         assert_ne!(m.profile_dir(&a.id), m.profile_dir(&b.id));
     }
@@ -441,9 +421,8 @@ mod tests {
     fn write_manifest_leaves_no_temp_file() {
         let f = Fixture::new();
         let m = f.mgr();
-        let p = m.create("alpha".into(), None, None).unwrap();
-        m.write_manifest(&Manifest::new(p.clone(), None, None))
-            .unwrap();
+        let p = m.create("alpha".into(), None).unwrap();
+        m.write_manifest(&Manifest::new(p.clone(), None)).unwrap();
         let leftovers: Vec<_> = std::fs::read_dir(m.profile_dir(&p.id))
             .unwrap()
             .flatten()

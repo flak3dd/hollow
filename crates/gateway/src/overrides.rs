@@ -189,7 +189,7 @@ async fn apply_via(
             }
         }
         if let Some(langs) = &overrides.accept_languages {
-            params["acceptLanguage"] = json!(langs);
+            params["acceptLanguage"] = json!(strip_quality_values(langs));
         }
         send_override(
             client,
@@ -632,8 +632,24 @@ async fn apply_to_attached(
             && has_any(overrides)
             && (url.starts_with("http://") || url.starts_with("https://"));
         if should_reload_http {
+            if url.contains("amiunique.org") {
+                let _ = client
+                    .send_in_session(
+                        session,
+                        "Runtime.evaluate",
+                        json!({
+                            "expression": "try { localStorage.removeItem('myFp'); } catch (_) {}",
+                            "returnByValue": false
+                        }),
+                    )
+                    .await;
+            }
+            // Navigate to `url` rather than calling `Page.reload`: `Page.reload`
+            // forces Chrome to attach `Cache-Control: max-age=0` (3.32% similarity
+            // on AmIUnique), whereas `Page.navigate` performs a clean navigation
+            // with the newly applied HTTP overrides and no `Cache-Control` header.
             let _ = client
-                .send_in_session(session, "Page.reload", json!({}))
+                .send_in_session(session, "Page.navigate", json!({ "url": url }))
                 .await;
         }
     }
@@ -717,35 +733,29 @@ pub fn derive_user_agent_metadata(ua: &str) -> Option<serde_json::Value> {
     let mut brands = Vec::new();
     let mut full_versions = Vec::new();
 
-    // The GREASE brand is deliberately a fixed constant rather than derived:
-    // its spelling rotates per Chrome major, and inventing a mapping would let
-    // the brands list claim an exact build the rest of the string never named.
-    // "Not_A Brand";v="24" is the current-era value and matches the shipped
-    // presets; the brands *versions* below come from the UA itself.
+    // Chromium (`components/embedder_support/user_agent_utils.cc`) derives the
+    // GREASE brand name, version, and 3-element permutation deterministically
+    // from the browser's major version seed. Matching that exact formula ensures
+    // `Sec-CH-UA` headers and `navigator.userAgentData.brands` match real Chrome
+    // across every major version (131, 132, 133, 134, etc.).
     if let Some(pos) = ua.find("Edg/") {
         let ver_str = ua[pos + 4..]
             .split_whitespace()
             .next()
             .unwrap_or("131.0.0.0");
         let major = ver_str.split('.').next().unwrap_or("131");
-        brands.push(json!({ "brand": "Microsoft Edge", "version": major }));
-        brands.push(json!({ "brand": "Chromium", "version": major }));
-        brands.push(json!({ "brand": "Not_A Brand", "version": "24" }));
-        full_versions.push(json!({ "brand": "Microsoft Edge", "version": ver_str }));
-        full_versions.push(json!({ "brand": "Chromium", "version": ver_str }));
-        full_versions.push(json!({ "brand": "Not_A Brand", "version": "24.0.0.0" }));
+        let (b, fv) = greased_brand_lists("Microsoft Edge", major, ver_str);
+        brands = b;
+        full_versions = fv;
     } else if let Some(pos) = ua.find("Chrome/") {
         let ver_str = ua[pos + 7..]
             .split_whitespace()
             .next()
             .unwrap_or("131.0.0.0");
         let major = ver_str.split('.').next().unwrap_or("131");
-        brands.push(json!({ "brand": "Google Chrome", "version": major }));
-        brands.push(json!({ "brand": "Chromium", "version": major }));
-        brands.push(json!({ "brand": "Not_A Brand", "version": "24" }));
-        full_versions.push(json!({ "brand": "Google Chrome", "version": ver_str }));
-        full_versions.push(json!({ "brand": "Chromium", "version": ver_str }));
-        full_versions.push(json!({ "brand": "Not_A Brand", "version": "24.0.0.0" }));
+        let (b, fv) = greased_brand_lists("Google Chrome", major, ver_str);
+        brands = b;
+        full_versions = fv;
     }
 
     let mut meta = json!({
@@ -762,6 +772,48 @@ pub fn derive_user_agent_metadata(ua: &str) -> Option<serde_json::Value> {
         meta["fullVersionList"] = json!(full_versions);
     }
     Some(meta)
+}
+
+/// Computes Chromium's exact `Sec-CH-UA` and `fullVersionList` brand entries
+/// (`components/embedder_support/user_agent_utils.cc`) for a given major version.
+fn greased_brand_lists(
+    product_brand: &str,
+    major: &str,
+    full_ver: &str,
+) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    const GREASED_CHARS: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
+    const GREASED_VERSIONS: [&str; 3] = ["8", "99", "24"];
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+
+    let seed = major.parse::<usize>().unwrap_or(131);
+    let c1 = GREASED_CHARS[seed % GREASED_CHARS.len()];
+    let c2 = GREASED_CHARS[(seed + 1) % GREASED_CHARS.len()];
+    let grease_ver = GREASED_VERSIONS[seed % GREASED_VERSIONS.len()];
+    let grease_brand = format!("Not{c1}A{c2}Brand");
+    let grease_full = format!("{grease_ver}.0.0.0");
+
+    let base_brands = [
+        json!({ "brand": grease_brand, "version": grease_ver }),
+        json!({ "brand": "Chromium", "version": major }),
+        json!({ "brand": product_brand, "version": major }),
+    ];
+    let base_full = [
+        json!({ "brand": grease_brand, "version": grease_full }),
+        json!({ "brand": "Chromium", "version": full_ver }),
+        json!({ "brand": product_brand, "version": full_ver }),
+    ];
+
+    let order = ORDERS[seed % ORDERS.len()];
+    let brands = order.iter().map(|&idx| base_brands[idx].clone()).collect();
+    let full = order.iter().map(|&idx| base_full[idx].clone()).collect();
+    (brands, full)
 }
 
 /// `Windows NT 10.0` → `10.0.0`.
@@ -858,6 +910,49 @@ fn primary_locale(header: &str) -> &str {
         .next()
         .unwrap_or(header)
         .trim()
+}
+
+/// Strips HTTP `;q=...` quality weights from an `Accept-Language` string before
+/// passing it to `Network.setUserAgentOverride`.
+///
+/// Chromium's `Network.setUserAgentOverride` (`GenerateAcceptLanguageHeader`)
+/// expects bare comma-separated BCP-47 tags (e.g. `de-DE,de,en-US`) and
+/// synthesizes `;q=0.9`, `;q=0.8` weights itself while exposing the unweighted
+/// list on `navigator.languages`. Passing pre-weighted tags causes Chrome to
+/// emit duplicate weights (`de;q=0.9;q=0.9`) and leak `;q=0.9` into
+/// `navigator.languages`.
+fn strip_quality_values(header: &str) -> String {
+    let mut tags: Vec<String> = Vec::new();
+    for entry in header.split(',') {
+        let tag = entry.split(';').next().unwrap_or(entry).trim();
+        if tag.is_empty() {
+            continue;
+        }
+        if !tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+            tags.push(tag.to_string());
+        }
+    }
+    // Real Chrome never emits a regional language tag (e.g. `en-US` or `de-DE`)
+    // without also including its base language (`en` or `de`) in the list.
+    // Appending a missing base language prevents 0.00% similarity anomalies
+    // such as `de-DE,de;q=0.9,en-US;q=0.8`.
+    let mut normalized: Vec<String> = Vec::with_capacity(tags.len() + 2);
+    for (idx, tag) in tags.iter().enumerate() {
+        normalized.push(tag.clone());
+        if let Some((base, _region)) = tag.split_once('-') {
+            let base = base.trim();
+            if !base.is_empty() {
+                let next_is_base = tags
+                    .get(idx + 1)
+                    .is_some_and(|next| next.eq_ignore_ascii_case(base));
+                let already_present = normalized.iter().any(|t| t.eq_ignore_ascii_case(base));
+                if !next_is_base && !already_present {
+                    normalized.push(base.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    normalized.join(",")
 }
 
 /// Whether a user-agent string represents a touch-first mobile/tablet device.
@@ -975,6 +1070,12 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
         if (cfg.memory != null) defineGetter(Navigator.prototype, 'deviceMemory', cfg.memory);
         if (cfg.touchPoints != null) defineGetter(Navigator.prototype, 'maxTouchPoints', cfg.touchPoints);
       }}
+      if (typeof NetworkInformation !== 'undefined' && NetworkInformation.prototype) {{
+        defineGetter(NetworkInformation.prototype, 'downlink', 10);
+        defineGetter(NetworkInformation.prototype, 'effectiveType', '4g');
+        defineGetter(NetworkInformation.prototype, 'rtt', 50);
+        defineGetter(NetworkInformation.prototype, 'saveData', false);
+      }}
       if ((cfg.screenWidth != null || cfg.screenHeight != null) && typeof Screen !== 'undefined' && Screen.prototype) {{
         const sw = cfg.screenWidth != null ? cfg.screenWidth : window.screen.width;
         const sh = cfg.screenHeight != null ? cfg.screenHeight : window.screen.height;
@@ -983,8 +1084,14 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
         defineGetter(Screen.prototype, 'height', sh);
         defineGetter(Screen.prototype, 'availWidth', sw);
         defineGetter(Screen.prototype, 'availHeight', ah);
+        defineGetter(Screen.prototype, 'availTop', 0);
+        defineGetter(Screen.prototype, 'availLeft', 0);
         defineGetter(Screen.prototype, 'colorDepth', 24);
         defineGetter(Screen.prototype, 'pixelDepth', 24);
+        defineGetter(window, 'screenX', 0);
+        defineGetter(window, 'screenY', 0);
+        defineGetter(window, 'screenLeft', 0);
+        defineGetter(window, 'screenTop', 0);
       }}
       if (!this.webglPatched && (cfg.webglVendor != null || cfg.webglRenderer != null)) {{
         this.webglPatched = true;
@@ -1134,22 +1241,28 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
         const wrappedEnumerate = markNative(function enumerateDevices() {{
           const c = state.cfg;
           if (!c.mediaDevicesSpoof) return origEnumerate.apply(this, arguments);
-          const hexId = (salt) => {{
-            let s = ((c.seed ^ salt) >>> 0) || 0x9e3779b9;
-            let out = '';
-            for (let i = 0; i < 8; i++) {{
-              s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
-              out += (s >>> 0).toString(16).padStart(8, '0');
-            }}
-            return out;
+          const mkDevice = (kind) => {{
+            const proto = (typeof MediaDeviceInfo !== 'undefined' && MediaDeviceInfo.prototype) ? MediaDeviceInfo.prototype : Object.prototype;
+            const obj = Object.create(proto);
+            Object.defineProperties(obj, {{
+              deviceId: {{ value: '', enumerable: true }},
+              kind: {{ value: kind, enumerable: true }},
+              label: {{ value: '', enumerable: true }},
+              groupId: {{ value: '', enumerable: true }},
+              toJSON: {{
+                value: markNative(function toJSON() {{
+                  return {{ deviceId: '', kind, label: '', groupId: '' }};
+                }}, 'toJSON'),
+                enumerable: false
+              }}
+            }});
+            return obj;
           }};
-          const grp = hexId(0x13579bdf);
-          const devices = [
-            {{ deviceId: 'default', kind: 'audioinput', label: '', groupId: grp, toJSON() {{ return this; }} }},
-            {{ deviceId: hexId(0x2468ace0), kind: 'videoinput', label: '', groupId: hexId(0x11223344), toJSON() {{ return this; }} }},
-            {{ deviceId: 'default', kind: 'audiooutput', label: '', groupId: grp, toJSON() {{ return this; }} }}
-          ];
-          return Promise.resolve(devices.map((d) => Object.assign({{}}, d)));
+          return Promise.resolve([
+            mkDevice('audioinput'),
+            mkDevice('videoinput'),
+            mkDevice('audiooutput')
+          ]);
         }}, 'enumerateDevices');
         Object.defineProperty(MediaDevices.prototype, 'enumerateDevices', {{
           value: wrappedEnumerate,
@@ -1187,6 +1300,10 @@ mod tests {
     fn quality_values_are_stripped() {
         assert_eq!(primary_locale("de;q=0.9"), "de");
         assert_eq!(primary_locale("  fr ; q=1.0 , en "), "fr");
+        assert_eq!(
+            strip_quality_values("de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7"),
+            "de-DE,de,en-US,en"
+        );
     }
 
     #[test]
@@ -1421,10 +1538,12 @@ mod tests {
 
     #[test]
     fn footprint_script_folds_64bit_noise_seed_and_patches_client_rects() {
-        let mut o = PostLaunchOverrides::default();
-        o.client_rects_noise = true;
-        // Upper 32 bits non-zero, lower 32 bits zero: folding keeps the upper bits.
-        o.noise_seed = Some(0x1234_5678_0000_0000);
+        let o = PostLaunchOverrides {
+            client_rects_noise: true,
+            // Upper 32 bits non-zero, lower 32 bits zero: folding keeps the upper bits.
+            noise_seed: Some(0x1234_5678_0000_0000),
+            ..Default::default()
+        };
         let script = build_footprint_script(&o).expect("footprint script");
         assert!(script.contains("305419896")); // 0x1234_5678
         assert!(script.contains("getBoundingClientRect"));

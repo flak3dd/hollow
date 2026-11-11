@@ -24,7 +24,7 @@ struct ArchivesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SectionLabel(text: "Archives", trailing: "unsigned")
-            Text("Profile archives are not signed or notarized. Only import files you exported yourself or trust completely. Import clears proxy, identity, and persona attachments on the new profile.")
+            Text("Profile archives are not signed or notarized. Only import files you exported yourself or trust completely. Import clears proxy and identity attachments on the new profile.")
                 .font(Typo.small)
                 .foregroundStyle(Palette.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -100,7 +100,6 @@ struct ArchivesView: View {
                             meta("VERSION", "\(inspectResult.manifestVersion)")
                             meta("FILES", "\(inspectResult.fileCount)")
                             meta("IDENTITY", inspectResult.hasIdentity ? "present in archive" : "none")
-                            meta("PERSONA", inspectResult.hasPersona ? "present in archive" : "none")
                         }
                     }
                 }

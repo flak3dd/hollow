@@ -1,17 +1,10 @@
 //! Core domain types.
-//!
-//! The central design decision here is that [`Identity`] is a separate entity
-//! from [`Persona`]. A geo identity (timezone, coordinates, language) is
-//! expensive to invent coherently and reusable across many personas. Personas
-//! are the cheap, variable part. Keeping them split is what lets a caller
-//! attach N personas to one identity without duplicating geo state.
 
 pub mod browser;
 pub mod browser_theme;
 pub mod cookie;
 pub mod geo_locale;
 pub mod identity;
-pub mod persona;
 pub mod profile;
 pub mod proxy;
 pub mod skin;
@@ -23,7 +16,6 @@ pub use browser_theme::{theme_manifest, Rgb, ThemeColors};
 pub use cookie::{Cookie, CookieFormat, CookieParse, SameSite};
 pub use geo_locale::{apply_proxy_geo_to_settings, locale_for_country, CountryLocale};
 pub use identity::{ClaimedOs, GeoIdentity, IdentityId};
-pub use persona::{Persona, PersonaField, PersonaId};
 pub use profile::{Profile, ProfileId, ProfileSummary, WindowColor, WindowGeometry};
 pub use proxy::{ProxyConfig, ProxyCredentials, ProxyId, ProxyKind};
 pub use skin::{Accent, Density, Radius, Skin, Theme};
@@ -45,9 +37,6 @@ pub enum DomainError {
 
     #[error("identity {0} does not exist")]
     IdentityNotFound(IdentityId),
-
-    #[error("persona field `{field}` is invalid: {reason}")]
-    InvalidPersonaField { field: String, reason: String },
 
     #[error("proxy {id} is not a valid upstream: {reason}")]
     InvalidProxy { id: ProxyId, reason: String },

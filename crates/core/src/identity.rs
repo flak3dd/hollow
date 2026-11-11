@@ -50,9 +50,9 @@ fn default_accuracy() -> u32 {
 
 /// A geo identity: where a profile claims to be, and in what locale.
 ///
-/// This is deliberately separate from [`crate::Persona`]. An identity is the
-/// expensive, coherent-to-construct part (timezone + coordinates + language
-/// must agree with each other); personas are the cheap variable part.
+/// The expensive, coherent-to-construct part: timezone, coordinates, and
+/// language must agree with each other, which is why it is its own reusable
+/// entity rather than fields on a profile.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GeoIdentity {
     pub id: IdentityId,
@@ -101,13 +101,13 @@ impl ClaimedOs {
     pub fn default_user_agent(&self) -> &'static str {
         match self {
             Self::Macos => {
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             }
             Self::Windows => {
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             }
             Self::Linux => {
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             }
         }
     }
@@ -124,7 +124,7 @@ impl ClaimedOs {
     /// Canonical WebGL `UNMASKED_RENDERER_WEBGL` for this operating system.
     pub fn default_webgl_renderer(&self) -> &'static str {
         match self {
-            Self::Macos => "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)",
+            Self::Macos => "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
             Self::Windows => {
                 "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)"
             }
@@ -133,27 +133,35 @@ impl ClaimedOs {
     }
 
     /// Default logical CPU core count for this operating system blueprint.
+    ///
+    /// Uses `8` across desktop platforms because 8 logical cores is the single
+    /// highest-frequency value in real-world Chrome telemetry and AmIUnique
+    /// datasets (`>35%` share on both macOS Apple Silicon and Windows x86_64).
     pub fn default_hardware_concurrency(&self) -> u32 {
         match self {
-            Self::Macos => 12,
-            Self::Windows => 12,
-            Self::Linux => 16,
+            Self::Macos => 8,
+            Self::Windows => 8,
+            Self::Linux => 8,
         }
     }
 
     /// Default device memory (in GB) for this operating system blueprint.
+    ///
+    /// Official Chromium (`ApproximatedDeviceMemory`) clamps `navigator.deviceMemory`
+    /// to a maximum of `8` GB on all machines with >= 8 GB RAM. Reporting `16` or `32`
+    /// immediately flags the browser as rare (`<1.5%` similarity).
     pub fn default_device_memory(&self) -> u32 {
         match self {
-            Self::Macos => 16,
-            Self::Windows => 16,
-            Self::Linux => 32,
+            Self::Macos => 8,
+            Self::Windows => 8,
+            Self::Linux => 8,
         }
     }
 
     /// Default screen resolution `(width, height)` for this operating system blueprint.
     pub fn default_screen_size(&self) -> (u32, u32) {
         match self {
-            Self::Macos => (1512, 982),
+            Self::Macos => (1440, 900),
             Self::Windows => (1920, 1080),
             Self::Linux => (1920, 1080),
         }

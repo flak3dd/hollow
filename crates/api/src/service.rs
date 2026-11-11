@@ -21,16 +21,15 @@ use axum::http::StatusCode;
 use axum::Json;
 use hollow_core::cookie::SkippedCookie;
 use hollow_core::{
-    BrowserSettings, ClaimedOs, Cookie, GeoIdentity, IdentityId, Persona, PersonaId, Profile,
-    ProfileId, ProxyConfig, ProxyId, ProxyKind, Skin, WindowColor, WindowGeometry,
+    BrowserSettings, ClaimedOs, Cookie, GeoIdentity, IdentityId, Profile, ProfileId, ProxyConfig,
+    ProxyId, ProxyKind, Skin, WindowColor, WindowGeometry,
 };
 use hollow_store::{
-    CookieStagingStore, CryptoError, IdentityStore, PersonaStore, ProxyStore, SecretBox,
-    StagedCookieImport, StoreError,
+    CookieStagingStore, CryptoError, IdentityStore, ProxyStore, SecretBox, StagedCookieImport,
+    StoreError,
 };
 use rusqlite::Connection;
 use serde_json::json;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -80,13 +79,6 @@ pub struct ProfileSpec {
         skip_serializing_if = "Option::is_none"
     )]
     pub identity_id: Option<Option<IdentityId>>,
-    /// Attached persona. Same three-state merge as `proxy_id`.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_explicit_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub persona_id: Option<Option<PersonaId>>,
 }
 
 /// A proxy as the outside world is allowed to see it.
@@ -219,24 +211,6 @@ impl IdentityInput {
         };
         identity.validate()?;
         Ok(identity)
-    }
-}
-
-/// A persona as supplied by a client. Id is assigned like [`IdentityInput`].
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
-pub struct PersonaInput {
-    #[serde(default)]
-    pub fields: BTreeMap<String, String>,
-}
-
-impl PersonaInput {
-    fn to_persona(&self, id: PersonaId) -> Result<Persona, ApiError> {
-        let persona = Persona {
-            id,
-            fields: self.fields.clone(),
-        };
-        persona.validate()?;
-        Ok(persona)
     }
 }
 
@@ -583,45 +557,6 @@ impl Service {
         IdentityStore::new(&conn).delete(id).map_err(ApiError::from)
     }
 
-    // ---- personas ----
-
-    pub async fn list_personas(&self) -> Result<Vec<Persona>, ApiError> {
-        let conn = self.conn.lock().await;
-        PersonaStore::new(&conn).list().map_err(ApiError::from)
-    }
-
-    pub async fn get_persona(&self, id: &PersonaId) -> Result<Persona, ApiError> {
-        let conn = self.conn.lock().await;
-        PersonaStore::new(&conn).get(id).map_err(ApiError::from)
-    }
-
-    pub async fn create_persona(&self, input: PersonaInput) -> Result<Persona, ApiError> {
-        let persona = input.to_persona(PersonaId::new())?;
-        let conn = self.conn.lock().await;
-        PersonaStore::new(&conn)
-            .upsert(&persona)
-            .map_err(ApiError::from)?;
-        Ok(persona)
-    }
-
-    pub async fn update_persona(
-        &self,
-        id: &PersonaId,
-        input: PersonaInput,
-    ) -> Result<Persona, ApiError> {
-        let persona = input.to_persona(*id)?;
-        let conn = self.conn.lock().await;
-        let store = PersonaStore::new(&conn);
-        store.get(id).map_err(ApiError::from)?;
-        store.upsert(&persona).map_err(ApiError::from)?;
-        Ok(persona)
-    }
-
-    pub async fn delete_persona(&self, id: &PersonaId) -> Result<(), ApiError> {
-        let conn = self.conn.lock().await;
-        PersonaStore::new(&conn).delete(id).map_err(ApiError::from)
-    }
-
     // ---- profiles ----
 
     pub async fn list_profiles(&self) -> Result<Vec<Profile>, ApiError> {
@@ -653,7 +588,6 @@ impl Service {
         let conn = self.conn.lock().await;
         self.check_proxy_exists(&conn, &spec)?;
         self.check_identity_exists(&conn, &spec)?;
-        self.check_persona_exists(&conn, &spec)?;
         self.apply_proxy_geo_defaults(&conn, &mut profile)?;
         hollow_store::upsert_profile(&conn, &profile)?;
         Ok(profile)
@@ -672,7 +606,7 @@ impl Service {
     ///   "set headless to false".
     /// - `color` and `geometry` are **merge**: absent means leave the current
     ///   value alone.
-    /// - `proxy_id`, `identity_id` and `persona_id` are **three-state merge**:
+    /// - `proxy_id` and `identity_id` are **three-state merge**:
     ///   key absent → leave alone; JSON `null` → clear; id → attach. A plain
     ///   `Option<Id>` cannot express clear, because absent and null both
     ///   deserialize to `None`.
@@ -684,7 +618,6 @@ impl Service {
         let conn = self.conn.lock().await;
         self.check_proxy_exists(&conn, &spec)?;
         self.check_identity_exists(&conn, &spec)?;
-        self.check_persona_exists(&conn, &spec)?;
         let mut profile = hollow_store::get_profile(&conn, id)?;
         profile.name = spec.name.clone();
         profile.updated_at = hollow_store::now();
@@ -721,16 +654,6 @@ impl Service {
         Ok(())
     }
 
-    fn check_persona_exists(&self, conn: &Connection, spec: &ProfileSpec) -> Result<(), ApiError> {
-        let Some(Some(persona_id)) = spec.persona_id else {
-            return Ok(());
-        };
-        PersonaStore::new(conn)
-            .get(&persona_id)
-            .map_err(ApiError::from)?;
-        Ok(())
-    }
-
     /// Copies the parts of a specification a caller is allowed to set.
     ///
     /// Deliberately not a method on `Profile`: the id and timestamps are the
@@ -748,9 +671,6 @@ impl Service {
         }
         if let Some(identity_id) = spec.identity_id {
             profile.identity_id = identity_id;
-        }
-        if let Some(persona_id) = spec.persona_id {
-            profile.persona_id = persona_id;
         }
         if let Some(settings) = &spec.settings {
             // Validated here, not on launch. A browser that refuses to start
@@ -804,12 +724,9 @@ impl Service {
     /// (already reassigned by `hollow_profile::archive::unpack`) rather than
     /// minted here. Attachments must already have been cleared by the caller.
     pub async fn insert_imported_profile(&self, profile: Profile) -> Result<Profile, ApiError> {
-        if profile.proxy_id.is_some()
-            || profile.identity_id.is_some()
-            || profile.persona_id.is_some()
-        {
+        if profile.proxy_id.is_some() || profile.identity_id.is_some() {
             return Err(ApiError::BadRequest(
-                "imported profiles must not carry proxy, identity, or persona attachments".into(),
+                "imported profiles must not carry proxy or identity attachments".into(),
             ));
         }
         let conn = self.conn.lock().await;
@@ -1602,28 +1519,19 @@ mod tests {
     async fn create_identity_attach_profile_get_returns_ids() {
         let s = service();
         let identity = s.create_identity(melbourne_identity()).await.unwrap();
-        let persona = s
-            .create_persona(PersonaInput {
-                fields: BTreeMap::from([("email".into(), "a@b.co".into())]),
-            })
-            .await
-            .unwrap();
 
         let p = s
             .create_profile_spec(ProfileSpec {
                 name: "attached".into(),
                 identity_id: Some(Some(identity.id)),
-                persona_id: Some(Some(persona.id)),
                 ..Default::default()
             })
             .await
             .unwrap();
         assert_eq!(p.identity_id, Some(identity.id));
-        assert_eq!(p.persona_id, Some(persona.id));
 
         let got = s.get_profile(&p.id).await.unwrap();
         assert_eq!(got.identity_id, Some(identity.id));
-        assert_eq!(got.persona_id, Some(persona.id));
     }
 
     #[tokio::test]
@@ -1636,17 +1544,6 @@ mod tests {
         };
         assert_eq!(s.create_profile_spec(spec).await.unwrap_err().status(), 404);
         assert!(s.list_profiles().await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn attaching_an_unknown_persona_is_refused() {
-        let s = service();
-        let spec = ProfileSpec {
-            name: "dangling-persona".into(),
-            persona_id: Some(Some(PersonaId::new())),
-            ..Default::default()
-        };
-        assert_eq!(s.create_profile_spec(spec).await.unwrap_err().status(), 404);
     }
 
     #[tokio::test]
@@ -1668,7 +1565,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn identities_and_personas_round_trip() {
+    async fn identities_round_trip() {
         let s = service();
         let identity = s.create_identity(melbourne_identity()).await.unwrap();
         let got = s.get_identity(&identity.id).await.unwrap();
@@ -1690,19 +1587,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(updated.timezone, "Europe/Berlin");
-
-        let persona = s
-            .create_persona(PersonaInput {
-                fields: BTreeMap::from([("email".into(), "x@y.z".into())]),
-            })
-            .await
-            .unwrap();
-        assert_eq!(s.list_personas().await.unwrap().len(), 1);
-        s.delete_persona(&persona.id).await.unwrap();
-        assert_eq!(
-            s.delete_persona(&persona.id).await.unwrap_err().status(),
-            404
-        );
 
         s.delete_identity(&identity.id).await.unwrap();
         assert_eq!(
@@ -1769,20 +1653,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clearing_identity_and_persona_with_null_detaches() {
+    async fn clearing_identity_with_null_detaches() {
         let s = service();
         let identity = s.create_identity(melbourne_identity()).await.unwrap();
-        let persona = s
-            .create_persona(PersonaInput {
-                fields: BTreeMap::from([("email".into(), "a@b.co".into())]),
-            })
-            .await
-            .unwrap();
         let p = s
             .create_profile_spec(ProfileSpec {
                 name: "attached".into(),
                 identity_id: Some(Some(identity.id)),
-                persona_id: Some(Some(persona.id)),
                 ..Default::default()
             })
             .await
@@ -1794,14 +1671,12 @@ mod tests {
                 ProfileSpec {
                     name: p.name.clone(),
                     identity_id: Some(None),
-                    persona_id: Some(None),
                     ..Default::default()
                 },
             )
             .await
             .unwrap();
         assert_eq!(cleared.identity_id, None);
-        assert_eq!(cleared.persona_id, None);
     }
 
     #[tokio::test]

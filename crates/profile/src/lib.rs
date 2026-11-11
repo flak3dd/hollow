@@ -45,21 +45,14 @@ pub struct Manifest {
     pub profile: hollow_core::Profile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<hollow_core::GeoIdentity>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub persona: Option<hollow_core::Persona>,
 }
 
 impl Manifest {
-    pub fn new(
-        profile: hollow_core::Profile,
-        identity: Option<hollow_core::GeoIdentity>,
-        persona: Option<hollow_core::Persona>,
-    ) -> Self {
+    pub fn new(profile: hollow_core::Profile, identity: Option<hollow_core::GeoIdentity>) -> Self {
         Self {
             manifest_version: MANIFEST_VERSION,
             profile,
             identity,
-            persona,
         }
     }
 }
@@ -86,7 +79,7 @@ mod tests {
     #[test]
     fn manifest_round_trips() {
         let p = hollow_core::Profile::new("alpha".into()).unwrap();
-        let m = Manifest::new(p, None, None);
+        let m = Manifest::new(p, None);
         let json = serde_json::to_string(&m).unwrap();
         assert_eq!(serde_json::from_str::<Manifest>(&json).unwrap(), m);
     }

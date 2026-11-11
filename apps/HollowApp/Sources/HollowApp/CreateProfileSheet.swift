@@ -11,15 +11,21 @@ struct CreateProfileSheet: View {
     @Bindable var model: AppModel
     var onDismiss: () -> Void
 
+    @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
+    @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
+
     @State private var name = ""
-    @State private var color = "#adb1eb"
+    @State private var color = "#4f8ef7"
     @State private var homepage = "https://amiunique.org/"
     @State private var proxyId: String? = nil
     @State private var identityId: String? = nil
-    @State private var personaId: String? = nil
-    @State private var blueprintSelection: String = "host"
+    @State private var blueprintSelection: String = "random"
     @State private var creating = false
     @FocusState private var nameFocused: Bool
+
+    private static let colorPresets = [
+        "#4f8ef7", "#38e09b", "#ffc43d", "#ff6b6b", "#a78bfa", "#f472b6",
+    ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -43,7 +49,7 @@ struct CreateProfileSheet: View {
             Rectangle().fill(Palette.stroke).frame(height: 1)
 
             VStack(alignment: .leading, spacing: 14) {
-                Text("Choose a name and optional proxy, geo identity, and persona.")
+                Text("Choose a name and optional proxy and geo identity.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textFaint)
 
@@ -55,7 +61,7 @@ struct CreateProfileSheet: View {
                                 .focused($nameFocused)
                         }
                         FieldRow(label: "Colour") {
-                            HStack(spacing: 9) {
+                            HStack(spacing: 8) {
                                 ColorPicker(
                                     "",
                                     selection: Binding(
@@ -65,9 +71,27 @@ struct CreateProfileSheet: View {
                                     supportsOpacity: false
                                 )
                                 .labelsHidden()
-                                .frame(width: 60)
+                                .frame(width: 44)
+
+                                ForEach(Self.colorPresets, id: \.self) { swatch in
+                                    let isSelected = color.lowercased() == swatch.lowercased()
+                                    Button {
+                                        color = swatch
+                                    } label: {
+                                        Circle()
+                                            .fill(Color(hex: swatch) ?? Palette.accent)
+                                            .frame(width: 16, height: 16)
+                                            .overlay(
+                                                Circle()
+                                                    .strokeBorder(isSelected ? Palette.text : Palette.strokeStrong, lineWidth: isSelected ? 2 : 1)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Select \(swatch)")
+                                }
+
                                 Text(color.uppercased())
-                                    .font(Typo.mono)
+                                    .font(Typo.monoSmall)
                                     .foregroundStyle(Palette.textDim)
                             }
                         }
@@ -97,21 +121,10 @@ struct CreateProfileSheet: View {
                             .tint(Palette.accent)
                             .frame(maxWidth: 320)
                         }
-                        FieldRow(label: "Persona") {
-                            Picker("Persona", selection: $personaId) {
-                                Text("None").tag(String?.none)
-                                ForEach(model.personas) { persona in
-                                    Text(PersonaDraft(persona: persona).summary).tag(String?.some(persona.id))
-                                }
-                            }
-                            .labelsHidden()
-                            .tint(Palette.accent)
-                            .frame(maxWidth: 320)
-                        }
                         FieldRow(label: "Footprint") {
                             Picker("Footprint", selection: $blueprintSelection) {
-                                Text("Host Hardware (Default)").tag("host")
-                                Text("Randomize Blueprint").tag("random")
+                                Text("Common Crowd Fingerprint (Recommended)").tag("random")
+                                Text("Host Hardware (Unmodified)").tag("host")
                                 Divider()
                                 ForEach(HardwareFootprintPreset.all) { preset in
                                     Text("\(preset.platform) · \(preset.name)").tag(preset.id)
@@ -129,40 +142,52 @@ struct CreateProfileSheet: View {
             Spacer(minLength: 0)
 
             Rectangle().fill(Palette.stroke).frame(height: 1)
-            HStack {
+            HStack(spacing: 8) {
                 Spacer()
                 Button("Cancel") { onDismiss() }
                     .buttonStyle(SlabButtonStyle())
                     .keyboardShortcut(.cancelAction)
+
                 Button {
-                    Task { await create() }
+                    Task { await create(launchImmediately: false) }
+                } label: {
+                    Text("Create")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                .disabled(creating || !model.serverState.isRunning)
+
+                Button {
+                    Task { await create(launchImmediately: true) }
                 } label: {
                     if creating {
                         ProgressView().controlSize(.small)
                     } else {
-                        Text("Create")
+                        Label("Create & Launch", systemImage: "play.fill")
                     }
                 }
-                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
                 .disabled(creating || !model.serverState.isRunning)
                 .keyboardShortcut(.defaultAction)
             }
             .padding(18)
         }
-        .frame(width: 440, height: 505)
+        .frame(width: 460, height: 515)
         .background(Palette.panel)
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, lightColorScheme ? .light : .dark)
         .onAppear { nameFocused = true }
     }
 
-    private func create() async {
+    private func create(launchImmediately: Bool) async {
         creating = true
         defer { creating = false }
+        let selectedClaimedOs: ClaimedOs? = identityId.flatMap { id in
+            model.identities.first(where: { $0.id == id })?.claimedOs
+        }
         let resolvedBlueprint: HardwareFootprintPreset? = switch blueprintSelection {
         case "host":
             nil
         case "random":
-            HardwareFootprintPreset.all.randomElement()
+            HardwareFootprintPreset.randomCommon(for: selectedClaimedOs)
         default:
             HardwareFootprintPreset.all.first { $0.id == blueprintSelection }
         }
@@ -172,9 +197,11 @@ struct CreateProfileSheet: View {
             proxyId: proxyId,
             homepage: homepage,
             identityId: identityId,
-            personaId: personaId,
             hardwarePreset: resolvedBlueprint
         )
+        if launchImmediately, let createdId = model.selectedProfileId {
+            await model.launch(profileId: createdId, themed: defaultLaunchThemed)
+        }
         onDismiss()
     }
 }

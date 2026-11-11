@@ -6,7 +6,7 @@ an environment consistency validator.
 Status: **Phases 0–8 complete as documented.** Profiles, persistence,
 archives, process supervision, CDP automation, per-profile proxying,
 encryption at rest (macOS keychain preferred when unlocked), validator CLI,
-threat ADR, cookie jar HTTP/MCP/Swift/e2e, identity/persona/archives API+UI,
+threat ADR, cookie jar HTTP/MCP/Swift/e2e, identity/archives API+UI,
 and five front ends over one service layer: loopback HTTP API, MCP stdio, HTML
 control panel, **HollowApp** (`apps/HollowApp`), and the thin `hollow` HTTP
 CLI. Fingerprint **spoofing** remains out of scope. No App Store / TestFlight /
@@ -17,17 +17,16 @@ notarization product path. See [Roadmap](#roadmap).
 Each profile gets its own browser instance with its own user-data directory, its
 own CDP port, and its own proxy. Profiles share no state.
 
-The design decision that shapes everything else: **identity and persona are
-separate entities.** A geo identity (timezone, coordinates, language) is
-expensive to invent coherently and reusable across many personas. Personas are
-the cheap, variable part. Splitting them is what lets one identity back many
-profiles without duplicating geo state.
+The design decision that shapes everything else: **identity is its own entity,
+attachable per profile.** A geo identity (timezone, coordinates, language) is
+expensive to invent coherently and reusable across many profiles. Attaching one
+to a profile keeps geo state in one place instead of duplicating it.
 
 ## Layout
 
 ```
 crates/
-  core/         domain types: Profile, GeoIdentity, Persona, ProxyConfig
+  core/         domain types: Profile, GeoIdentity, ProxyConfig
   store/        SQLite persistence, forward-only migrations, secret encryption
   profile/      profile lifecycle, on-disk layout, archive format, engine discovery
   supervisor/   process spawn, port allocation, locks, pid liveness
@@ -195,8 +194,6 @@ The listener is loopback-only and the bind address is not caller-configurable.
 | `GET` | `/profiles/{id}/cookies/export` | bearer | export `?format=netscape\|json` |
 | `GET` `POST` | `/identities` | bearer | list, create geo identities |
 | `GET` `PUT` `DELETE` | `/identities/{id}` | bearer | read, replace, delete |
-| `GET` `POST` | `/personas` | bearer | list, create personas |
-| `GET` `PUT` `DELETE` | `/personas/{id}` | bearer | read, replace, delete |
 | `POST` | `/profiles/{id}/export` | bearer | export profile archive zip |
 | `POST` | `/archives/inspect` | bearer | read archive manifest |
 | `POST` | `/archives/import` | bearer | import archive as new profile |
@@ -406,10 +403,9 @@ Phase 6 remains diagnostic only — the CLI reports; it does not patch or spoof.
 HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
 ```
 
-Thirty-nine tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
+Thirty-four tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
 `delete_proxy`, `list_identities`, `get_identity`, `create_identity`,
-`update_identity`, `delete_identity`, `list_personas`, `get_persona`,
-`create_persona`, `update_persona`, `delete_persona`, `list_profiles`,
+`update_identity`, `delete_identity`, `list_profiles`,
 `get_profile`, `create_profile`, `update_profile`, `delete_profile`,
 `get_appearance`, `set_appearance`, `launch_profile`, `stop_profile`,
 `fingerprint_profile`, `list_cookies`, `import_cookies`, `delete_cookie`,

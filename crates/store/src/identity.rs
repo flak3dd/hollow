@@ -1,14 +1,13 @@
-//! Identity and persona persistence.
+//! Geo identity persistence.
 //!
-//! Schema tables already exist (`identities`, `personas`); this module owns the
-//! CRUD. Profiles reference both by id, so deletes refuse while a profile still
-//! points at the row — the same rule as proxies, for the same reason: a dangling
-//! id would silently drop geo/persona state at launch.
+//! Schema table `identities` already exists; this module owns the CRUD.
+//! Profiles reference identities by id, so deletes refuse while a profile
+//! still points at the row — the same rule as proxies, for the same reason: a
+//! dangling id would silently drop geo state at launch.
 
 use crate::StoreError;
-use hollow_core::{ClaimedOs, GeoIdentity, IdentityId, Persona, PersonaId, ProfileId};
+use hollow_core::{ClaimedOs, GeoIdentity, IdentityId, ProfileId};
 use rusqlite::{params, Connection};
-use serde_json::Value as JsonValue;
 
 pub struct IdentityStore<'a> {
     conn: &'a Connection,
@@ -116,87 +115,6 @@ impl<'a> IdentityStore<'a> {
     }
 }
 
-pub struct PersonaStore<'a> {
-    conn: &'a Connection,
-}
-
-impl<'a> PersonaStore<'a> {
-    pub fn new(conn: &'a Connection) -> Self {
-        Self { conn }
-    }
-
-    pub fn upsert(&self, persona: &Persona) -> Result<(), StoreError> {
-        persona.validate()?;
-        let fields =
-            serde_json::to_string(&persona.fields).map_err(|e| StoreError::CorruptRow {
-                id: persona.id.to_string(),
-                message: format!("could not serialise persona fields: {e}"),
-            })?;
-        self.conn.execute(
-            "INSERT INTO personas (id, fields) VALUES (?1,?2)
-             ON CONFLICT(id) DO UPDATE SET fields=excluded.fields",
-            params![persona.id.to_string(), fields],
-        )?;
-        Ok(())
-    }
-
-    pub fn get(&self, id: &PersonaId) -> Result<Persona, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, fields FROM personas WHERE id = ?1")?;
-        let mut rows = stmt.query([id.to_string()])?;
-        let Some(row) = rows.next()? else {
-            return Err(StoreError::RowNotFound(id.to_string()));
-        };
-        Ok(row_to_persona(row)?)
-    }
-
-    pub fn list(&self) -> Result<Vec<Persona>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, fields FROM personas ORDER BY id")?;
-        let rows = stmt.query_map([], row_to_persona)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
-    }
-
-    /// Deletes a persona. Refuses while any profile still references it.
-    pub fn delete(&self, id: &PersonaId) -> Result<(), StoreError> {
-        let refs = self.referencing_profiles(id)?;
-        if !refs.is_empty() {
-            return Err(StoreError::StillReferenced {
-                kind: "persona",
-                id: id.to_string(),
-                count: refs.len(),
-            });
-        }
-        let gone = self
-            .conn
-            .execute("DELETE FROM personas WHERE id = ?1", [id.to_string()])?;
-        if gone == 0 {
-            return Err(StoreError::RowNotFound(id.to_string()));
-        }
-        Ok(())
-    }
-
-    pub fn referencing_profiles(&self, id: &PersonaId) -> Result<Vec<ProfileId>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id FROM profiles WHERE persona_id = ?1")?;
-        let rows = stmt.query_map([id.to_string()], |r| r.get::<_, String>(0))?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(ProfileId::from_uuid(
-                uuid::Uuid::parse_str(&r?).expect("profile id in profiles.id is valid"),
-            ));
-        }
-        Ok(out)
-    }
-}
-
 fn claimed_os_str(os: ClaimedOs) -> &'static str {
     match os {
         ClaimedOs::Macos => "macos",
@@ -251,21 +169,6 @@ fn row_to_identity(row: &rusqlite::Row<'_>) -> Result<GeoIdentity, rusqlite::Err
         accuracy_metres: row.get::<_, i64>(7)? as u32,
         claimed_os: claimed,
     })
-}
-
-fn row_to_persona(row: &rusqlite::Row<'_>) -> Result<Persona, rusqlite::Error> {
-    let id_str: String = row.get(0)?;
-    let id = PersonaId::from_uuid(parse_id_uuid(&id_str, 0)?);
-    let fields_raw: String = row.get(1)?;
-    let fields: std::collections::BTreeMap<String, String> =
-        match serde_json::from_str::<JsonValue>(&fields_raw) {
-            Ok(JsonValue::Object(map)) => map
-                .into_iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
-                .collect(),
-            Ok(_) | Err(_) => std::collections::BTreeMap::new(),
-        };
-    Ok(Persona { id, fields })
 }
 
 #[cfg(test)]
@@ -329,58 +232,23 @@ mod tests {
     }
 
     #[test]
-    fn persona_round_trips() {
-        let secrets = test_secrets();
-        let conn = open_in_memory(&secrets).unwrap();
-        let store = PersonaStore::new(&conn);
-        let p = Persona::new()
-            .with_field("email", "noah@example.com")
-            .with_field("phone", "+61 400 000 000")
-            .with_field("birth_date", "2000-03-07");
-        store.upsert(&p).unwrap();
-        let got = store.get(&p.id).unwrap();
-        assert_eq!(got, p);
-        assert_eq!(store.list().unwrap().len(), 1);
-        store.delete(&p.id).unwrap();
-        assert!(matches!(store.get(&p.id), Err(StoreError::RowNotFound(_))));
-    }
-
-    #[test]
-    fn invalid_persona_email_is_rejected() {
-        let secrets = test_secrets();
-        let conn = open_in_memory(&secrets).unwrap();
-        let store = PersonaStore::new(&conn);
-        let p = Persona::new().with_field("email", "not-an-email");
-        assert!(store.upsert(&p).is_err());
-    }
-
-    #[test]
-    fn profile_can_attach_identity_and_persona() {
+    fn profile_can_attach_identity() {
         let secrets = test_secrets();
         let conn = open_in_memory(&secrets).unwrap();
         let identities = IdentityStore::new(&conn);
-        let personas = PersonaStore::new(&conn);
 
         let identity = GeoIdentity::new("Australia/Melbourne", "en-AU", -37.8, 144.9);
         identities.upsert(&identity).unwrap();
-        let persona = Persona::new().with_field("email", "a@b.co");
-        personas.upsert(&persona).unwrap();
 
         let mut profile = Profile::new("attached".into()).unwrap();
         profile.identity_id = Some(identity.id);
-        profile.persona_id = Some(persona.id);
         upsert_profile(&conn, &profile).unwrap();
 
         let back = crate::get_profile(&conn, &profile.id).unwrap();
         assert_eq!(back.identity_id, Some(identity.id));
-        assert_eq!(back.persona_id, Some(persona.id));
 
         assert_eq!(
             identities.referencing_profiles(&identity.id).unwrap(),
-            vec![profile.id]
-        );
-        assert_eq!(
-            personas.referencing_profiles(&persona.id).unwrap(),
             vec![profile.id]
         );
     }
@@ -415,62 +283,24 @@ mod tests {
     }
 
     #[test]
-    fn delete_persona_refuses_while_profile_references() {
-        let secrets = test_secrets();
-        let conn = open_in_memory(&secrets).unwrap();
-        let personas = PersonaStore::new(&conn);
-
-        let persona = Persona::new().with_field("email", "a@b.co");
-        personas.upsert(&persona).unwrap();
-
-        let mut profile = Profile::new("uses-persona".into()).unwrap();
-        profile.persona_id = Some(persona.id);
-        upsert_profile(&conn, &profile).unwrap();
-
-        let err = personas.delete(&persona.id).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                StoreError::StillReferenced {
-                    kind: "persona",
-                    count: 1,
-                    ..
-                }
-            ),
-            "expected StillReferenced, got {err:?}"
-        );
-        assert_eq!(personas.get(&persona.id).unwrap(), persona);
-    }
-
-    #[test]
     fn delete_succeeds_after_profile_detaches() {
         let secrets = test_secrets();
         let conn = open_in_memory(&secrets).unwrap();
         let identities = IdentityStore::new(&conn);
-        let personas = PersonaStore::new(&conn);
 
         let identity = GeoIdentity::new("UTC", "en", 0.0, 0.0);
         identities.upsert(&identity).unwrap();
-        let persona = Persona::new().with_field("email", "x@y.z");
-        personas.upsert(&persona).unwrap();
 
         let mut profile = Profile::new("detach-me".into()).unwrap();
         profile.identity_id = Some(identity.id);
-        profile.persona_id = Some(persona.id);
         upsert_profile(&conn, &profile).unwrap();
 
         profile.identity_id = None;
-        profile.persona_id = None;
         upsert_profile(&conn, &profile).unwrap();
 
         identities.delete(&identity.id).unwrap();
-        personas.delete(&persona.id).unwrap();
         assert!(matches!(
             identities.get(&identity.id),
-            Err(StoreError::RowNotFound(_))
-        ));
-        assert!(matches!(
-            personas.get(&persona.id),
             Err(StoreError::RowNotFound(_))
         ));
     }

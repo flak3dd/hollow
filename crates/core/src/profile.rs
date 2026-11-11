@@ -1,6 +1,5 @@
 use crate::browser::BrowserSettings;
 use crate::identity::{GeoIdentity, IdentityId};
-use crate::persona::PersonaId;
 use crate::proxy::ProxyId;
 use crate::{DomainError, MAX_PROFILE_NAME_BYTES};
 use schemars::JsonSchema;
@@ -134,8 +133,6 @@ pub struct Profile {
     #[serde(default)]
     pub identity_id: Option<IdentityId>,
     #[serde(default)]
-    pub persona_id: Option<PersonaId>,
-    #[serde(default)]
     pub proxy_id: Option<ProxyId>,
     pub color: WindowColor,
     pub geometry: WindowGeometry,
@@ -173,7 +170,6 @@ impl Profile {
             id,
             name,
             identity_id: None,
-            persona_id: None,
             proxy_id: None,
             geometry: WindowGeometry::default(),
             settings: BrowserSettings::default(),

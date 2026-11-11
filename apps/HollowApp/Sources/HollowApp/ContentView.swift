@@ -18,7 +18,6 @@ enum NavItem: Hashable {
     case profile(String)
     case proxies
     case identities
-    case personas
     case archives
     case agents
     case appearance
@@ -34,7 +33,9 @@ struct ContentView: View {
     @State private var pendingNav: NavItem?
     @State private var showDiscardConfirm = false
     @State private var showBatchDeleteConfirm = false
+    @State private var didAutoSelectInitialProfile = false
     @AppStorage(HollowPrefs.hasSeenFirstRunTour) private var hasSeenFirstRunTour = false
+    @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -59,7 +60,7 @@ struct ContentView: View {
                 Sidebar(model: model, nav: navBinding, onRequestBatchDelete: {
                     showBatchDeleteConfirm = true
                 })
-                    .frame(width: 236)
+                    .frame(width: 244)
                 Rectangle()
                     .fill(Palette.stroke)
                     .frame(width: 1)
@@ -67,8 +68,11 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background {
                         ZStack {
-                            Color.black
-                            MatrixRainBackground()
+                            Palette.void
+                            if !lightColorScheme {
+                                MatrixRainBackground()
+                                    .opacity(0.35)
+                            }
                         }
                         // Decorative only — must not steal clicks from detail controls
                         // (ProfileHeader Launch/Save/Stop, SubnavTabBar, Export, …).
@@ -77,8 +81,16 @@ struct ContentView: View {
             }
         }
         .background(Palette.void.allowsHitTesting(false))
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, lightColorScheme ? .light : .dark)
+        .preferredColorScheme(lightColorScheme ? .light : .dark)
         .onChange(of: model.profiles) { _, profiles in
+            // Auto-select the first profile on initial load so users land right in their workspace.
+            if !didAutoSelectInitialProfile, !profiles.isEmpty, nav == .server {
+                didAutoSelectInitialProfile = true
+                if let first = profiles.first {
+                    applyNav(.profile(first.id))
+                }
+            }
             // A profile deleted elsewhere must not stay selected, leaving the
             // detail pane editing something that is gone.
             if case let .profile(id) = nav, !profiles.contains(where: { $0.id == id }) {
@@ -206,8 +218,6 @@ struct ContentView: View {
             ProxiesView(model: model)
         case .identities:
             IdentitiesView(model: model)
-        case .personas:
-            PersonasView(model: model)
         case .archives:
             ArchivesView(model: model)
         case .agents:
@@ -271,8 +281,10 @@ private struct StatusBand: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
     }
 
+    @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
+
     private var facts: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             Button {
                 onNavigate?(.server)
             } label: {
@@ -310,6 +322,46 @@ private struct StatusBand: View {
                 .buttonStyle(.plain)
                 .help("Open Agents hub")
             }
+
+            Rectangle().fill(Palette.stroke).frame(width: 1, height: 14)
+
+            Button {
+                lightColorScheme.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: lightColorScheme ? "sun.max.fill" : "moon.stars.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(lightColorScheme ? Palette.starting : Palette.accent)
+                    Text(lightColorScheme ? "Daylight" : "Slate")
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Palette.elevated.opacity(0.75))
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help("Toggle between Slate and Daylight surface shades")
+
+            Button {
+                model.requestCreateProfile()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .bold))
+                    Text("New Profile")
+                        .font(Typo.monoSmall)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Palette.accent)
+                .foregroundStyle(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.serverState.isRunning)
+            .help("Create a new isolated browser profile (⌘N)")
         }
     }
 
@@ -408,7 +460,12 @@ private struct Sidebar: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    group("Profiles", trailing: "\(filteredProfiles.count)\(profileQuery.isEmpty ? "" : "/\(model.profiles.count)")") {
+                    group(
+                        "Profiles",
+                        trailing: "\(filteredProfiles.count)\(profileQuery.isEmpty ? "" : "/\(model.profiles.count)")",
+                        headerActionTitle: "+ New",
+                        headerAction: model.serverState.isRunning ? { model.requestCreateProfile() } : nil
+                    ) {
                         SearchField(placeholder: "Filter profiles", text: $profileQuery)
                             .padding(.bottom, 4)
                             .accessibilityLabel("Filter profiles")
@@ -442,9 +499,8 @@ private struct Sidebar: View {
 
                     group("Workspace") {
                         agentRow
-                        row(.proxies, "Proxies", "network")
-                        row(.identities, "Identities", "globe")
-                        row(.personas, "Personas", "person.text.rectangle")
+                        row(.proxies, "Proxies", "network", badge: model.proxies.isEmpty ? nil : "\(model.proxies.count)")
+                        row(.identities, "Identities", "globe", badge: model.identities.isEmpty ? nil : "\(model.identities.count)")
                         row(.archives, "Archives", "archivebox")
                     }
 
@@ -505,18 +561,35 @@ private struct Sidebar: View {
     private func group<Content: View>(
         _ title: String,
         trailing: String? = nil,
+        headerActionTitle: String? = nil,
+        headerAction: (() -> Void)? = nil,
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            SectionLabel(text: title, trailing: trailing)
-                .padding(.bottom, 2)
+            HStack(spacing: 6) {
+                SectionLabel(text: title, trailing: trailing)
+                if let headerActionTitle, let headerAction {
+                    Button(action: headerAction) {
+                        Text(headerActionTitle)
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Palette.accent.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.bottom, 2)
             content()
         }
     }
 
-    private func row(_ item: NavItem, _ title: String, _ icon: String) -> some View {
+    private func row(_ item: NavItem, _ title: String, _ icon: String, badge: String? = nil) -> some View {
         SidebarRow(
             title: title,
+            subtitle: badge,
             icon: icon,
             lamp: nil,
             isSelected: nav == item,
@@ -528,9 +601,9 @@ private struct Sidebar: View {
 
     private var agentRow: some View {
         let agentLive = model.agentTasks.filter { $0.isLive }.count
-        let title = agentLive > 0 ? "Agents · \(agentLive)" : "Agents"
         return SidebarRow(
-            title: title,
+            title: "Agents",
+            subtitle: agentLive > 0 ? "\(agentLive) live" : nil,
             icon: "brain.head.profile",
             lamp: nil,
             isSelected: nav == .agents,
@@ -540,16 +613,51 @@ private struct Sidebar: View {
         }
     }
 
+    private func profileOsBadge(_ profile: Profile) -> String {
+        if let ua = profile.settings.userAgent?.lowercased(), !ua.isEmpty {
+            if ua.contains("windows") { return "Win" }
+            if ua.contains("android") { return "Android" }
+            if ua.contains("x11") || ua.contains("linux") { return "Linux" }
+            if ua.contains("macintosh") || ua.contains("mac os x") { return "Mac" }
+        }
+        if let identityId = profile.identityId,
+           let identity = model.identities.first(where: { $0.id == identityId }) {
+            switch identity.claimedOs {
+            case .macos: return "Mac"
+            case .windows: return "Win"
+            case .linux: return "Linux"
+            }
+        }
+        return "Host"
+    }
+
     private func profileRow(_ profile: Profile) -> some View {
         let isRunning = model.running[profile.id] != nil
+        let isBusy = model.busy.contains(profile.id)
         let inBatch = model.batchSelectedIds.contains(profile.id)
         let a11y = isRunning ? "\(profile.name), running" : profile.name
+        let osTag = profileOsBadge(profile)
+        let hasProxy = profile.proxyId != nil
+        let badgeText = isRunning ? "LIVE" : (hasProxy ? "\(osTag) · Proxy" : osTag)
         return SidebarRow(
             title: profile.name,
+            subtitle: badgeText,
+            subtitleTint: isRunning ? Palette.live : Palette.textFaint,
             icon: nil,
             lamp: profileLamp(profile.color, running: isRunning),
             isSelected: nav == .profile(profile.id),
             isBatchSelected: inBatch,
+            quickActionIcon: model.serverState.isRunning && !isBusy ? (isRunning ? "stop.fill" : "play.fill") : nil,
+            quickActionTint: isRunning ? Palette.failed : Palette.live,
+            quickActionHelp: isRunning ? "Stop browser" : "Launch browser",
+            onQuickAction: {
+                if isRunning {
+                    Task { await model.stop(profileId: profile.id) }
+                } else {
+                    let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
+                    Task { await model.launch(profileId: profile.id, themed: themed) }
+                }
+            },
             accessibilityHint: a11y
         ) {
             handleProfileClick(profile)
@@ -712,13 +820,19 @@ private struct Sidebar: View {
     }
 }
 
-/// One sidebar row, with hover and selection.
+/// One sidebar row, with hover, quick action, and selection.
 private struct SidebarRow: View {
     let title: String
+    var subtitle: String? = nil
+    var subtitleTint: Color = Palette.textFaint
     let icon: String?
     let lamp: AnyView?
     let isSelected: Bool
     var isBatchSelected: Bool = false
+    var quickActionIcon: String? = nil
+    var quickActionTint: Color = Palette.live
+    var quickActionHelp: String = ""
+    var onQuickAction: (() -> Void)? = nil
     let accessibilityHint: String
     let action: () -> Void
 
@@ -726,6 +840,8 @@ private struct SidebarRow: View {
 
     init(
         title: String,
+        subtitle: String? = nil,
+        subtitleTint: Color = Palette.textFaint,
         icon: String,
         lamp: AnyView? = nil,
         isSelected: Bool,
@@ -734,6 +850,8 @@ private struct SidebarRow: View {
         action: @escaping () -> Void
     ) {
         self.title = title
+        self.subtitle = subtitle
+        self.subtitleTint = subtitleTint
         self.icon = icon
         self.lamp = lamp.map { AnyView($0) }
         self.isSelected = isSelected
@@ -744,74 +862,111 @@ private struct SidebarRow: View {
 
     init(
         title: String,
+        subtitle: String? = nil,
+        subtitleTint: Color = Palette.textFaint,
         icon: String? = nil,
         lamp: (some View)? = nil,
         isSelected: Bool,
         isBatchSelected: Bool = false,
+        quickActionIcon: String? = nil,
+        quickActionTint: Color = Palette.live,
+        quickActionHelp: String = "",
+        onQuickAction: (() -> Void)? = nil,
         accessibilityHint: String? = nil,
         action: @escaping () -> Void
     ) {
         self.title = title
+        self.subtitle = subtitle
+        self.subtitleTint = subtitleTint
         self.icon = icon
         self.lamp = lamp.map { AnyView($0) }
         self.isSelected = isSelected
         self.isBatchSelected = isBatchSelected
+        self.quickActionIcon = quickActionIcon
+        self.quickActionTint = quickActionTint
+        self.quickActionHelp = quickActionHelp
+        self.onQuickAction = onQuickAction
         self.accessibilityHint = accessibilityHint ?? title
         self.action = action
     }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                if let lamp {
-                    lamp.frame(width: 12, height: 12)
-                } else if let icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 11))
+        HStack(spacing: 6) {
+            Button(action: action) {
+                HStack(spacing: 8) {
+                    if let lamp {
+                        lamp.frame(width: 12, height: 12)
+                    } else if let icon {
+                        Image(systemName: icon)
+                            .font(.system(size: 11))
+                            .foregroundStyle(isSelected ? Palette.accent : Palette.textDim)
+                            .frame(width: 12)
+                    }
+                    Text(title)
+                        .font(Typo.body.weight(isSelected ? .medium : .regular))
                         .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
-                        .frame(width: 12)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(subtitleTint)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(subtitleTint.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    }
+                    if isBatchSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.accent)
+                    }
                 }
-                Text(title)
-                    .font(Typo.body)
-                    .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                if isBatchSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Palette.accent)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(accessibilityHint)
+            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+
+            if let quickActionIcon, let onQuickAction, (hovering || isSelected) {
+                Button(action: onQuickAction) {
+                    Image(systemName: quickActionIcon)
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(quickActionTint)
+                        .frame(width: 18, height: 18)
+                        .background(quickActionTint.opacity(0.16))
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
+                .buttonStyle(.plain)
+                .help(quickActionHelp)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(background)
-            )
-            .overlay(alignment: .leading) {
-                // A selection bar rather than a fill, so the row's own lamp
-                // keeps its colour.
-                Rectangle()
-                    .fill(Palette.accent)
-                    .frame(width: 2, height: isSelected ? 18 : 0)
-                    .opacity(isSelected ? 1 : 0)
-                    .clipShape(RoundedRectangle(cornerRadius: 1))
-                    .animation(.spring(response: 0.28, dampingFraction: 0.65), value: isSelected)
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityHint)
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(background)
+        )
+        .overlay(alignment: .leading) {
+            // A selection bar rather than a fill, so the row's own lamp
+            // keeps its colour.
+            Rectangle()
+                .fill(Palette.accent)
+                .frame(width: 2.5, height: isSelected ? 18 : 0)
+                .opacity(isSelected ? 1 : 0)
+                .clipShape(RoundedRectangle(cornerRadius: 1))
+                .animation(.spring(response: 0.28, dampingFraction: 0.65), value: isSelected)
+        }
+        .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .scaleEffect(hovering && !isSelected ? 1.01 : 1.0)
         .animation(.spring(response: 0.25, dampingFraction: 0.7), value: hovering)
     }
 
     private var background: Color {
-        if isSelected { Color.white.opacity(0.07) }
-        else if isBatchSelected { Palette.accent.opacity(0.12) }
-        else if hovering { Color.white.opacity(0.035) }
+        if isSelected { Palette.elevated.opacity(0.85) }
+        else if isBatchSelected { Palette.accent.opacity(0.15) }
+        else if hovering { Palette.elevated.opacity(0.45) }
         else { .clear }
     }
 }

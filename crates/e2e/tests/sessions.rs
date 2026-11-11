@@ -378,7 +378,7 @@ fn user_agent_overrides_follow_new_tabs() {
         );
 
         // The platform and the client hints must agree with that string, not
-        // with the host: a Mac running a Windows persona reports Win32 and
+        // with the host: a Mac claiming a Windows footprint reports Win32 and
         // Windows here, and anything else is the contradiction the metadata
         // derivation exists to prevent.
         assert_eq!(js_string(&tab, "navigator.platform").await, "Win32");

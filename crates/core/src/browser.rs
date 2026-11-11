@@ -566,29 +566,58 @@ pub fn resolve_post_launch_overrides(
         }
     }
 
-    // Coherent GPU fallback when a custom User-Agent claims a non-host OS
-    // without an explicit WebGL renderer override.
-    if overrides.webgl_renderer.is_none() {
-        if let Some(ua) = overrides.user_agent.as_deref() {
-            let lower = ua.to_ascii_lowercase();
-            if lower.contains("android") {
-                if overrides.webgl_vendor.is_none() {
-                    overrides.webgl_vendor = Some("Google Inc. (ARM)".to_string());
-                }
+    // Coherent hardware/GPU/screen fallback when a custom User-Agent claims a
+    // non-host OS without explicit hardware footprint overrides.
+    if let Some(ua) = overrides.user_agent.as_deref() {
+        let lower = ua.to_ascii_lowercase();
+        if lower.contains("android") {
+            if overrides.webgl_vendor.is_none() {
+                overrides.webgl_vendor = Some("Google Inc. (ARM)".to_string());
+            }
+            if overrides.webgl_renderer.is_none() {
                 overrides.webgl_renderer =
                     Some("ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)".to_string());
-            } else if lower.contains("windows") {
-                let os = crate::ClaimedOs::Windows;
-                if overrides.webgl_vendor.is_none() {
-                    overrides.webgl_vendor = Some(os.default_webgl_vendor().to_string());
-                }
-                overrides.webgl_renderer = Some(os.default_webgl_renderer().to_string());
+            }
+            if overrides.hardware_concurrency.is_none() {
+                overrides.hardware_concurrency = Some(8);
+            }
+            if overrides.device_memory.is_none() {
+                overrides.device_memory = Some(8);
+            }
+            if overrides.screen_width.is_none() && overrides.screen_height.is_none() {
+                overrides.screen_width = Some(412);
+                overrides.screen_height = Some(915);
+            }
+        } else {
+            let ua_os = if lower.contains("windows") {
+                Some(crate::ClaimedOs::Windows)
             } else if lower.contains("x11") || lower.contains("linux") {
-                let os = crate::ClaimedOs::Linux;
-                if overrides.webgl_vendor.is_none() {
-                    overrides.webgl_vendor = Some(os.default_webgl_vendor().to_string());
+                Some(crate::ClaimedOs::Linux)
+            } else if lower.contains("macintosh") || lower.contains("mac os x") {
+                Some(crate::ClaimedOs::Macos)
+            } else {
+                None
+            };
+            if let Some(os) = ua_os {
+                if os.as_str() != std::env::consts::OS {
+                    if overrides.webgl_vendor.is_none() {
+                        overrides.webgl_vendor = Some(os.default_webgl_vendor().to_string());
+                    }
+                    if overrides.webgl_renderer.is_none() {
+                        overrides.webgl_renderer = Some(os.default_webgl_renderer().to_string());
+                    }
+                    if overrides.hardware_concurrency.is_none() {
+                        overrides.hardware_concurrency = Some(os.default_hardware_concurrency());
+                    }
+                    if overrides.device_memory.is_none() {
+                        overrides.device_memory = Some(os.default_device_memory());
+                    }
+                    if overrides.screen_width.is_none() && overrides.screen_height.is_none() {
+                        let (w, h) = os.default_screen_size();
+                        overrides.screen_width = Some(w);
+                        overrides.screen_height = Some(h);
+                    }
                 }
-                overrides.webgl_renderer = Some(os.default_webgl_renderer().to_string());
             }
         }
     }
@@ -874,8 +903,8 @@ mod tests {
         assert!(o.user_agent.as_deref().unwrap().contains("Windows NT 10.0"));
         assert_eq!(o.webgl_vendor.as_deref(), Some("Google Inc. (NVIDIA)"));
         assert!(o.webgl_renderer.as_deref().unwrap().contains("RTX 3060"));
-        assert_eq!(o.hardware_concurrency, Some(12));
-        assert_eq!(o.device_memory, Some(16));
+        assert_eq!(o.hardware_concurrency, Some(8));
+        assert_eq!(o.device_memory, Some(8));
         assert_eq!(o.screen_width, Some(1920));
         assert_eq!(o.screen_height, Some(1080));
     }

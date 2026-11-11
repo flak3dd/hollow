@@ -42,7 +42,6 @@ final class AppModel {
     private(set) var profiles: [Profile] = []
     private(set) var proxies: [ProxyView] = []
     private(set) var identities: [GeoIdentity] = []
-    private(set) var personas: [Persona] = []
     /// Recent archive export paths. Kept in memory and mirrored to
     /// `<dataRoot>/recent-archives.json` so Archives → Recent exports survives relaunch.
     private(set) var recentArchives: [ArchiveExport] = []
@@ -169,7 +168,6 @@ final class AppModel {
             profiles = []
             proxies = []
             identities = []
-            personas = []
             running.removeAll()
             return
         }
@@ -177,11 +175,9 @@ final class AppModel {
             async let fetchedProfiles = api.listProfiles()
             async let fetchedProxies = api.listProxies()
             async let fetchedIdentities = api.listIdentities()
-            async let fetchedPersonas = api.listPersonas()
             profiles = try await fetchedProfiles
             proxies = try await fetchedProxies
             identities = (try? await fetchedIdentities) ?? identities
-            personas = (try? await fetchedPersonas) ?? personas
             if let skin = try? await api.getSkin() { self.skin = skin }
             if let cfg = try? await api.getAgentConfig() { self.agentConfig = cfg }
             await syncRunningFromServer()
@@ -202,8 +198,12 @@ final class AppModel {
             forgetBrowser(for: id)
         }
         for (id, port) in live {
+            let wasRunning = running[id] != nil
             running[id] = port
             server.noteBrowserLaunched(onDebugPort: port)
+            if !wasRunning, cookies[id] == nil, let listed = try? await api.listCookies(profileId: id) {
+                cookies[id] = listed
+            }
         }
     }
 
@@ -268,7 +268,6 @@ final class AppModel {
         proxyId: String?,
         homepage: String? = nil,
         identityId: String? = nil,
-        personaId: String? = nil,
         hardwarePreset: HardwareFootprintPreset? = nil
     ) async {
         guard let api = server.api else { return }
@@ -289,8 +288,7 @@ final class AppModel {
             geometry: (geometry.maxWidth == nil && geometry.maxHeight == nil) ? nil : geometry,
             settings: settings,
             proxyId: proxyId,
-            identityId: identityId,
-            personaId: personaId
+            identityId: identityId
         )
         do {
             let created = try await api.createProfile(spec)
@@ -397,8 +395,7 @@ final class AppModel {
             geometry: spec.geometry,
             settings: clonedSettings,
             proxyId: spec.proxyId,
-            identityId: spec.identityId,
-            personaId: spec.personaId
+            identityId: spec.identityId
         )
         busy.insert(id)
         defer { busy.remove(id) }
@@ -621,48 +618,6 @@ final class AppModel {
         profiles.filter { $0.identityId == id }
     }
 
-    // MARK: - Personas
-
-    @discardableResult
-    func savePersona(_ draft: PersonaDraft) async -> Persona? {
-        guard let api = server.api else { return nil }
-        let input = draft.input
-        let busyKey = draft.id ?? "new-persona"
-        busy.insert(busyKey)
-        defer { busy.remove(busyKey) }
-        do {
-            let saved: Persona
-            if let id = draft.id {
-                saved = try await api.updatePersona(id: id, input: input)
-            } else {
-                saved = try await api.createPersona(input)
-            }
-            await refresh()
-            banner = Banner(level: .success, text: "Saved persona.")
-            return saved
-        } catch {
-            report(error, doing: "save that persona")
-            return nil
-        }
-    }
-
-    func deletePersona(id: String) async {
-        guard let api = server.api else { return }
-        busy.insert(id)
-        defer { busy.remove(id) }
-        do {
-            try await api.deletePersona(id: id)
-            await refresh()
-            banner = Banner(level: .info, text: "Deleted persona.")
-        } catch {
-            report(error, doing: "delete that persona")
-        }
-    }
-
-    func personaInUse(_ id: String) -> [Profile] {
-        profiles.filter { $0.personaId == id }
-    }
-
     // MARK: - Archives
 
     @discardableResult
@@ -741,9 +696,9 @@ final class AppModel {
             // error would say that it was.
             if lastImportResult[profile.id]?.staged == true {
                 lastImportResult.removeValue(forKey: profile.id)
-                if let listed = try? await api.listCookies(profileId: profile.id) {
-                    cookies[profile.id] = listed
-                }
+            }
+            if let listed = try? await api.listCookies(profileId: profile.id) {
+                cookies[profile.id] = listed
             }
         } catch {
             if let error = error as? HollowAPIError, error.isConflict {
@@ -835,21 +790,36 @@ final class AppModel {
     ///
     /// Like fingerprint, this requires a running browser and a CDP round trip.
     /// The result is cached per profile and cleared on stop.
-    func loadCookies(profileId: String) async {
+    func loadCookies(profileId: String, silent: Bool = false) async {
         guard let api = server.api else { return }
+        if running[profileId] == nil {
+            await syncRunningFromServer()
+        }
         guard running[profileId] != nil else {
-            banner = Banner(
-                level: .info,
-                text: "Launch that profile first — cookies come from its running browser."
-            )
+            if !silent {
+                banner = Banner(
+                    level: .info,
+                    text: "Launch that profile first — cookies come from its running browser."
+                )
+            }
             return
         }
         loadingCookies.insert(profileId)
         defer { loadingCookies.remove(profileId) }
         do {
-            cookies[profileId] = try await api.listCookies(profileId: profileId)
+            let listed = try await api.listCookies(profileId: profileId)
+            cookies[profileId] = listed
+            if !silent {
+                let domainCount = Set(listed.map(\.domain)).count
+                banner = Banner(
+                    level: .success,
+                    text: "Loaded \(listed.count) cookie\(listed.count == 1 ? "" : "s") across \(domainCount) domain\(domainCount == 1 ? "" : "s")."
+                )
+            }
         } catch {
-            report(error, doing: "load cookies")
+            if !silent {
+                report(error, doing: "load cookies")
+            }
         }
     }
 
@@ -1391,7 +1361,6 @@ struct ProfileDraft: Equatable {
     var settings = BrowserSettings.default
     var proxyId: String?
     var identityId: String?
-    var personaId: String?
 
     init(profile: Profile) {
         id = profile.id
@@ -1401,14 +1370,13 @@ struct ProfileDraft: Equatable {
         settings = profile.settings
         proxyId = profile.proxyId
         identityId = profile.identityId
-        personaId = profile.personaId
     }
 
     /// The `ProfileSpec` the API expects.
     ///
     /// Everything is sent, not just what changed: the server applies settings
     /// as a replacement. Attachment ids are always encoded (nil → JSON null) so
-    /// selecting Proxy/Identity/Persona → None actually clears on the server.
+    /// selecting Proxy/Identity → None actually clears on the server.
     var spec: ProfileSpec {
         ProfileSpec(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1416,8 +1384,7 @@ struct ProfileDraft: Equatable {
             geometry: geometry,
             settings: settings,
             proxyId: proxyId,
-            identityId: identityId,
-            personaId: personaId
+            identityId: identityId
         )
     }
 
@@ -1831,43 +1798,5 @@ struct IdentityDraft: Equatable {
         languagesCSV = preset.languagesCSV
         latitude = preset.latitude
         longitude = preset.longitude
-    }
-}
-
-/// Editable copy of a persona (key/value PII fields).
-struct PersonaDraft: Equatable {
-    var id: String?
-    /// Parallel arrays keep the editor simple; empty keys are dropped on save.
-    var keys: [String] = [""]
-    var values: [String] = [""]
-
-    init() {}
-
-    init(persona: Persona) {
-        id = persona.id
-        let pairs = persona.fields.sorted { $0.key < $1.key }
-        if pairs.isEmpty {
-            keys = [""]
-            values = [""]
-        } else {
-            keys = pairs.map { $0.key }
-            values = pairs.map { $0.value }
-        }
-    }
-
-    var input: PersonaInput {
-        var fields: [String: String] = [:]
-        for (key, value) in zip(keys, values) {
-            let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !k.isEmpty else { continue }
-            fields[k] = value
-        }
-        return PersonaInput(fields: fields)
-    }
-
-    var summary: String {
-        let filled = zip(keys, values).filter { !$0.0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        if filled.isEmpty { return "Empty persona" }
-        return filled.prefix(3).map { "\($0.0)=\($0.1)" }.joined(separator: " · ")
     }
 }

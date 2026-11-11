@@ -18,7 +18,7 @@ mod proxy;
 
 pub use cookies::{CookieStagingStore, StagedCookieImport};
 pub use crypto::{CryptoError, MasterKey, SecretBox};
-pub use identity::{IdentityStore, PersonaStore};
+pub use identity::IdentityStore;
 pub use keys::{
     default_key_sources, resolve_key, resolve_key_with_source, EnvKeySource, FileKeySource,
     KeySource, MemoryKeySource, ResolvedKey, NO_KEYCHAIN,
@@ -57,7 +57,7 @@ pub enum StoreError {
     Proxy { id: String, message: String },
 
     /// A non-profile row whose stored bytes cannot be decoded. Prefer this over
-    /// abusing `Proxy` for identity/persona corruption.
+    /// abusing `Proxy` for identity corruption.
     #[error("corrupt row {id}: {message}")]
     CorruptRow { id: String, message: String },
 
@@ -362,6 +362,20 @@ CREATE TABLE IF NOT EXISTS store_meta (
 );
 "#;
 
+/// v6 removes the personas feature: the `personas` table and the
+/// `profiles.persona_id` column. A forward-only migration, per the crate rule.
+///
+/// `SCHEMA` still creates both, deliberately: it is pinned to what v1 actually
+/// shipped, and every database - fresh or old - reaches the current shape by
+/// walking the same migration chain. That is the same pattern v2 uses with the
+/// plaintext proxy columns it creates only to seal and drop. Dropping rather
+/// than merely ignoring the column also keeps the schema from drifting between
+/// installs that ran this migration and databases built from `SCHEMA` alone.
+const V6_DROP_PERSONAS: &str = r#"
+ALTER TABLE profiles DROP COLUMN persona_id;
+DROP TABLE IF EXISTS personas;
+"#;
+
 const MIGRATIONS: &[Migration] = &[
     Migration::sql_only(1, "initial", SCHEMA),
     Migration::with_data(
@@ -374,14 +388,12 @@ const MIGRATIONS: &[Migration] = &[
     Migration::sql_only(3, "browser_settings", V3_SETTINGS),
     Migration::sql_only(4, "cookie_staging", V4_COOKIE_STAGING),
     Migration::sql_only(5, "store_meta", V5_STORE_META),
+    Migration::sql_only(6, "drop_personas", V6_DROP_PERSONAS),
 ];
 
-/// Adds the per-profile browser settings blob.
-///
-/// A JSON column rather than a column per setting, for the same reason
-/// `personas.fields` is one: the set of knobs a browser grows over time, and
-/// a migration per knob. The cost is that SQLite cannot filter on a setting,
-/// which nothing needs to do.
+/// Adds a JSON column rather than a column per setting: the set of knobs a
+/// browser grows over time, and a migration per knob would not scale. The cost
+/// is that SQLite cannot filter on a setting, which nothing needs to do.
 const V3_SETTINGS: &str = r#"
 ALTER TABLE profiles ADD COLUMN browser_settings TEXT NOT NULL DEFAULT '{}';
 "#;
@@ -477,14 +489,14 @@ mod migrate {
 /// Inserts or updates a profile.
 pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> {
     conn.execute(
-        "INSERT INTO profiles (id, name, identity_id, persona_id, proxy_id, color,
+        "INSERT INTO profiles (id, name, identity_id, proxy_id, color,
                                max_width, max_height, min_width, min_height,
                                observed_egress_ip, created_at, updated_at,
                                browser_settings)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
          ON CONFLICT(id) DO UPDATE SET
              name=excluded.name, identity_id=excluded.identity_id,
-             persona_id=excluded.persona_id, proxy_id=excluded.proxy_id,
+             proxy_id=excluded.proxy_id,
              color=excluded.color, max_width=excluded.max_width,
              max_height=excluded.max_height, min_width=excluded.min_width,
              min_height=excluded.min_height,
@@ -495,7 +507,6 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
             p.id.to_string(),
             p.name,
             p.identity_id.map(|i| i.to_string()),
-            p.persona_id.map(|i| i.to_string()),
             p.proxy_id.map(|i| i.to_string()),
             p.color.as_str(),
             p.geometry.max_width,
@@ -526,7 +537,7 @@ pub fn now() -> time::OffsetDateTime {
 
 pub fn get_profile(conn: &Connection, id: &ProfileId) -> Result<Profile, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, identity_id, persona_id, proxy_id, color,
+        "SELECT id, name, identity_id, proxy_id, color,
                 max_width, max_height, min_width, min_height,
                 observed_egress_ip, created_at, updated_at, browser_settings
          FROM profiles WHERE id = ?1",
@@ -553,7 +564,7 @@ pub fn delete_profile(conn: &Connection, id: &ProfileId) -> Result<(), StoreErro
 /// All profiles, ordered by name for stable presentation.
 pub fn list_profiles(conn: &Connection) -> Result<Vec<Profile>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, identity_id, persona_id, proxy_id, color,
+        "SELECT id, name, identity_id, proxy_id, color,
                 max_width, max_height, min_width, min_height,
                 observed_egress_ip, created_at, updated_at, browser_settings
          FROM profiles ORDER BY name COLLATE NOCASE",
@@ -585,7 +596,7 @@ fn parse_settings(raw: &str) -> rusqlite::Result<hollow_core::BrowserSettings> {
 
 fn row_to_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
     use hollow_core::profile::WindowColor;
-    use hollow_core::{PersonaId, ProxyId, WindowGeometry};
+    use hollow_core::{ProxyId, WindowGeometry};
 
     let id_str: String = row.get(0)?;
     let id = ProfileId::from_uuid(uuid::Uuid::parse_str(&id_str).map_err(|e| {
@@ -605,19 +616,18 @@ fn row_to_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
         id,
         name: row.get(1)?,
         identity_id: opt_id(2)?.map(hollow_core::IdentityId::from_uuid),
-        persona_id: opt_id(3)?.map(PersonaId::from_uuid),
-        proxy_id: opt_id(4)?.map(ProxyId::from_uuid),
-        color: WindowColor::parse(row.get::<_, String>(5)?),
+        proxy_id: opt_id(3)?.map(ProxyId::from_uuid),
+        color: WindowColor::parse(row.get::<_, String>(4)?),
         geometry: WindowGeometry {
-            max_width: row.get(6)?,
-            max_height: row.get(7)?,
-            min_width: row.get(8)?,
-            min_height: row.get(9)?,
+            max_width: row.get(5)?,
+            max_height: row.get(6)?,
+            min_width: row.get(7)?,
+            min_height: row.get(8)?,
         },
-        settings: parse_settings(&row.get::<_, String>(13)?)?,
-        observed_egress_ip: row.get(10)?,
-        created_at: parse_ts(&row.get::<_, String>(11)?),
-        updated_at: parse_ts(&row.get::<_, String>(12)?),
+        settings: parse_settings(&row.get::<_, String>(12)?)?,
+        observed_egress_ip: row.get(9)?,
+        created_at: parse_ts(&row.get::<_, String>(10)?),
+        updated_at: parse_ts(&row.get::<_, String>(11)?),
     })
 }
 

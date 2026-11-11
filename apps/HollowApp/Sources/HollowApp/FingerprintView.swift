@@ -170,23 +170,95 @@ struct FingerprintView: View {
     let onCheck: () -> Void
     var onOpenBrowserSettings: (() -> Void)? = nil
 
+    @State private var showAllChecks = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             SectionLabel(
-                text: "Fingerprint",
+                text: "Fingerprint Inspector",
                 trailing: report.map { "\($0.fatalCount) fatal · \($0.warningCount) warning" }
             )
+
+            if let snapshot = report?.snapshot {
+                snapshotCard(snapshot)
+            }
 
             Card {
                 VStack(alignment: .leading, spacing: 12) {
                     header
                     blurb
-                    checklist
                     if let report, !report.findings.isEmpty {
                         Divider().opacity(0.4)
                         findingsDetail(report)
                     }
+                    Divider().opacity(0.4)
+                    checklist
                 }
+            }
+        }
+    }
+
+    private func snapshotCard(_ snapshot: FingerprintSnapshot) -> some View {
+        let columns = [
+            GridItem(.flexible(minimum: 180), spacing: 10),
+            GridItem(.flexible(minimum: 180), spacing: 10),
+        ]
+        let cpuRam: String = {
+            let cores = snapshot.hardwareConcurrency.map { "\($0) cores" } ?? "—"
+            let ram = snapshot.deviceMemory.map { "\(Int($0)) GB RAM" } ?? "—"
+            return "\(cores) · \(ram)"
+        }()
+        let screenStr: String = {
+            if let w = snapshot.screenWidth, let h = snapshot.screenHeight {
+                return "\(w)×\(h)"
+            }
+            return "—"
+        }()
+        let langsStr = (snapshot.languages ?? []).joined(separator: ", ")
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("LIVE BROWSER SNAPSHOT")
+                    .font(Typo.monoSmall)
+                    .tracking(0.8)
+                    .foregroundStyle(Palette.textFaint)
+                Spacer()
+                if let onOpenBrowserSettings {
+                    Button(action: onOpenBrowserSettings) {
+                        Label("Adjust in Browser →", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                }
+            }
+            LazyVGrid(columns: columns, spacing: 10) {
+                MetricTile(
+                    icon: "desktopcomputer",
+                    label: "Platform & User-Agent",
+                    value: snapshot.platform ?? "—",
+                    detail: snapshot.userAgent,
+                    tint: Palette.accent
+                )
+                MetricTile(
+                    icon: "cpu",
+                    label: "CPU & Memory",
+                    value: cpuRam,
+                    detail: "Plugins: \(snapshot.pluginsLength ?? 0)",
+                    tint: Palette.live
+                )
+                MetricTile(
+                    icon: "cube.transparent",
+                    label: "WebGL Renderer",
+                    value: snapshot.webglVendor ?? "WebGL",
+                    detail: snapshot.webglRenderer,
+                    tint: Palette.accent
+                )
+                MetricTile(
+                    icon: "display",
+                    label: "Screen & Languages",
+                    value: screenStr,
+                    detail: langsStr.isEmpty ? nil : langsStr,
+                    tint: Palette.live
+                )
             }
         }
     }
@@ -243,24 +315,44 @@ struct FingerprintView: View {
     }
 
     private var checklist: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionLabel(text: "What gets checked")
-            ForEach(FingerprintCheckCatalog.all) { info in
-                checkRow(info)
+        let total = FingerprintCheckCatalog.all.count
+        let passCount = report.map { max(0, total - $0.findings.count) }
+        return DisclosureGroup(isExpanded: $showAllChecks) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(FingerprintCheckCatalog.all) { info in
+                    checkRow(info)
+                }
+                // Surface unexpected checks from the server that aren’t in the local catalog.
+                if let report {
+                    let known = Set(FingerprintCheckCatalog.all.map(\.check))
+                    ForEach(report.findings.filter { !known.contains($0.check) }) { finding in
+                        checkRow(
+                            FingerprintCheckInfo(
+                                check: finding.check,
+                                title: finding.check,
+                                detail: finding.summary
+                            ),
+                            finding: finding
+                        )
+                    }
+                }
             }
-            // Surface unexpected checks from the server that aren’t in the local catalog.
-            if let report {
-                let known = Set(FingerprintCheckCatalog.all.map(\.check))
-                ForEach(report.findings.filter { !known.contains($0.check) }) { finding in
-                    checkRow(
-                        FingerprintCheckInfo(
-                            check: finding.check,
-                            title: finding.check,
-                            detail: finding.summary
-                        ),
-                        finding: finding
+            .padding(.top, 8)
+        } label: {
+            HStack(spacing: 8) {
+                Text("All \(total) Consistency Checks")
+                    .font(Typo.body.weight(.medium))
+                    .foregroundStyle(Palette.text)
+                if let passCount, report?.verified == true {
+                    PillBadge(
+                        text: "\(passCount)/\(total) PASS",
+                        tint: passCount == total ? Palette.live : Palette.starting
                     )
                 }
+                Spacer()
+                Text(showAllChecks ? "Hide catalog" : "Show catalog")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
             }
         }
     }

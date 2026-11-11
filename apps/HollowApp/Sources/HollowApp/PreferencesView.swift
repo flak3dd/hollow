@@ -30,6 +30,7 @@ enum HollowPrefs {
     static let visualEffects = "hollow.visualEffects"
     static let confirmQuitWhenLive = "hollow.confirmQuitWhenLive"
     static let hasSeenFirstRunTour = "hollow.hasSeenFirstRunTour"
+    static let lightColorScheme = "hollow.lightColorScheme"
 }
 
 struct PreferencesView: View {
@@ -38,6 +39,7 @@ struct PreferencesView: View {
     @AppStorage(HollowPrefs.autoStartServer) private var autoStartServer = true
     @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.full.rawValue
     @AppStorage(HollowPrefs.confirmQuitWhenLive) private var confirmQuitWhenLive = true
+    @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
 
     private var visualEffects: Binding<VisualEffectsPref> {
         Binding(
@@ -57,6 +59,17 @@ struct PreferencesView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Card {
                         VStack(alignment: .leading, spacing: 12) {
+                            Toggle("Daylight surface theme (lighter workspace shades)", isOn: $lightColorScheme)
+                                .toggleStyle(.switch)
+                                .tint(Palette.accent)
+                                .font(Typo.body)
+                                .foregroundStyle(Palette.textDim)
+                            Text("Switch between the elevated Slate-Blue workspace and the bright Daylight Pearl workspace. You can also toggle this anytime in the top status bar.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textFaint)
+
+                            Rectangle().fill(Palette.stroke).frame(height: 1)
+
                             Toggle("Launch themed by default", isOn: $defaultLaunchThemed)
                                 .toggleStyle(.switch)
                                 .tint(Palette.accent)

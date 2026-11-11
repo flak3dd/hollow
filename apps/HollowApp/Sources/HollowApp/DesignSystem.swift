@@ -21,25 +21,82 @@ import AppKit
 // MARK: - Palette
 
 enum Palette {
-    // Window backdrop, then two raised surfaces. Three steps is enough to
-    // separate sidebar, card and control without a border doing all the work.
-    static let void = Color(red: 0.031, green: 0.035, blue: 0.043)
-    static let panel = Color(red: 0.055, green: 0.063, blue: 0.075)
-    static let raised = Color(red: 0.086, green: 0.098, blue: 0.118)
-    static let inset = Color(red: 0.024, green: 0.027, blue: 0.035)
+    /// Adaptive colour helper that pairs lighter Slate-Blue dark surfaces with
+    /// crisp Pearl-Alabaster daylight surfaces.
+    private static func adaptive(
+        dark: (CGFloat, CGFloat, CGFloat, CGFloat),
+        light: (CGFloat, CGFloat, CGFloat, CGFloat)
+    ) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isLight = appearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
+            let c = isLight ? light : dark
+            return NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: c.3)
+        })
+    }
 
-    static let stroke = Color.white.opacity(0.07)
-    static let strokeStrong = Color.white.opacity(0.14)
+    // Window backdrop, sidebar/header panel, raised card, elevated tile, and input well.
+    // Dark mode uses lighter slate-steel tones (#171C28 -> #262F42 -> #303B52) instead of pitch black;
+    // Light mode uses crisp pearl/alabaster tones (#F1F4F9 -> #E6ECF5 -> #FFFFFF).
+    static let void = adaptive(
+        dark: (0.090, 0.110, 0.157, 1.0),
+        light: (0.945, 0.961, 0.976, 1.0)
+    )
+    static let panel = adaptive(
+        dark: (0.118, 0.145, 0.204, 1.0),
+        light: (0.906, 0.925, 0.957, 1.0)
+    )
+    static let raised = adaptive(
+        dark: (0.153, 0.188, 0.259, 1.0),
+        light: (1.000, 1.000, 1.000, 1.0)
+    )
+    static let elevated = adaptive(
+        dark: (0.192, 0.235, 0.322, 1.0),
+        light: (0.933, 0.949, 0.976, 1.0)
+    )
+    static let inset = adaptive(
+        dark: (0.102, 0.125, 0.176, 1.0),
+        light: (0.957, 0.969, 0.984, 1.0)
+    )
 
-    static let text = Color(red: 0.910, green: 0.925, blue: 0.945)
-    static let textDim = Color(red: 0.596, green: 0.639, blue: 0.694)
-    static let textFaint = Color(red: 0.353, green: 0.392, blue: 0.443)
+    static let stroke = adaptive(
+        dark: (1.0, 1.0, 1.0, 0.11),
+        light: (0.08, 0.12, 0.20, 0.11)
+    )
+    static let strokeStrong = adaptive(
+        dark: (1.0, 1.0, 1.0, 0.20),
+        light: (0.08, 0.12, 0.20, 0.20)
+    )
+
+    static let text = adaptive(
+        dark: (0.965, 0.973, 0.988, 1.0),
+        light: (0.078, 0.102, 0.153, 1.0)
+    )
+    static let textDim = adaptive(
+        dark: (0.765, 0.812, 0.882, 1.0),
+        light: (0.275, 0.333, 0.424, 1.0)
+    )
+    static let textFaint = adaptive(
+        dark: (0.557, 0.620, 0.710, 1.0),
+        light: (0.443, 0.506, 0.596, 1.0)
+    )
 
     /// A running browser. The one colour that means "this costs resources".
-    static let live = Color(red: 0.204, green: 0.827, blue: 0.600)
-    static let starting = Color(red: 0.984, green: 0.749, blue: 0.141)
-    static let failed = Color(red: 0.973, green: 0.443, blue: 0.443)
-    static let accent = Color(red: 0.486, green: 0.612, blue: 1.0)
+    static let live = adaptive(
+        dark: (0.200, 0.867, 0.616, 1.0),
+        light: (0.063, 0.635, 0.427, 1.0)
+    )
+    static let starting = adaptive(
+        dark: (0.992, 0.769, 0.216, 1.0),
+        light: (0.835, 0.533, 0.039, 1.0)
+    )
+    static let failed = adaptive(
+        dark: (0.988, 0.435, 0.435, 1.0),
+        light: (0.847, 0.216, 0.216, 1.0)
+    )
+    static let accent = adaptive(
+        dark: (0.455, 0.588, 1.000, 1.0),
+        light: (0.235, 0.400, 0.910, 1.0)
+    )
 }
 
 extension ServerState {
@@ -100,9 +157,9 @@ struct SectionLabel: View {
 
 // MARK: - Card
 
-/// A raised panel with a hairline border.
+/// A raised panel with a hairline border and subtle elevation.
 struct Card<Content: View>: View {
-    var padding: CGFloat = 14
+    var padding: CGFloat = 15
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -111,10 +168,54 @@ struct Card<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Palette.raised)
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .strokeBorder(Palette.stroke, lineWidth: 1)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+}
+
+/// Compact elevated metric tile used in summary grids (Overview, Browser, Fingerprint).
+struct MetricTile: View {
+    let icon: String
+    let label: String
+    let value: String
+    var detail: String? = nil
+    var tint: Color = Palette.accent
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text(label.uppercased())
+                    .font(Typo.monoSmall)
+                    .tracking(0.6)
+                    .foregroundStyle(Palette.textFaint)
+                Spacer(minLength: 0)
+            }
+            Text(value)
+                .font(Typo.value)
+                .foregroundStyle(Palette.text)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let detail, !detail.isEmpty {
+                Text(detail)
+                    .font(Typo.monoSmall)
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.elevated.opacity(0.65))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Palette.stroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 
@@ -185,16 +286,16 @@ struct SlabButtonStyle: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         configuration.label
             .font(Typo.body.weight(.medium))
-            .foregroundStyle(filled ? Palette.void : tint)
+            .foregroundStyle(filled ? Color.white : tint)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(
-                shape.fill(filled ? tint : Color.white.opacity(configuration.isPressed ? 0.12 : 0.06))
+                shape.fill(filled ? tint : Palette.elevated.opacity(configuration.isPressed ? 0.95 : 0.65))
             )
             .overlay(
-                shape.strokeBorder(filled ? .clear : tint.opacity(0.28), lineWidth: 1)
+                shape.strokeBorder(filled ? tint.opacity(0.4) : tint.opacity(0.32), lineWidth: 1)
             )
-            .opacity(configuration.isPressed ? 0.8 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
             .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .animation(.spring(response: 0.28, dampingFraction: 0.65), value: configuration.isPressed)
             .contentShape(shape)
@@ -213,11 +314,11 @@ struct SlabMenuLabelStyle: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         content
             .font(Typo.body.weight(.medium))
-            .foregroundStyle(filled ? Palette.void : tint)
+            .foregroundStyle(filled ? Color.white : tint)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(shape.fill(filled ? tint : Color.white.opacity(0.06)))
-            .overlay(shape.strokeBorder(filled ? .clear : tint.opacity(0.28), lineWidth: 1))
+            .background(shape.fill(filled ? tint : Palette.elevated.opacity(0.65)))
+            .overlay(shape.strokeBorder(filled ? tint.opacity(0.4) : tint.opacity(0.32), lineWidth: 1))
             .contentShape(shape)
     }
 }
@@ -406,45 +507,77 @@ struct PillBadge: View {
 
 // MARK: - Subnav tab bar
 
+struct SubnavTabItem<Tab: Hashable> {
+    let tab: Tab
+    let title: String
+    var icon: String? = nil
+    var badge: String? = nil
+    var badgeTint: Color = Palette.textDim
+}
+
 /// Horizontal segmented subnav for profile detail (and similar panes).
 struct SubnavTabBar<Tab: Hashable>: View {
-    let tabs: [(Tab, String)]
+    let items: [SubnavTabItem<Tab>]
     @Binding var selection: Tab
 
+    init(tabs: [(Tab, String)], selection: Binding<Tab>) {
+        self.items = tabs.map { SubnavTabItem(tab: $0.0, title: $0.1) }
+        self._selection = selection
+    }
+
+    init(items: [SubnavTabItem<Tab>], selection: Binding<Tab>) {
+        self.items = items
+        self._selection = selection
+    }
+
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(Array(tabs.enumerated()), id: \.offset) { _, pair in
-                let tab = pair.0
-                let title = pair.1
-                let isOn = selection == tab
+        HStack(spacing: 4) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                let isOn = selection == item.tab
                 Button {
-                    selection = tab
+                    selection = item.tab
                 } label: {
-                    Text(title)
-                        .font(Typo.small.weight(.medium))
-                        .foregroundStyle(isOn ? Palette.text : Palette.textDim)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(isOn ? Color.white.opacity(0.08) : Color.clear)
-                        )
-                        .overlay(alignment: .bottom) {
-                            Rectangle()
-                                .fill(Palette.accent)
-                                .frame(height: 2)
-                                .opacity(isOn ? 1 : 0)
+                    HStack(spacing: 6) {
+                        if let icon = item.icon {
+                            Image(systemName: icon)
+                                .font(.system(size: 11, weight: isOn ? .semibold : .regular))
+                                .foregroundStyle(isOn ? Palette.accent : Palette.textFaint)
                         }
-                        .contentShape(Rectangle())
+                        Text(item.title)
+                            .font(Typo.small.weight(isOn ? .semibold : .medium))
+                            .foregroundStyle(isOn ? Palette.text : Palette.textDim)
+                        if let badge = item.badge {
+                            Text(badge)
+                                .font(Typo.monoSmall)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(item.badgeTint.opacity(0.18))
+                                .foregroundStyle(item.badgeTint)
+                                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                        }
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isOn ? Palette.elevated.opacity(0.85) : Color.clear)
+                    )
+                    .overlay(alignment: .bottom) {
+                        Rectangle()
+                            .fill(Palette.accent)
+                            .frame(height: 2)
+                            .opacity(isOn ? 1 : 0)
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(title)
+                .accessibilityLabel(item.title)
                 .accessibilityAddTraits(isOn ? [.isSelected] : [])
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
         .background(Palette.panel)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Palette.stroke).frame(height: 1)

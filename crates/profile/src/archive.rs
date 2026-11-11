@@ -588,7 +588,7 @@ mod tests {
         std::fs::write(data.join("Cookies"), b"cookie-bytes").unwrap();
         std::fs::write(data.join("Default/History"), b"history-bytes").unwrap();
         std::fs::write(data.join("SingletonLock"), b"must-not-export").unwrap();
-        let m = Manifest::new(Profile::new("alpha".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("alpha".into()).unwrap(), None);
         (m, data, dir)
     }
 
@@ -691,7 +691,7 @@ mod tests {
         let mut zip = zip::ZipWriter::new(f);
         zip.start_file(MANIFEST_ENTRY, zip::write::SimpleFileOptions::default())
             .unwrap();
-        let m = Manifest::new(Profile::new("x".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("x".into()).unwrap(), None);
         zip.write_all(&serde_json::to_vec(&m).unwrap()).unwrap();
         zip.start_file(
             "data/../../../etc/pwned",
@@ -820,7 +820,7 @@ mod tests {
         // small enough to stay fast.
         let body: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
         std::fs::write(data.join("blob"), &body).unwrap();
-        let m = Manifest::new(Profile::new("big".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("big".into()).unwrap(), None);
 
         let arc = t.join("a.zip");
         export(&m, &data, &arc).unwrap();
@@ -832,7 +832,7 @@ mod tests {
     #[test]
     fn directory_entries_are_skipped_rather_than_written() {
         let t = Tmp::new();
-        let m = Manifest::new(Profile::new("dirs".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("dirs".into()).unwrap(), None);
         let body = manifest_body(&m);
         let arc = t.join("d.zip");
         write_zip(
@@ -860,7 +860,7 @@ mod tests {
     #[test]
     fn a_name_that_merely_contains_dots_is_kept() {
         let t = Tmp::new();
-        let m = Manifest::new(Profile::new("dots".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("dots".into()).unwrap(), None);
         let body = manifest_body(&m);
         let arc = t.join("d.zip");
         write_zip(
@@ -881,7 +881,7 @@ mod tests {
     #[test]
     fn an_absolute_entry_name_is_refused() {
         let t = Tmp::new();
-        let m = Manifest::new(Profile::new("abs".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("abs".into()).unwrap(), None);
         let body = manifest_body(&m);
         let arc = t.join("abs.zip");
         write_zip(
@@ -899,7 +899,7 @@ mod tests {
     #[test]
     fn backslash_separators_are_normalised_on_unpack() {
         let t = Tmp::new();
-        let m = Manifest::new(Profile::new("win".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("win".into()).unwrap(), None);
         let body = manifest_body(&m);
         let arc = t.join("win.zip");
         write_zip(
@@ -920,7 +920,7 @@ mod tests {
     #[test]
     fn symlink_entries_are_not_materialised() {
         let t = Tmp::new();
-        let m = Manifest::new(Profile::new("links".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("links".into()).unwrap(), None);
         let arc = t.join("links.zip");
         {
             let f = std::fs::File::create(&arc).unwrap();
@@ -955,7 +955,7 @@ mod tests {
     #[test]
     fn unpack_enforces_the_expansion_cap() {
         let t = Tmp::new();
-        let m = Manifest::new(Profile::new("bomb".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("bomb".into()).unwrap(), None);
         let body = manifest_body(&m);
         let arc = t.join("bomb.zip");
         let payload = vec![b'a'; 4096];
@@ -988,7 +988,7 @@ mod tests {
     #[test]
     fn inspect_enforces_the_manifest_cap() {
         let t = Tmp::new();
-        let m = Manifest::new(Profile::new("pad".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("pad".into()).unwrap(), None);
         let mut body = manifest_body(&m);
         body.resize(2048, b' '); // trailing whitespace is still valid JSON
         let arc = t.join("pad.zip");
@@ -1014,7 +1014,7 @@ mod tests {
     #[test]
     fn inspect_enforces_the_entry_cap() {
         let t = Tmp::new();
-        let m = Manifest::new(Profile::new("many".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("many".into()).unwrap(), None);
         let body = manifest_body(&m);
         let arc = t.join("many.zip");
         write_zip(
@@ -1039,7 +1039,7 @@ mod tests {
     #[test]
     fn two_manifests_are_refused() {
         let t = Tmp::new();
-        let m = Manifest::new(Profile::new("dup".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("dup".into()).unwrap(), None);
         let body = manifest_body(&m);
         let arc = t.join("dup.zip");
         write_zip(
@@ -1059,7 +1059,7 @@ mod tests {
     #[test]
     fn a_dot_slash_manifest_is_still_found() {
         let t = Tmp::new();
-        let m = Manifest::new(Profile::new("dot".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("dot".into()).unwrap(), None);
         let body = manifest_body(&m);
         let arc = t.join("dot.zip");
         write_zip(&arc, &[("./manifest.json", &body, 0o100644)]);
@@ -1070,7 +1070,7 @@ mod tests {
     #[test]
     fn an_overlong_entry_name_is_refused() {
         let t = Tmp::new();
-        let m = Manifest::new(Profile::new("long".into()).unwrap(), None, None);
+        let m = Manifest::new(Profile::new("long".into()).unwrap(), None);
         let body = manifest_body(&m);
         let name = format!("data/{}", "x".repeat(MAX_ENTRY_NAME_BYTES + 1));
         let arc = t.join("long.zip");

@@ -25,8 +25,8 @@ struct FirstRunTourView: View {
         ),
         (
             "network",
-            "Proxies, identities & personas",
-            "Proxies live in the library and attach per profile. Identities carry geo/locale; personas hold reusable form fields. Attach them from a profile’s Overview tab."
+            "Proxies & identities",
+            "Proxies live in the library and attach per profile. Identities carry geo/locale. Attach them from a profile’s Overview tab."
         ),
         (
             "server.rack",

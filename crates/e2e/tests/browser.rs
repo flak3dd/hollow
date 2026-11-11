@@ -231,8 +231,8 @@ fn profile_manager_creates_isolated_data_dirs() {
     let conn = hollow_store::open_in_memory(&secrets).unwrap();
     let mgr = ProfileManager::new(&conn, sandbox.path());
 
-    let a = mgr.create("alpha".into(), None, None).unwrap();
-    let b = mgr.create("beta".into(), None, None).unwrap();
+    let a = mgr.create("alpha".into(), None).unwrap();
+    let b = mgr.create("beta".into(), None).unwrap();
 
     assert_ne!(mgr.user_data_dir(&a.id), mgr.user_data_dir(&b.id));
     assert!(mgr.user_data_dir(&a.id).is_dir());
@@ -1010,7 +1010,7 @@ fn two_profiles_do_not_share_cookies() {
     let engine = Engine::discover_system().expect("chrome");
 
     let run = |name: &str| {
-        let profile = mgr.create(name.to_string(), None, None).unwrap();
+        let profile = mgr.create(name.to_string(), None).unwrap();
         let udd = mgr.user_data_dir(&profile.id);
         let port = free_port();
         let child = std::process::Command::new(&engine.binary)
@@ -1104,7 +1104,7 @@ fn profile_helpers_produce_a_usable_data_dir() {
     let secrets = hollow_store::SecretBox::new(&hollow_store::MasterKey::generate());
     let conn = hollow_store::open_in_memory(&secrets).unwrap();
     let mgr = ProfileManager::new(&conn, sandbox.path());
-    let p: Profile = mgr.create("iso".into(), None, None).unwrap();
+    let p: Profile = mgr.create("iso".into(), None).unwrap();
     // The dir exists before any browser runs, which is what makes
     // --user-data-dir safe to pass at launch time.
     assert!(mgr.user_data_dir(&p.id).is_dir());
@@ -1172,8 +1172,8 @@ fn cross_os_identity_footprint_passes_live_browser_and_validator_audit() {
         assert!(check["ua"].as_str().unwrap_or_default().contains("Windows NT 10.0"));
         assert_eq!(check["platform"].as_str(), Some("Win32"));
         assert_eq!(check["uadPlatform"].as_str(), Some("Windows"));
-        assert_eq!(check["hc"].as_u64(), Some(12));
-        assert_eq!(check["dm"].as_u64(), Some(16));
+        assert_eq!(check["hc"].as_u64(), Some(8));
+        assert_eq!(check["dm"].as_u64(), Some(8));
         assert_eq!(check["touch"].as_u64(), Some(0));
         assert_eq!(check["sw"].as_u64(), Some(1920));
         assert_eq!(check["sh"].as_u64(), Some(1080));

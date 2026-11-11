@@ -292,28 +292,6 @@ struct APIClient: Sendable {
         _ = try await raw(path: "/identities/\(id)", method: "DELETE", body: nil)
     }
 
-    // MARK: - Personas
-
-    func listPersonas() async throws -> [Persona] {
-        try await send(path: "/personas", method: "GET", body: Optional<Data>.none)
-    }
-
-    func getPersona(id: String) async throws -> Persona {
-        try await send(path: "/personas/\(id)", method: "GET", body: Optional<Data>.none)
-    }
-
-    func createPersona(_ input: PersonaInput) async throws -> Persona {
-        try await send(path: "/personas", method: "POST", body: try encoder.encode(input))
-    }
-
-    func updatePersona(id: String, input: PersonaInput) async throws -> Persona {
-        try await send(path: "/personas/\(id)", method: "PUT", body: try encoder.encode(input))
-    }
-
-    func deletePersona(id: String) async throws {
-        _ = try await raw(path: "/personas/\(id)", method: "DELETE", body: nil)
-    }
-
     // MARK: - Archives
 
     func exportProfileArchive(profileId: String) async throws -> ArchiveExport {

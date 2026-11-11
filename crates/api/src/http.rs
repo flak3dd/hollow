@@ -23,14 +23,14 @@
 use crate::agent::{AgentConfigInput, AgentError, AgentRunner, TaskId, TaskSpec};
 use crate::auth::Auth;
 use crate::launch::{LaunchError, Launcher};
-use crate::service::{ApiError, IdentityInput, PersonaInput, ProfileSpec, ProxyInput, Service};
+use crate::service::{ApiError, IdentityInput, ProfileSpec, ProxyInput, Service};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hollow_core::cookie::MAX_COOKIE_FILE_BYTES;
-use hollow_core::{IdentityId, PersonaId, ProfileId, ProxyId, Skin};
+use hollow_core::{IdentityId, ProfileId, ProxyId, Skin};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
@@ -74,11 +74,6 @@ pub fn router(
             get(get_identity)
                 .put(update_identity)
                 .delete(delete_identity),
-        )
-        .route("/personas", get(list_personas).post(create_persona))
-        .route(
-            "/personas/{id}",
-            get(get_persona).put(update_persona).delete(delete_persona),
         )
         .route("/profiles", get(list_profiles).post(create_profile))
         .route(
@@ -287,54 +282,6 @@ async fn delete_identity(State(s): State<AppState>, Path(id): Path<String>) -> R
     match parse_identity_id(&id) {
         Err(e) => e.into_response(),
         Ok(id) => match s.service.delete_identity(&id).await {
-            Ok(()) => StatusCode::NO_CONTENT.into_response(),
-            Err(e) => e.into_response(),
-        },
-    }
-}
-
-async fn list_personas(State(s): State<AppState>) -> Response {
-    match s.service.list_personas().await {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn get_persona(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match parse_persona_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(id) => match s.service.get_persona(&id).await {
-            Ok(v) => Json(v).into_response(),
-            Err(e) => e.into_response(),
-        },
-    }
-}
-
-async fn create_persona(State(s): State<AppState>, Json(input): Json<PersonaInput>) -> Response {
-    match s.service.create_persona(input).await {
-        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn update_persona(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Json(input): Json<PersonaInput>,
-) -> Response {
-    match parse_persona_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(id) => match s.service.update_persona(&id, input).await {
-            Ok(v) => Json(v).into_response(),
-            Err(e) => e.into_response(),
-        },
-    }
-}
-
-async fn delete_persona(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match parse_persona_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(id) => match s.service.delete_persona(&id).await {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(e) => e.into_response(),
         },
@@ -894,12 +841,6 @@ fn parse_identity_id(s: &str) -> Result<IdentityId, ApiError> {
     uuid::Uuid::parse_str(s)
         .map(IdentityId::from_uuid)
         .map_err(|_| ApiError::BadRequest(format!("{s:?} is not an identity id")))
-}
-
-fn parse_persona_id(s: &str) -> Result<PersonaId, ApiError> {
-    uuid::Uuid::parse_str(s)
-        .map(PersonaId::from_uuid)
-        .map_err(|_| ApiError::BadRequest(format!("{s:?} is not a persona id")))
 }
 
 fn parse_id(s: &str) -> Result<ProfileId, ApiError> {
@@ -2747,7 +2688,7 @@ mod archive_route_tests {
         let svc = handle.service().clone();
 
         let profile = svc.create_profile("evil".into()).await.unwrap();
-        let manifest = hollow_profile::Manifest::new(profile, None, None);
+        let manifest = hollow_profile::Manifest::new(profile, None);
         let json = serde_json::to_vec(&manifest).unwrap();
         let archives = dir.path().join("archives");
         std::fs::create_dir_all(&archives).unwrap();

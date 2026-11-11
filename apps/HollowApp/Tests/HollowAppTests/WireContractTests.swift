@@ -36,7 +36,6 @@ private let profileJSON = """
   "id": "cbf061a8-5f42-45db-8b28-f29cbf343a86",
   "name": "Work",
   "identity_id": null,
-  "persona_id": null,
   "proxy_id": null,
   "color": "#4f8ef7",
   "geometry": { "max_width": 1512, "max_height": 982, "min_width": null, "min_height": null },
@@ -69,9 +68,8 @@ struct WireContractTests {
         #expect(profile.settings.hideAutomation)
         #expect(profile.settings.homepage == "https://amiunique.org/")
         #expect(profile.settings.extraArgs.isEmpty)
-        // The three that made a non-optional declaration wrong.
+        // The two that made a non-optional declaration wrong.
         #expect(profile.identityId == nil)
-        #expect(profile.personaId == nil)
         #expect(profile.observedEgressIp == nil)
     }
 
@@ -140,7 +138,6 @@ struct WireContractTests {
         // Attachment ids are always encoded: nil → JSON null so PATCH can detach.
         #expect(json.contains("\"proxy_id\":null"))
         #expect(json.contains("\"identity_id\":null"))
-        #expect(json.contains("\"persona_id\":null"))
         #expect(!json.contains("min_width"))
     }
 
@@ -634,7 +631,7 @@ struct WireContractTests {
     }
 
 
-    // MARK: - Identity / Persona / Archives (U0–U2 API parity)
+    // MARK: - Identity / Archives (U0–U2 API parity)
 
     @Test("a geo identity decodes from snake_case server JSON")
     func decodesGeoIdentity() throws {
@@ -658,14 +655,7 @@ struct WireContractTests {
         #expect(identity.languages == ["en-AU", "en"])
     }
 
-    @Test("a persona decodes with free-form fields")
-    func decodesPersona() throws {
-        let json = #"{"id":"22222222-2222-4222-8222-222222222222","fields":{"email":"a@b.c"}}"#
-        let persona = try decoder.decode(Persona.self, from: Data(json.utf8))
-        #expect(persona.fields["email"] == "a@b.c")
-    }
-
-    @Test("a profile spec can attach identity and persona ids")
+    @Test("a profile spec can attach an identity id")
     func encodesAttachedIds() throws {
         let spec = ProfileSpec(
             name: "Work",
@@ -673,13 +663,12 @@ struct WireContractTests {
             geometry: nil,
             settings: nil,
             proxyId: nil,
-            identityId: "11111111-1111-4111-8111-111111111111",
-            personaId: "22222222-2222-4222-8222-222222222222"
+            identityId: "11111111-1111-4111-8111-111111111111"
         )
         let json = String(decoding: try encoder.encode(spec), as: UTF8.self)
         #expect(json.contains("\"identity_id\""))
-        #expect(json.contains("\"persona_id\""))
         #expect(json.contains("11111111-1111-4111-8111-111111111111"))
+        #expect(!json.contains("persona"))
     }
 
     @Test("an archive export result decodes camelCase wire keys")
@@ -705,15 +694,13 @@ struct WireContractTests {
           "profileName": "Work",
           "sourceProfileId": "cbf061a8-5f42-45db-8b28-f29cbf343a86",
           "fileCount": 12,
-          "hasIdentity": false,
-          "hasPersona": true
+          "hasIdentity": false
         }
         """
         let view = try decoder.decode(ArchiveInspectView.self, from: Data(json.utf8))
         #expect(view.profileName == "Work")
         #expect(view.fileCount == 12)
         #expect(!view.hasIdentity)
-        #expect(view.hasPersona)
     }
 
     @Test("cookie export formats match the server query alphabet")
@@ -729,18 +716,17 @@ struct WireContractTests {
         #expect(mcpBinary?.lastPathComponent == "hollow-mcp")
     }
 
-    @Test("MCP tool catalogue lists all 39 server tools")
+    @Test("MCP tool catalogue lists all 34 server tools")
     @MainActor
     func mcpToolsCatalogueParity() {
         let names = Set(AgentsView.mcpTools.map(\.0))
-        #expect(AgentsView.mcpTools.count == 39)
-        #expect(names.count == 39)
+        #expect(AgentsView.mcpTools.count == 34)
+        #expect(names.count == 34)
         for expected in [
             "list_profiles", "get_profile", "create_profile", "update_profile", "delete_profile",
             "launch_profile", "stop_profile", "fingerprint_profile",
             "list_proxies", "get_proxy", "create_proxy", "update_proxy", "delete_proxy",
             "list_identities", "get_identity", "create_identity", "update_identity", "delete_identity",
-            "list_personas", "get_persona", "create_persona", "update_persona", "delete_persona",
             "list_cookies", "import_cookies", "delete_cookie", "clear_cookies", "export_cookies",
             "export_profile", "inspect_archive", "import_archive",
             "get_appearance", "set_appearance",
@@ -838,6 +824,7 @@ struct WireContractTests {
     @Test("HardwareFootprintPreset applies coherent settings and round-trips snake_case JSON")
     func hardwareFootprintPresetsRoundTrip() throws {
         #expect(HardwareFootprintPreset.all.count == 6)
+        #expect(HardwareFootprintPreset.commonPool.count == 13)
         var settings = BrowserSettings.default
         var geometry = WindowGeometry(maxWidth: nil, maxHeight: nil, minWidth: nil, minHeight: nil)
         #expect(!settings.hasHardwareFootprint)
@@ -846,8 +833,8 @@ struct WireContractTests {
         preset.apply(to: &settings, geometry: &geometry, enableNoise: true)
 
         #expect(settings.hasHardwareFootprint)
-        #expect(settings.hardwareConcurrency == 12)
-        #expect(settings.deviceMemory == 16)
+        #expect(settings.hardwareConcurrency == 8)
+        #expect(settings.deviceMemory == 8)
         #expect(settings.webglVendor == "Google Inc. (NVIDIA)")
         #expect(settings.webglRenderer?.contains("RTX 3060") == true)
         #expect(settings.canvasNoise)
@@ -862,8 +849,8 @@ struct WireContractTests {
 
         let data = try encoder.encode(settings)
         let jsonString = try #require(String(data: data, encoding: .utf8))
-        #expect(jsonString.contains("\"hardware_concurrency\":12"))
-        #expect(jsonString.contains("\"device_memory\":16"))
+        #expect(jsonString.contains("\"hardware_concurrency\":8"))
+        #expect(jsonString.contains("\"device_memory\":8"))
         #expect(jsonString.contains("\"webgl_vendor\":\"Google Inc. (NVIDIA)\""))
         #expect(jsonString.contains("\"canvas_noise\":true"))
         #expect(jsonString.contains("\"audio_noise\":true"))
@@ -878,6 +865,30 @@ struct WireContractTests {
         #expect(HardwareFootprintPreset.defaultFor(claimedOs: .macos).id == "macos-m3-pro")
         #expect(HardwareFootprintPreset.defaultFor(claimedOs: .windows).id == "win11-rtx3060")
         #expect(HardwareFootprintPreset.defaultFor(claimedOs: .linux).id == "linux-radeon")
+
+        // Verify randomCommon generates common 8GB/8-core fingerprints and never picks mobile for desktop
+        for _ in 0..<25 {
+            let winRandom = HardwareFootprintPreset.randomCommon(for: .windows)
+            #expect(winRandom.platform == "Windows")
+            #expect(winRandom.deviceMemory == 8)
+            #expect(winRandom.hardwareConcurrency == 8)
+
+            let macRandom = HardwareFootprintPreset.randomCommon(for: .macos)
+            #expect(macRandom.platform == "macOS")
+            #expect(macRandom.deviceMemory == 8)
+            #expect(macRandom.hardwareConcurrency == 8)
+
+            let anyDesktop = HardwareFootprintPreset.randomCommon(for: nil)
+            #expect(anyDesktop.platform == "Windows" || anyDesktop.platform == "macOS")
+            #expect(anyDesktop.deviceMemory == 8)
+        }
+
+        // Verify all UserAgentPresets are Chromium-compatible and carry 8GB common footprints
+        for uaPreset in UserAgentPreset.all {
+            #expect(uaPreset.userAgent.contains("Chrome/"))
+            #expect(uaPreset.footprint.deviceMemory == 8)
+            #expect(uaPreset.footprint.hardwareConcurrency == 8)
+        }
 
         settings.clearHardwareFootprint()
         #expect(!settings.hasHardwareFootprint)
