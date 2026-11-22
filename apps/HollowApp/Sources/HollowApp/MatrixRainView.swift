@@ -29,7 +29,9 @@ struct MatrixRainView: View {
     var isActive: Bool = true
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: isActive ? 0.05 : 3600)) { _ in
+        // This is decorative rather than interactive; 10 fps avoids spending
+        // the resources needed by the browser on an always-on background.
+        TimelineView(.animation(minimumInterval: isActive ? 0.10 : 3600)) { _ in
             Canvas { ctx, size in
                 if isActive {
                     engine.step(size: size)
@@ -250,7 +252,9 @@ struct MatrixRainBackground: View {
             Color.clear
                 .allowsHitTesting(false)
         } else {
-            MatrixRainView(isActive: active)
+            // Reduced motion must actually stop the timeline, not merely dim
+            // an animation that is still running at 20 frames per second.
+            MatrixRainView(isActive: active && pref == .full && !reduceMotion)
                 .opacity(pref == .reduce || reduceMotion ? 0.18 : 0.35)
                 .allowsHitTesting(false)
         }

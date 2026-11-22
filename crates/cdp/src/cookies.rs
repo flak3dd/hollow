@@ -162,15 +162,28 @@ fn same_site_from_cdp(raw: &str) -> SameSite {
 }
 
 /// Builds `Network.setCookie` params from a Hollow cookie.
+///
+/// Always supplies `"url"`, and only supplies `"domain"` for subdomain
+/// (`!host_only`) non-`__Host-` cookies: Chromium treats any explicit `domain`
+/// parameter as a subdomain cookie (`hostOnly = false`) and rejects `__Host-`
+/// cookies unless `domain` is omitted.
 fn cookie_to_set_params(c: &Cookie) -> Value {
+    let url = c.origin().unwrap_or_else(|| {
+        let scheme = if c.secure { "https" } else { "http" };
+        let bare = c.domain.trim_start_matches('.');
+        format!("{scheme}://{bare}{}", c.path)
+    });
     let mut params = json!({
         "name": c.name,
         "value": c.value,
-        "domain": c.cdp_domain(),
+        "url": url,
         "path": c.path,
         "secure": c.secure,
         "httpOnly": c.http_only,
     });
+    if !c.host_only && !c.name.starts_with("__Host-") {
+        params["domain"] = json!(c.cdp_domain());
+    }
     if let Some(expires) = c.expiration_date {
         params["expires"] = json!(expires as f64);
     }
@@ -211,10 +224,20 @@ mod tests {
     }
 
     #[test]
-    fn cookie_to_set_params_keeps_bare_domain_for_host_only() {
+    fn cookie_to_set_params_omits_domain_and_sets_url_for_host_only() {
         let params = cookie_to_set_params(&sample(true, SameSite::Strict));
-        assert_eq!(params["domain"], json!("example.com"));
+        assert!(params.get("domain").is_none(), "got {params}");
+        assert_eq!(params["url"], json!("https://example.com/"));
         assert_eq!(params["sameSite"], json!("Strict"));
+    }
+
+    #[test]
+    fn cookie_to_set_params_omits_domain_for_host_prefix_even_if_flag_unset() {
+        let mut c = sample(false, SameSite::Lax);
+        c.name = "__Host-session".into();
+        let params = cookie_to_set_params(&c);
+        assert!(params.get("domain").is_none(), "got {params}");
+        assert_eq!(params["url"], json!("https://example.com/"));
     }
 
     #[test]

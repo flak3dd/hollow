@@ -2,7 +2,7 @@
 //  FirstRunTourView.swift
 //  Hollow
 //
-//  Lightweight dismissible first-run tour (A2).
+//  Dismissible first-run guidance.
 //
 
 import SwiftUI
@@ -14,74 +14,81 @@ struct FirstRunTourView: View {
 
     private let steps: [(icon: String, title: String, body: String)] = [
         (
-            "circle.hexagongrid.fill",
-            "Welcome to Hollow",
-            "Hollow is a local control centre for isolated browser profiles. Each profile gets its own Chromium process, cookies, and optional proxy — nothing is shared between them."
+            "server.rack",
+            "Start the local server",
+            "Hollow uses hollow-api to manage profiles. It normally starts when Hollow opens; otherwise, start it from Server. If it fails, check the error and Logs. The hollow-api executable must be available."
         ),
         (
             "person.crop.rectangle.stack",
-            "Profiles",
-            "Create a profile from the sidebar (+ or ⌘N). Launch starts a real browser; Stop ends it. Themed launch applies the Appearance skin as a Chrome extension."
+            "Create and launch a profile",
+            "Use the sidebar + button or ⌘N to create a profile. A plain launch needs a supported installed browser or configured engine. Each profile uses its own browser data directory."
         ),
         (
             "network",
-            "Proxies & identities",
-            "Proxies live in the library and attach per profile. Identities carry geo/locale. Attach them from a profile’s Overview tab."
+            "Add a proxy or identity",
+            "These are optional. Create them in their libraries and attach them from the profile’s Overview. Check your configuration before relying on it."
         ),
         (
-            "server.rack",
-            "Local server",
-            "HollowApp starts hollow-api on loopback. Keep it running while you work. Quit stops browsers first, then the API — that order matters."
+            "paintpalette",
+            "Choose a browser skin",
+            "Appearance changes the web panel and the skin used by themed launches. Themed launch requires a compatible engine pinned in Hollow’s data root; it is not downloaded automatically."
+        ),
+        (
+            "checklist",
+            "Ready to work",
+            "Keep the server running while you use profiles. Stopping or restarting it attempts to stop tracked browsers and ends in-memory agent tasks; stop failures may not be reported. Find setup notes in Help and reopen this tour from Preferences."
         ),
     ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Getting started")
-                    .font(Typo.title)
-                    .foregroundStyle(Palette.text)
-                Spacer()
-                Button("Skip") { onDismiss() }
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Getting started")
+                        .font(Typo.title)
+                        .foregroundStyle(Palette.text)
+                    Text("Step \(step + 1) of \(steps.count)")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                }
+                Spacer(minLength: 12)
+                Button("Skip tour") { onDismiss() }
                     .buttonStyle(SlabButtonStyle())
-                    .accessibilityLabel("Skip tour")
+                    .help("Close the tour; you can reopen it in Preferences")
             }
-            .padding(18)
+            .padding(20)
 
             Rectangle().fill(Palette.stroke).frame(height: 1)
 
             let current = steps[step]
-            VStack(alignment: .leading, spacing: 14) {
-                Image(systemName: current.icon)
-                    .font(.system(size: 28))
-                    .foregroundStyle(Palette.accent)
-                Text(current.title)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Palette.text)
-                Text(current.body)
-                    .font(Typo.body)
-                    .foregroundStyle(Palette.textDim)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 6) {
-                    ForEach(0..<steps.count, id: \.self) { i in
-                        Circle()
-                            .fill(i == step ? Palette.accent : Palette.textFaint.opacity(0.4))
-                            .frame(width: 6, height: 6)
-                    }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Image(systemName: current.icon)
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundStyle(Palette.accent)
+                        .frame(width: 44, height: 44)
+                        .background(Palette.inset)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .accessibilityHidden(true)
+                    Text(current.title)
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(Palette.text)
+                    Text(current.body)
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.top, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(24)
             }
-            .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             Rectangle().fill(Palette.stroke).frame(height: 1)
-            HStack {
-                if step > 0 {
-                    Button("Back") { step -= 1 }
-                        .buttonStyle(SlabButtonStyle())
-                }
-                Spacer()
+            HStack(spacing: 10) {
+                Button("Back") { step -= 1 }
+                    .buttonStyle(SlabButtonStyle())
+                    .disabled(step == 0)
+                Spacer(minLength: 12)
                 if step < steps.count - 1 {
                     Button("Next") { step += 1 }
                         .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
@@ -92,10 +99,9 @@ struct FirstRunTourView: View {
                         .keyboardShortcut(.defaultAction)
                 }
             }
-            .padding(18)
+            .padding(20)
         }
-        .frame(width: 480, height: 380)
+        .frame(minWidth: 440, idealWidth: 500, minHeight: 380, idealHeight: 420)
         .background(Palette.panel)
-        .environment(\.colorScheme, .dark)
     }
 }

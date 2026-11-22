@@ -14,6 +14,7 @@ import SwiftUI
 import AppKit
 
 enum NavItem: Hashable {
+    case overview
     case server
     case profile(String)
     case proxies
@@ -28,12 +29,12 @@ enum NavItem: Hashable {
 
 struct ContentView: View {
     @Bindable var model: AppModel
-    @State private var nav: NavItem? = .server
+    @State private var nav: NavItem? = .overview
     @State private var showBanner = true
     @State private var pendingNav: NavItem?
     @State private var showDiscardConfirm = false
     @State private var showBatchDeleteConfirm = false
-    @State private var didAutoSelectInitialProfile = false
+    @State private var showStopAllConfirm = false
     @AppStorage(HollowPrefs.hasSeenFirstRunTour) private var hasSeenFirstRunTour = false
     @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
 
@@ -59,6 +60,8 @@ struct ContentView: View {
             HStack(spacing: 0) {
                 Sidebar(model: model, nav: navBinding, onRequestBatchDelete: {
                     showBatchDeleteConfirm = true
+                }, onRequestStopAll: {
+                    showStopAllConfirm = true
                 })
                     .frame(width: 244)
                 Rectangle()
@@ -84,21 +87,17 @@ struct ContentView: View {
         .environment(\.colorScheme, lightColorScheme ? .light : .dark)
         .preferredColorScheme(lightColorScheme ? .light : .dark)
         .onChange(of: model.profiles) { _, profiles in
-            // Auto-select the first profile on initial load so users land right in their workspace.
-            if !didAutoSelectInitialProfile, !profiles.isEmpty, nav == .server {
-                didAutoSelectInitialProfile = true
-                if let first = profiles.first {
-                    applyNav(.profile(first.id))
-                }
-            }
             // A profile deleted elsewhere must not stay selected, leaving the
             // detail pane editing something that is gone.
             if case let .profile(id) = nav, !profiles.contains(where: { $0.id == id }) {
-                applyNav(profiles.first.map { .profile($0.id) } ?? .server)
+                applyNav(profiles.first.map { .profile($0.id) } ?? .overview)
             }
         }
-        .onChange(of: model.selectedProfileId) { _, id in
+        .onChange(of: model.selectedProfileId) { oldId, id in
             // Create / import / select from model should open the profile pane.
+            // The model also picks the first profile during its initial refresh;
+            // that implicit choice should not hide the new workspace overview.
+            if oldId == nil, nav == .overview, !model.presentCreateProfile { return }
             if let id, model.profiles.contains(where: { $0.id == id }) {
                 requestNav(.profile(id))
             }
@@ -143,6 +142,18 @@ struct ContentView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Running browsers among the selection will be stopped first. This cannot be undone.")
+        }
+        .confirmationDialog(
+            "Stop all tracked browsers?",
+            isPresented: $showStopAllConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Stop all browsers", role: .destructive) {
+                Task { await model.stopAllLiveBrowsers() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This requests a stop for \(model.running.count) tracked browser\(model.running.count == 1 ? "" : "s"). Unsaved changes may be lost, and stop failures may not be reported.")
         }
         .sheet(isPresented: Binding(
             get: { model.presentCreateProfile },
@@ -209,7 +220,9 @@ struct ContentView: View {
 
     @ViewBuilder
     private var detail: some View {
-        switch nav ?? .server {
+        switch nav ?? .overview {
+        case .overview:
+            WorkspaceOverview(model: model, onNavigate: { requestNav($0) })
         case .server:
             ServerView(model: model)
         case let .profile(id):
@@ -249,29 +262,41 @@ private struct StatusBand: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                HStack(spacing: 7) {
+            HStack(spacing: 12) {
+                HStack(spacing: 9) {
                     Image(systemName: "circle.hexagongrid.fill")
-                        .font(.system(size: 12))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Palette.accent)
-                    Text("HOLLOW")
-                        .font(.system(size: 12, weight: .bold))
-                        .tracking(2.2)
-                        .foregroundStyle(Palette.text)
+                        .frame(width: 30, height: 30)
+                        .background(Palette.accent.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Hollow")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Palette.text)
+                        Text("BROWSER WORKSPACE")
+                            .font(.system(size: 9, weight: .medium))
+                            .tracking(0.8)
+                            .foregroundStyle(Palette.textFaint)
+                    }
                 }
+                .modifier(TitlebarDragModifier())
 
-                Spacer().frame(width: 60)
-
+                // The drag surface is deliberately separate from controls.
+                // On macOS 14 the fallback modifier disables hit testing on
+                // its content; applying it to the entire bar disables buttons.
                 Spacer(minLength: 12)
-
-                facts
+                    .frame(height: 34)
+                    .contentShape(Rectangle())
+                    .modifier(TitlebarDragModifier())
+                ViewThatFits(in: .horizontal) {
+                    facts
+                    compactFacts
+                }
             }
             .padding(.leading, 82)
-            .padding(.trailing, 16)
-            .padding(.vertical, 9)
-            // Title strip only — Profiles detail buttons must not compete with
-            // window dragging (see HollowApp / TitlebarDragModifier).
-            .modifier(TitlebarDragModifier())
+            .padding(.trailing, 18)
+            .padding(.vertical, 10)
 
             if let banner, showBanner {
                 BannerStrip(banner: banner, dismiss: { showBanner = false }, onAction: onBannerAction)
@@ -285,18 +310,7 @@ private struct StatusBand: View {
 
     private var facts: some View {
         HStack(spacing: 12) {
-            Button {
-                onNavigate?(.server)
-            } label: {
-                HStack(spacing: 5) {
-                    StatusDot(color: model.serverState.tint, size: 7, glow: model.serverState.isRunning)
-                    Text(stateLabel)
-                        .font(Typo.monoSmall)
-                        .foregroundStyle(model.serverState.isRunning ? Palette.live : Palette.textDim)
-                }
-            }
-            .buttonStyle(.plain)
-            .help("Open Server status")
+            serverStatusButton
 
             if case let .running(port) = model.serverState {
                 Button {
@@ -308,8 +322,8 @@ private struct StatusBand: View {
                 .help("Open Server status")
             }
 
-            fact("PROFILES", "\(model.profiles.count)")
-            fact("LIVE", "\(model.running.count)")
+            fact("PROFILES", model.hasCurrentWorkspaceData ? "\(model.profiles.count)" : "—")
+            fact("LIVE", model.hasCurrentWorkspaceData ? "\(model.running.count)" : "—")
                 .foregroundStyle(model.running.isEmpty ? Palette.textFaint : Palette.live)
             let agentLive = model.agentTasks.filter { $0.isLive }.count
             if agentLive > 0 {
@@ -323,46 +337,65 @@ private struct StatusBand: View {
                 .help("Open Agents hub")
             }
 
-            Rectangle().fill(Palette.stroke).frame(width: 1, height: 14)
-
-            Button {
-                lightColorScheme.toggle()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: lightColorScheme ? "sun.max.fill" : "moon.stars.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(lightColorScheme ? Palette.starting : Palette.accent)
-                    Text(lightColorScheme ? "Daylight" : "Slate")
-                        .font(Typo.monoSmall)
-                        .foregroundStyle(Palette.textDim)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Palette.elevated.opacity(0.75))
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .help("Toggle between Slate and Daylight surface shades")
-
-            Button {
-                model.requestCreateProfile()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .bold))
-                    Text("New Profile")
-                        .font(Typo.monoSmall)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Palette.accent)
-                .foregroundStyle(Color.white)
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .disabled(!model.serverState.isRunning)
-            .help("Create a new isolated browser profile (⌘N)")
+            Rectangle().fill(Palette.stroke).frame(width: 1, height: 18)
+            appearanceButton
+            newProfileButton
         }
+    }
+
+    private var compactFacts: some View {
+        HStack(spacing: 9) {
+            serverStatusButton
+            appearanceButton
+            newProfileButton
+        }
+    }
+
+    private var serverStatusButton: some View {
+        Button {
+            onNavigate?(.server)
+        } label: {
+            HStack(spacing: 6) {
+                StatusDot(color: model.serverState.tint, size: 7, glow: model.serverState.isRunning)
+                Text("Server \(stateLabel)")
+                    .font(Typo.small.weight(.medium))
+                    .foregroundStyle(Palette.text)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(model.serverState.tint.opacity(0.10))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("Open server status")
+        .accessibilityLabel("Server \(stateLabel). Open server status")
+    }
+
+    private var appearanceButton: some View {
+        Button {
+            lightColorScheme.toggle()
+        } label: {
+            Image(systemName: lightColorScheme ? "sun.max" : "moon.stars")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Palette.textDim)
+                .frame(width: 30, height: 30)
+                .background(Palette.elevated.opacity(0.65))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(lightColorScheme ? "Switch to dark appearance" : "Switch to light appearance")
+        .accessibilityLabel(lightColorScheme ? "Switch to dark appearance" : "Switch to light appearance")
+    }
+
+    private var newProfileButton: some View {
+        Button {
+            model.requestCreateProfile()
+        } label: {
+            Label("New profile", systemImage: "plus")
+        }
+        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+        .disabled(!model.serverState.isRunning)
+        .help("Create a new browser profile (⌘N)")
     }
 
     private func fact(_ label: String, _ value: String) -> some View {
@@ -379,10 +412,10 @@ private struct StatusBand: View {
 
     private var stateLabel: String {
         switch model.serverState {
-        case .running: "ONLINE"
-        case .starting: "STARTING"
-        case .stopped: "OFFLINE"
-        case .failed: "FAULT"
+        case .running: "online"
+        case .starting: "starting"
+        case .stopped: "offline"
+        case .failed: "needs attention"
         }
     }
 }
@@ -447,38 +480,53 @@ private struct Sidebar: View {
     @Bindable var model: AppModel
     @Binding var nav: NavItem?
     var onRequestBatchDelete: () -> Void = {}
+    var onRequestStopAll: () -> Void = {}
     @State private var profileQuery = ""
     @FocusState private var sidebarFocused: Bool
 
     private var filteredProfiles: [Profile] {
         let q = profileQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return model.profiles }
-        return model.profiles.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        return model.profiles.filter { profile in
+            let state = model.running[profile.id] != nil ? "running live" : "stopped"
+            let proxy = profile.proxyId != nil ? "proxy configured" : "no proxy configured"
+            return [profile.name, profileOsBadge(profile), state, proxy]
+                .contains { $0.localizedCaseInsensitiveContains(q) }
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    group("Workspace") {
+                        row(.overview, "Overview", "square.grid.2x2")
+                        agentRow
+                    }
+
                     group(
-                        "Profiles",
-                        trailing: "\(filteredProfiles.count)\(profileQuery.isEmpty ? "" : "/\(model.profiles.count)")",
+                        model.hasCurrentWorkspaceData || model.profiles.isEmpty ? "Profiles" : "Profiles (cached)",
+                        trailing: model.hasCurrentWorkspaceData
+                            ? "\(filteredProfiles.count)\(profileQuery.isEmpty ? "" : "/\(model.profiles.count)")"
+                            : "—",
                         headerActionTitle: "+ New",
                         headerAction: model.serverState.isRunning ? { model.requestCreateProfile() } : nil
                     ) {
-                        SearchField(placeholder: "Filter profiles", text: $profileQuery)
+                        SearchField(placeholder: "Search profiles", text: $profileQuery)
                             .padding(.bottom, 4)
                             .accessibilityLabel("Filter profiles")
 
-                        ForEach(filteredProfiles) { profile in
-                            profileRow(profile)
+                        LazyVStack(alignment: .leading, spacing: 3) {
+                            ForEach(filteredProfiles) { profile in
+                                profileRow(profile)
+                            }
                         }
                         if model.profiles.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("No profiles yet")
+                                Text(profileEmptyMessage)
                                     .font(Typo.small)
                                     .foregroundStyle(Palette.textFaint)
-                                if model.serverState.isRunning {
+                                if model.hasCurrentWorkspaceData {
                                     Button("Create profile") {
                                         model.requestCreateProfile()
                                     }
@@ -489,7 +537,7 @@ private struct Sidebar: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                         } else if filteredProfiles.isEmpty {
-                            Text("No matches")
+                            Text("No profiles match your search")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textFaint)
                                 .padding(.horizontal, 8)
@@ -497,8 +545,7 @@ private struct Sidebar: View {
                         }
                     }
 
-                    group("Workspace") {
-                        agentRow
+                    group("Library") {
                         row(.proxies, "Proxies", "network", badge: model.proxies.isEmpty ? nil : "\(model.proxies.count)")
                         row(.identities, "Identities", "globe", badge: model.identities.isEmpty ? nil : "\(model.identities.count)")
                         row(.archives, "Archives", "archivebox")
@@ -531,6 +578,15 @@ private struct Sidebar: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Sidebar")
+    }
+
+    private var profileEmptyMessage: String {
+        guard model.serverState.isRunning else { return "Start server to load profiles" }
+        switch model.workspaceDataState {
+        case .notLoaded, .loading: return "Loading profiles…"
+        case .failed: return "Could not load profiles"
+        case .loaded: return "No profiles yet"
+        }
     }
 
     // MARK: Keyboard
@@ -635,10 +691,10 @@ private struct Sidebar: View {
         let isRunning = model.running[profile.id] != nil
         let isBusy = model.busy.contains(profile.id)
         let inBatch = model.batchSelectedIds.contains(profile.id)
-        let a11y = isRunning ? "\(profile.name), running" : profile.name
         let osTag = profileOsBadge(profile)
         let hasProxy = profile.proxyId != nil
-        let badgeText = isRunning ? "LIVE" : (hasProxy ? "\(osTag) · Proxy" : osTag)
+        let a11y = "\(profile.name), \(isBusy ? "busy" : (isRunning ? "running" : "stopped")), \(hasProxy ? "proxy configured" : "no proxy configured")"
+        let badgeText = isBusy ? "BUSY" : (isRunning ? "LIVE" : (hasProxy ? "Proxy set" : osTag))
         return SidebarRow(
             title: profile.name,
             subtitle: badgeText,
@@ -772,9 +828,7 @@ private struct Sidebar: View {
                 .disabled(model.serverState.isStarting)
                 .accessibilityLabel(model.serverState.isStarting ? "Starting server" : "Start server")
             } else if !model.running.isEmpty {
-                Button {
-                    Task { await model.stopAllLiveBrowsers() }
-                } label: {
+                Button(action: onRequestStopAll) {
                     Label("Stop all browsers", systemImage: "stop.circle")
                         .frame(maxWidth: .infinity)
                 }
@@ -837,6 +891,7 @@ private struct SidebarRow: View {
     let action: () -> Void
 
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         title: String,
@@ -939,6 +994,7 @@ private struct SidebarRow: View {
                 }
                 .buttonStyle(.plain)
                 .help(quickActionHelp)
+                .accessibilityLabel("\(quickActionHelp): \(title)")
             }
         }
         .padding(.horizontal, 8)
@@ -955,12 +1011,11 @@ private struct SidebarRow: View {
                 .frame(width: 2.5, height: isSelected ? 18 : 0)
                 .opacity(isSelected ? 1 : 0)
                 .clipShape(RoundedRectangle(cornerRadius: 1))
-                .animation(.spring(response: 0.28, dampingFraction: 0.65), value: isSelected)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isSelected)
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .scaleEffect(hovering && !isSelected ? 1.01 : 1.0)
-        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: hovering)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
     }
 
     private var background: Color {

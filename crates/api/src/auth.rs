@@ -247,7 +247,7 @@ fn generate_token() -> String {
 #[cfg(unix)]
 fn write_token_private(path: &Path, token: &str) -> Result<(), std::io::Error> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let mut f = std::fs::OpenOptions::new()
         .write(true)
@@ -255,7 +255,8 @@ fn write_token_private(path: &Path, token: &str) -> Result<(), std::io::Error> {
         .truncate(true)
         .mode(0o600)
         .open(path)?;
-    f.write_all(token.as_bytes())
+    f.write_all(token.as_bytes())?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
 }
 
 #[cfg(not(unix))]

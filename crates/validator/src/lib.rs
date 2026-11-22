@@ -511,18 +511,20 @@ fn gpu(s: &Snapshot, expect: &Expectation, out: &mut Vec<Finding>) {
                         "select a matching Hardware & WebGL Blueprint on the profile's Browser tab so the unmasked renderer agrees with the User-Agent OS",
                     ),
                 );
-            } else if (ua_os == "macos" || ua_os == "ios") && renderer_looks_d3d {
+            } else if (ua_os == "macos" || ua_os == "ios" || ua_os == "linux" || ua_os == "android")
+                && renderer_looks_d3d
+            {
                 out.push(
                     Finding::new(
                         "gpu.os_renderer_mismatch",
                         Severity::Fatal,
-                        "WebGL renderer names Direct3D while the user agent claims an Apple OS",
+                        "WebGL renderer names Direct3D while the user agent claims a non-Windows OS",
                     )
                     .observed(format!(
                         "user agent says {ua_os}, WebGL renderer is {}",
                         s.webgl_renderer.as_deref().unwrap_or_default()
                     ))
-                    .expected("an Apple/Metal or OpenGL WebGL renderer consistent with macOS/iOS")
+                    .expected("a WebGL renderer consistent with the claimed OS (no Direct3D on macOS/iOS/Linux/Android)")
                     .remedy(
                         "select a matching Hardware & WebGL Blueprint on the profile's Browser tab so the unmasked renderer agrees with the User-Agent OS",
                     ),
@@ -1191,6 +1193,27 @@ mod tests {
         assert!(has(&r, "gpu.os_renderer_mismatch"));
         assert_eq!(
             severity_of(&r, "gpu.os_renderer_mismatch"),
+            Some(Severity::Fatal)
+        );
+
+        let mut linux_d3d = clean();
+        linux_d3d.user_agent = Some(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+                .into(),
+        );
+        linux_d3d.platform = Some("Linux x86_64".into());
+        linux_d3d.ua_platform = Some("Linux".into());
+        linux_d3d.webgl_renderer =
+            Some("ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)".into());
+        let r2 = check(
+            &linux_d3d,
+            &Expectation {
+                host_os: "linux".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            severity_of(&r2, "gpu.os_renderer_mismatch"),
             Some(Severity::Fatal)
         );
     }

@@ -9,8 +9,10 @@ encryption at rest (macOS keychain preferred when unlocked), validator CLI,
 threat ADR, cookie jar HTTP/MCP/Swift/e2e, identity/archives API+UI,
 and five front ends over one service layer: loopback HTTP API, MCP stdio, HTML
 control panel, **HollowApp** (`apps/HollowApp`), and the thin `hollow` HTTP
-CLI. Fingerprint **spoofing** remains out of scope. No App Store / TestFlight /
-notarization product path. See [Roadmap](#roadmap).
+CLI. Coherent hardware, WebGL, and seeded noise overrides pair with the
+diagnostic consistency validator; adversarial anti-bot bypass guarantees remain
+out of scope. No App Store / TestFlight / notarization product path. See
+[Roadmap](#roadmap).
 
 ## What this is
 
@@ -152,11 +154,12 @@ Two modes, neither downloaded implicitly:
 | 7 | Crash recovery, hardening, threat model | done-as-documented (lite); [threat ADR](docs/adr/2026-09-30-threat-model.md) |
 | 8 | Per-profile cookie import, export and pruning | done (HTTP/MCP/Swift/e2e) |
 
-Fingerprint **spoofing** is out of scope. The validator (phase 6) is
-diagnostic: it reports whether an environment leaks its real OS, GPU, geo, or
-automation state. Making a browser *lie* well enough to defeat bot detection is
-a separate project with a different threat model, and this one does not attempt
-it.
+While profiles support coherent hardware, WebGL, locale, and seeded
+canvas/audio/ClientRects noise overrides alongside diagnostic validation
+(phase 6), adversarial bot-detection bypass guarantees remain out of scope:
+the validator reports whether an environment leaks contradictions between its
+claimed identity, OS/GPU, geo, or automation state rather than certifying
+stealth against proprietary anti-bot systems.
 
 ## The API
 
@@ -403,12 +406,12 @@ Phase 6 remains diagnostic only — the CLI reports; it does not patch or spoof.
 HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
 ```
 
-Thirty-four tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
+Thirty-five tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
 `delete_proxy`, `list_identities`, `get_identity`, `create_identity`,
 `update_identity`, `delete_identity`, `list_profiles`,
 `get_profile`, `create_profile`, `update_profile`, `delete_profile`,
 `get_appearance`, `set_appearance`, `launch_profile`, `stop_profile`,
-`fingerprint_profile`, `list_cookies`, `import_cookies`, `delete_cookie`,
+`list_running`, `fingerprint_profile`, `list_cookies`, `import_cookies`, `delete_cookie`,
 `clear_cookies`, `export_cookies`, `export_profile`, `inspect_archive`,
 `import_archive`, `run_task`, `list_tasks`, `get_task`, `cancel_task`,
 `get_agent_config`, `set_agent_config`.

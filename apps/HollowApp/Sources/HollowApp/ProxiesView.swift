@@ -50,14 +50,19 @@ struct ProxiesView: View {
         .onChange(of: model.pendingFixProxyId) { _, _ in consumePendingFix() }
         .confirmationDialog(
             confirmTitle,
-            isPresented: .constant(confirmingDelete != nil),
+            isPresented: Binding(
+                get: { confirmingDelete != nil },
+                set: { if !$0 { confirmingDelete = nil } }
+            ),
             titleVisibility: .visible,
             presenting: confirmingDelete
         ) { proxy in
             Button("Delete \(proxy.name)", role: .destructive) {
                 Task {
                     await model.deleteProxy(id: proxy.id)
-                    if draft?.id == proxy.id { draft = nil; isNew = false }
+                    if !model.proxies.contains(where: { $0.id == proxy.id }), draft?.id == proxy.id {
+                        draft = nil; isNew = false
+                    }
                     confirmingDelete = nil
                 }
             }
@@ -65,9 +70,11 @@ struct ProxiesView: View {
         } message: { proxy in
             let users = model.proxyInUse(proxy.id)
             if users.isEmpty {
-                Text("This cannot be undone.")
+                Text(proxy.hasCredentials
+                     ? "The proxy and its stored credentials will be deleted. The credentials cannot be recovered."
+                     : "The proxy will be deleted. This cannot be undone.")
             } else {
-                Text("Used by \(users.map(\.name).joined(separator: ", ")). Those profiles will lose their proxy.")
+                Text("Attached to \(users.map(\.name).joined(separator: ", ")). The server refuses deletion while profiles are attached. Detach it from those profiles first.")
             }
         }
     }
@@ -109,9 +116,7 @@ struct ProxiesView: View {
     }
 
     private var confirmTitle: String {
-        confirmingDelete?.hasCredentials == true
-            ? "This proxy has stored credentials that cannot be recovered"
-            : "Delete this proxy?"
+        "Delete this proxy?"
     }
 
     private var filteredProxies: [ProxyView] {
@@ -131,7 +136,7 @@ struct ProxiesView: View {
             HStack {
                 SectionLabel(
                     text: "Proxies",
-                    trailing: query.isEmpty
+                    trailing: !model.hasCurrentWorkspaceData ? "—" : query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         ? "\(model.proxies.count)"
                         : "\(filteredProxies.count)/\(model.proxies.count)"
                 )
@@ -147,23 +152,51 @@ struct ProxiesView: View {
                 }
                 .buttonStyle(SlabButtonStyle())
                 .help("New proxy")
+                .accessibilityLabel("Add proxy")
+                .accessibilityHint("Opens a new proxy draft")
                 .disabled(!model.serverState.isRunning)
             }
 
             SearchField(placeholder: "Filter proxies", text: $query)
                 .accessibilityLabel("Filter proxies")
 
-            if model.proxies.isEmpty {
-                Text("No proxies configured. A profile with no proxy connects directly.")
+            if !model.serverState.isRunning {
+                Text(model.serverState.isStarting
+                     ? "Server starting. Proxies will be available when it is ready."
+                     : "Server unavailable. Start it to add or save proxies.")
                     .font(Typo.small)
-                    .foregroundStyle(Palette.textFaint)
+                    .foregroundStyle(Palette.textDim)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 4)
-            } else if filteredProxies.isEmpty {
-                Text("No matches")
+            }
+
+            if isNew {
+                HStack(spacing: 8) {
+                    Image(systemName: "pencil")
+                        .foregroundStyle(Palette.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("New proxy").font(Typo.value).foregroundStyle(Palette.text)
+                        Text("Unsaved draft").font(Typo.small).foregroundStyle(Palette.textDim)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Palette.accent.opacity(0.12)))
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isSelected)
+            }
+
+            if model.proxies.isEmpty && model.serverState.isRunning {
+                Text(model.hasCurrentWorkspaceData
+                     ? "No proxies yet. Add one to attach it to a profile. Profiles without a proxy connect directly."
+                     : model.workspaceDataState == .failed ? "Could not load the proxy library. Try Refresh." : "Loading proxies…")
                     .font(Typo.small)
-                    .foregroundStyle(Palette.textFaint)
-                    .padding(.top, 4)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !model.proxies.isEmpty && filteredProxies.isEmpty {
+                Text("No proxies match this search. Try another name, host, or kind.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             ScrollView {
@@ -189,50 +222,45 @@ struct ProxiesView: View {
             quickPasteText = ""
             quickPasteError = false
         } label: {
-            HStack(spacing: 8) {
-                StatusDot(
-                    color: proxy.kind == .wireGuard ? Palette.accent : Palette.textDim,
-                    size: 7
-                )
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "network")
+                    .foregroundStyle(isSelected ? Palette.accent : Palette.textDim)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 4) {
                     Text(proxy.name)
                         .font(Typo.value)
                         .foregroundStyle(Palette.text)
                         .lineLimit(1)
-                    HStack(spacing: 6) {
-                        Text("\(proxy.host):\(proxy.port)")
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        if proxy.hasCredentials {
-                            Image(systemName: "key.fill")
-                                .font(.system(size: 8))
-                                .foregroundStyle(Palette.textFaint)
-                        }
-                        if !users.isEmpty {
-                            Text("\(users.count)")
-                                .font(Typo.monoSmall)
-                                .foregroundStyle(Palette.textFaint)
-                                .help(users.map(\.name).joined(separator: ", "))
-                        }
-                    }
+                    Text("\(proxy.kind.label) · \(proxy.host):\(proxy.port)")
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("\(proxy.hasCredentials ? "Credentials stored" : "No credentials") · \(users.count) \(users.count == 1 ? "profile" : "profiles")")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .help(users.isEmpty ? "Not attached to a profile" : users.map(\.name).joined(separator: ", "))
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(isSelected ? Color.white.opacity(0.07) : Color.clear)
+                    .fill(isSelected ? Palette.accent.opacity(0.12) : Color.clear)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(proxy.name), \(proxy.kind.label), \(proxy.host), port \(proxy.port), \(proxy.hasCredentials ? "credentials stored" : "no credentials"), \(users.count) attached profiles")
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .contextMenu {
             Button("Edit", systemImage: "pencil") {
                 draft = ProxyDraft(proxy: proxy)
                 isNew = false
+                confirmingDelete = nil
+                quickPasteText = ""
+                quickPasteError = false
             }
             Button("Delete", systemImage: "trash", role: .destructive) {
                 confirmingDelete = proxy
@@ -252,18 +280,7 @@ struct ProxiesView: View {
     }
 
     private var placeholder: some View {
-        VStack(spacing: 9) {
-            Image(systemName: "network")
-                .font(.system(size: 24))
-                .foregroundStyle(Palette.textFaint)
-            Text("Select a proxy")
-                .font(Typo.title)
-                .foregroundStyle(Palette.textDim)
-            Text("Pick one from the list to edit it, or add a new one.")
-                .font(Typo.small)
-                .foregroundStyle(Palette.textFaint)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        EmptyState(icon: "network", title: model.serverState.isRunning ? "Select a proxy" : "Proxy library unavailable", message: model.serverState.isRunning ? "Choose a proxy to view its settings and profile attachments, or add a new one." : "Start the server to load and manage proxies.")
     }
 
     private func form(_ draft: Binding<ProxyDraft>) -> some View {
@@ -297,7 +314,9 @@ struct ProxiesView: View {
                     credentialsCard(draft)
                     expectationsCard(draft)
                 }
+                .frame(maxWidth: 760, alignment: .leading)
                 .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Rectangle().fill(Palette.stroke).frame(height: 1)
@@ -315,6 +334,8 @@ struct ProxiesView: View {
                             placeholder: "socks5://user:pass@host:port or host:port:user:pass",
                             text: $quickPasteText
                         )
+                        .accessibilityLabel("Proxy string to parse")
+                        .accessibilityHint("Text is visible while entered")
                         .onSubmit {
                             applyQuickPaste(to: draft)
                         }
@@ -329,7 +350,7 @@ struct ProxiesView: View {
                             .font(Typo.small)
                             .foregroundStyle(Palette.failed)
                     } else {
-                        Text("Paste a full proxy line to populate Kind, Host, Port, Username, and Password in one step.")
+                        Text("Paste a proxy line to fill the endpoint and any supplied credentials. Text entered here is visible until parsed.")
                             .font(Typo.small)
                             .foregroundStyle(Palette.textFaint)
                     }
@@ -353,6 +374,17 @@ struct ProxiesView: View {
             Text(isNew ? "Add a proxy to the library" : draftTitle)
                 .font(Typo.title)
                 .foregroundStyle(Palette.text)
+            if let id = draft.id {
+                let users = model.proxyInUse(id)
+                Text(users.isEmpty ? "Not attached to any profiles" : "Attached to \(users.count) \(users.count == 1 ? "profile" : "profiles"): \(users.map(\.name).joined(separator: ", "))")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Saving updates the library entry. Running sessions do not automatically adopt changes; relaunch a profile to use the saved settings.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -369,6 +401,7 @@ struct ProxiesView: View {
                 VStack(alignment: .leading, spacing: 9) {
                     FieldRow(label: "Name") {
                         MonoField(placeholder: "Office egress", text: draft.name)
+                            .accessibilityLabel("Proxy name")
                             .frame(maxWidth: 320)
                     }
 
@@ -379,18 +412,27 @@ struct ProxiesView: View {
                             }
                         }
                         .labelsHidden()
+                        .accessibilityLabel("Proxy kind")
                         .tint(Palette.accent)
                         .frame(maxWidth: 220)
+                        .onChange(of: draft.wrappedValue.kind) { _, newKind in
+                            if newKind != .socks5 {
+                                draft.wrappedValue.socksRemoteDns = false
+                            } else if draft.wrappedValue.isNew {
+                                draft.wrappedValue.socksRemoteDns = true
+                            }
+                        }
                     }
 
-                    HStack(spacing: 9) {
-                        FieldRow(label: "Host") {
-                            MonoField(placeholder: "proxy.example.com", text: draft.host)
-                        }
-                        FieldRow(label: "Port") {
-                            MonoField(placeholder: "8080", text: draft.port)
-                                .frame(width: 92)
-                        }
+                    FieldRow(label: "Host") {
+                        MonoField(placeholder: "proxy.example.com", text: draft.host)
+                            .accessibilityLabel("Proxy host")
+                            .frame(maxWidth: 320)
+                    }
+                    FieldRow(label: "Port") {
+                        MonoField(placeholder: "8080", text: draft.port)
+                            .accessibilityLabel("Proxy port")
+                            .frame(maxWidth: 110)
                     }
 
                     Toggle("Resolve DNS on the proxy (SOCKS5)", isOn: draft.socksRemoteDns)
@@ -412,6 +454,7 @@ struct ProxiesView: View {
                 VStack(alignment: .leading, spacing: 9) {
                     FieldRow(label: "Username") {
                         MonoField(placeholder: "none", text: draft.username)
+                            .accessibilityLabel("Proxy username")
                             .frame(maxWidth: 320)
                             .focused($focusedField, equals: .username)
                     }
@@ -421,6 +464,7 @@ struct ProxiesView: View {
                             placeholder: hadStored ? "blank removes it" : "none",
                             text: draft.password
                         )
+                        .accessibilityLabel("Proxy password")
                         .frame(maxWidth: 320)
                         .focused($focusedField, equals: .password)
                     }
@@ -433,8 +477,9 @@ struct ProxiesView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 9))
-                            Text("A password is stored but sealed and cannot be shown. Leave this blank only if you mean to remove it.")
+                            Text("The stored username and password cannot be shown. To keep credentials when saving any changes, re-enter both. Leaving both blank removes them after confirmation.")
                                 .font(Typo.small)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .foregroundStyle(Palette.textDim)
                     } else {
@@ -452,14 +497,15 @@ struct ProxiesView: View {
             SectionLabel(text: "Expectations")
             Card {
                 VStack(alignment: .leading, spacing: 9) {
-                    HStack(spacing: 9) {
-                        FieldRow(label: "Country") {
-                            MonoField(placeholder: "NL", text: draft.expectedCountry)
-                                .frame(width: 110)
-                        }
-                        FieldRow(label: "Egress IP") {
-                            MonoField(placeholder: "203.0.113.7", text: draft.expectedIp)
-                        }
+                    FieldRow(label: "Country") {
+                        MonoField(placeholder: "NL", text: draft.expectedCountry)
+                            .accessibilityLabel("Expected country")
+                            .frame(maxWidth: 110)
+                    }
+                    FieldRow(label: "Egress IP") {
+                        MonoField(placeholder: "203.0.113.7", text: draft.expectedIp)
+                            .accessibilityLabel("Expected egress IP")
+                            .frame(maxWidth: 320)
                     }
                     Text("Verified against the proxy’s live egress when a profile launches. Expected country also powers ‘Match language & timezone to proxy country’.")
                         .font(Typo.small)
@@ -470,73 +516,81 @@ struct ProxiesView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 9) {
-            if let draft {
-                if let id = draft.id, let proxy = model.proxies.first(where: { $0.id == id }) {
-                    Button {
-                        confirmingDelete = proxy
-                    } label: {
-                        Label("Delete", systemImage: "trash")
-                    }
-                    .buttonStyle(SlabButtonStyle(tint: Palette.failed))
-                    .disabled(model.busy.contains(id))
-
-                    Button {
-                        Task { await model.testProxy(id: id) }
-                    } label: {
-                        Label("Test", systemImage: "network.badge.shield.half.filled")
-                    }
-                    .buttonStyle(SlabButtonStyle(tint: Palette.accent))
-                    .disabled(model.busy.contains(id) || model.busy.contains("proxy-test"))
-                    .help("TCP connect to host:port (does not verify credentials)")
-                    .accessibilityLabel("Test proxy connectivity")
-                } else if draft.id == nil, let port = draft.parsedPort {
-                    // Unsaved draft: probe the typed endpoint without requiring a save.
-                    Button {
-                        Task {
-                            await model.testProxyEndpoint(
-                                name: draft.name.isEmpty ? "draft" : draft.name,
-                                host: draft.host,
-                                port: port,
-                                kind: draft.kind
-                            )
-                        }
-                    } label: {
-                        Label("Test", systemImage: "network.badge.shield.half.filled")
-                    }
-                    .buttonStyle(SlabButtonStyle(tint: Palette.accent))
-                    .disabled(model.busy.contains("proxy-test") || draft.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .help("TCP connect to host:port (does not verify credentials)")
-                    .accessibilityLabel("Test proxy connectivity")
-                }
-            }
-
-            Spacer(minLength: 8)
-
+        VStack(alignment: .leading, spacing: 8) {
             if let draft, let message = draft.validationMessage {
-                Text(message)
+                Text("To save: \(message)")
                     .font(Typo.small)
-                    .foregroundStyle(Palette.textFaint)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !model.serverState.isRunning {
+                Text("Start the server to save changes.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
             }
+            HStack(spacing: 9) {
+                if let draft {
+                    if let id = draft.id, let proxy = model.proxies.first(where: { $0.id == id }) {
+                        Button {
+                            confirmingDelete = proxy
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                        .disabled(model.busy.contains(id))
 
-            Button("Cancel") {
-                self.draft = nil
-                isNew = false
-            }
-            .buttonStyle(SlabButtonStyle())
-
-            Button {
-                guard let draft else { return }
-                if draft.clearsStoredCredentials {
-                    confirmingCredentialLoss = true
-                } else {
-                    Task { await commit() }
+                        Button {
+                            Task { await model.testProxy(id: id) }
+                        } label: {
+                            Label("Test saved TCP", systemImage: "network.badge.shield.half.filled")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        .disabled(model.busy.contains(id) || model.busy.contains("proxy-test"))
+                        .help("Test the saved host and port over TCP; does not verify credentials or the proxy tunnel")
+                        .accessibilityLabel("Test saved proxy TCP connectivity")
+                        .accessibilityHint("Does not verify credentials or the proxy tunnel")
+                    } else if draft.id == nil, let port = draft.parsedPort {
+                        // Unsaved draft: probe the typed endpoint without requiring a save.
+                        Button {
+                            Task {
+                                await model.testProxyEndpoint(
+                                    name: draft.name.isEmpty ? "draft" : draft.name,
+                                    host: draft.host,
+                                    port: port,
+                                    kind: draft.kind
+                                )
+                            }
+                        } label: {
+                            Label("Test draft TCP", systemImage: "network.badge.shield.half.filled")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        .disabled(model.busy.contains("proxy-test") || draft.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .help("Test the draft host and port over TCP; does not verify credentials or the proxy tunnel")
+                        .accessibilityLabel("Test draft proxy TCP connectivity")
+                        .accessibilityHint("Does not verify credentials or the proxy tunnel")
+                    }
                 }
-            } label: {
-                Text(isNew ? "Add proxy" : "Save")
             }
-            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-            .disabled(draft?.input == nil || !model.serverState.isRunning)
+            HStack(spacing: 9) {
+                Spacer(minLength: 8)
+                Button("Cancel") {
+                    self.draft = nil
+                    isNew = false
+                }
+                .buttonStyle(SlabButtonStyle())
+
+                Button {
+                    guard let draft else { return }
+                    if draft.clearsStoredCredentials {
+                        confirmingCredentialLoss = true
+                    } else {
+                        Task { await commit() }
+                    }
+                } label: {
+                    Text(isNew ? "Add proxy" : "Save")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                .disabled(draft?.input == nil || !model.serverState.isRunning)
+            }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
@@ -554,7 +608,7 @@ struct ProxiesView: View {
             }
             Button("Cancel", role: .cancel) { confirmingCredentialLoss = false }
         } message: {
-            Text("The server replaces credentials wholesale. Saving with an empty password deletes the stored one, and it cannot be recovered afterwards. Retype the password to keep it.")
+            Text("The server replaces credentials wholesale. Saving with both fields empty deletes the stored credentials, and they cannot be recovered afterwards. Re-enter both username and password to keep credentials.")
         }
     }
 

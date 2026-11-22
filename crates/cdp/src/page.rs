@@ -563,6 +563,12 @@ impl CdpClient {
     async fn fetch_handles(&self, count: usize) -> CdpResult<HashMap<usize, String>> {
         let mut out = HashMap::new();
         if count == 0 {
+            let _ = self
+                .send(
+                    "Runtime.evaluate",
+                    json!({ "expression": "delete window.__hollowRefs;", "returnByValue": true }),
+                )
+                .await;
             return Ok(out);
         }
 
@@ -618,9 +624,16 @@ impl CdpClient {
         }
 
         // The stash has served its purpose; leaving it on the window is a
-        // reference the page could walk.
+        // reference the page could walk. Release the remote handle AND delete
+        // the window property so page scripts cannot see it.
         let _ = self
             .send("Runtime.releaseObject", json!({ "objectId": array_id }))
+            .await;
+        let _ = self
+            .send(
+                "Runtime.evaluate",
+                json!({ "expression": "delete window.__hollowRefs;", "returnByValue": true }),
+            )
             .await;
 
         Ok(out)

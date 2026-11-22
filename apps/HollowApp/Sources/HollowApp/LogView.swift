@@ -2,8 +2,7 @@
 //  LogView.swift
 //  Hollow
 //
-//  The server's own stdout and stderr, which is where a failed launch is
-//  actually explained. Without it a launch failure is a shrug in a banner.
+//  The server's own stdout and stderr, including startup failures.
 //
 
 import SwiftUI
@@ -13,16 +12,16 @@ struct LogView: View {
     @State private var lines: [String] = []
     @State private var autoScroll = true
     @State private var filter = ""
+    @State private var confirmClear = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Rectangle().fill(Palette.stroke).frame(height: 1)
-            body_
+            logBody
         }
         .task {
-            // Poll rather than observe: the log is written on a pipe thread, and
-            // a timer keeps the pipe's read handler free of actor hops.
+            // Keep pipe reads independent of the UI actor; poll the retained buffer.
             while !Task.isCancelled {
                 lines = model.server.logBox.drain()
                 try? await Task.sleep(for: .milliseconds(700))
@@ -36,82 +35,102 @@ struct LogView: View {
         return lines.filter { $0.localizedCaseInsensitiveContains(q) }
     }
 
-    // MARK: - Header
+    private var hasFilter: Bool {
+        !filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    SectionLabel(
-                        text: "Server log",
-                        trailing: filter.isEmpty
-                            ? "\(lines.count) lines"
-                            : "\(filteredLines.count)/\(lines.count)"
-                    )
-                    if let location = model.server.logBox.location {
-                        Text(location.path)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                    }
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Server log")
+                    .font(.system(size: 21, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+                Text(hasFilter ? "\(filteredLines.count) of \(lines.count) retained lines match" : "\(lines.count) retained lines · up to 500 shown")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                if let location = model.server.logBox.location {
+                    Text(location.path)
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .help(location.path)
+                } else {
+                    Text("A log file may be created when the server starts.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
                 }
-                Spacer()
+            }
+
+            SearchField(placeholder: "Filter log lines", text: $filter)
+                .accessibilityLabel("Filter log lines")
+                .accessibilityHint("Shows lines containing the entered text")
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 8) {
                 Button {
                     lines = model.server.logBox.drain()
                 } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
+                    Label("Refresh log", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SlabButtonStyle())
+                .help("Read the latest retained server output")
+
                 Button {
                     if let location = model.server.logBox.location {
                         NSWorkspace.shared.activateFileViewerSelecting([location])
                     }
                 } label: {
-                    Label("Reveal", systemImage: "folder")
+                    Label("Reveal log", systemImage: "folder")
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SlabButtonStyle())
                 .disabled(model.server.logBox.location == nil)
-                .help("Reveal log file in Finder")
+                .help("Reveal the log file in Finder")
+
                 Button {
-                    model.server.logBox.clear()
-                    lines = []
+                    confirmClear = true
                 } label: {
-                    Label("Clear", systemImage: "trash")
+                    Label("Clear log", systemImage: "trash")
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SlabButtonStyle())
+                .confirmationDialog("Clear server log?", isPresented: $confirmClear, titleVisibility: .visible) {
+                    Button("Clear log", role: .destructive) {
+                        model.server.logBox.clear()
+                        lines = []
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This clears the retained lines and attempts to truncate the log file if available. New output can still appear.")
+                }
             }
-            SearchField(placeholder: "Filter log", text: $filter)
-                .accessibilityLabel("Filter log")
+
+            Toggle("Follow latest output", isOn: $autoScroll)
+                .toggleStyle(.switch)
+                .tint(Palette.accent)
+                .font(Typo.small)
+                .foregroundStyle(Palette.text)
+                .help("Scroll to the newest matching line as output arrives")
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 11)
+        .padding(18)
         .background(Palette.panel)
     }
 
-    // MARK: - Body
-
     @ViewBuilder
-    private var body_: some View {
+    private var logBody: some View {
         if lines.isEmpty {
-            EmptyState(
-                icon: "text.alignleft",
-                title: "No output yet",
-                message: "The server's stdout and stderr appear here, and are also written to server.log."
-            )
+            EmptyState(icon: "text.alignleft", title: "No output yet", message: emptyMessage)
         } else if filteredLines.isEmpty {
-            EmptyState(
-                icon: "magnifyingglass",
-                title: "No matches",
-                message: "Nothing in the log matches this filter."
-            )
+            EmptyState(icon: "magnifyingglass", title: "No matching lines", message: "Try a different filter or clear it to see all retained output.")
         } else {
             ScrollViewReader { scroll in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
+                    LazyVStack(alignment: .leading, spacing: 3) {
                         ForEach(Array(filteredLines.enumerated()), id: \.offset) { idx, line in
                             Text(line.strippingANSIColour)
-                                .font(Typo.monoSmall)
+                                .font(Typo.mono)
                                 .foregroundStyle(tint(for: line))
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -119,19 +138,38 @@ struct LogView: View {
                                 .id(idx)
                         }
                     }
-                    .padding(.vertical, 10)
-                    .background(Palette.inset)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .onChange(of: filteredLines.count) {
-                    guard autoScroll, !filteredLines.isEmpty else { return }
+                .background(Palette.inset)
+                .onAppear {
+                    if autoScroll { scroll.scrollTo(filteredLines.count - 1, anchor: .bottom) }
+                }
+                .onChange(of: filteredLines) { _, updated in
+                    guard autoScroll, !updated.isEmpty else { return }
+                    scroll.scrollTo(updated.count - 1, anchor: .bottom)
+                }
+                .onChange(of: autoScroll) { _, follow in
+                    guard follow, !filteredLines.isEmpty else { return }
                     scroll.scrollTo(filteredLines.count - 1, anchor: .bottom)
                 }
             }
         }
     }
 
-    /// Levels and warnings are the lines worth noticing, so they are coloured
-    /// rather than left for the user to find by reading.
+    private var emptyMessage: String {
+        switch model.serverState {
+        case .starting:
+            "Waiting for server output. This view updates automatically."
+        case .failed:
+            "No output was captured. Check the error in Server; a missing executable can fail before logging begins."
+        case .stopped:
+            "Start the server to capture its stdout and stderr here."
+        case .running:
+            "No server output is currently retained. This view updates automatically."
+        }
+    }
+
     private func tint(for line: String) -> Color {
         let upper = line.uppercased()
         if upper.contains("ERROR") || upper.contains("FATAL") || upper.contains(" WARN") {
@@ -150,11 +188,7 @@ struct LogView: View {
 // MARK: - ANSI
 
 extension String {
-    /// Strips SGR escape sequences.
-    ///
-    /// The server's tracing output is coloured, and those escapes arrive as
-    /// literal bytes in the pipe. Showing them raw turns the log into noise, so
-    /// they are dropped and the level is re-signalled by colour instead.
+    /// Strips SGR escape sequences while leaving the log text selectable.
     var strippingANSIColour: String {
         guard contains("\u{1B}") else { return self }
         var result = ""

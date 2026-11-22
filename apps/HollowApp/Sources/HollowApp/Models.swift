@@ -238,7 +238,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
             ? try c.decode(String?.self, forKey: .homepage)
             : "https://amiunique.org/"
         autoAdjustFromProxyGeo = try c.decodeIfPresent(Bool.self, forKey: .autoAdjustFromProxyGeo) ?? false
-        hideAutomation = try c.decodeIfPresent(Bool.self, forKey: .hideAutomation) ?? true
+        hideAutomation = try c.decodeIfPresent(Bool.self, forKey: .hideAutomation) ?? false
         hardwareConcurrency = try c.decodeIfPresent(Int.self, forKey: .hardwareConcurrency)
         deviceMemory = try c.decodeIfPresent(Int.self, forKey: .deviceMemory)
         webglVendor = try c.decodeIfPresent(String.self, forKey: .webglVendor)
@@ -318,7 +318,7 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             settings.noiseSeed = Self.randomSeed()
         }
         let currentLangs = settings.acceptLanguages?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if currentLangs.isEmpty || currentLangs == "de-DE,de;q=0.9,en-US;q=0.8" {
+        if currentLangs.isEmpty {
             settings.acceptLanguages = "en-US,en;q=0.9"
         }
         geometry.maxWidth = windowWidth
@@ -732,10 +732,16 @@ struct FingerprintSnapshot: Codable, Hashable, Sendable {
     var deviceMemory: Double?
     var screenWidth: Int?
     var screenHeight: Int?
+    var screenAvailWidth: Int?
     var availWidth: Int?
     var availHeight: Int?
     var languages: [String]?
+    var plugins: [String]?
     var pluginsLength: Int?
+
+    var effectivePluginsCount: Int? {
+        plugins?.count ?? pluginsLength
+    }
 }
 
 struct FingerprintReport: Codable, Sendable {

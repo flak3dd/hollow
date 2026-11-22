@@ -88,7 +88,8 @@ async fn attach(launcher: &Launcher, id: &ProfileId) -> Result<CdpClient, Cookie
         .await
         .ok_or(CookieOpError::NotRunning)?;
 
-    let target = hollow_cdp::attach_first_page(port, std::time::Duration::from_secs(20))
+    let attach_timeout = launcher.attach_timeout(id).await;
+    let target = hollow_cdp::attach_first_page(port, attach_timeout)
         .await
         .map_err(|e| CookieOpError::Attach(e.to_string()))?;
     let client = CdpClient::connect(&target.ws_url)

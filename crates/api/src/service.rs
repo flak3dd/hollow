@@ -129,7 +129,7 @@ pub struct ProxyInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
     #[serde(default)]
-    pub socks_remote_dns: bool,
+    pub socks_remote_dns: Option<bool>,
     #[serde(default)]
     pub expected_country: Option<String>,
     #[serde(default)]
@@ -156,7 +156,9 @@ impl ProxyInput {
         }
 
         let mut p = ProxyConfig::new(self.name.clone(), self.kind, self.host.clone(), self.port);
-        p.socks_remote_dns = self.socks_remote_dns;
+        p.socks_remote_dns = self
+            .socks_remote_dns
+            .unwrap_or(self.kind == ProxyKind::Socks5);
         p.expected_country = self.expected_country.clone();
         p.expected_ip = self.expected_ip.clone();
         if let (Some(u), Some(pw)) = (&self.username, &self.password) {
@@ -866,7 +868,7 @@ mod tests {
             port: 1080,
             username: password.map(|_| "alice".to_string()),
             password: password.map(|p| p.to_string()),
-            socks_remote_dns: true,
+            socks_remote_dns: Some(true),
             expected_country: Some("AU".into()),
             expected_ip: None,
         }

@@ -76,8 +76,8 @@ enum Palette {
         light: (0.275, 0.333, 0.424, 1.0)
     )
     static let textFaint = adaptive(
-        dark: (0.557, 0.620, 0.710, 1.0),
-        light: (0.443, 0.506, 0.596, 1.0)
+        dark: (0.667, 0.714, 0.790, 1.0),
+        light: (0.333, 0.392, 0.482, 1.0)
     )
 
     /// A running browser. The one colour that means "this costs resources".
@@ -95,8 +95,28 @@ enum Palette {
     )
     static let accent = adaptive(
         dark: (0.455, 0.588, 1.000, 1.0),
-        light: (0.235, 0.400, 0.910, 1.0)
+        light: (0.200, 0.365, 0.800, 1.0)
     )
+
+    /// Choose readable ink for filled semantic buttons in either appearance.
+    /// Some semantic colours (such as the running and warning colours) are
+    /// intentionally light, so white text is not always legible on them.
+    static func contrastingInk(on color: Color, scheme: ColorScheme) -> Color {
+        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        guard let appearance else { return .white }
+        var resolved: NSColor?
+        appearance.performAsCurrentDrawingAppearance {
+            resolved = NSColor(color).usingColorSpace(.sRGB)
+        }
+        guard let rgb = resolved else { return .white }
+        func linear(_ component: CGFloat) -> CGFloat {
+            component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(rgb.redComponent)
+            + 0.7152 * linear(rgb.greenComponent)
+            + 0.0722 * linear(rgb.blueComponent)
+        return luminance > 0.179 ? Color(red: 0.035, green: 0.055, blue: 0.09) : .white
+    }
 }
 
 extension ServerState {
@@ -115,16 +135,16 @@ extension ServerState {
 // MARK: - Type
 
 enum Typo {
-    static let title = Font.system(size: 15, weight: .semibold)
+    static let title = Font.system(size: 16, weight: .semibold)
     static let heading = Font.system(size: 11, weight: .semibold)
-    static let body = Font.system(size: 12.5)
-    static let small = Font.system(size: 11)
-    static let value = Font.system(size: 12.5, weight: .medium)
+    static let body = Font.system(size: 13)
+    static let small = Font.system(size: 12)
+    static let value = Font.system(size: 13, weight: .medium)
 
     /// Identifiers, ports, paths and log lines. Anything a user might have to
     /// read aloud or type back in.
-    static let mono = Font.system(size: 11.5, design: .monospaced)
-    static let monoSmall = Font.system(size: 10.5, design: .monospaced)
+    static let mono = Font.system(size: 12, design: .monospaced)
+    static let monoSmall = Font.system(size: 11, design: .monospaced)
     static let monoLarge = Font.system(size: 13, weight: .medium, design: .monospaced)
 }
 
@@ -142,7 +162,7 @@ struct SectionLabel: View {
         HStack(spacing: 6) {
             Text(text.uppercased())
                 .font(Typo.heading)
-                .tracking(1.1)
+                .tracking(0.8)
                 .foregroundStyle(Palette.textFaint)
             Spacer(minLength: 4)
             if let trailing {
@@ -159,7 +179,7 @@ struct SectionLabel: View {
 
 /// A raised panel with a hairline border and subtle elevation.
 struct Card<Content: View>: View {
-    var padding: CGFloat = 15
+    var padding: CGFloat = 16
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -168,10 +188,10 @@ struct Card<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Palette.raised)
             .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .strokeBorder(Palette.stroke, lineWidth: 1)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 }
 
@@ -247,6 +267,12 @@ struct StatusDot: View {
     var size: CGFloat = 8
     var glow: Bool = false
     @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.full.rawValue
+
+    private var shouldAnimate: Bool {
+        glow && !reduceMotion && visualEffectsRaw == VisualEffectsPref.full.rawValue
+    }
 
     var body: some View {
         Circle()
@@ -260,13 +286,16 @@ struct StatusDot: View {
                     .scaleEffect(pulse ? 1.9 : 1)
             )
             .animation(
-                glow
+                shouldAnimate
                     ? .easeInOut(duration: 1.6).repeatForever(autoreverses: true)
                     : .default,
                 value: pulse
             )
             .onAppear {
-                if glow { pulse = true }
+                pulse = shouldAnimate
+            }
+            .onChange(of: shouldAnimate) { _, animate in
+                pulse = animate
             }
     }
 }
@@ -281,23 +310,26 @@ struct StatusDot: View {
 struct SlabButtonStyle: ButtonStyle {
     var tint: Color = Palette.text
     var filled = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         configuration.label
             .font(Typo.body.weight(.medium))
-            .foregroundStyle(filled ? Color.white : tint)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .foregroundStyle(filled ? Palette.contrastingInk(on: tint, scheme: colorScheme) : tint)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 7)
             .background(
                 shape.fill(filled ? tint : Palette.elevated.opacity(configuration.isPressed ? 0.95 : 0.65))
             )
             .overlay(
                 shape.strokeBorder(filled ? tint.opacity(0.4) : tint.opacity(0.32), lineWidth: 1)
             )
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.spring(response: 0.28, dampingFraction: 0.65), value: configuration.isPressed)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.45)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
             .contentShape(shape)
     }
 }
@@ -309,16 +341,19 @@ struct SlabButtonStyle: ButtonStyle {
 struct SlabMenuLabelStyle: ViewModifier {
     var tint: Color = Palette.text
     var filled = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         content
             .font(Typo.body.weight(.medium))
-            .foregroundStyle(filled ? Color.white : tint)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .foregroundStyle(filled ? Palette.contrastingInk(on: tint, scheme: colorScheme) : tint)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 7)
             .background(shape.fill(filled ? tint : Palette.elevated.opacity(0.65)))
             .overlay(shape.strokeBorder(filled ? tint.opacity(0.4) : tint.opacity(0.32), lineWidth: 1))
+            .opacity(isEnabled ? 1 : 0.45)
             .contentShape(shape)
     }
 }
@@ -369,18 +404,20 @@ struct TitlebarDragModifier: ViewModifier {
 struct MonoField: View {
     let placeholder: String
     @Binding var text: String
+    @FocusState private var focused: Bool
 
     var body: some View {
         TextField(placeholder, text: $text)
             .textFieldStyle(.plain)
+            .focused($focused)
             .font(Typo.mono)
             .foregroundStyle(Palette.text)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Palette.inset)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
             .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(focused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
             )
     }
 }
@@ -393,18 +430,20 @@ struct MonoField: View {
 struct SecureMonoField: View {
     let placeholder: String
     @Binding var text: String
+    @FocusState private var focused: Bool
 
     var body: some View {
         SecureField(placeholder, text: $text)
             .textFieldStyle(.plain)
+            .focused($focused)
             .font(Typo.mono)
             .foregroundStyle(Palette.text)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Palette.inset)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
             .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(focused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
             )
     }
 }
@@ -424,16 +463,20 @@ struct EmptyState: View {
     var primaryAction: (() -> Void)? = nil
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 13) {
             Image(systemName: icon)
-                .font(.system(size: 26))
-                .foregroundStyle(Palette.textFaint)
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(Palette.accent)
+                .frame(width: 50, height: 50)
+                .background(Palette.accent.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .accessibilityHidden(true)
             Text(title)
                 .font(Typo.title)
-                .foregroundStyle(Palette.textDim)
+                .foregroundStyle(Palette.text)
             Text(message)
-                .font(Typo.small)
-                .foregroundStyle(Palette.textFaint)
+                .font(Typo.body)
+                .foregroundStyle(Palette.textDim)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
             if let primaryTitle, let primaryAction {
@@ -455,6 +498,7 @@ struct EmptyState: View {
 struct SearchField: View {
     let placeholder: String
     @Binding var text: String
+    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -463,6 +507,7 @@ struct SearchField: View {
                 .foregroundStyle(Palette.textFaint)
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
+                .focused($focused)
                 .font(Typo.mono)
                 .foregroundStyle(Palette.text)
             if !text.isEmpty {
@@ -477,12 +522,12 @@ struct SearchField: View {
                 .accessibilityLabel("Clear search")
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Palette.inset)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
         .overlay(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(focused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
         )
     }
 }
@@ -531,6 +576,7 @@ struct SubnavTabBar<Tab: Hashable>: View {
     }
 
     var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 4) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                 let isOn = selection == item.tab
@@ -578,6 +624,7 @@ struct SubnavTabBar<Tab: Hashable>: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
+        }
         .background(Palette.panel)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Palette.stroke).frame(height: 1)

@@ -121,7 +121,7 @@ impl ProxyConfig {
             host: host.into(),
             port,
             credentials: None,
-            socks_remote_dns: false,
+            socks_remote_dns: kind == ProxyKind::Socks5,
             expected_country: None,
             expected_ip: None,
         }
@@ -144,6 +144,16 @@ impl ProxyConfig {
             return Err(DomainError::InvalidProxy {
                 id: self.id,
                 reason: "host is empty".into(),
+            });
+        }
+        if self
+            .host
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(DomainError::InvalidProxy {
+                id: self.id,
+                reason: "host must not contain whitespace or control characters".into(),
             });
         }
         if self.port == 0 {
@@ -235,5 +245,15 @@ mod tests {
         assert!(ProxyKind::WireGuard.is_tunnelled());
         assert!(!ProxyKind::Socks5.is_tunnelled());
         assert!(!ProxyKind::Http.is_tunnelled());
+    }
+
+    #[test]
+    fn socks5_defaults_remote_dns_on_and_host_rejects_crlf() {
+        let socks = ProxyConfig::new("s", ProxyKind::Socks5, "proxy.example", 1080);
+        assert!(socks.socks_remote_dns);
+        assert!(socks.validate().is_ok());
+
+        let bad = ProxyConfig::new("s", ProxyKind::Http, "proxy.example\r\nX: 1", 8080);
+        assert!(bad.validate().is_err());
     }
 }

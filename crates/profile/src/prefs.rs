@@ -69,7 +69,7 @@ fn read_object(path: &Path) -> Option<Value> {
 }
 
 fn write_atomic(path: &Path, value: &Value) -> std::io::Result<()> {
-    let tmp = path.with_extension("prefs.tmp");
+    let tmp = path.with_extension(format!("prefs.tmp-{}", uuid::Uuid::new_v4()));
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     std::fs::write(&tmp, &bytes)?;

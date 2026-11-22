@@ -61,6 +61,10 @@ final class LogBox: @unchecked Sendable {
         self.fileHandle = try? FileHandle(forWritingTo: fileURL)
     }
 
+    deinit {
+        try? fileHandle?.close()
+    }
+
     func append(_ line: String) {
         lock.lock()
         defer { lock.unlock() }
@@ -103,10 +107,15 @@ final class ServerController {
     /// browser that outlived the server.
     private(set) var browserPorts: Set<Int> = []
 
+    /// Invoked on the main actor when a previously ready server exits on its own.
+    var onUnexpectedExit: ((String) -> Void)?
+
     private var process: Process?
     private var pipes: [Pipe] = []
     private var client: APIClient?
     private var port: Int = 0
+    private var startGeneration: UInt64 = 0
+    private var stopping = false
 
     // MARK: - Paths
 
@@ -215,6 +224,10 @@ final class ServerController {
         // the previous failure forever.
         guard !state.isRunning, !state.isStarting else { return }
 
+        startGeneration &+= 1
+        let gen = startGeneration
+        stopping = false
+
         guard let binary = binaryOverride ?? Self.resolveServerBinary() else {
             state = .failed(
                 "Could not find hollow-api. Build it with `cargo build -p hollow-api --bin hollow-api`, "
@@ -246,7 +259,11 @@ final class ServerController {
             let handle = pipe.fileHandleForReading
             handle.readabilityHandler = { readable in
                 let chunk = readable.availableData
-                guard !chunk.isEmpty, let text = String(data: chunk, encoding: .utf8) else { return }
+                if chunk.isEmpty {
+                    readable.readabilityHandler = nil
+                    return
+                }
+                let text = String(decoding: chunk, as: UTF8.self)
                 for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
                     box.append(String(line))
                 }
@@ -263,6 +280,7 @@ final class ServerController {
         do {
             try child.run()
         } catch {
+            shutdownChild()
             state = .failed("Could not start the server: \(error.localizedDescription)")
             return
         }
@@ -272,9 +290,10 @@ final class ServerController {
 
         // The child may have died on the spot (bad data root, engine missing).
         try? await Task.sleep(for: .milliseconds(150))
+        guard startGeneration == gen else { return }
         if !child.isRunning {
+            shutdownChild()
             state = .failed("The server exited immediately. See the log below.")
-            process = nil
             return
         }
 
@@ -284,14 +303,18 @@ final class ServerController {
         // server authenticates `/healthz` like every other route. On a first run
         // the file is created by the child, so this waits briefly for it to
         // appear rather than failing the whole start.
-        guard let token = await waitForToken() else {
+        let token = await waitForToken()
+        guard startGeneration == gen else { return }
+        guard let token else {
             shutdownChild()
             state = .failed("The server is running but its token file never appeared.")
             return
         }
 
         let probe = APIClient(baseURL: base, token: token)
-        guard await waitForHealth(probe) else {
+        let healthy = await waitForHealth(probe)
+        guard startGeneration == gen else { return }
+        guard healthy else {
             let reason = child.isRunning ? "timed out" : "exited before becoming ready"
             shutdownChild()
             state = .failed("The server \(reason). See the log below.")
@@ -311,19 +334,29 @@ final class ServerController {
         child.terminationHandler = { [weak self] died in
             let status = died.terminationStatus
             Task { @MainActor in
-                guard let self, let current = self.process, current === died,
-                      self.state.isRunning else { return }
-                self.client = nil
+                guard let self,
+                      !self.stopping,
+                      self.startGeneration == gen,
+                      let current = self.process,
+                      current === died,
+                      self.state.isRunning
+                else { return }
+                self.shutdownChild()
+                self.browserPorts.removeAll()
+                let msg = "The server exited unexpectedly (status \(status)). Press Start to bring it back."
                 exitLog.append("— server exited (status \(status)) —")
-                self.state = .failed(
-                    "The server exited (status \(status)). Press Start to bring it back."
-                )
+                self.state = .failed(msg)
+                self.onUnexpectedExit?(msg)
             }
         }
     }
 
     func stop() async {
+        stopping = true
+        startGeneration &+= 1
+        defer { stopping = false }
         guard let child = process else {
+            shutdownChild()
             state = .stopped
             return
         }

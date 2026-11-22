@@ -75,25 +75,40 @@ pub fn now_rfc3339() -> String {
         .unwrap_or_default()
 }
 
+/// Converts a stored/provided PID to a safe positive POSIX `pid_t`.
+///
+/// Rejects `0` (current process group), `1` (launchd/init), and values above
+/// `i32::MAX` (which wrap to negative PIDs like `-1`, broadcasting signals to
+/// every process owned by the current UID).
+pub(crate) fn valid_posix_pid(pid: u32) -> Option<libc::pid_t> {
+    if pid <= 1 {
+        return None;
+    }
+    libc::pid_t::try_from(pid).ok()
+}
+
 /// True if `pid` names a live process.
 ///
 /// Uses `kill(pid, 0)`: signal 0 performs the permission and existence checks
 /// without delivering anything. `EPERM` means the process exists but is owned by
 /// another user, which still counts as alive.
 pub fn pid_is_alive(pid: u32) -> bool {
-    if pid == 0 {
+    let Some(raw) = valid_posix_pid(pid) else {
         return false;
-    }
-    let rc = unsafe { libc::kill(pid as i32, 0) };
+    };
+    let rc = unsafe { libc::kill(raw, 0) };
     if rc == 0 {
         return true;
     }
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-/// Signals a process group, falling back to the single process.
+/// Signals a single process with SIGTERM.
 pub fn terminate_pid(pid: u32) -> std::io::Result<()> {
-    let rc = unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    let raw = valid_posix_pid(pid).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid POSIX pid")
+    })?;
+    let rc = unsafe { libc::kill(raw, libc::SIGTERM) };
     if rc == 0 {
         Ok(())
     } else {
@@ -102,7 +117,10 @@ pub fn terminate_pid(pid: u32) -> std::io::Result<()> {
 }
 
 pub fn kill_pid(pid: u32) -> std::io::Result<()> {
-    let rc = unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    let raw = valid_posix_pid(pid).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid POSIX pid")
+    })?;
+    let rc = unsafe { libc::kill(raw, libc::SIGKILL) };
     if rc == 0 {
         Ok(())
     } else {
@@ -122,13 +140,17 @@ pub fn read_lock(
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
+    let raw_pid = row.get::<_, i64>(1)?;
+    let pid = u32::try_from(raw_pid).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Integer, e.into())
+    })?;
     Ok(Some(ProfileLock {
         profile_id: ProfileId::from_uuid(
             uuid::Uuid::parse_str(&row.get::<_, String>(0)?).map_err(|e| {
                 rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, e.into())
             })?,
         ),
-        pid: row.get::<_, i64>(1)? as u32,
+        pid,
         pid_start_time: row.get(2)?,
         acquired_at: row.get(3)?,
     }))
@@ -183,6 +205,12 @@ mod tests {
     #[test]
     fn pid_zero_is_never_alive() {
         assert!(!pid_is_alive(0));
+        assert!(!pid_is_alive(1));
+        assert!(!pid_is_alive(u32::MAX));
+        assert!(terminate_pid(0).is_err());
+        assert!(terminate_pid(u32::MAX).is_err());
+        assert!(kill_pid(0).is_err());
+        assert!(kill_pid(u32::MAX).is_err());
     }
 
     #[test]

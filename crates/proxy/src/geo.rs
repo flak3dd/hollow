@@ -24,7 +24,7 @@ use crate::error::ProxyError;
 use crate::upstream::{open_tunnel, Destination};
 use hollow_core::ProxyConfig;
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::time::Duration;
 
 /// Where traffic actually emerges, as seen through a tunnel.
@@ -107,37 +107,57 @@ pub const DEFAULT_GEO_URL: &str = "https://ipinfo.io/json";
 /// How long to allow for the whole resolve.
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Opens a tunnel to `geo_url` and reads the reply.
+use std::sync::{Arc, OnceLock};
+
+fn tls_config() -> Arc<rustls::ClientConfig> {
+    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let cfg = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("valid default TLS versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            Arc::new(cfg)
+        })
+        .clone()
+}
+
+/// Opens a tunnel to `geo_url` (speaking TLS when `https://`) and reads the reply.
 pub fn resolve_through(
     upstream: &ProxyConfig,
     geo_url: &str,
     timeout: Duration,
 ) -> Result<Egress, ProxyError> {
-    let (host, path) = split_url(geo_url)
+    let (is_https, hostport, path) = split_url(geo_url)
         .ok_or_else(|| ProxyError::Geo(format!("{geo_url} is not an http(s) URL")))?;
+    let default_scheme_port = if is_https { 443 } else { 80 };
+    let (host_only, port) = split_host_port(&hostport, default_scheme_port);
 
-    let mut s = open_tunnel(upstream, &Destination::named(host.clone()), timeout)?;
+    let s = open_tunnel(
+        upstream,
+        &Destination::host_port(host_only.clone(), port),
+        timeout,
+    )?;
+    let path_str = path.as_deref().unwrap_or("/");
 
-    // The tunnel is open to `host:443`; speak just enough HTTP/1.1 to get the
-    // body back. No keep-alive and no `Accept-Encoding`: one request on a
-    // connection we are about to close, and an uncompressed body we can read
-    // without a decoder.
-    let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\n\
-         User-Agent: hollow/0.1\r\nConnection: close\r\n\r\n",
-        path = path.unwrap_or_else(|| "/".to_string())
-    );
-    s.write_all(req.as_bytes())?;
-    s.flush()?;
-
-    let mut raw = Vec::new();
-    // Bounded: a hostile or broken endpoint must not be able to exhaust memory
-    // through a proxy we already trust with our traffic.
-    let mut limited = s.take(64 * 1024);
-    limited.read_to_end(&mut raw)?;
+    let raw = if is_https {
+        let server_name = rustls::pki_types::ServerName::try_from(host_only)
+            .map_err(|e| ProxyError::Geo(format!("invalid TLS server name: {e}")))?;
+        let conn = rustls::ClientConnection::new(tls_config(), server_name)
+            .map_err(|e| ProxyError::Geo(format!("TLS init failed: {e}")))?;
+        let mut tls = rustls::StreamOwned::new(conn, s);
+        exchange_http(&mut tls, &hostport, path_str)?
+    } else {
+        let mut plain = s;
+        exchange_http(&mut plain, &hostport, path_str)?
+    };
 
     let text = String::from_utf8_lossy(&raw);
-    let (head, body) = text
+    let (head, raw_body) = text
         .split_once("\r\n\r\n")
         .map(|(h, b)| (h, b.to_string()))
         .unwrap_or((text.as_ref(), String::new()));
@@ -157,6 +177,15 @@ pub fn resolve_through(
     }
 
     require_plain(head)?;
+    let body = if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        decode_chunked(&raw_body)
+            .ok_or_else(|| ProxyError::Geo("malformed chunked geo response".into()))?
+    } else {
+        raw_body
+    };
     let reply: GeoReply = serde_json::from_str(body.trim())
         .map_err(|e| ProxyError::Geo(format!("could not parse geo reply: {e}")))?;
 
@@ -166,6 +195,70 @@ pub fn resolve_through(
         city: reply.city,
         asn: reply.asn.map(|a| a.to_string()),
     })
+}
+
+fn exchange_http(
+    io: &mut (impl Read + Write),
+    host_header: &str,
+    path: &str,
+) -> Result<Vec<u8>, ProxyError> {
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nAccept: application/json\r\n\
+         User-Agent: hollow/0.1\r\nConnection: close\r\n\r\n",
+    );
+    io.write_all(req.as_bytes())?;
+    io.flush()?;
+
+    let mut raw = Vec::new();
+    // Bounded: a hostile or broken endpoint must not be able to exhaust memory
+    // through a proxy we already trust with our traffic.
+    let mut limited = io.take(64 * 1024);
+    if let Err(e) = limited.read_to_end(&mut raw) {
+        if raw.is_empty() || e.kind() != ErrorKind::UnexpectedEof {
+            return Err(e.into());
+        }
+    }
+    Ok(raw)
+}
+
+fn split_host_port(hostport: &str, default_port: u16) -> (String, u16) {
+    if let Some(rest) = hostport.strip_prefix('[') {
+        if let Some((inside, after)) = rest.split_once(']') {
+            let port = after
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .unwrap_or(default_port);
+            return (inside.to_string(), port);
+        }
+    }
+    if let Some((host, port_str)) = hostport.rsplit_once(':') {
+        if !port_str.is_empty() && port_str.chars().all(|c| c.is_ascii_digit()) {
+            if let Ok(p) = port_str.parse::<u16>() {
+                return (host.to_string(), p);
+            }
+        }
+    }
+    (hostport.to_string(), default_port)
+}
+
+fn decode_chunked(mut input: &str) -> Option<String> {
+    let mut out = String::new();
+    loop {
+        let trimmed = input.trim_start_matches(['\r', '\n']);
+        let (size_line, rest) = trimmed
+            .split_once("\r\n")
+            .or_else(|| trimmed.split_once('\n'))?;
+        let hex = size_line.split(';').next()?.trim();
+        let len = usize::from_str_radix(hex, 16).ok()?;
+        if len == 0 {
+            return Some(out);
+        }
+        if rest.len() < len || !rest.is_char_boundary(len) {
+            return None;
+        }
+        out.push_str(&rest[..len]);
+        input = &rest[len..];
+    }
 }
 
 /// Resolves through [`DEFAULT_GEO_URL`].
@@ -205,14 +298,18 @@ pub fn check(observed: &Egress, expectations: &Expectations) -> Result<(), Proxy
     Ok(())
 }
 
-/// Splits `https://host/path` into `(host, Some(path))`.
+/// Splits `https://host/path` into `(is_https, hostport, Some(path))`.
 ///
 /// Returns `None` for a non-http scheme so the caller fails with a clear
 /// message rather than dialling a nonsense destination.
-fn split_url(url: &str) -> Option<(String, Option<String>)> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
+fn split_url(url: &str) -> Option<(bool, String, Option<String>)> {
+    let (is_https, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return None;
+    };
     let (hostport, path) = match rest.find('/') {
         Some(i) => (&rest[..i], Some(rest[i..].to_string())),
         None => (rest, None),
@@ -220,7 +317,7 @@ fn split_url(url: &str) -> Option<(String, Option<String>)> {
     if hostport.is_empty() {
         return None;
     }
-    Some((hostport.to_string(), path))
+    Some((is_https, hostport.to_string(), path))
 }
 
 /// Rejects a body we asked for uncompressed but were sent compressed anyway.
@@ -368,11 +465,20 @@ mod tests {
     fn urls_split_into_host_and_path() {
         assert_eq!(
             split_url("https://ipinfo.io/json"),
-            Some(("ipinfo.io".into(), Some("/json".into())))
+            Some((true, "ipinfo.io".into(), Some("/json".into())))
         );
         assert_eq!(
             split_url("http://example.com"),
-            Some(("example.com".into(), None))
+            Some((false, "example.com".into(), None))
+        );
+    }
+
+    #[test]
+    fn chunked_geo_body_decodes_cleanly() {
+        let raw = "10\r\n{\"ip\":\"1.2.3.4\",\r\nf\r\n\"country\":\"AU\"}\r\n0\r\n\r\n";
+        assert_eq!(
+            decode_chunked(raw).as_deref(),
+            Some("{\"ip\":\"1.2.3.4\",\"country\":\"AU\"}")
         );
     }
 

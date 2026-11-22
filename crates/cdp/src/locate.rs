@@ -299,11 +299,15 @@ fn probe_source(strategy: Strategy, value: &str) -> String {
 /// The complete program sent to the browser for one probe.
 ///
 /// Kept separate from [`probe_strategy`] so the assembly can be asserted
-/// directly. The probes reference `describe` without defining it, so this is
-/// the only place the binding gets added, and therefore the only place a
-/// missing-binding bug can hide.
+/// directly. The probes reference `describe` inside their own IIFE scope so
+/// no global `window.describe` binding leaks into the page.
 fn probe_program(strategy: Strategy, value: &str) -> String {
-    prepend_helpers(&probe_source(strategy, value))
+    let src = probe_source(strategy, value);
+    if let Some(rest) = src.trim_start().strip_prefix("(() => {") {
+        format!("(() => {{\n{DESCRIBE_FN}\n{rest}")
+    } else {
+        prepend_helpers(&src)
+    }
 }
 
 /// Splits `button:Save` or `button[Save]` into (role, name).
@@ -353,9 +357,9 @@ pub const DESCRIBE_FN: &str = r#"var describe = (n) => {
   return tag + id + cls + (text ? ' "' + text + '"' : '');
 };"#;
 
-/// Prepends the helper to an expression that references it.
+/// Wraps `expr` in an IIFE with the `describe` helper kept local to that IIFE.
 pub fn with_helpers(expr: &str) -> String {
-    format!("{DESCRIBE_FN}\n(() => {{ {expr} }})()")
+    format!("(() => {{\n{DESCRIBE_FN}\n{expr}\n}})()")
 }
 
 /// Prepends the helper without rewrapping the expression.

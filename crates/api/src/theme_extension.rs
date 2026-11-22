@@ -92,7 +92,7 @@ pub fn write_theme_extension(data_root: &Path, skin: &Skin) -> std::io::Result<P
 /// missing colours, and in both cases the symptom is a browser that looks
 /// subtly wrong rather than one that reports an error.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
 }

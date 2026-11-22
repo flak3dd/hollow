@@ -18,7 +18,7 @@
 use crate::error::ProxyError;
 use crate::socks5::{self, TargetAddr};
 use hollow_core::{ProxyConfig, ProxyKind};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Read, Write};
 use std::net::{IpAddr, TcpStream};
 use std::time::Duration;
 
@@ -76,6 +76,25 @@ impl Destination {
         match self {
             Destination::Host { name, .. } => name.clone(),
             Destination::Addr(a) => a.ip().to_string(),
+        }
+    }
+
+    /// Bracketed `host:port` authority suitable for HTTP `CONNECT` and `Host` headers.
+    pub fn authority(&self) -> String {
+        match self {
+            Destination::Host { name, port } => {
+                if name.contains(':') && !name.starts_with('[') {
+                    format!("[{name}]:{port}")
+                } else {
+                    format!("{name}:{port}")
+                }
+            }
+            Destination::Addr(std::net::SocketAddr::V6(v6)) => {
+                format!("[{}]:{}", v6.ip(), v6.port())
+            }
+            Destination::Addr(std::net::SocketAddr::V4(v4)) => {
+                format!("{}:{}", v4.ip(), v4.port())
+            }
         }
     }
 
@@ -184,10 +203,19 @@ fn default_port(host: &str) -> u16 {
     if let Some(rest) = host.strip_prefix("http://") {
         return port_of(rest).unwrap_or(80);
     }
+    if host.starts_with('[') {
+        if let Some((_, after)) = host.split_once("]:") {
+            let p = after.split('/').next().unwrap_or(after);
+            if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(n) = p.parse::<u16>() {
+                    return n;
+                }
+            }
+        }
+        return 443;
+    }
     if let Some((_, p)) = host.rsplit_once(':') {
-        // Only a bare `:port` suffix, and only when the prefix is not itself
-        // a bracketed IPv6 literal.
-        if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) && !host.starts_with('[') {
+        if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
             if let Ok(n) = p.parse::<u16>() {
                 return n;
             }
@@ -198,6 +226,13 @@ fn default_port(host: &str) -> u16 {
 
 fn port_of(rest: &str) -> Option<u16> {
     let (hostport, _) = rest.split_once('/').unwrap_or((rest, ""));
+    if hostport.starts_with('[') {
+        let (_, p) = hostport.split_once("]:")?;
+        if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        return p.parse().ok();
+    }
     let (_, p) = hostport.rsplit_once(':')?;
     if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
         return None;
@@ -264,6 +299,37 @@ fn dial(upstream: &ProxyConfig, timeout: Duration) -> Result<TcpStream, ProxyErr
     })))
 }
 
+/// Maximum size of an HTTP `CONNECT` response header block.
+const MAX_CONNECT_HEADER_BYTES: usize = 16 * 1024;
+
+/// Reads an HTTP response header block unbuffered (byte-by-byte) up to
+/// `\r\n\r\n` or `\n\n` so zero post-header tunnel bytes are ever consumed into
+/// a discarded read-ahead buffer.
+fn read_connect_headers(s: &mut TcpStream) -> io::Result<String> {
+    let mut raw = Vec::with_capacity(256);
+    let mut byte = [0u8; 1];
+    loop {
+        let n = s.read(&mut byte)?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "upstream closed during CONNECT",
+            ));
+        }
+        raw.push(byte[0]);
+        if raw.ends_with(b"\r\n\r\n") || raw.ends_with(b"\n\n") {
+            break;
+        }
+        if raw.len() >= MAX_CONNECT_HEADER_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "CONNECT response headers exceeded 16 KiB limit",
+            ));
+        }
+    }
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
 /// HTTP CONNECT, with `Proxy-Authorization` when credentials are configured.
 fn connect_http(
     upstream: &ProxyConfig,
@@ -271,7 +337,7 @@ fn connect_http(
     timeout: Duration,
 ) -> Result<TcpStream, ProxyError> {
     let mut s = dial(upstream, timeout)?;
-    let authority = format!("{}:{}", dest.host(), dest.port());
+    let authority = dest.authority();
 
     let mut req = format!(
         "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Connection: keep-alive\r\n"
@@ -288,28 +354,8 @@ fn connect_http(
     req.push_str("\r\n");
     s.write_all(req.as_bytes())?;
 
-    // Read exactly the header block, so a response with a body cannot leave
-    // tunnelled bytes sitting in our buffer.
-    let mut reader = BufReader::new(s);
-    let mut status = None;
-    loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
-            return Err(ProxyError::Io(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "upstream closed during CONNECT",
-            )));
-        }
-        if line == "\r\n" || line == "\n" {
-            break;
-        }
-        if status.is_none() {
-            status = Some(line.trim_end().to_string());
-        }
-    }
-
-    let status = status.unwrap_or_default();
+    let head = read_connect_headers(&mut s)?;
+    let status = head.lines().next().unwrap_or_default().trim_end();
     let ok = status
         .split_whitespace()
         .nth(1)
@@ -323,9 +369,7 @@ fn connect_http(
         ));
     }
 
-    // The reader may have buffered payload bytes past the header block. Hand
-    // back the stream and any leftovers so nothing is silently dropped.
-    Ok(reader.into_inner())
+    Ok(s)
 }
 
 /// SOCKS5, with username/password auth when the upstream asks for it.
@@ -386,6 +430,12 @@ fn connect_socks5(
                         format!("{name} did not resolve"),
                     ))
                 })?;
+                if let Some(reason) = host_network_ip(first.ip()) {
+                    return Err(ProxyError::DestinationRefused {
+                        destination: format!("{name}:{port} -> {}", first.ip()),
+                        reason,
+                    });
+                }
                 (addr_to_target(first.ip()), *port)
             }
         }
@@ -578,8 +628,16 @@ mod tests {
     }
 
     #[test]
-    fn a_bracketed_ipv6_literal_is_not_split() {
-        assert_eq!(default_port("[::1]:8080"), 443);
+    fn bracketed_ipv6_ports_and_authorities_are_formatted_correctly() {
+        assert_eq!(default_port("[::1]:8080"), 8080);
+        assert_eq!(default_port("[::1]"), 443);
+        assert_eq!(default_port("https://[::1]:8443/x"), 8443);
+        let d = Destination::Addr(
+            "2606:4700::1111:443"
+                .parse::<SocketAddr>()
+                .unwrap_or_else(|_| "[2606:4700::1111]:443".parse().unwrap()),
+        );
+        assert_eq!(d.authority(), "[2606:4700::1111]:443");
     }
 
     #[test]

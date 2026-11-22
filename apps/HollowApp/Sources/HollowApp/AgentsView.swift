@@ -104,17 +104,19 @@ struct AgentsView: View {
 
                 localAgentCard
 
+                browserUseUltraCard
+
                 taskHistorySection
 
                 promptHistorySection
-
-                browserUseUltraCard
 
                 mcpConfigCard
                 httpConfigCard
 
                 presetsSection
             }
+            .frame(maxWidth: 1040, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
             .padding(18)
         }
         .onAppear {
@@ -134,6 +136,10 @@ struct AgentsView: View {
             if recipeApplyProfileId == nil { recipeApplyProfileId = id }
         }
         .onDisappear {
+            if isBuExecuting {
+                buStatusText = "Monitoring stopped after leaving this view. Check Browser Use Cloud for the run status."
+                isBuExecuting = false
+            }
             buPollingTask?.cancel()
             buPollingTask = nil
         }
@@ -147,12 +153,13 @@ struct AgentsView: View {
                 .font(.system(size: 22))
                 .foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Agents Hub")
+                Text("Agents")
                     .font(Typo.title)
                     .foregroundStyle(Palette.text)
-                Text("Endpoints, Browser Use Cloud, recipes, and task history. Run day-to-day tasks from Profile → Agent.")
+                Text("Configure model providers, run hosted tasks, and review local task history.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
         }
@@ -162,7 +169,7 @@ struct AgentsView: View {
 
     private var connectionCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Hollow Environment")
+            SectionLabel(text: "Local connection")
             Card {
                 VStack(alignment: .leading, spacing: 10) {
                     if case let .running(port) = model.serverState {
@@ -175,7 +182,7 @@ struct AgentsView: View {
                             Image(systemName: "exclamationmark.circle")
                                 .font(.system(size: 12))
                                 .foregroundStyle(Palette.textFaint)
-                            Text("Start the server to enable agent connections.")
+                            Text("Server not running. Start it to use local agent connections and settings.")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textFaint)
                         }
@@ -189,7 +196,7 @@ struct AgentsView: View {
 
     private var localAgentCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Local Agentic Automation")
+            SectionLabel(text: "Local profile agent")
             Card {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .top, spacing: 10) {
@@ -197,10 +204,10 @@ struct AgentsView: View {
                             .font(.system(size: 16))
                             .foregroundStyle(Palette.accent)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Local model endpoints")
+                            Text("Model provider")
                                 .font(Typo.heading)
                                 .foregroundStyle(Palette.text)
-                            Text("Configure OpenAI-compatible endpoints used by Profile → Agent. Day-to-day Run lives on the profile, not here.")
+                            Text("Configure an OpenAI-compatible endpoint for Profile → Agent. Hollow runs the browser locally, but the model endpoint may be remote and receives task and page information.")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textDim)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -211,9 +218,9 @@ struct AgentsView: View {
 
                     // Local endpoints catalogue — pick which OpenAI-compat
                     // server on the LAN (or elsewhere) local agent tasks use.
-                    Text("Catalogue")
-                        .font(Typo.monoSmall)
-                        .foregroundStyle(Palette.textFaint)
+                    Text("Saved endpoints")
+                        .font(Typo.heading)
+                        .foregroundStyle(Palette.text)
 
                     FieldRow(label: "Active") {
                         Picker("Active endpoint", selection: Binding(
@@ -228,6 +235,7 @@ struct AgentsView: View {
                             }
                         }
                         .labelsHidden()
+                        .accessibilityLabel("Active model endpoint")
                         .tint(Palette.accent)
                         .frame(maxWidth: 320)
                         .disabled(!(model.agentConfig?.endpoints.isEmpty == false) || !model.serverState.isRunning)
@@ -243,9 +251,14 @@ struct AgentsView: View {
                                         size: 6
                                     )
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(ep.name)
-                                            .font(Typo.monoSmall)
-                                            .foregroundStyle(Palette.text)
+                                        HStack(spacing: 6) {
+                                            Text(ep.name)
+                                                .font(Typo.small.weight(.medium))
+                                                .foregroundStyle(Palette.text)
+                                            Text(ep.id == model.agentConfig?.activeEndpointId ? "Active" : "Saved")
+                                                .font(Typo.monoSmall)
+                                                .foregroundStyle(Palette.textDim)
+                                        }
                                         Text("\(ep.model) @ \(ep.baseUrl)")
                                             .font(Typo.monoSmall)
                                             .foregroundStyle(Palette.textFaint)
@@ -253,20 +266,22 @@ struct AgentsView: View {
                                     }
                                     Spacer(minLength: 8)
                                     if ep.hasApiKey {
-                                        Text("key")
+                                        Text("Key stored")
                                             .font(Typo.monoSmall)
                                             .foregroundStyle(Palette.live)
                                     }
                                     Button("Edit") {
                                         loadEndpointIntoForm(ep)
                                     }
-                                    .buttonStyle(SlabButtonStyle(tint: Palette.strokeStrong))
+                                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
                                     .controlSize(.small)
+                                    .accessibilityLabel("Edit endpoint \(ep.name)")
                                     Button("Delete") {
                                         deleteEndpoint(id: ep.id)
                                     }
                                     .buttonStyle(SlabButtonStyle(tint: Palette.failed))
                                     .controlSize(.small)
+                                    .accessibilityLabel("Delete endpoint \(ep.name)")
                                     .disabled((model.agentConfig?.endpoints.count ?? 0) <= 1
                                               || !model.serverState.isRunning)
                                     .help((model.agentConfig?.endpoints.count ?? 0) <= 1
@@ -276,27 +291,49 @@ struct AgentsView: View {
                                 .padding(.vertical, 2)
                             }
                         }
+                    } else {
+                        Text(model.serverState.isRunning ? "No endpoints loaded. Add an endpoint below." : "Start the server to load saved endpoints.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
                     }
+
+                    Rectangle().fill(Palette.stroke).frame(height: 1)
+
+                    Text(editingEndpointId == nil ? "New endpoint" : "Edit endpoint")
+                        .font(Typo.heading)
+                        .foregroundStyle(Palette.text)
 
                     FieldRow(label: "Name") {
                         TextField("e.g. GX10 Venus", text: $agentEndpointNameInput)
                             .textFieldStyle(.plain)
                             .font(Typo.mono)
-                            .frame(maxWidth: 260)
+                            .accessibilityLabel("Endpoint name")
+                            .padding(8)
+                            .background(Palette.inset)
+                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.strokeStrong, lineWidth: 1))
+                            .frame(maxWidth: 360)
                     }
 
                     FieldRow(label: "Model") {
                         TextField("e.g. UI-Venus", text: $agentModelInput)
                             .textFieldStyle(.plain)
                             .font(Typo.mono)
-                            .frame(maxWidth: 260)
+                            .accessibilityLabel("Model name")
+                            .padding(8)
+                            .background(Palette.inset)
+                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.strokeStrong, lineWidth: 1))
+                            .frame(maxWidth: 360)
                     }
 
                     FieldRow(label: "Base URL") {
                         TextField("http://100.67.13.78:9999/v1", text: $agentBaseUrlInput)
                             .textFieldStyle(.plain)
                             .font(Typo.mono)
-                            .frame(maxWidth: 260)
+                            .accessibilityLabel("Endpoint base URL")
+                            .padding(8)
+                            .background(Palette.inset)
+                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.strokeStrong, lineWidth: 1))
+                            .frame(maxWidth: 360)
                     }
 
                     FieldRow(label: "API Key") {
@@ -318,14 +355,25 @@ struct AgentsView: View {
                                     .foregroundStyle(Palette.textFaint)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(showAgentKey ? "Hide model provider API key" : "Show model provider API key")
+                            .help(showAgentKey ? "Hide API key" : "Show API key")
                         }
+                        .padding(8)
+                        .background(Palette.inset)
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.strokeStrong, lineWidth: 1))
+                        .frame(maxWidth: 360)
                     }
+
+                    Text("Stored keys are not shown. Leave the key blank when editing to keep the existing key.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 8) {
                         Button {
                             beginNewEndpoint()
-                        } label: { Text("New").font(Typo.monoSmall) }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.strokeStrong))
+                        } label: { Text("New endpoint").font(Typo.monoSmall) }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
                             .disabled(!model.serverState.isRunning)
 
                         Button {
@@ -340,13 +388,13 @@ struct AgentsView: View {
                               ? "Write endpoints to agent.json under the data directory"
                               : "Start the server to save agent configuration")
 
-                        Spacer()
-
-                        let hasKey = model.agentConfig?.hasApiKey ?? false
-                        StatusDot(color: hasKey ? Palette.live : Palette.textFaint, size: 6)
-                        Text(hasKey ? "Active key stored" : "No key on active")
+                    }
+                    HStack(spacing: 6) {
+                        let hasKey = model.agentConfig?.hasApiKey
+                        StatusDot(color: hasKey == true ? Palette.live : Palette.textFaint, size: 6)
+                        Text(hasKey.map { $0 ? "Active endpoint key configured" : "No key on active endpoint" } ?? "Key status unavailable")
                             .font(Typo.monoSmall)
-                            .foregroundStyle(hasKey ? Palette.live : Palette.textFaint)
+                            .foregroundStyle(hasKey == true ? Palette.live : Palette.textDim)
                     }
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
@@ -385,12 +433,12 @@ struct AgentsView: View {
     private var taskHistorySection: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel(
-                text: "Task History",
+                text: "Local task history",
                 trailing: model.agentTasks.isEmpty ? nil : "\(model.agentTasks.count)"
             )
             Card {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Local agent tasks across all profiles (owned by hollow-api for this server process). Select a running row to reattach to its step feed; Cancel/Stop ends it. History is in-memory — it clears when hollow-api restarts.")
+                    Text("Tasks across profiles are owned by the local API. Open a running task to follow its steps, or request cancellation. This in-memory history clears when the API restarts.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
@@ -400,7 +448,7 @@ struct AgentsView: View {
                             Image(systemName: "tray")
                                 .font(.system(size: 12))
                                 .foregroundStyle(Palette.textFaint)
-                            Text("No tasks yet. Run one from Profile → Agent.")
+                            Text(model.serverState.isRunning ? "No tasks yet. Run one from Profile → Agent." : "Start the server to refresh local task history.")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textFaint)
                         }
@@ -476,16 +524,30 @@ struct AgentsView: View {
                   : "Open profile Agent and fill this task description")
 
             if task.isLive {
-                Button("Stop") {
-                    Task { await model.cancelAgentTask(id: task.id) }
+                Button("Cancel task") {
+                    cancelLocalTask(id: task.id)
                 }
                 .buttonStyle(SlabButtonStyle(tint: Palette.failed))
                 .padding(.trailing, 8)
-                .help("Cancel this running task on hollow-api")
+                .help("Request cancellation of this task on the local API")
             }
         }
         .overlay(alignment: .bottom) {
             Rectangle().fill(Palette.stroke).frame(height: 0.5)
+        }
+    }
+
+    private func cancelLocalTask(id: String) {
+        Task {
+            await model.cancelAgentTask(id: id)
+            let state = model.agentTasks.first(where: { $0.id == id })?.state
+            if state != "cancelled", model.banner?.text == "Task cancelled." {
+                model.banner = Banner(
+                    level: .info,
+                    text: state.map { "Cancellation requested. Latest task status: \($0)." }
+                        ?? "Cancellation requested; the final task status is unavailable."
+                )
+            }
         }
     }
 
@@ -577,17 +639,7 @@ struct AgentsView: View {
 
     private var browserUseUltraCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                SectionLabel(text: "AI Automation · Browser Use Cloud")
-                Spacer()
-                Text("bu-ultra")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Palette.live)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Palette.live.opacity(0.15))
-                    .clipShape(RoundedRectangle(cornerRadius: 3))
-            }
+            SectionLabel(text: "Browser Use Cloud · Hosted")
 
             Card {
                 VStack(alignment: .leading, spacing: 14) {
@@ -595,23 +647,32 @@ struct AgentsView: View {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "sparkles.rectangle.stack")
                             .font(.system(size: 16))
-                            .foregroundStyle(Palette.live)
+                            .foregroundStyle(Palette.accent)
 
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
-                                Text("bu-ultra Automation Engine")
+                                Text("Hosted browser tasks")
                                     .font(Typo.heading)
                                     .foregroundStyle(Palette.text)
                                 Text("API V4")
                                     .font(Typo.monoSmall)
                                     .foregroundStyle(Palette.textFaint)
                             }
-                            Text("Browser Use Cloud's flagship vision-augmented model for multi-step web automation. Run hosted tasks or connect to local stealth Hollow profiles via CDP.")
+                            Text("Run a separate hosted task with Browser Use Cloud. The task and selected model are sent to Browser Use; do not include sensitive information unless you intend to share it.")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textDim)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+
+                    Text("Hosted runs do not automatically control a Hollow profile. The profile picker below only selects a port for the separate CDP integration snippet.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Palette.inset)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
@@ -639,12 +700,14 @@ struct AgentsView: View {
                                         .foregroundStyle(Palette.textFaint)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(showApiKey ? "Hide Browser Use API key" : "Show Browser Use API key")
+                                .help(showApiKey ? "Hide API key" : "Show API key")
 
                                 Button {
                                     buConfig.apiKey = buApiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
                                     saveBuConfig()
                                 } label: {
-                                    Text("Save")
+                                    Text("Save key")
                                 }
                                 .buttonStyle(SlabButtonStyle(tint: Palette.accent))
                             }
@@ -658,6 +721,11 @@ struct AgentsView: View {
                             .frame(maxWidth: 360)
                         }
 
+                        Text("Saving the Browser Use key stores it in a local configuration file. Keep the data directory private.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
+
                         FieldRow(label: "Model") {
                             Picker("Model Tier", selection: $buConfig.selectedModel) {
                                 ForEach(BrowserUseModelTier.allCases) { tier in
@@ -670,15 +738,16 @@ struct AgentsView: View {
                             .onChange(of: buConfig.selectedModel) { _, _ in saveBuConfig() }
                         }
 
-                        FieldRow(label: "Profile") {
-                            Picker("Hollow Profile", selection: $buConfig.targetProfileId) {
-                                Text("None (Standalone Cloud Browser)").tag(String?.none)
+                        FieldRow(label: "CDP profile") {
+                            Picker("Profile for CDP snippet", selection: $buConfig.targetProfileId) {
+                                Text("None (example port)").tag(String?.none)
                                 ForEach(model.profiles) { profile in
                                     let isRunning = model.running[profile.id] != nil
                                     Text("\(profile.name) \(isRunning ? "(Running)" : "")").tag(String?.some(profile.id))
                                 }
                             }
                             .labelsHidden()
+                            .accessibilityLabel("Profile for CDP integration snippet")
                             .tint(Palette.accent)
                             .frame(maxWidth: 320)
                             .onChange(of: buConfig.targetProfileId) { _, _ in saveBuConfig() }
@@ -687,11 +756,15 @@ struct AgentsView: View {
                         if let targetId = buConfig.targetProfileId, let port = model.running[targetId] {
                             HStack(spacing: 6) {
                                 StatusDot(color: Palette.live, size: 6, glow: true)
-                                Text("Live CDP Bridge available: cdp://127.0.0.1:\(port)")
+                                Text("Running profile port for snippet: 127.0.0.1:\(port)")
                                     .font(Typo.monoSmall)
-                                    .foregroundStyle(Palette.live)
+                                    .foregroundStyle(Palette.textDim)
                             }
-                            .padding(.leading, 80)
+                        } else {
+                            Text("No running profile selected; the CDP snippet uses example port 9222. Verify the port before using it.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
 
@@ -699,7 +772,7 @@ struct AgentsView: View {
 
                     // Interactive Task Runner
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Dispatch Task to Browser Use Cloud")
+                        Text("Run a hosted task")
                             .font(Typo.heading)
                             .foregroundStyle(Palette.text)
 
@@ -714,6 +787,7 @@ struct AgentsView: View {
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                                     .strokeBorder(Palette.strokeStrong, lineWidth: 1)
                             )
+                            .accessibilityLabel("Browser Use Cloud task description")
 
                         HStack(spacing: 10) {
                             Button {
@@ -728,19 +802,20 @@ struct AgentsView: View {
                                         Image(systemName: "play.fill")
                                             .font(.system(size: 10))
                                     }
-                                    Text(isBuExecuting ? "Executing task…" : "Run Task with Browser Use Cloud")
+                                    Text(isBuExecuting ? "Hosted task in progress…" : "Run hosted task")
                                 }
                             }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
                             .disabled(isBuExecuting || buTaskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                             if isBuExecuting {
                                 Button {
                                     cancelBrowserUseTask()
                                 } label: {
-                                    Text("Cancel")
+                                    Text("Request cancellation")
                                 }
                                 .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                                .help("Stop monitoring and request cancellation if a run ID is available; cancellation is not verified")
                             }
 
                             Spacer()
@@ -749,6 +824,13 @@ struct AgentsView: View {
                         recipeApplyBar(prompt: buTaskPrompt)
 
                         // Execution status & output
+                        if let status = buStatusText {
+                            Text(status)
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
                         if let run = buCurrentRun {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 8) {
@@ -756,7 +838,7 @@ struct AgentsView: View {
                                         .font(Typo.monoSmall)
                                         .foregroundStyle(Palette.textFaint)
 
-                                    Text(run.status.uppercased())
+                                    Text("\(isBuExecuting ? "STATUS" : "LAST REPORTED") · \(run.status.uppercased())")
                                         .font(Typo.monoSmall)
                                         .foregroundStyle(run.isCompleted ? Palette.live : (run.isFailed ? Palette.failed : Palette.starting))
                                         .padding(.horizontal, 5)
@@ -809,10 +891,6 @@ struct AgentsView: View {
                                 }
                             }
                             .padding(.top, 4)
-                        } else if let status = buStatusText {
-                            Text(status)
-                                .font(Typo.monoSmall)
-                                .foregroundStyle(Palette.textDim)
                         }
                     }
 
@@ -820,20 +898,19 @@ struct AgentsView: View {
 
                     // Integration recipes
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Integration Recipes & SDKs")
-                                .font(Typo.heading)
-                                .foregroundStyle(Palette.text)
-                            Spacer()
-                            Picker("", selection: $selectedRecipeTab) {
-                                Text("Python SDK").tag(0)
-                                Text("CDP Bridge").tag(1)
-                                Text("cURL").tag(2)
-                                Text("TypeScript").tag(3)
-                            }
-                            .pickerStyle(.segmented)
-                            .frame(maxWidth: 320)
+                        Text("Integration recipes")
+                            .font(Typo.heading)
+                            .foregroundStyle(Palette.text)
+                        Picker("Integration recipe", selection: $selectedRecipeTab) {
+                            Text("Python SDK").tag(0)
+                            Text("CDP Bridge").tag(1)
+                            Text("cURL").tag(2)
+                            Text("TypeScript").tag(3)
                         }
+                        .labelsHidden()
+                        .accessibilityLabel("Integration recipe")
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 400)
 
                         Group {
                             switch selectedRecipeTab {
@@ -847,7 +924,7 @@ struct AgentsView: View {
                             case 1:
                                 configSnippet(
                                     title: "Hollow Local CDP Bridge",
-                                    subtitle: "Drives Hollow's stealth profile locally with Browser Use engine",
+                                    subtitle: "Separate local script; not attached to the hosted task above. Verify the CDP port before use.",
                                     content: cdpBridgeSnippet,
                                     id: "bu-cdp-bridge"
                                 )
@@ -875,15 +952,28 @@ struct AgentsView: View {
 
     // MARK: - Browser Use Snippets
 
+    private func escapedStringLiteral(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\n", with: "\\n")
+    }
+
+    private func shellSingleQuoted(_ value: String) -> String {
+        "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
+    }
+
     private var pythonSdkSnippet: String {
-        let key = buConfig.apiKey.isEmpty ? "your_browser_use_api_key" : buConfig.apiKey
         let modelArg = buConfig.selectedModel == .auto ? "" : ",\n    model=\"\(buConfig.selectedModel.rawValue)\""
+        let safeTask = escapedStringLiteral(buTaskPrompt)
         return """
+        import os
         from browser_use_sdk.v4 import BrowserUse
 
-        client = BrowserUse(api_key="\(key)")
+        client = BrowserUse(api_key=os.environ["BROWSER_USE_API_KEY"])
         run = client.runs.create(
-            task="\(buTaskPrompt)"\(modelArg)
+            task="\(safeTask)"\(modelArg)
         )
         result = client.runs.wait_for_completion(run.id)
         print(result.result)
@@ -897,13 +987,14 @@ struct AgentsView: View {
         } else {
             port = 9222
         }
+        let safeTask = escapedStringLiteral(buTaskPrompt)
         return """
         from browser_use import Agent, Browser
 
         # Connect Browser Use agent directly to Hollow's stealth profile over CDP
         browser = Browser(cdp_url="http://127.0.0.1:\(port)")
         agent = Agent(
-            task="\(buTaskPrompt)",
+            task="\(safeTask)",
             browser=browser
         )
         agent.run()
@@ -911,27 +1002,30 @@ struct AgentsView: View {
     }
 
     private var buCurlSnippet: String {
-        let key = buConfig.apiKey.isEmpty ? "$BROWSER_USE_API_KEY" : buConfig.apiKey
         let modelLine = buConfig.selectedModel == .auto ? "" : ",\n    \"model\": \"\(buConfig.selectedModel.rawValue)\""
+        let safeTask = escapedStringLiteral(buTaskPrompt)
+        let payload = """
+        {
+          "task": "\(safeTask)"\(modelLine)
+        }
+        """
         return """
         curl https://api.browser-use.com/api/v4/runs \\
-          -H "X-Browser-Use-API-Key: \(key)" \\
+          -H "X-Browser-Use-API-Key: $BROWSER_USE_API_KEY" \\
           -H "Content-Type: application/json" \\
-          -d '{
-            "task": "\(buTaskPrompt)"\(modelLine)
-          }'
+          -d \(shellSingleQuoted(payload))
         """
     }
 
     private var tsSdkSnippet: String {
-        let key = buConfig.apiKey.isEmpty ? "your_browser_use_api_key" : buConfig.apiKey
         let modelArg = buConfig.selectedModel == .auto ? "" : ",\n  model: \"\(buConfig.selectedModel.rawValue)\""
+        let safeTask = escapedStringLiteral(buTaskPrompt)
         return """
         import { BrowserUse } from "browser-use-sdk/v4";
 
-        const client = new BrowserUse({ apiKey: "\(key)" });
+        const client = new BrowserUse({ apiKey: process.env.BROWSER_USE_API_KEY ?? "" });
         const run = await client.runs.create({
-          task: "\(buTaskPrompt)"\(modelArg)
+          task: "\(safeTask)"\(modelArg)
         });
         const result = await client.runs.waitForCompletion(run.id);
         console.log(result.result);
@@ -1053,40 +1147,42 @@ struct AgentsView: View {
     // MARK: - Recipe → Profile Agent
 
     private func recipeApplyBar(prompt: String) -> some View {
-        HStack(spacing: 8) {
-            Text("Apply to")
-                .font(Typo.monoSmall)
-                .foregroundStyle(Palette.textFaint)
-            Picker("Profile", selection: $recipeApplyProfileId) {
-                Text("(pick profile)").tag(String?.none)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Reuse this prompt in the local profile agent")
+                .font(Typo.small.weight(.medium))
+                .foregroundStyle(Palette.textDim)
+            Picker("Profile for prompt", selection: $recipeApplyProfileId) {
+                Text("Select a profile").tag(String?.none)
                 ForEach(model.profiles) { profile in
                     Text(profile.name).tag(String?.some(profile.id))
                 }
             }
             .labelsHidden()
+            .accessibilityLabel("Profile for prompt reuse")
             .tint(Palette.accent)
-            .frame(maxWidth: 200)
-            Button {
-                applyRecipePrompt(prompt)
-            } label: {
-                Text("Open on profile Agent")
-                    .font(Typo.monoSmall)
+            .frame(maxWidth: 260)
+            HStack(spacing: 8) {
+                Button {
+                    applyRecipePrompt(prompt)
+                } label: {
+                    Text("Open local agent")
+                        .font(Typo.monoSmall)
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                .disabled(
+                    recipeApplyProfileId == nil
+                        || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+                .help("Prefill Profile → Agent with this prompt; this does not start a task")
+                Button {
+                    copyRecipePrompt(prompt)
+                } label: {
+                    Text(recipeCopiedHint ? "Copied" : "Copy prompt")
+                        .font(Typo.monoSmall)
+                }
+                .buttonStyle(SlabButtonStyle(tint: recipeCopiedHint ? Palette.live : Palette.textDim))
+                .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .buttonStyle(SlabButtonStyle(tint: Palette.accent))
-            .disabled(
-                recipeApplyProfileId == nil
-                    || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            )
-            .help("Prefill Profile → Agent with this prompt")
-            Button {
-                copyRecipePrompt(prompt)
-            } label: {
-                Text(recipeCopiedHint ? "Copied" : "Copy prompt")
-                    .font(Typo.monoSmall)
-            }
-            .buttonStyle(SlabButtonStyle(tint: recipeCopiedHint ? Palette.live : Palette.textDim))
-            .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Spacer()
         }
     }
 
@@ -1118,6 +1214,11 @@ struct AgentsView: View {
     // MARK: - Task Execution
 
     private func executeBrowserUseTask() {
+        let trimmedInput = buApiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedInput.isEmpty && trimmedInput != buConfig.apiKey {
+            buConfig.apiKey = trimmedInput
+            saveBuConfig()
+        }
 
         let apiKey = buConfig.apiKey
         guard !apiKey.isEmpty else {
@@ -1125,6 +1226,8 @@ struct AgentsView: View {
             return
         }
 
+        buPollingTask?.cancel()
+        buPollingTask = nil
         isBuExecuting = true
         buStatusText = "Dispatching task to Browser Use Cloud…"
         buCurrentRun = nil
@@ -1136,9 +1239,10 @@ struct AgentsView: View {
         buPollingTask = Task {
             do {
                 var run = try await client.createRun(task: task, model: modelChoice)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     self.buCurrentRun = run
-                    self.buStatusText = "Run started (\(run.id.prefix(8))…). Polling status…"
+                    self.buStatusText = "Run created (\(run.id.prefix(8))…). Checking status…"
                 }
 
                 // Poll run status every 2 seconds
@@ -1146,24 +1250,32 @@ struct AgentsView: View {
                     try? await Task.sleep(for: .seconds(2))
                     if Task.isCancelled { break }
                     let updated = try await client.getRun(id: run.id)
+                    guard !Task.isCancelled else { return }
                     run = updated
                     await MainActor.run {
                         self.buCurrentRun = run
                     }
                 }
 
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     self.isBuExecuting = false
                     if run.isCompleted {
                         self.buStatusText = "Task completed successfully."
                     } else if run.isFailed {
-                        self.buStatusText = run.error.map { "Failed: \($0)" } ?? "Run finished with failure."
+                        self.buStatusText = run.error.map { "Run ended (\(run.status)): \($0)" }
+                            ?? "Run ended with status: \(run.status)."
+                    } else {
+                        self.buStatusText = "Monitoring stopped. The last reported status is shown below."
                     }
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     self.isBuExecuting = false
-                    self.buStatusText = "Error: \(error.localizedDescription)"
+                    self.buStatusText = self.buCurrentRun == nil
+                        ? "Could not confirm the hosted run: \(error.localizedDescription). Check Browser Use Cloud if the request may have reached it."
+                        : "Monitoring error: \(error.localizedDescription). The hosted run may still be active; check Browser Use Cloud."
                 }
             }
         }
@@ -1178,8 +1290,10 @@ struct AgentsView: View {
                 let client = BrowserUseClient(apiKey: buConfig.apiKey)
                 try? await client.cancelRun(id: run.id)
             }
+            buStatusText = "Cancellation requested. The outcome is not verified and monitoring has stopped; check Browser Use Cloud for the run status."
+        } else {
+            buStatusText = "Monitoring stopped before a run ID was available. No cancellation request could be sent; a hosted run may still have started. Check Browser Use Cloud."
         }
-        buStatusText = "Task cancelled."
     }
 
     // MARK: - MCP configuration
@@ -1261,6 +1375,7 @@ struct AgentsView: View {
         ("delete_profile", "Delete a profile"),
         ("launch_profile", "Start a profile's browser"),
         ("stop_profile", "Stop a profile's browser"),
+        ("list_running", "List running profiles and CDP ports"),
         ("fingerprint_profile", "Probe a running browser"),
         ("list_proxies", "List configured proxies"),
         ("get_proxy", "Read one proxy's config"),
@@ -1357,7 +1472,7 @@ struct AgentsView: View {
     private func curlExample(port: Int) -> String {
         let tokenPath = model.server.dataRoot.appending(path: "api.token").path
         return """
-        TOKEN=$(cat \(tokenPath))
+        TOKEN=$(cat \(shellSingleQuoted(tokenPath)))
         curl -s http://127.0.0.1:\(port)/profiles \\
           -H "Authorization: Bearer $TOKEN"
         """
@@ -1370,7 +1485,7 @@ struct AgentsView: View {
             SectionLabel(text: "Agent Presets", trailing: presets.isEmpty ? nil : "\(presets.count)")
             Card {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Named configurations for agents you use regularly. Presets record which profiles an agent should access and what it is allowed to do.")
+                    Text("Presets are local notes about an agent’s provider, profile access, and capabilities. They do not enforce access or configure the provider automatically.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1420,50 +1535,57 @@ struct AgentsView: View {
 
     private func presetRow(_ preset: AgentPreset) -> some View {
         let isSelected = selectedPresetId == preset.id
-        return Button {
-            selectedPresetId = isSelected ? nil : preset.id
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: preset.provider.icon)
-                    .font(.system(size: 11))
-                    .foregroundStyle(isSelected ? Palette.accent : Palette.textDim)
-                    .frame(width: 16)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(preset.name.isEmpty ? "Untitled" : preset.name)
-                        .font(Typo.body)
-                        .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
-                        .lineLimit(1)
-                    Text(preset.provider.rawValue)
-                        .font(Typo.monoSmall)
-                        .foregroundStyle(Palette.textFaint)
-                }
-                Spacer(minLength: 8)
-                if !preset.allowedProfiles.isEmpty {
-                    Text("\(preset.allowedProfiles.count) profile\(preset.allowedProfiles.count == 1 ? "" : "s")")
-                        .font(Typo.monoSmall)
-                        .foregroundStyle(Palette.textFaint)
-                }
-                Button {
-                    withAnimation {
-                        presets.removeAll { $0.id == preset.id }
-                        if selectedPresetId == preset.id { selectedPresetId = nil }
+        return HStack(spacing: 10) {
+            Button {
+                selectedPresetId = isSelected ? nil : preset.id
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: preset.provider.icon)
+                        .font(.system(size: 11))
+                        .foregroundStyle(isSelected ? Palette.accent : Palette.textDim)
+                        .frame(width: 16)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(preset.name.isEmpty ? "Untitled" : preset.name)
+                            .font(Typo.body)
+                            .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
+                            .lineLimit(1)
+                        Text(preset.provider.rawValue)
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textFaint)
                     }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(Palette.textFaint)
+                    Spacer(minLength: 8)
+                    if !preset.allowedProfiles.isEmpty {
+                        Text("\(preset.allowedProfiles.count) profile\(preset.allowedProfiles.count == 1 ? "" : "s")")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textFaint)
+                    }
                 }
-                .buttonStyle(.plain)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(isSelected ? Color.white.opacity(0.06) : .clear)
-            )
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityValue(isSelected ? "Selected" : "Not selected")
+            .help("Show or hide this preset’s settings")
+
+            Button {
+                withAnimation {
+                    presets.removeAll { $0.id == preset.id }
+                    if selectedPresetId == preset.id { selectedPresetId = nil }
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Palette.textFaint)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Delete preset \(preset.name.isEmpty ? "Untitled" : preset.name)")
+            .help("Delete this preset")
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(isSelected ? Palette.accent.opacity(0.12) : .clear)
+        )
         .overlay(alignment: .bottom) {
             Rectangle().fill(Palette.stroke).frame(height: 0.5)
         }
@@ -1475,7 +1597,7 @@ struct AgentsView: View {
             Card {
                 VStack(alignment: .leading, spacing: 12) {
                     // Name & provider
-                    HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
                         FieldRow(label: "Name") {
                             MonoField(placeholder: "Agent name", text: preset.name)
                                 .frame(maxWidth: 200)
@@ -1500,7 +1622,7 @@ struct AgentsView: View {
                             .font(Typo.heading)
                             .foregroundStyle(Palette.text)
                         Text(preset.wrappedValue.allowedProfiles.isEmpty
-                            ? "All profiles (no restriction)"
+                            ? "No profile restriction recorded (all profiles)"
                             : "\(preset.wrappedValue.allowedProfiles.count) profile\(preset.wrappedValue.allowedProfiles.count == 1 ? "" : "s") selected")
                             .font(Typo.small)
                             .foregroundStyle(Palette.textDim)
@@ -1521,6 +1643,10 @@ struct AgentsView: View {
                                             Text(profile.name)
                                                 .font(Typo.monoSmall)
                                                 .lineLimit(1)
+                                            if selected {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 9, weight: .semibold))
+                                            }
                                         }
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
@@ -1533,6 +1659,8 @@ struct AgentsView: View {
                                         )
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityValue(selected ? "Selected" : "Not selected")
+                                    .accessibilityHint("Toggle this profile in the preset")
                                 }
                             }
                         }
@@ -1720,5 +1848,9 @@ struct AgentsView: View {
         ensureDataRoot()
         guard let data = try? JSONEncoder().encode(buConfig) else { return }
         try? data.write(to: buConfigURL, options: .atomic)
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: buConfigURL.path
+        )
     }
 }

@@ -199,29 +199,53 @@ impl Supervisor {
         grace_ms: u64,
     ) -> Result<(), SupervisorError> {
         self.release_port(instance.debug_port);
-        let Some(child) = instance.child.as_mut() else {
-            // Adopted instance: fall back to signalling by pid.
-            return Ok(());
-        };
-        // SIGTERM first so the engine can flush its profile to disk. A hard
-        // kill can leave a profile's cookies and history truncated.
-        unsafe {
-            libc::kill(child.id() as i32, libc::SIGTERM);
-        }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(grace_ms);
-        while std::time::Instant::now() < deadline {
-            match child.try_wait() {
-                Ok(Some(_)) => return Ok(()),
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-                Err(source) => return Err(SupervisorError::Wait { source }),
+        terminate_instance(instance, grace_ms)
+    }
+}
+
+/// Requests a graceful shutdown of `instance`, escalating to a kill after
+/// `grace_ms`. Safe to call from a blocking worker without holding locks.
+pub fn terminate_instance(
+    instance: &mut RunningInstance,
+    grace_ms: u64,
+) -> Result<(), SupervisorError> {
+    let Some(child) = instance.child.as_mut() else {
+        // Adopted instance: signal by validated PID with grace period before SIGKILL.
+        if let Some(pid) = instance.pid {
+            if crate::lock::pid_is_alive(pid) {
+                let _ = crate::lock::terminate_pid(pid);
+                let deadline =
+                    std::time::Instant::now() + std::time::Duration::from_millis(grace_ms);
+                while std::time::Instant::now() < deadline && crate::lock::pid_is_alive(pid) {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                if crate::lock::pid_is_alive(pid) {
+                    let _ = crate::lock::kill_pid(pid);
+                }
             }
         }
-        child
-            .kill()
-            .map_err(|source| SupervisorError::Wait { source })?;
-        let _ = child.wait();
-        Ok(())
+        return Ok(());
+    };
+    // SIGTERM first so the engine can flush its profile to disk. A hard
+    // kill can leave a profile's cookies and history truncated.
+    if let Some(raw_pid) = crate::lock::valid_posix_pid(child.id()) {
+        unsafe {
+            libc::kill(raw_pid, libc::SIGTERM);
+        }
     }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(grace_ms);
+    while std::time::Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(source) => return Err(SupervisorError::Wait { source }),
+        }
+    }
+    child
+        .kill()
+        .map_err(|source| SupervisorError::Wait { source })?;
+    let _ = child.wait();
+    Ok(())
 }
 
 /// True when something is already listening on `port`.

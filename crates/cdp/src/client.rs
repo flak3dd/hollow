@@ -304,7 +304,18 @@ fn spawn_reader(inner: Arc<Inner>, mut stream: WsStream) {
 
             let text = match message {
                 Message::Text(t) => t.to_string(),
-                // CDP is JSON text. A binary or ping frame is not ours.
+                Message::Ping(payload) => {
+                    let inner_clone = Arc::clone(&inner);
+                    tokio::spawn(async move {
+                        let _ = inner_clone
+                            .sink
+                            .lock()
+                            .await
+                            .send(Message::Pong(payload))
+                            .await;
+                    });
+                    continue;
+                }
                 Message::Close(_) => break,
                 _ => continue,
             };
@@ -341,14 +352,13 @@ fn spawn_reader(inner: Arc<Inner>, mut stream: WsStream) {
                             .and_then(|s| s.as_str())
                             .map(str::to_string),
                     };
-                    let subs = inner.subscribers.lock().await;
-                    if let Some(list) = subs.get(method) {
-                        // A closed receiver makes send fail; that is normal and
-                        // must not stop the remaining subscribers getting it.
-                        for tx in list {
-                            let _ = tx.send(event.clone());
-                        }
+                    let mut subs = inner.subscribers.lock().await;
+                    if let Some(list) = subs.get_mut(method) {
+                        // A closed receiver makes send fail; prune it so
+                        // one-shot `wait_for` calls do not accumulate senders.
+                        list.retain(|tx| tx.send(event.clone()).is_ok());
                     }
+                    subs.retain(|_, list| !list.is_empty());
                 }
             }
         }

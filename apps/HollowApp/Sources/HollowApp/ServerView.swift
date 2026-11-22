@@ -11,218 +11,214 @@ struct ServerView: View {
     @Bindable var model: AppModel
     @State private var confirmStopServer = false
     @State private var confirmRestartServer = false
+    @State private var confirmStopAllBrowsers = false
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 20) {
                 headline
 
-                VStack(alignment: .leading, spacing: 12) {
-                    SectionLabel(text: "Controls")
-                    Card {
-                        HStack(spacing: 9) {
-                            Button {
-                                Task { await model.startServer() }
-                            } label: {
-                                Label("Start", systemImage: "play.fill")
-                            }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
-                            .disabled(model.serverState.isRunning)
-
-                            Button {
-                                if model.running.isEmpty {
-                                    Task { await model.stopServer() }
-                                } else {
-                                    confirmStopServer = true
-                                }
-                            } label: {
-                                Label("Stop server & browsers", systemImage: "stop.fill")
-                            }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.failed))
-                            .disabled(!model.serverState.isRunning)
-                            .confirmationDialog(
-                                "Stop server while browsers are live?",
-                                isPresented: $confirmStopServer,
-                                titleVisibility: .visible
-                            ) {
-                                Button("Stop server & browsers", role: .destructive) {
-                                    Task { await model.stopServer() }
-                                }
-                                Button("Cancel", role: .cancel) {}
-                            } message: {
-                                Text("\(model.running.count) browser\(model.running.count == 1 ? "" : "s") will be stopped first, then the API server.")
-                            }
-
-                            Button {
-                                Task { await model.stopAllLiveBrowsers() }
-                            } label: {
-                                Label("Stop all browsers", systemImage: "stop.circle")
-                            }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.starting))
-                            .disabled(model.running.isEmpty)
-                            .help("Stop every live browser without stopping the API")
-                            .accessibilityLabel("Stop all browsers")
-
-                            Button {
-                                if model.running.isEmpty {
-                                    Task { await model.restartServer() }
-                                } else {
-                                    confirmRestartServer = true
-                                }
-                            } label: {
-                                Label("Restart", systemImage: "arrow.clockwise.circle")
-                            }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.accent))
-                            .disabled(model.serverState.isStarting)
-                            .help("Stop then start the local API")
-                            .accessibilityLabel("Restart server")
-                            .confirmationDialog(
-                                "Restart server while browsers are live?",
-                                isPresented: $confirmRestartServer,
-                                titleVisibility: .visible
-                            ) {
-                                Button("Restart (stop browsers first)", role: .destructive) {
-                                    Task { await model.restartServer() }
-                                }
-                                Button("Cancel", role: .cancel) {}
-                            } message: {
-                                Text("\(model.running.count) browser\(model.running.count == 1 ? "" : "s") will be stopped, then the API will restart.")
-                            }
-
-                            Rectangle().fill(Palette.stroke).frame(width: 1, height: 20)
-
-                            Button {
-                                Task { await model.refresh() }
-                            } label: {
-                                Label("Refresh", systemImage: "arrow.clockwise")
-                            }
-                            .buttonStyle(SlabButtonStyle())
-                            .disabled(!model.serverState.isRunning)
-
-                            Spacer()
-                        }
-                    }
-                }
-
-                endpointsCard
-
-                agentCard
-
                 if case let .failed(reason) = model.serverState {
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionLabel(text: "Fault")
+                    VStack(alignment: .leading, spacing: 10) {
+                        SectionLabel(text: "Startup or server error")
                         Card {
-                            HStack(alignment: .top, spacing: 9) {
-                                Image(systemName: "exclamationmark.triangle.fill")
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("Server needs attention", systemImage: "exclamationmark.triangle.fill")
+                                    .font(Typo.value)
                                     .foregroundStyle(Palette.failed)
                                 Text(reason)
-                                    .font(Typo.small)
+                                    .font(Typo.body)
                                     .foregroundStyle(Palette.text)
                                     .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text("Check Logs for server output, then try Start server again. The hollow-api executable must be available to Hollow.")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 12) {
-                    SectionLabel(text: "Data")
-                    Card {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text("ROOT")
-                                    .font(Typo.monoSmall)
-                                    .tracking(0.8)
-                                    .foregroundStyle(Palette.textFaint)
-                                    .frame(width: 64, alignment: .leading)
-                                Text(model.server.dataRoot.path)
-                                    .font(Typo.monoSmall)
-                                    .foregroundStyle(Palette.textDim)
-                                    .textSelection(.enabled)
-                                    .lineLimit(1)
-                                    .truncationMode(.head)
-                            }
-                            HStack(spacing: 9) {
-                                Button {
-                                    model.server.revealDataRoot()
-                                } label: {
-                                    Label("Reveal in Finder", systemImage: "folder")
-                                }
-                                .buttonStyle(SlabButtonStyle())
+                controlsCard
+                endpointsCard
+                agentCard
+                dataCard
+            }
+            .frame(maxWidth: 900, alignment: .leading)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
 
-                                Button {
-                                    model.server.openPanel()
-                                } label: {
-                                    Label("Open web panel", systemImage: "safari")
-                                }
-                                .buttonStyle(SlabButtonStyle())
-                                .disabled(!model.serverState.isRunning)
-                            }
-                            .padding(.top, 2)
+    private var headline: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Local server")
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundStyle(Palette.text)
+            Card {
+                HStack(alignment: .top, spacing: 10) {
+                    StatusDot(color: model.serverState.tint, size: 9, glow: model.serverState.isRunning)
+                        .padding(.top, 5)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(statusTitle)
+                            .font(Typo.value)
+                            .foregroundStyle(Palette.text)
+                        Text(statusDetail)
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+
+    private var statusTitle: String {
+        switch model.serverState {
+        case .running: "Running"
+        case .starting: "Starting"
+        case .stopped: "Stopped"
+        case .failed: "Failed"
+        }
+    }
+
+    private var statusDetail: String {
+        switch model.serverState {
+        case let .running(port):
+            let agents = model.agentTasks.filter { $0.isLive }.count
+            let agentPart = agents > 0 ? " · \(agents) active agent task\(agents == 1 ? "" : "s")" : ""
+            guard model.hasCurrentWorkspaceData else {
+                return "127.0.0.1:\(port) · Workspace data loading or unavailable\(agentPart)"
+            }
+            return "127.0.0.1:\(port) · \(model.profiles.count) profiles · \(model.running.count) live browsers\(agentPart)"
+        case .starting:
+            return "Waiting for the local API to become ready."
+        case .stopped:
+            return "Start the server to load profiles and use the local API."
+        case .failed:
+            return "The server is not available. Review the error below and Logs."
+        }
+    }
+
+    private var controlsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Controls")
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Stopping or restarting the server attempts to stop tracked browsers and ends in-memory agent tasks. Stop failures may not be reported.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 8)], alignment: .leading, spacing: 8) {
+                        Button {
+                            Task { await model.startServer() }
+                        } label: {
+                            Label("Start server", systemImage: "play.fill")
+                                .frame(maxWidth: .infinity)
                         }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                        .disabled(model.serverState.isRunning || model.serverState.isStarting)
+
+                        Button {
+                            if model.hasCurrentWorkspaceData && model.running.isEmpty && !model.agentTasks.contains(where: { $0.isLive }) {
+                                Task { await model.stopServer() }
+                            } else {
+                                confirmStopServer = true
+                            }
+                        } label: {
+                            Label("Stop server & browsers", systemImage: "stop.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                        .disabled(!model.serverState.isRunning)
+                        .confirmationDialog("Stop the server?", isPresented: $confirmStopServer, titleVisibility: .visible) {
+                            Button("Stop server & browsers", role: .destructive) {
+                                Task { await model.stopServer() }
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("Hollow will attempt to stop tracked browsers, then stop the API. In-memory agent tasks end, and unsaved browser work may be lost. Stop failures may not be reported.")
+                        }
+
+                        Button {
+                            if !model.serverState.isRunning || (model.hasCurrentWorkspaceData && model.running.isEmpty && !model.agentTasks.contains(where: { $0.isLive })) {
+                                Task { await model.restartServer() }
+                            } else {
+                                confirmRestartServer = true
+                            }
+                        } label: {
+                            Label("Restart server", systemImage: "arrow.clockwise.circle")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        .disabled(model.serverState.isStarting)
+                        .help("Stop then start the local API")
+                        .confirmationDialog("Restart the server?", isPresented: $confirmRestartServer, titleVisibility: .visible) {
+                            Button("Restart (stop browsers first)", role: .destructive) {
+                                Task { await model.restartServer() }
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("Hollow will attempt to stop tracked browsers before restarting. In-memory agent tasks end, and unsaved browser work may be lost. Stop failures may not be reported.")
+                        }
+
+                        Button {
+                            confirmStopAllBrowsers = true
+                        } label: {
+                            Label("Stop all browsers", systemImage: "stop.circle")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.starting))
+                        .disabled(model.running.isEmpty)
+                        .help("Request stops for tracked browsers without stopping the API")
+                        .confirmationDialog("Stop all tracked browsers?", isPresented: $confirmStopAllBrowsers, titleVisibility: .visible) {
+                            Button("Stop all browsers", role: .destructive) {
+                                Task { await model.stopAllLiveBrowsers() }
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("Unsaved changes may be lost. Stop failures may not be reported; check server status and logs.")
+                        }
+
+                        Button {
+                            Task { await model.refresh() }
+                        } label: {
+                            Label("Refresh data", systemImage: "arrow.clockwise")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(SlabButtonStyle())
+                        .disabled(!model.serverState.isRunning)
+                        .help("Reload profiles, libraries, and server settings")
                     }
                 }
             }
-            .padding(18)
         }
     }
-
-    // MARK: - Headline
-
-    private var headline: some View {
-        HStack(spacing: 12) {
-            StatusDot(
-                color: model.serverState.tint,
-                size: 12,
-                glow: model.serverState.isRunning
-            )
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Local server")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(Palette.text)
-                Text(statusLine)
-                    .font(Typo.mono)
-                    .foregroundStyle(Palette.textDim)
-                    .textSelection(.enabled)
-            }
-            Spacer()
-        }
-    }
-
-    private var statusLine: String {
-        switch model.serverState {
-        case let .running(port):
-            let agentLive = model.agentTasks.filter { $0.isLive }.count
-            let agentPart = agentLive > 0 ? " · \(agentLive) agent task\(agentLive == 1 ? "" : "s")" : ""
-            return "online · 127.0.0.1:\(port) · \(model.profiles.count) profiles · \(model.running.count) live\(agentPart)"
-        case .starting:
-            return "starting…"
-        case .stopped:
-            return "offline"
-        case .failed:
-            return "fault"
-        }
-    }
-
-    // MARK: - Endpoints
 
     private var endpointsCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Endpoints")
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Local endpoints")
             Card {
-                VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 12) {
                     if case let .running(port) = model.serverState {
                         endpoint("API", "http://127.0.0.1:\(port)")
-                        endpoint("PANEL", "http://127.0.0.1:\(port)/")
-                        Text("Both answer on loopback only. API calls need `Authorization: Bearer <api.token>`; the panel carries its own token and takes it from the data root, so nothing goes in the URL.")
+                        endpoint("Web panel", "http://127.0.0.1:\(port)/")
+                        Text("The API listens on loopback. Protected API calls need the bearer token in api.token under the data root; keep it private. The web panel receives its token from the server, not the URL.")
                             .font(Typo.small)
-                            .foregroundStyle(Palette.textFaint)
+                            .foregroundStyle(Palette.textDim)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 3)
-                    } else {
-                        Text("The server is not listening.")
+                    } else if model.serverState.isStarting {
+                        Text("Endpoints will appear when the server is ready.")
                             .font(Typo.small)
-                            .foregroundStyle(Palette.textFaint)
+                            .foregroundStyle(Palette.textDim)
+                    } else {
+                        Text("The server is not listening. Start it to see the local endpoints.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
                     }
                 }
             }
@@ -230,58 +226,80 @@ struct ServerView: View {
     }
 
     private var agentCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Agent Diagnostics")
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Agent diagnostics")
             Card {
-                VStack(alignment: .leading, spacing: 9) {
-                    if let cfg = model.agentConfig {
-                        HStack(spacing: 6) {
-                            StatusDot(color: cfg.hasApiKey ? Palette.live : Palette.textFaint, size: 6)
-                            Text(cfg.hasApiKey ? "Authenticated" : "No API key")
-                                .font(Typo.monoSmall)
-                                .foregroundStyle(cfg.hasApiKey ? Palette.live : Palette.textFaint)
-                        }
-                        endpointValue("Model", cfg.model)
-                        endpointValue("Endpoint", cfg.baseUrl)
-                    } else {
-                        Text("Agent configuration not loaded.")
+                VStack(alignment: .leading, spacing: 10) {
+                    if !model.serverState.isRunning {
+                        Text("Start the server to load agent configuration.")
                             .font(Typo.small)
-                            .foregroundStyle(Palette.textFaint)
-                    }
-                    let agentLive = model.agentTasks.filter { $0.isLive }.count
-                    if agentLive > 0 {
-                        endpointValue("Active tasks", "\(agentLive)")
+                            .foregroundStyle(Palette.textDim)
+                    } else if let cfg = model.agentConfig {
+                        Text(cfg.hasApiKey ? "API key in last loaded configuration" : "No API key in last loaded configuration")
+                            .font(Typo.value)
+                            .foregroundStyle(Palette.text)
+                        Text("A configured key has not necessarily been verified by the provider.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
+                        endpoint("Model", cfg.model)
+                        endpoint("Endpoint", cfg.baseUrl)
+                        let agentLive = model.agentTasks.filter { $0.isLive }.count
+                        if agentLive > 0 {
+                            endpoint("Active tasks", "\(agentLive)")
+                        }
+                    } else {
+                        Text("Agent configuration is unavailable. Try Refresh data.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
                     }
                 }
             }
         }
     }
 
-                private func endpoint(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label)
-                .font(Typo.monoSmall)
-                .tracking(0.8)
-                .foregroundStyle(Palette.textFaint)
-                .frame(width: 64, alignment: .leading)
-            Text(value)
-                .font(Typo.mono)
-                .foregroundStyle(Palette.accent)
-                .textSelection(.enabled)
+    private var dataCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Data")
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    endpoint("Data root", model.server.dataRoot.path)
+                    Text("Profiles, server data, and the API token are stored here.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 8)], alignment: .leading, spacing: 8) {
+                        Button {
+                            model.server.revealDataRoot()
+                        } label: {
+                            Label("Reveal data in Finder", systemImage: "folder")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(SlabButtonStyle())
+
+                        Button {
+                            model.server.openPanel()
+                        } label: {
+                            Label("Open web panel", systemImage: "safari")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(SlabButtonStyle())
+                        .disabled(!model.serverState.isRunning)
+                    }
+                }
+            }
         }
     }
 
-    private func endpointValue(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+    private func endpoint(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
             Text(label)
-                .font(Typo.monoSmall)
-                .tracking(0.8)
-                .foregroundStyle(Palette.textFaint)
-                .frame(width: 64, alignment: .leading)
+                .font(Typo.small.weight(.medium))
+                .foregroundStyle(Palette.textDim)
             Text(value)
                 .font(Typo.mono)
-                .foregroundStyle(Palette.textDim)
+                .foregroundStyle(Palette.text)
                 .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

@@ -159,7 +159,7 @@ pub fn save(data_root: &Path, config: &BrowserUseConfig) -> Result<(), SparkErro
 #[cfg(unix)]
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), SparkError> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -174,6 +174,13 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), SparkError> {
     file.write_all(bytes).map_err(|source| SparkError::Io {
         path: path.to_path_buf(),
         source,
+    })?;
+    // Tighten pre-existing files whose mode bits weren't 0600 on creation.
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|source| {
+        SparkError::Io {
+            path: path.to_path_buf(),
+            source,
+        }
     })?;
     Ok(())
 }

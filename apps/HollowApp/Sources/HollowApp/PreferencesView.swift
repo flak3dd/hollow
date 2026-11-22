@@ -49,74 +49,101 @@ struct PreferencesView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            SectionLabel(text: "Preferences")
-            Text("These settings stay on this Mac. Panel/browser skin lives under Appearance.")
-                .font(Typo.small)
-                .foregroundStyle(Palette.textFaint)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Preferences")
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(Palette.text)
+                    Text("These settings apply to Hollow on this Mac. Appearance separately controls the web panel and themed browser skin.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel(text: "Workspace")
                     Card {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Toggle("Daylight surface theme (lighter workspace shades)", isOn: $lightColorScheme)
-                                .toggleStyle(.switch)
-                                .tint(Palette.accent)
-                                .font(Typo.body)
-                                .foregroundStyle(Palette.textDim)
-                            Text("Switch between the elevated Slate-Blue workspace and the bright Daylight Pearl workspace. You can also toggle this anytime in the top status bar.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-
+                        VStack(alignment: .leading, spacing: 14) {
+                            preferenceToggle("Use light workspace", detail: "Switch Hollow between its light and dark workspace surfaces. This does not change the panel or browser skin.", value: $lightColorScheme)
                             Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                            Toggle("Launch themed by default", isOn: $defaultLaunchThemed)
-                                .toggleStyle(.switch)
-                                .tint(Palette.accent)
-                                .font(Typo.body)
-                                .foregroundStyle(Palette.textDim)
-                            Text("When on, the plain Launch control uses the Appearance skin extension. You can still pick Launch / Launch themed from the menu.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-
-                            Toggle("Start server when Hollow opens", isOn: $autoStartServer)
-                                .toggleStyle(.switch)
-                                .tint(Palette.accent)
-                                .font(Typo.body)
-                                .foregroundStyle(Palette.textDim)
-
-                            Toggle("Confirm quit while browsers are live", isOn: $confirmQuitWhenLive)
-                                .toggleStyle(.switch)
-                                .tint(Palette.accent)
-                                .font(Typo.body)
-                                .foregroundStyle(Palette.textDim)
-
-                            FieldRow(label: "Effects") {
-                                Picker("Effects", selection: visualEffects) {
-                                    ForEach(VisualEffectsPref.allCases) { pref in
-                                        Text(pref.label).tag(pref)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("Visual effects")
+                                        .font(Typo.body)
+                                        .foregroundStyle(Palette.text)
+                                    Spacer(minLength: 12)
+                                    Picker("Visual effects", selection: visualEffects) {
+                                        ForEach(VisualEffectsPref.allCases) { pref in
+                                            Text(pref.label).tag(pref)
+                                        }
                                     }
+                                    .labelsHidden()
+                                    .accessibilityLabel("Visual effects")
+                                    .frame(maxWidth: 150)
                                 }
-                                .labelsHidden()
-                                .tint(Palette.accent)
-                                .frame(maxWidth: 180)
+                                Text("Off pauses the background animation. The system Reduce Motion setting also reduces motion.")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            Text("Off pauses the Matrix rain background. Reduce Motion in System Settings also damps motion.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
+                        }
+                    }
+                }
 
-                            Button("Show getting-started tour again") {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel(text: "Startup and quit")
+                    Card {
+                        VStack(alignment: .leading, spacing: 14) {
+                            preferenceToggle("Start server when Hollow opens", detail: "Turn this off to start the local API manually from Server.", value: $autoStartServer)
+                            Rectangle().fill(Palette.stroke).frame(height: 1)
+                            preferenceToggle("Confirm quit while browsers are live", detail: "Ask before quitting when browser sessions are still running.", value: $confirmQuitWhenLive)
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel(text: "Browser launch")
+                    Card {
+                        preferenceToggle("Launch themed by default", detail: "The default launch action uses the Appearance skin when enabled. A themed launch requires a compatible engine pinned in Hollow’s data root; you can still choose a launch mode from the menu.", value: $defaultLaunchThemed)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel(text: "Getting started")
+                    Card {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Review the setup and first-run guidance again.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                            Button(model == nil ? "Show tour next time Hollow opens" : "Show getting-started tour") {
                                 UserDefaults.standard.set(false, forKey: HollowPrefs.hasSeenFirstRunTour)
                                 model?.presentFirstRunTour = true
                             }
                             .buttonStyle(SlabButtonStyle())
-                            .help("Opens the getting-started tour immediately")
+                            .help(model == nil ? "Show the tour the next time Hollow opens" : "Open the getting-started tour")
                         }
                     }
                 }
             }
+            .frame(maxWidth: 800, alignment: .leading)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func preferenceToggle(_ title: String, detail: String, value: Binding<Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(title, isOn: value)
+                .toggleStyle(.switch)
+                .tint(Palette.accent)
+                .font(Typo.body)
+                .foregroundStyle(Palette.text)
+            Text(detail)
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

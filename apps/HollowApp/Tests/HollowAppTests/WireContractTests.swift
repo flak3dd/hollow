@@ -716,15 +716,15 @@ struct WireContractTests {
         #expect(mcpBinary?.lastPathComponent == "hollow-mcp")
     }
 
-    @Test("MCP tool catalogue lists all 34 server tools")
+    @Test("MCP tool catalogue lists all 35 server tools")
     @MainActor
     func mcpToolsCatalogueParity() {
         let names = Set(AgentsView.mcpTools.map(\.0))
-        #expect(AgentsView.mcpTools.count == 34)
-        #expect(names.count == 34)
+        #expect(AgentsView.mcpTools.count == 35)
+        #expect(names.count == 35)
         for expected in [
             "list_profiles", "get_profile", "create_profile", "update_profile", "delete_profile",
-            "launch_profile", "stop_profile", "fingerprint_profile",
+            "launch_profile", "stop_profile", "list_running", "fingerprint_profile",
             "list_proxies", "get_proxy", "create_proxy", "update_proxy", "delete_proxy",
             "list_identities", "get_identity", "create_identity", "update_identity", "delete_identity",
             "list_cookies", "import_cookies", "delete_cookie", "clear_cookies", "export_cookies",
@@ -912,6 +912,87 @@ struct WireContractTests {
         // Legacy payload omitting `homepage` still defaults to amiunique.org.
         let legacy = try decoder.decode(BrowserSettings.self, from: Data(#"{}"#.utf8))
         #expect(legacy.homepage == "https://amiunique.org/")
+        #expect(!legacy.hideAutomation)
+    }
+
+    @Test("ProfileDraft validates geometry and defaults spec to 1512x982")
+    func profileDraftDefaultsAndValidation() {
+        var draft = ProfileDraft()
+        draft.name = "Work"
+        #expect(draft.isValid)
+        #expect(draft.geometry.maxWidth == 1512)
+        #expect(draft.geometry.maxHeight == 982)
+
+        draft.geometry.maxWidth = nil
+        draft.geometry.maxHeight = nil
+        #expect(draft.spec.geometry?.maxWidth == 1512)
+        #expect(draft.spec.geometry?.maxHeight == 982)
+
+        draft.geometry.minWidth = 2000
+        draft.geometry.maxWidth = 1200
+        #expect(!draft.isValid)
+    }
+
+    @Test("ProxyDraft validates host characters and clears socksRemoteDns on non-SOCKS5")
+    func proxyDraftValidationAndRemoteDns() {
+        var draft = ProxyDraft()
+        draft.name = "BadHost"
+        draft.kind = .http
+        draft.socksRemoteDns = true
+        draft.host = "bad host"
+        draft.port = "8080"
+        #expect(draft.input == nil)
+        #expect(draft.validationMessage?.contains("whitespace") == true)
+
+        draft.host = "good.example"
+        let input = draft.input
+        #expect(input != nil)
+        #expect(input?.socksRemoteDns == false)
+    }
+
+    @Test("IdentityDraft enforces coordinate and timezone offset bounds")
+    func identityDraftBounds() {
+        var draft = IdentityDraft()
+        #expect(draft.input != nil)
+
+        draft.latitude = "95"
+        #expect(draft.input == nil)
+        #expect(draft.validationMessage?.contains("90") == true)
+
+        draft.latitude = "-37.8"
+        draft.longitude = "-200"
+        #expect(draft.input == nil)
+        #expect(draft.validationMessage?.contains("180") == true)
+
+        draft.longitude = "144.9"
+        draft.timezoneOffsetMinutes = "900"
+        #expect(draft.input == nil)
+        #expect(draft.validationMessage?.contains("840") == true)
+    }
+
+    @Test("HardwareFootprintPreset preserves existing custom acceptLanguages")
+    func presetPreservesAcceptLanguages() throws {
+        var settings = BrowserSettings.default
+        settings.acceptLanguages = "de-DE,de;q=0.9,en-US;q=0.8"
+        var geometry = WindowGeometry(maxWidth: nil, maxHeight: nil, minWidth: nil, minHeight: nil)
+        let preset = try #require(HardwareFootprintPreset.all.first)
+        preset.apply(to: &settings, geometry: &geometry)
+        #expect(settings.acceptLanguages == "de-DE,de;q=0.9,en-US;q=0.8")
+    }
+
+    @Test("FingerprintSnapshot decodes plugins array and screen_avail_width from validator payload")
+    func fingerprintSnapshotDecodesPlugins() throws {
+        let json = """
+        {
+          "user_agent": "Mozilla/5.0",
+          "platform": "MacIntel",
+          "plugins": ["PDF Viewer", "Chrome PDF Viewer"],
+          "screen_avail_width": 1440
+        }
+        """
+        let snap = try decoder.decode(FingerprintSnapshot.self, from: Data(json.utf8))
+        #expect(snap.effectivePluginsCount == 2)
+        #expect(snap.screenAvailWidth == 1440)
     }
 
 }

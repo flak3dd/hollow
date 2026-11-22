@@ -172,185 +172,247 @@ struct FingerprintView: View {
 
     @State private var showAllChecks = false
 
+    // Hide cached results while stopped or during a new probe. A completed
+    // report is the most recent response, not a guarantee about future behavior.
+    private var displayReport: FingerprintReport? {
+        isRunning && !isChecking ? report : nil
+    }
+
+    private var stateLabel: String {
+        if isChecking { return "Checking" }
+        if !isRunning { return "Browser stopped" }
+        guard let report = displayReport else { return "Not checked" }
+        if !report.verified { return "Incomplete" }
+        return report.findings.isEmpty ? "No findings reported" : "Findings reported"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SectionLabel(
-                text: "Fingerprint Inspector",
-                trailing: report.map { "\($0.fatalCount) fatal · \($0.warningCount) warning" }
-            )
-
-            if let snapshot = report?.snapshot {
-                snapshotCard(snapshot)
-            }
+            SectionLabel(text: "Fingerprint inspector", trailing: stateLabel)
 
             Card {
                 VStack(alignment: .leading, spacing: 12) {
                     header
                     blurb
-                    if let report, !report.findings.isEmpty {
-                        Divider().opacity(0.4)
-                        findingsDetail(report)
-                    }
-                    Divider().opacity(0.4)
-                    checklist
                 }
             }
+
+            if let snapshot = displayReport?.snapshot {
+                snapshotCard(snapshot)
+            }
+
+            if let report = displayReport, !report.findings.isEmpty {
+                Card {
+                    findingsDetail(report)
+                }
+            }
+
+            Card {
+                checklist
+            }
+        }
+        .onChange(of: profileId) { _, _ in
+            showAllChecks = false
         }
     }
 
     private func snapshotCard(_ snapshot: FingerprintSnapshot) -> some View {
-        let columns = [
-            GridItem(.flexible(minimum: 180), spacing: 10),
-            GridItem(.flexible(minimum: 180), spacing: 10),
-        ]
+        let columns = [GridItem(.adaptive(minimum: 220), spacing: 10)]
         let cpuRam: String = {
-            let cores = snapshot.hardwareConcurrency.map { "\($0) cores" } ?? "—"
-            let ram = snapshot.deviceMemory.map { "\(Int($0)) GB RAM" } ?? "—"
+            let cores = snapshot.hardwareConcurrency.map { "\($0) cores" } ?? "CPU not reported"
+            let ram = snapshot.deviceMemory.map { "\($0.formatted()) GB RAM" } ?? "Memory not reported"
             return "\(cores) · \(ram)"
         }()
         let screenStr: String = {
             if let w = snapshot.screenWidth, let h = snapshot.screenHeight {
-                return "\(w)×\(h)"
+                return "\(w) × \(h)"
             }
-            return "—"
+            return "Not reported"
         }()
-        let langsStr = (snapshot.languages ?? []).joined(separator: ", ")
+        let languages: String = {
+            guard let values = snapshot.languages else { return "Languages: not reported" }
+            return values.isEmpty ? "Languages: none reported" : "Languages: " + values.joined(separator: ", ")
+        }()
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("LIVE BROWSER SNAPSHOT")
-                    .font(Typo.monoSmall)
-                    .tracking(0.8)
-                    .foregroundStyle(Palette.textFaint)
-                Spacer()
-                if let onOpenBrowserSettings {
-                    Button(action: onOpenBrowserSettings) {
-                        Label("Adjust in Browser →", systemImage: "slider.horizontal.3")
+        return Card {
+            VStack(alignment: .leading, spacing: 10) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 10) {
+                        snapshotHeading
+                        Spacer(minLength: 8)
+                        browserSettingsButton
                     }
-                    .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                    VStack(alignment: .leading, spacing: 8) {
+                        snapshotHeading
+                        browserSettingsButton
+                    }
+                }
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
+                    snapshotTile("Platform", value: snapshot.platform ?? "Not reported", detail: snapshot.userAgent.map { "User agent: \($0)" } ?? "User agent: not reported")
+                    snapshotTile("CPU & memory", value: cpuRam, detail: snapshot.effectivePluginsCount.map { "Plugins: \($0)" } ?? "Plugins: not reported")
+                    snapshotTile("WebGL", value: snapshot.webglVendor ?? "Vendor not reported", detail: snapshot.webglRenderer.map { "Renderer: \($0)" } ?? "Renderer: not reported")
+                    snapshotTile("Screen", value: screenStr, detail: languages)
                 }
             }
-            LazyVGrid(columns: columns, spacing: 10) {
-                MetricTile(
-                    icon: "desktopcomputer",
-                    label: "Platform & User-Agent",
-                    value: snapshot.platform ?? "—",
-                    detail: snapshot.userAgent,
-                    tint: Palette.accent
-                )
-                MetricTile(
-                    icon: "cpu",
-                    label: "CPU & Memory",
-                    value: cpuRam,
-                    detail: "Plugins: \(snapshot.pluginsLength ?? 0)",
-                    tint: Palette.live
-                )
-                MetricTile(
-                    icon: "cube.transparent",
-                    label: "WebGL Renderer",
-                    value: snapshot.webglVendor ?? "WebGL",
-                    detail: snapshot.webglRenderer,
-                    tint: Palette.accent
-                )
-                MetricTile(
-                    icon: "display",
-                    label: "Screen & Languages",
-                    value: screenStr,
-                    detail: langsStr.isEmpty ? nil : langsStr,
-                    tint: Palette.live
-                )
+        }
+    }
+
+    private var snapshotHeading: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Browser snapshot")
+                .font(Typo.body.weight(.medium))
+                .foregroundStyle(Palette.text)
+            Text("Captured in the most recent report. Missing values were not reported.")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func snapshotTile(_ label: String, value: String, detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+                .font(Typo.small.weight(.medium))
+                .foregroundStyle(Palette.textDim)
+            Text(value)
+                .font(Typo.body.weight(.medium))
+                .foregroundStyle(Palette.text)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if let detail, !detail.isEmpty {
+                Text(detail)
+                    .font(Typo.monoSmall)
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                    .help(detail)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(10)
+        .background(Palette.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Text("Consistency check")
-                .font(Typo.body.weight(.medium))
-                .foregroundStyle(Palette.text)
-            Spacer(minLength: 4)
-            Button(action: onCheck) {
-                Label(isChecking ? "Checking" : "Check", systemImage: "checkmark.shield")
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 12) {
+                headerTitle
+                Spacer(minLength: 8)
+                checkButton
             }
-            .buttonStyle(SlabButtonStyle(tint: isRunning ? Palette.accent : Palette.textDim, filled: isRunning))
-            .disabled(isChecking || !isRunning)
+            VStack(alignment: .leading, spacing: 10) {
+                headerTitle
+                checkButton
+            }
         }
     }
 
+    private var headerTitle: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Consistency check")
+                .font(Typo.title)
+                .foregroundStyle(Palette.text)
+            Text("Read-only diagnostic of the running browser")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+        }
+    }
+
+    private var checkButton: some View {
+        Button(action: onCheck) {
+            Label(isChecking ? "Checking…" : (displayReport == nil ? "Run check" : "Run check again"), systemImage: "checkmark.shield")
+        }
+        .buttonStyle(SlabButtonStyle(tint: isRunning ? Palette.accent : Palette.textDim, filled: isRunning))
+        .disabled(isChecking || !isRunning)
+        .help(isRunning ? "Inspect this browser’s reported attributes." : "Launch the profile before running a check.")
+    }
+
     private var blurb: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 5) {
             if isChecking {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Probing this profile’s browser — evaluating each check below in-page. Read-only; nothing is sent or changed.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Checking the running browser…")
+                        .font(Typo.body.weight(.medium))
+                        .foregroundStyle(Palette.text)
                 }
-            } else if let report {
+                Text("The previous report is hidden while the new check is in progress.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+            } else if !isRunning {
+                Label("Browser stopped", systemImage: "pause.circle")
+                    .font(Typo.body.weight(.medium))
+                    .foregroundStyle(Palette.text)
+                Text("Launch this profile to inspect its browser. There is no current live report while it is stopped.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+            } else if let report = displayReport {
                 if !report.verified {
-                    Label("Probe did not finish — results below are incomplete.", systemImage: "exclamationmark.triangle.fill")
-                        .font(Typo.small)
+                    Label("Probe incomplete", systemImage: "exclamationmark.triangle")
+                        .font(Typo.body.weight(.medium))
                         .foregroundStyle(Palette.starting)
-                } else if report.isCoherent {
-                    Label("All listed checks ran with no inconsistencies.", systemImage: "checkmark.seal.fill")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.live)
-                } else {
-                    Text("Each row is one check. Failures expand with observed vs expected values.")
+                    Text("The browser was not verified; any results below may be incomplete. Run the check again.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
+                } else if report.isCoherent {
+                    Label("No inconsistencies reported", systemImage: "checkmark.circle")
+                        .font(Typo.body.weight(.medium))
+                        .foregroundStyle(Palette.text)
+                    Text("This diagnostic reflects the most recent probe, not a guarantee of anonymity or detection resistance.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                } else {
+                    Label("Findings in the most recent report", systemImage: "exclamationmark.circle")
+                        .font(Typo.body.weight(.medium))
+                        .foregroundStyle(Palette.text)
+                    Text("\(report.fatalCount) fatal · \(report.warningCount) warning · \(report.infoCount) informational. Review the findings below.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
                 }
             } else {
-                Text(
-                    "Press Check to run these consistency probes in this profile’s own browser. "
-                        + "Nothing is sent anywhere, and nothing is patched — Hollow only reports contradictions."
-                )
-                .font(Typo.small)
-                .foregroundStyle(Palette.textFaint)
-                .fixedSize(horizontal: false, vertical: true)
+                Label("Not checked", systemImage: "circle")
+                    .font(Typo.body.weight(.medium))
+                    .foregroundStyle(Palette.text)
+                Text("Run a check to inspect the browser’s reported attributes. This diagnostic does not change the browser’s settings. Errors appear in the app’s status banner.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Palette.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
     private var checklist: some View {
         let total = FingerprintCheckCatalog.all.count
-        let passCount = report.map { max(0, total - $0.findings.count) }
         return DisclosureGroup(isExpanded: $showAllChecks) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("The catalog describes checks; absence of a finding is not a guarantee of coverage.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
                 ForEach(FingerprintCheckCatalog.all) { info in
                     checkRow(info)
                 }
-                // Surface unexpected checks from the server that aren’t in the local catalog.
-                if let report {
+                // Surface checks returned by the server that are not in the local catalog.
+                if let report = displayReport {
                     let known = Set(FingerprintCheckCatalog.all.map(\.check))
                     ForEach(report.findings.filter { !known.contains($0.check) }) { finding in
                         checkRow(
-                            FingerprintCheckInfo(
-                                check: finding.check,
-                                title: finding.check,
-                                detail: finding.summary
-                            ),
+                            FingerprintCheckInfo(check: finding.check, title: finding.check, detail: finding.summary),
                             finding: finding
                         )
                     }
                 }
             }
-            .padding(.top, 8)
+            .padding(.top, 10)
         } label: {
-            HStack(spacing: 8) {
-                Text("All \(total) Consistency Checks")
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Check catalog")
                     .font(Typo.body.weight(.medium))
                     .foregroundStyle(Palette.text)
-                if let passCount, report?.verified == true {
-                    PillBadge(
-                        text: "\(passCount)/\(total) PASS",
-                        tint: passCount == total ? Palette.live : Palette.starting
-                    )
-                }
-                Spacer()
-                Text(showAllChecks ? "Hide catalog" : "Show catalog")
+                Text("\(total) locally listed checks · \(showAllChecks ? "Hide details" : "Show details")")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textDim)
             }
@@ -358,25 +420,25 @@ struct FingerprintView: View {
     }
 
     private func checkRow(_ info: FingerprintCheckInfo, finding: Finding? = nil) -> some View {
-        let matched = finding ?? report?.findings.first(where: { $0.check == info.check })
+        let matched = finding ?? displayReport?.findings.first(where: { $0.check == info.check })
         let status = rowStatus(for: matched)
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 8) {
                 statusIcon(status)
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
+                    HStack(alignment: .top, spacing: 6) {
                         Text(info.title)
                             .font(Typo.body.weight(.medium))
                             .foregroundStyle(Palette.text)
+                            .fixedSize(horizontal: false, vertical: true)
                         if let matched {
                             badge(matched.severity)
                         }
-                        Spacer(minLength: 0)
-                        Text(status.label)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(status.color)
                     }
+                    Text(status.label)
+                        .font(Typo.small.weight(.medium))
+                        .foregroundStyle(status.color)
                     Text(info.detail)
                         .font(Typo.small)
                         .foregroundStyle(Palette.textFaint)
@@ -388,10 +450,10 @@ struct FingerprintView: View {
 
                     if let matched {
                         if let observed = matched.observed, let expected = matched.expected {
-                            pair("Says", observed)
-                            pair("Should", expected)
+                            pair("Observed", observed)
+                            pair("Expected", expected)
                         } else if let observed = matched.observed {
-                            pair("Says", observed)
+                            pair("Observed", observed)
                         }
                         if let remedy = matched.remedy {
                             Text(remedy)
@@ -407,47 +469,78 @@ struct FingerprintView: View {
     }
 
     private func findingsDetail(_ report: FingerprintReport) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
-                SectionLabel(text: "Failed checks (\(report.findings.count))")
-                Spacer()
-                if let onOpenBrowserSettings {
-                    Button(action: onOpenBrowserSettings) {
-                        Label("Configure in Browser tab", systemImage: "slider.horizontal.3")
-                    }
-                    .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+        VStack(alignment: .leading, spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    findingsHeading(report)
+                    Spacer(minLength: 8)
+                    browserSettingsButton
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    findingsHeading(report)
+                    browserSettingsButton
                 }
             }
-            Text("Same findings as above, listed for quick scan.")
-                .font(Typo.small)
-                .foregroundStyle(Palette.textFaint)
             ForEach(report.findings) { finding in
-                HStack(alignment: .top, spacing: 7) {
-                    badge(finding.severity)
-                    VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .top, spacing: 8) {
+                        badge(finding.severity)
                         Text(finding.summary)
-                            .font(Typo.body)
+                            .font(Typo.body.weight(.medium))
                             .foregroundStyle(Palette.text)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text(finding.check)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
+                    }
+                    Text(finding.check)
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .textSelection(.enabled)
+                    if let observed = finding.observed { pair("Observed", observed) }
+                    if let expected = finding.expected { pair("Expected", expected) }
+                    if let remedy = finding.remedy {
+                        Text(remedy)
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(Palette.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
         }
     }
 
+    private func findingsHeading(_ report: FingerprintReport) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Findings (\(report.findings.count))")
+                .font(Typo.body.weight(.medium))
+                .foregroundStyle(Palette.text)
+            Text(report.verified ? "Most recent report" : "Incomplete report")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+        }
+    }
+
+    @ViewBuilder
+    private var browserSettingsButton: some View {
+        if let onOpenBrowserSettings {
+            Button(action: onOpenBrowserSettings) {
+                Label("Open browser settings", systemImage: "slider.horizontal.3")
+            }
+            .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+        }
+    }
+
     private enum RowStatus {
-        case idle, probing, passed, failed, incomplete
+        case idle, probing, passed, failed, warning, info, incomplete
 
         var label: String {
             switch self {
-            case .idle: "Pending"
-            case .probing: "Running"
-            case .passed: "Pass"
-            case .failed: "Fail"
-            case .incomplete: "—"
+            case .idle: "Not checked"
+            case .probing: "Checking"
+            case .passed: "No finding"
+            case .failed, .warning, .info: "Finding"
+            case .incomplete: "Incomplete"
             }
         }
 
@@ -455,8 +548,10 @@ struct FingerprintView: View {
             switch self {
             case .idle: Palette.textFaint
             case .probing: Palette.starting
-            case .passed: Palette.live
+            case .passed: Palette.textDim
             case .failed: Palette.failed
+            case .warning: Palette.starting
+            case .info: Palette.textDim
             case .incomplete: Palette.textDim
             }
         }
@@ -464,9 +559,15 @@ struct FingerprintView: View {
 
     private func rowStatus(for finding: Finding?) -> RowStatus {
         if isChecking { return .probing }
-        guard let report else { return .idle }
+        guard let report = displayReport else { return .idle }
         if !report.verified { return .incomplete }
-        if finding != nil { return .failed }
+        if let finding {
+            switch finding.severity {
+            case .fatal: return .failed
+            case .warning: return .warning
+            case .info: return .info
+            }
+        }
         return .passed
     }
 
@@ -479,17 +580,24 @@ struct FingerprintView: View {
             case .probing:
                 ProgressView().controlSize(.mini)
             case .passed:
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Palette.live)
+                Image(systemName: "circle")
+                    .foregroundStyle(Palette.textDim)
             case .failed:
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(Palette.failed)
+            case .warning:
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(Palette.starting)
+            case .info:
+                Image(systemName: "info.circle")
+                    .foregroundStyle(Palette.textDim)
             case .incomplete:
                 Image(systemName: "minus.circle")
                     .foregroundStyle(Palette.textDim)
             }
         }
         .frame(width: 16, height: 16)
+        .accessibilityHidden(true)
     }
 
     private func pair(_ label: String, _ value: String) -> some View {
@@ -497,7 +605,7 @@ struct FingerprintView: View {
             Text(label)
                 .font(Typo.monoSmall)
                 .foregroundStyle(Palette.textFaint)
-                .frame(width: 46, alignment: .leading)
+                .frame(width: 62, alignment: .leading)
             Text(value)
                 .font(Typo.monoSmall)
                 .foregroundStyle(Palette.textDim)

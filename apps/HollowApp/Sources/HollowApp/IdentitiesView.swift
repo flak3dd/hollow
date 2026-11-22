@@ -17,6 +17,7 @@ struct IdentitiesView: View {
     @State private var draft: IdentityDraft?
     @State private var isNew = false
     @State private var confirmingDelete: GeoIdentity?
+    @State private var query = ""
 
     var body: some View {
         HStack(spacing: 0) {
@@ -31,14 +32,19 @@ struct IdentitiesView: View {
         .task { if model.serverState.isRunning { await model.refresh() } }
         .confirmationDialog(
             "Delete this identity?",
-            isPresented: .constant(confirmingDelete != nil),
+            isPresented: Binding(
+                get: { confirmingDelete != nil },
+                set: { if !$0 { confirmingDelete = nil } }
+            ),
             titleVisibility: .visible,
             presenting: confirmingDelete
         ) { identity in
             Button("Delete", role: .destructive) {
                 Task {
                     await model.deleteIdentity(id: identity.id)
-                    if draft?.id == identity.id { draft = nil; isNew = false }
+                    if !model.identities.contains(where: { $0.id == identity.id }), draft?.id == identity.id {
+                        draft = nil; isNew = false
+                    }
                     confirmingDelete = nil
                 }
             }
@@ -46,19 +52,31 @@ struct IdentitiesView: View {
         } message: { identity in
             let users = model.identityInUse(identity.id)
             if users.isEmpty {
-                Text("This cannot be undone.")
+                Text("This identity will be deleted. This cannot be undone.")
             } else {
-                Text("Used by \(users.map(\.name).joined(separator: ", ")). Delete is refused while attached.")
+                Text("Attached to \(users.map(\.name).joined(separator: ", ")). The server refuses deletion while profiles are attached. Detach it from those profiles first.")
             }
         }
     }
 
     // MARK: - List
 
+    private var filteredIdentities: [GeoIdentity] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return model.identities }
+        return model.identities.filter {
+            $0.timezone.localizedCaseInsensitiveContains(q)
+                || $0.language.localizedCaseInsensitiveContains(q)
+                || $0.languages.contains { $0.localizedCaseInsensitiveContains(q) }
+                || $0.claimedOs.label.localizedCaseInsensitiveContains(q)
+        }
+    }
+
     private var list: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                SectionLabel(text: "Identities", trailing: "\(model.identities.count)")
+                SectionLabel(text: "Identities", trailing: !model.hasCurrentWorkspaceData ? "—" : query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                             ? "\(model.identities.count)" : "\(filteredIdentities.count)/\(model.identities.count)")
                 Spacer(minLength: 4)
                 Button {
                     draft = IdentityDraft()
@@ -69,20 +87,56 @@ struct IdentitiesView: View {
                 }
                 .buttonStyle(SlabButtonStyle())
                 .help("New identity")
+                .accessibilityLabel("Add identity")
+                .accessibilityHint("Opens a new identity draft")
                 .disabled(!model.serverState.isRunning)
             }
 
-            if model.identities.isEmpty {
-                Text("No identities yet. Create one, then attach it on a profile’s Overview.")
+            SearchField(placeholder: "Filter identities", text: $query)
+                .accessibilityLabel("Filter identities")
+
+            if !model.serverState.isRunning {
+                Text(model.serverState.isStarting
+                     ? "Server starting. Identities will be available when it is ready."
+                     : "Server unavailable. Start it to add or save identities.")
                     .font(Typo.small)
-                    .foregroundStyle(Palette.textFaint)
+                    .foregroundStyle(Palette.textDim)
+            }
+
+            if isNew {
+                HStack(spacing: 8) {
+                    Image(systemName: "pencil")
+                        .foregroundStyle(Palette.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("New identity").font(Typo.value).foregroundStyle(Palette.text)
+                        Text("Unsaved draft").font(Typo.small).foregroundStyle(Palette.textDim)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Palette.accent.opacity(0.12)))
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isSelected)
+            }
+
+            if model.identities.isEmpty && model.serverState.isRunning {
+                Text(model.hasCurrentWorkspaceData
+                     ? "No identities loaded. Create one, then attach it on a profile’s Overview."
+                     : model.workspaceDataState == .failed ? "Could not load workspace data. Try Refresh." : "Loading identities…")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 4)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !model.identities.isEmpty && filteredIdentities.isEmpty {
+                Text("No identities match this search. Try a timezone, language, or OS.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             ScrollView {
                 VStack(spacing: 4) {
-                    ForEach(model.identities) { identity in
+                    ForEach(filteredIdentities) { identity in
                         row(identity)
                     }
                 }
@@ -101,43 +155,41 @@ struct IdentitiesView: View {
             isNew = false
             confirmingDelete = nil
         } label: {
-            HStack(spacing: 8) {
-                StatusDot(color: Palette.accent, size: 7)
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "globe")
+                    .foregroundStyle(isSelected ? Palette.accent : Palette.textDim)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 4) {
                     Text(identity.timezone)
                         .font(Typo.value)
                         .foregroundStyle(Palette.text)
                         .lineLimit(1)
-                    HStack(spacing: 6) {
-                        Text(identity.language)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
-                        Text(identity.claimedOs.label)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
-                        if !users.isEmpty {
-                            Text("\(users.count)")
-                                .font(Typo.monoSmall)
-                                .foregroundStyle(Palette.textFaint)
-                                .help(users.map(\.name).joined(separator: ", "))
-                        }
-                    }
+                    Text("\(identity.language) · \(identity.claimedOs.label)")
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                    Text("\(users.count) attached \(users.count == 1 ? "profile" : "profiles")")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .help(users.isEmpty ? "Not attached to a profile" : users.map(\.name).joined(separator: ", "))
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(isSelected ? Color.white.opacity(0.07) : Color.clear)
+                    .fill(isSelected ? Palette.accent.opacity(0.12) : Color.clear)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(identity.timezone), \(identity.language), \(identity.claimedOs.label), \(users.count) attached profiles")
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .contextMenu {
             Button("Edit", systemImage: "pencil") {
                 draft = IdentityDraft(identity: identity)
                 isNew = false
+                confirmingDelete = nil
             }
             Button("New Profile from Identity", systemImage: "person.crop.circle.badge.plus") {
                 Task {
@@ -171,18 +223,7 @@ struct IdentitiesView: View {
     }
 
     private var placeholder: some View {
-        VStack(spacing: 9) {
-            Image(systemName: "globe")
-                .font(.system(size: 24))
-                .foregroundStyle(Palette.textFaint)
-            Text("Select an identity")
-                .font(Typo.title)
-                .foregroundStyle(Palette.textDim)
-            Text("Pick one from the list to edit it, or add a new one.")
-                .font(Typo.small)
-                .foregroundStyle(Palette.textFaint)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        EmptyState(icon: "globe", title: model.serverState.isRunning ? "Select an identity" : "Identity library unavailable", message: model.serverState.isRunning ? "Choose an identity to view its settings and profile attachments, or add a new one." : "Start the server to load and manage identities.")
     }
 
     private func form(_ draft: Binding<IdentityDraft>) -> some View {
@@ -194,10 +235,21 @@ struct IdentitiesView: View {
                         Text(isNew ? "Add a reusable geo identity" : draft.wrappedValue.title)
                             .font(Typo.title)
                             .foregroundStyle(Palette.text)
+                        if let id = draft.wrappedValue.id {
+                            let users = model.identityInUse(id)
+                            Text(users.isEmpty ? "Not attached to any profiles" : "Attached to \(users.count) \(users.count == 1 ? "profile" : "profiles"): \(users.map(\.name).joined(separator: ", "))")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
                         SectionLabel(text: "Quick presets")
+                        Text("Presets fill timezone, language, and location. Highlighting indicates a matching timezone only.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(GeoIdentityPreset.all) { preset in
@@ -216,40 +268,49 @@ struct IdentitiesView: View {
                                     }
                                     .buttonStyle(SlabButtonStyle(tint: isMatch ? Palette.accent : Palette.textDim, filled: isMatch))
                                     .help("\(preset.timezone) · \(preset.language) · (\(preset.latitude), \(preset.longitude))")
+                                    .accessibilityHint("Fills timezone, language, and location fields")
                                 }
                             }
                         }
                     }
 
+                    SectionLabel(text: "Identity settings")
                     Card {
                         VStack(alignment: .leading, spacing: 9) {
                             FieldRow(label: "Timezone") {
                                 MonoField(placeholder: "Australia/Melbourne", text: draft.timezone)
+                                    .accessibilityLabel("Timezone")
                                     .frame(maxWidth: 320)
                             }
                             FieldRow(label: "Offset (min)") {
                                 MonoField(placeholder: "600", text: draft.timezoneOffsetMinutes)
-                                    .frame(width: 110)
+                                    .accessibilityLabel("Timezone offset in minutes")
+                                    .frame(maxWidth: 110)
                             }
                             FieldRow(label: "Language") {
                                 MonoField(placeholder: "en-AU", text: draft.language)
+                                    .accessibilityLabel("Language")
                                     .frame(maxWidth: 160)
                             }
                             FieldRow(label: "Languages") {
                                 MonoField(placeholder: "en-AU, en", text: draft.languagesCSV)
+                                    .accessibilityLabel("Languages, comma separated")
                                     .frame(maxWidth: 320)
                             }
-                            HStack(spacing: 9) {
-                                FieldRow(label: "Latitude") {
-                                    MonoField(placeholder: "-37.8136", text: draft.latitude)
-                                }
-                                FieldRow(label: "Longitude") {
-                                    MonoField(placeholder: "144.9631", text: draft.longitude)
-                                }
+                            FieldRow(label: "Latitude") {
+                                MonoField(placeholder: "-37.8136", text: draft.latitude)
+                                    .accessibilityLabel("Latitude")
+                                    .frame(maxWidth: 180)
+                            }
+                            FieldRow(label: "Longitude") {
+                                MonoField(placeholder: "144.9631", text: draft.longitude)
+                                    .accessibilityLabel("Longitude")
+                                    .frame(maxWidth: 180)
                             }
                             FieldRow(label: "Accuracy (m)") {
                                 MonoField(placeholder: "100", text: draft.accuracyMetres)
-                                    .frame(width: 110)
+                                    .accessibilityLabel("Accuracy in metres")
+                                    .frame(maxWidth: 110)
                             }
                             FieldRow(label: "Claimed OS") {
                                 Picker("OS", selection: draft.claimedOs) {
@@ -258,17 +319,21 @@ struct IdentitiesView: View {
                                     }
                                 }
                                 .labelsHidden()
+                                .accessibilityLabel("Claimed operating system")
                                 .tint(Palette.accent)
                                 .frame(maxWidth: 180)
                             }
                         }
                     }
 
-                    Text("At launch, an attached identity overrides free-form timezone, accept-languages, andgeolocation, and automatically supplies a matching \(draft.wrappedValue.claimedOs.label) hardware & WebGL blueprint when the profile has not set its own.")
+                    Text("At launch, an attached identity overrides the profile’s free-form timezone, accept-languages, and geolocation. It also supplies a matching \(draft.wrappedValue.claimedOs.label) hardware and WebGL blueprint when the profile has not set its own.")
                         .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .frame(maxWidth: 760, alignment: .leading)
                 .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Rectangle().fill(Palette.stroke).frame(height: 1)
@@ -277,60 +342,68 @@ struct IdentitiesView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 9) {
-            if let draft, let id = draft.id {
-                Button {
-                    if let identity = model.identities.first(where: { $0.id == id }) {
-                        confirmingDelete = identity
-                    }
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
-                .disabled(model.busy.contains(id))
-
-                Button {
-                    if let identity = model.identities.first(where: { $0.id == id }) {
-                        Task {
-                            let preset = HardwareFootprintPreset.defaultFor(claimedOs: identity.claimedOs)
-                            let cityName = identity.timezone.split(separator: "/").last.map(String.init) ?? identity.timezone
-                            await model.createProfile(
-                                name: "\(cityName) (\(identity.claimedOs.label))",
-                                color: nil,
-                                proxyId: nil,
-                                identityId: identity.id,
-                                hardwarePreset: preset
-                            )
-                        }
-                    }
-                } label: {
-                    Label("Create Profile from Identity", systemImage: "person.crop.circle.badge.plus")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
-                .disabled(!model.serverState.isRunning)
-            }
-
-            Spacer(minLength: 8)
-
+        VStack(alignment: .leading, spacing: 8) {
             if let draft, let message = draft.validationMessage {
-                Text(message)
+                Text("To save: \(message)")
                     .font(Typo.small)
-                    .foregroundStyle(Palette.textFaint)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !model.serverState.isRunning {
+                Text("Start the server to save changes.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+            }
+            HStack(spacing: 9) {
+                if let draft, let id = draft.id {
+                    Button {
+                        if let identity = model.identities.first(where: { $0.id == id }) {
+                            confirmingDelete = identity
+                        }
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                    .disabled(model.busy.contains(id))
+
+                    Button {
+                        if let identity = model.identities.first(where: { $0.id == id }) {
+                            Task {
+                                let preset = HardwareFootprintPreset.defaultFor(claimedOs: identity.claimedOs)
+                                let cityName = identity.timezone.split(separator: "/").last.map(String.init) ?? identity.timezone
+                                await model.createProfile(
+                                    name: "\(cityName) (\(identity.claimedOs.label))",
+                                    color: nil,
+                                    proxyId: nil,
+                                    identityId: identity.id,
+                                    hardwarePreset: preset
+                                )
+                            }
+                        }
+                    } label: {
+                        Label("Create profile", systemImage: "person.crop.circle.badge.plus")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                    .help("Create a profile attached to this saved identity")
+                    .disabled(!model.serverState.isRunning)
+                }
             }
 
-            Button("Cancel") {
-                self.draft = nil
-                isNew = false
-            }
-            .buttonStyle(SlabButtonStyle())
+            HStack(spacing: 9) {
+                Spacer(minLength: 8)
+                Button("Cancel") {
+                    self.draft = nil
+                    isNew = false
+                }
+                .buttonStyle(SlabButtonStyle())
 
-            Button {
-                Task { await commit() }
-            } label: {
-                Text(isNew ? "Add identity" : "Save")
+                Button {
+                    Task { await commit() }
+                } label: {
+                    Text(isNew ? "Add identity" : "Save")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                .disabled(draft?.input == nil || !model.serverState.isRunning)
             }
-            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-            .disabled(draft?.input == nil || !model.serverState.isRunning)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)

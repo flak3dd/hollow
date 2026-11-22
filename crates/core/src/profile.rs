@@ -67,7 +67,9 @@ impl WindowColor {
     /// corrupt row degrades to a valid colour instead of failing a launch.
     pub fn parse(s: impl Into<String>) -> Self {
         let s = s.into();
-        let ok = (s.len() == 7 || s.len() == 4) && s.starts_with('#');
+        let ok = (s.len() == 7 || s.len() == 4)
+            && s.starts_with('#')
+            && s[1..].bytes().all(|b| b.is_ascii_hexdigit());
         if ok {
             Self(s)
         } else {
@@ -248,5 +250,11 @@ mod tests {
     fn created_and_updated_start_equal() {
         let p = Profile::new("test".into()).unwrap();
         assert_eq!(p.created_at, p.updated_at);
+    }
+
+    #[test]
+    fn non_hex_color_falls_back_to_default() {
+        assert_eq!(WindowColor::parse("#ZZZZZZ"), WindowColor::default());
+        assert_eq!(WindowColor::parse("#4f8ef7").as_str(), "#4f8ef7");
     }
 }

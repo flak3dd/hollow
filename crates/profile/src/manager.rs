@@ -206,7 +206,7 @@ impl<'a> ProfileManager<'a> {
             path: dir.to_path_buf(),
             source,
         })?;
-        let tmp = path.with_extension("json.tmp");
+        let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
         let json = serde_json::to_vec_pretty(m).map_err(|e| ProfileError::Io {
             path: path.clone(),
             source: std::io::Error::new(std::io::ErrorKind::InvalidData, e),

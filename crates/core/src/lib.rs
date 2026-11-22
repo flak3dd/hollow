@@ -44,6 +44,15 @@ pub enum DomainError {
     #[error("timezone `{0}` is not a valid IANA identifier")]
     InvalidTimezone(String),
 
+    #[error("timezone offset {0} minutes is out of valid UTC range (-840..=840)")]
+    InvalidTimezoneOffset(i32),
+
+    #[error("geolocation is invalid: {reason}")]
+    InvalidGeolocation { reason: &'static str },
+
+    #[error("identity language is invalid: {reason}")]
+    InvalidIdentityLanguage { reason: &'static str },
+
     #[error("user agent must not contain a line break")]
     InvalidUserAgent,
 

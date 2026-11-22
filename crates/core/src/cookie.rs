@@ -558,8 +558,10 @@ pub fn parse_netscape(text: &str) -> Result<CookieParse, CookieError> {
 /// Writes the Netscape format.
 ///
 /// The `includeSubdomains` column is derived from `host_only` so the dot and
-/// the flag can never disagree, and `None` is written as `0` because that is
-/// what every reader in the wild expects for a session cookie.
+/// the flag can never disagree, `None` is written as `0` because that is what
+/// every reader in the wild expects for a session cookie, and `#HttpOnly_`
+/// preserves the `httpOnly` flag per curl/libcurl conventions so round-trips do
+/// not strip protection from session cookies.
 pub fn to_netscape(cookies: &[Cookie]) -> String {
     let mut out = String::from(
         "# Netscape HTTP Cookie File\n\
@@ -567,22 +569,37 @@ pub fn to_netscape(cookies: &[Cookie]) -> String {
          \n",
     );
     for cookie in cookies {
-        out.push_str(&cookie.cdp_domain()); // leading dot exactly when a domain cookie
+        if cookie.http_only {
+            out.push_str("#HttpOnly_");
+        }
+        out.push_str(&sanitize_netscape_field(&cookie.cdp_domain())); // leading dot exactly when a domain cookie
         out.push('\t');
         out.push_str(if cookie.host_only { "FALSE" } else { "TRUE" });
         out.push('\t');
-        out.push_str(&cookie.path);
+        out.push_str(&sanitize_netscape_field(&cookie.path));
         out.push('\t');
         out.push_str(if cookie.secure { "TRUE" } else { "FALSE" });
         out.push('\t');
         out.push_str(&cookie.expiration_date.unwrap_or(0).to_string());
         out.push('\t');
-        out.push_str(&cookie.name);
+        out.push_str(&sanitize_netscape_field(&cookie.name));
         out.push('\t');
-        out.push_str(&cookie.value);
+        out.push_str(&sanitize_netscape_field(&cookie.value));
         out.push('\n');
     }
     out
+}
+
+fn sanitize_netscape_field(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if matches!(c, '\t' | '\r' | '\n' | '\0') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1119,6 +1136,12 @@ mod tests {
         let text = to_netscape(std::slice::from_ref(&original));
         let again = one(&text);
         assert_eq!(original, again);
+
+        let mut http_only_cookie = original.clone();
+        http_only_cookie.http_only = true;
+        let text_http_only = to_netscape(std::slice::from_ref(&http_only_cookie));
+        assert!(text_http_only.contains("#HttpOnly_.example.com\t"));
+        assert_eq!(one(&text_http_only), http_only_cookie);
     }
 
     #[test]

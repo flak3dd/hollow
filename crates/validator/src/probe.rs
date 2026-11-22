@@ -149,25 +149,8 @@ pub const PROBE: &str = r#"
       : null;
   } catch (e) { out.ua_mobile = null; }
 
-  // The iframe check needs a rendered element to exist, so it is done last and
-  // asynchronously, after the DOM is present.
+  // `iframe_cdc_properties` is populated asynchronously by `AWAIT_ASYNC`.
   out.iframe_cdc_properties = [];
-  try {
-    const f = document.createElement("iframe");
-    f.style.display = "none";
-    document.body.appendChild(f);
-    setTimeout(() => {
-      try {
-        const w = f.contentWindow;
-        if (w) {
-          out.iframe_cdc_properties = Object.getOwnPropertyNames(w).filter((n) =>
-            n.toLowerCase().startsWith("cdc_")
-          );
-        }
-      } catch (e) { /* cross-origin or detached; empty is the honest answer */ }
-      try { f.remove(); } catch (e) { /* already gone */ }
-    }, 0);
-  } catch (e) { /* no body yet */ }
 
   return JSON.stringify(out);
 })()
@@ -201,17 +184,23 @@ pub const AWAIT_ASYNC: &str = r#"
     out.permissions_notifications = s.state;
   } catch (e) { out.permissions_notifications = null; }
 
-  const f = document.createElement("iframe");
-  f.style.display = "none";
-  document.body.appendChild(f);
-  await new Promise((r) => setTimeout(r, 0));
+  out.iframe_cdc_properties = [];
   try {
-    const w = f.contentWindow;
-    out.iframe_cdc_properties = w
-      ? Object.getOwnPropertyNames(w).filter((n) => n.toLowerCase().startsWith("cdc_"))
-      : [];
+    const root = document.body || document.documentElement;
+    if (root) {
+      const f = document.createElement("iframe");
+      f.style.display = "none";
+      root.appendChild(f);
+      await new Promise((r) => setTimeout(r, 0));
+      try {
+        const w = f.contentWindow;
+        out.iframe_cdc_properties = w
+          ? Object.getOwnPropertyNames(w).filter((n) => n.toLowerCase().startsWith("cdc_"))
+          : [];
+      } catch (e) { out.iframe_cdc_properties = []; }
+      try { f.remove(); } catch (e) { /* already gone */ }
+    }
   } catch (e) { out.iframe_cdc_properties = []; }
-  try { f.remove(); } catch (e) { /* already gone */ }
 
   return JSON.stringify(out);
 })()

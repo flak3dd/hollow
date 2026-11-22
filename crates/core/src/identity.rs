@@ -190,13 +190,37 @@ impl GeoIdentity {
         }
     }
 
-    /// Checks that the timezone offset is plausible for the named zone.
-    ///
-    /// We only validate magnitude and sign coherence here. Resolving a real
-    /// zone to an offset needs a tz database, which is the store's job.
+    /// Checks that the identity fields are structurally valid and finite.
     pub fn validate(&self) -> Result<(), crate::DomainError> {
         if self.timezone.is_empty() || self.timezone.contains(char::is_whitespace) {
             return Err(crate::DomainError::InvalidTimezone(self.timezone.clone()));
+        }
+        if !(-840..=840).contains(&self.timezone_offset_minutes) {
+            return Err(crate::DomainError::InvalidTimezoneOffset(
+                self.timezone_offset_minutes,
+            ));
+        }
+        if !self.latitude.is_finite() || !(-90.0..=90.0).contains(&self.latitude) {
+            return Err(crate::DomainError::InvalidGeolocation {
+                reason: "latitude must be finite and within -90..=90",
+            });
+        }
+        if !self.longitude.is_finite() || !(-180.0..=180.0).contains(&self.longitude) {
+            return Err(crate::DomainError::InvalidGeolocation {
+                reason: "longitude must be finite and within -180..=180",
+            });
+        }
+        if self.language.trim().is_empty() || self.language.contains(['\r', '\n', '\0']) {
+            return Err(crate::DomainError::InvalidIdentityLanguage {
+                reason: "language must not be empty or contain control characters",
+            });
+        }
+        for lang in &self.languages {
+            if lang.trim().is_empty() || lang.contains(['\r', '\n', '\0']) {
+                return Err(crate::DomainError::InvalidIdentityLanguage {
+                    reason: "languages entry must not be empty or contain control characters",
+                });
+            }
         }
         Ok(())
     }
@@ -257,5 +281,30 @@ mod tests {
     fn languages_always_contains_primary() {
         let id = GeoIdentity::new("Europe/Berlin", "de-DE", 52.5, 13.4);
         assert_eq!(id.languages, vec!["de-DE"]);
+    }
+
+    #[test]
+    fn invalid_coordinates_offset_and_language_are_rejected() {
+        let bad_lat = GeoIdentity::new("UTC", "en", 95.0, 0.0);
+        assert!(matches!(
+            bad_lat.validate(),
+            Err(crate::DomainError::InvalidGeolocation { .. })
+        ));
+        let nan_lon = GeoIdentity::new("UTC", "en", 0.0, f64::NAN);
+        assert!(matches!(
+            nan_lon.validate(),
+            Err(crate::DomainError::InvalidGeolocation { .. })
+        ));
+        let mut bad_offset = GeoIdentity::new("UTC", "en", 0.0, 0.0);
+        bad_offset.timezone_offset_minutes = 1500;
+        assert!(matches!(
+            bad_offset.validate(),
+            Err(crate::DomainError::InvalidTimezoneOffset(1500))
+        ));
+        let bad_lang = GeoIdentity::new("UTC", "en-US\r\nX: 1", 0.0, 0.0);
+        assert!(matches!(
+            bad_lang.validate(),
+            Err(crate::DomainError::InvalidIdentityLanguage { .. })
+        ));
     }
 }

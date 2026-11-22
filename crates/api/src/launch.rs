@@ -117,6 +117,9 @@ struct Tracked {
     /// with nothing left to watch, and a bar whose Run button reaches a task
     /// registry that no longer exists.
     _watch: Option<hollow_gateway::OverrideWatch>,
+    /// CDP attach budget for this instance (freshly branded copies need extra
+    /// time for first-launch macOS code-signature verification).
+    attach_timeout: Duration,
 }
 
 /// Whether a launch has to confirm the proxy's egress before starting a browser.
@@ -184,6 +187,64 @@ fn format_proxy_launch_error(
     }
 }
 
+fn singleton_lock_owned_pid(
+    target_str: &str,
+    current_pid: u32,
+    local_host: Option<&str>,
+    args_for_pid: &dyn Fn(u32) -> Option<String>,
+    user_data_dir: &Path,
+) -> Option<u32> {
+    let (host_part, pid_str) = target_str.rsplit_once('-')?;
+    let pid = pid_str.parse::<u32>().ok()?;
+    if pid <= 1 || pid > i32::MAX as u32 || pid == current_pid {
+        return None;
+    }
+    if let Some(local) = local_host {
+        let local = local.trim();
+        let host_part = host_part.trim();
+        if !local.is_empty() && !host_part.is_empty() {
+            let same_full = host_part.eq_ignore_ascii_case(local);
+            let same_short = host_part
+                .split('.')
+                .next()
+                .zip(local.split('.').next())
+                .is_some_and(|(a, b)| !a.is_empty() && a.eq_ignore_ascii_case(b));
+            if !same_full && !same_short {
+                return None;
+            }
+        }
+    }
+    let args = args_for_pid(pid)?;
+    let raw_dir = user_data_dir.to_string_lossy();
+    let canonical_dir = std::fs::canonicalize(user_data_dir)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
+    let matches_dir = args.contains(raw_dir.as_ref())
+        || canonical_dir.as_deref().is_some_and(|c| args.contains(c));
+    matches_dir.then_some(pid)
+}
+
+#[cfg(unix)]
+fn local_hostname() -> Option<String> {
+    let out = std::process::Command::new("/bin/hostname").output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(unix)]
+fn process_args_for_pid(pid: u32) -> Option<String> {
+    let out = std::process::Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "args="])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 /// Terminates an orphaned Chrome instance still holding `SingletonLock` on
 /// `user_data_dir` from a previous `hollow-api` process, and removes stale
 /// singleton lock symlinks so the new launch does not hand off into a dead
@@ -192,12 +253,39 @@ fn cleanup_stale_singleton_lock(user_data_dir: &Path) {
     let lock_path = user_data_dir.join("SingletonLock");
     if let Ok(target) = std::fs::read_link(&lock_path) {
         if let Some(target_str) = target.to_str() {
-            if let Some((_, pid_str)) = target_str.rsplit_once('-') {
-                if let Ok(pid) = pid_str.parse::<u32>() {
-                    #[cfg(unix)]
-                    {
+            #[cfg(unix)]
+            {
+                let host = local_hostname();
+                if let Some(pid) = singleton_lock_owned_pid(
+                    target_str,
+                    std::process::id(),
+                    host.as_deref(),
+                    &process_args_for_pid,
+                    user_data_dir,
+                ) {
+                    let pid_str = pid.to_string();
+                    let _ = std::process::Command::new("/bin/kill")
+                        .args(["-TERM", &pid_str])
+                        .status();
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_millis(500);
+                    while std::time::Instant::now() < deadline {
+                        let alive = std::process::Command::new("/bin/kill")
+                            .args(["-0", &pid_str])
+                            .status()
+                            .is_ok_and(|s| s.success());
+                        if !alive {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    let still_alive = std::process::Command::new("/bin/kill")
+                        .args(["-0", &pid_str])
+                        .status()
+                        .is_ok_and(|s| s.success());
+                    if still_alive {
                         let _ = std::process::Command::new("/bin/kill")
-                            .args(["-9", &pid.to_string()])
+                            .args(["-9", &pid_str])
                             .status();
                     }
                 }
@@ -289,6 +377,7 @@ async fn apply_identity_overrides(
     identity: Option<&GeoIdentity>,
     proxy_country: Option<&str>,
     tap: Option<&hollow_gateway::OverlayTap>,
+    attach_timeout: Duration,
 ) -> Result<Option<hollow_gateway::OverrideWatch>, String> {
     let overrides = post_launch_overrides_for(settings, identity, proxy_country);
     // Either half alone is a reason to watch: a profile with no overrides but
@@ -297,7 +386,7 @@ async fn apply_identity_overrides(
         return Ok(None);
     }
 
-    let target = hollow_cdp::attach_first_page(port, Duration::from_secs(20))
+    let target = hollow_cdp::attach_first_page(port, attach_timeout)
         .await
         .map_err(|e| format!("could not attach to the browser to apply overrides: {e}"))?;
     let client = hollow_cdp::CdpClient::connect(&target.ws_url)
@@ -419,7 +508,7 @@ impl Launcher {
     /// executable with no bundle around it - a vendored engine can legitimately
     /// be one - which is a known shape rather than a problem, and is logged at
     /// debug.
-    fn branded_engine(&self, engine: Engine, profile: &Profile) -> Engine {
+    fn branded_engine(&self, engine: Engine, profile: &Profile) -> (Engine, bool) {
         let dir = self.data_root.join("branded").join(profile.id.to_string());
         let icon = self.brand_icon();
         match hollow_profile::brand(&engine, &profile.name, &dir, icon.as_deref()) {
@@ -431,7 +520,8 @@ impl Launcher {
                     iconed = branded.iconed,
                     "browser branded for this profile"
                 );
-                branded.engine
+                let freshly_branded = !branded.reused;
+                (branded.engine, freshly_branded)
             }
             Err(e @ EngineError::NotABundle { .. }) => {
                 tracing::debug!(
@@ -440,7 +530,7 @@ impl Launcher {
                     "the engine is not inside a .app bundle, so it cannot be named for \
                      this profile"
                 );
-                engine
+                (engine, false)
             }
             Err(e) => {
                 tracing::warn!(
@@ -449,7 +539,7 @@ impl Launcher {
                     "could not brand the browser for this profile; its window will carry \
                      the browser's own name"
                 );
-                engine
+                (engine, false)
             }
         }
     }
@@ -529,7 +619,12 @@ impl Launcher {
         // Named after the profile, so ten open windows are ten identifiable
         // menu bar entries rather than ten browsers called "Chrome". See
         // `branded_engine` for why this is best effort.
-        let engine = self.branded_engine(engine, profile);
+        let (engine, freshly_branded) = self.branded_engine(engine, profile);
+        let attach_timeout = if freshly_branded {
+            Duration::from_secs(90)
+        } else {
+            Duration::from_secs(20)
+        };
 
         // Only regenerate when themed, so an unthemed launch on a read-only data
         // root still works. A failure to write the theme is not fatal either:
@@ -603,7 +698,8 @@ impl Launcher {
             user_data_dir: self.user_data_dir(&profile.id),
             debug_port: port,
             initial_url,
-            window: None,
+            window: (profile.geometry.max_width > 0 && profile.geometry.max_height > 0)
+                .then_some((profile.geometry.max_width, profile.geometry.max_height)),
             proxy_server: proxy_arg,
             settings,
             extensions,
@@ -647,6 +743,7 @@ impl Launcher {
             identity,
             proxy_country,
             tap.as_ref(),
+            attach_timeout,
         )
         .await
         {
@@ -673,6 +770,7 @@ impl Launcher {
                 headless_expected,
                 _proxy: proxy,
                 _watch: watch,
+                attach_timeout,
             },
         );
 
@@ -693,7 +791,7 @@ impl Launcher {
         identity: Option<&GeoIdentity>,
     ) {
         self.reap().await;
-        let port = {
+        let (port, attach_timeout) = {
             let mut running = self.running.lock().await;
             let Some(tracked) = running.get_mut(&profile.id) else {
                 return;
@@ -701,7 +799,7 @@ impl Launcher {
             // Drop the existing watch first so its browser-level CDP session
             // closes and releases per-renderer locale/timezone locks.
             tracked._watch = None;
-            tracked.instance.debug_port
+            (tracked.instance.debug_port, tracked.attach_timeout)
         };
         tokio::time::sleep(Duration::from_millis(40)).await;
 
@@ -713,6 +811,7 @@ impl Launcher {
             identity,
             proxy_country,
             tap.as_ref(),
+            attach_timeout,
         )
         .await
         {
@@ -808,13 +907,24 @@ impl Launcher {
         let Some(tracked) = self.running.lock().await.remove(id) else {
             return Ok(());
         };
-        let mut tracked = tracked;
+        let Tracked {
+            mut instance,
+            _proxy,
+            _watch,
+            ..
+        } = tracked;
         self.supervisor
             .lock()
             .await
-            .terminate(&mut tracked.instance, 2000)
-            .map_err(|e| LaunchError::Spawn(e.to_string()))?;
-        drop(tracked);
+            .release_port(instance.debug_port);
+        tokio::task::spawn_blocking(move || {
+            hollow_supervisor::terminate_instance(&mut instance, 2000)
+        })
+        .await
+        .map_err(|e| LaunchError::Spawn(format!("stop task failed: {e}")))?
+        .map_err(|e| LaunchError::Spawn(e.to_string()))?;
+        drop(_watch);
+        drop(_proxy);
         self.proxies.stop(*id);
         Ok(())
     }
@@ -875,6 +985,17 @@ impl Launcher {
             return None;
         }
         Some(tracked.instance.debug_port)
+    }
+
+    /// CDP attach timeout configured for a live instance (longer when its
+    /// application bundle was freshly created for first-launch macOS checks).
+    pub async fn attach_timeout(&self, id: &ProfileId) -> Duration {
+        self.running
+            .lock()
+            .await
+            .get(id)
+            .map(|t| t.attach_timeout)
+            .unwrap_or_else(|| Duration::from_secs(20))
     }
 
     /// Returns `(expected_os, headless_expected)` for a running profile so the
@@ -1968,5 +2089,48 @@ mod proxy_lifetime_tests {
         let o = post_launch_overrides_for(&settings, None, Some("DE"));
         assert_eq!(o.timezone.as_deref(), Some("UTC"));
         assert_eq!(o.accept_languages.as_deref(), Some("en"));
+    }
+
+    #[test]
+    fn singleton_lock_pid_requires_matching_host_and_user_data_dir() {
+        let dir = PathBuf::from("/tmp/hollow-test-profile/data");
+        let args = |_pid: u32| {
+            Some(
+                "/Applications/Google Chrome.app --user-data-dir=/tmp/hollow-test-profile/data"
+                    .into(),
+            )
+        };
+        assert_eq!(
+            singleton_lock_owned_pid("myhost.local-4242", 9999, Some("myhost.local"), &args, &dir),
+            Some(4242)
+        );
+        // Short hostname match works too.
+        assert_eq!(
+            singleton_lock_owned_pid("myhost-4242", 9999, Some("myhost.local"), &args, &dir),
+            Some(4242)
+        );
+        // Rejects pid <= 1 and current pid.
+        assert_eq!(
+            singleton_lock_owned_pid("myhost-0", 9999, Some("myhost"), &args, &dir),
+            None
+        );
+        assert_eq!(
+            singleton_lock_owned_pid("myhost-1", 9999, Some("myhost"), &args, &dir),
+            None
+        );
+        assert_eq!(
+            singleton_lock_owned_pid("myhost-9999", 9999, Some("myhost"), &args, &dir),
+            None
+        );
+        // Rejects foreign host or unrelated command line.
+        assert_eq!(
+            singleton_lock_owned_pid("otherbox-4242", 9999, Some("myhost"), &args, &dir),
+            None
+        );
+        let unrelated = |_pid: u32| Some("/usr/libexec/some-daemon --foo".into());
+        assert_eq!(
+            singleton_lock_owned_pid("myhost-4242", 9999, Some("myhost"), &unrelated, &dir),
+            None
+        );
     }
 }

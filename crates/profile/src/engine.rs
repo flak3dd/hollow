@@ -158,6 +158,7 @@ impl Engine {
         let mut args = vec![
             format!("--user-data-dir={}", opts.user_data_dir.display()),
             format!("--remote-debugging-port={}", opts.debug_port),
+            "--remote-debugging-address=127.0.0.1".into(),
             "--no-first-run".into(),
             "--no-default-browser-check".into(),
             // Suppress the infobar that would otherwise reveal automation.
@@ -262,17 +263,7 @@ impl Engine {
         }
 
         for arg in &settings.extra_args {
-            let name = arg
-                .split_once('=')
-                .map(|(n, _)| n)
-                .unwrap_or(arg.as_str())
-                .split_whitespace()
-                .next()
-                .unwrap_or_default();
-            if hollow_core::browser::RESERVED_ARGS
-                .iter()
-                .any(|r| r.eq_ignore_ascii_case(name))
-            {
+            if hollow_core::browser::is_reserved_arg(arg) {
                 tracing::debug!(arg, "dropped a reserved extra argument at launch");
                 continue;
             }

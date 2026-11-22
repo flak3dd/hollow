@@ -357,6 +357,13 @@ impl Toolset {
         ok(json!({ "stopped": true }))
     }
 
+    /// Lists every running profile and its CDP debug port.
+    #[tool]
+    pub async fn list_running(&self) -> Result<CallToolResult, McpError> {
+        let ports = self.launcher.running_ports().await;
+        ok(serde_json::to_value(ports).map_err(internal)?)
+    }
+
     /// Reports what a running profile's browser gives away about itself.
     ///
     /// Attaches to the running instance and evaluates a local probe, so the
@@ -913,7 +920,7 @@ mod tests {
             port: 1080,
             username: Some("alice".into()),
             password: Some("hunter2".into()),
-            socks_remote_dns: true,
+            socks_remote_dns: Some(true),
             expected_country: Some("PT".into()),
             expected_ip: None,
         }
@@ -1006,6 +1013,7 @@ mod tests {
             "set_appearance",
             "launch_profile",
             "stop_profile",
+            "list_running",
             "fingerprint_profile",
             "list_cookies",
             "import_cookies",
@@ -1102,7 +1110,7 @@ mod tests {
                     port: 8081,
                     // Carried over from the socks5 original; a plain HTTP proxy
                     // has no remote-DNS option, and the store says so.
-                    socks_remote_dns: false,
+                    socks_remote_dns: Some(false),
                     ..input()
                 },
             }))
@@ -1624,7 +1632,7 @@ mod launch_tool_tests {
                 port: 1080,
                 username: Some("alice".into()),
                 password: Some("hunter2".into()),
-                socks_remote_dns: true,
+                socks_remote_dns: Some(true),
                 expected_country: None,
                 expected_ip: None,
             })

@@ -8,10 +8,12 @@ description = "Per-profile proxy chaining and egress geo resolution for Hollow"
 
 [dependencies]
 hollow-core.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+webpki-roots = "1"
 
 [dev-dependencies]
 hollow-store.workspace = true

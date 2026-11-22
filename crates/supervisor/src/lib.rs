@@ -26,7 +26,7 @@ pub use lock::{
     clear_lock, clear_lock_if_owner, kill_pid, pid_is_alive, read_lock, terminate_pid, write_lock,
     LockState, ProfileLock, SupervisorError,
 };
-pub use spawn::{LaunchRequest, RunningInstance, Supervisor};
+pub use spawn::{terminate_instance, LaunchRequest, RunningInstance, Supervisor};
 
 use hollow_core::ProfileId;
 use std::collections::HashMap;

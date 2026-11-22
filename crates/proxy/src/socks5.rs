@@ -321,7 +321,10 @@ pub fn read_address(r: &mut impl Read, atyp: u8) -> Result<TargetAddr, WireError
             }
             let b = read_exact(r, n)?;
             match String::from_utf8(b) {
-                Ok(s) => Ok(TargetAddr::Domain(s)),
+                Ok(s) if s.chars().all(|c| !c.is_control() && !c.is_whitespace()) => {
+                    Ok(TargetAddr::Domain(s))
+                }
+                Ok(_) => Err(WireError::BadAddressType(ATYP_DOMAIN)),
                 // Not valid UTF-8, so not a hostname we can forward. Punycode
                 // names are ASCII and survive; anything else is refused.
                 Err(_) => Err(WireError::BadAddressType(ATYP_DOMAIN)),

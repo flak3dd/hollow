@@ -230,7 +230,9 @@ async function api(method, path, body) {
   let parsed = null;
   try { parsed = text ? JSON.parse(text) : null; } catch (_) { /* not json */ }
   if (!res.ok) {
-    const msg = parsed && parsed.error ? parsed.error : res.status + " " + res.statusText;
+    const msg = parsed && (parsed.message || parsed.error)
+      ? (parsed.message || parsed.error)
+      : res.status + " " + res.statusText;
     throw new Error(msg);
   }
   return parsed;
@@ -459,7 +461,7 @@ document.getElementById("new-profile").addEventListener("submit", async (e) => {
     const ua = (form.user_agent.value || "").trim();
     const payload = { name };
     if (ua) {
-      payload.settings = { user_agent: ua };
+      payload.settings = { user_agent: ua, homepage: "https://amiunique.org/" };
     }
     await api("POST", "/profiles", payload);
     form.reset();

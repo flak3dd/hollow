@@ -138,6 +138,7 @@ pub fn open(path: &Path, secrets: &SecretBox) -> Result<Connection, StoreError> 
     // WAL keeps readers from blocking the supervisor's writes.
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "secure_delete", "ON")?;
     migrate::apply(&conn, secrets)?;
     prove_the_key(&conn, secrets)?;
     Ok(conn)
@@ -1090,5 +1091,55 @@ mod tests {
         let conn = open_in_memory(&test_secrets()).unwrap();
         assert_eq!(schema_version(&conn).unwrap(), migrate::latest_version());
         assert!(migrate::latest_version() >= 3);
+    }
+
+    #[test]
+    fn populated_v5_personas_migrate_cleanly_to_v6() {
+        let dir = TempDir::new("v5-to-v6");
+        let db = dir.join("hollow.db");
+        let profile_id = ProfileId::new();
+        let persona_id = uuid::Uuid::new_v4().to_string();
+
+        // Build a populated v5 database (with the legacy `personas` table and
+        // `profiles.persona_id` column).
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch(V2_ADD).unwrap();
+            conn.execute_batch(V2_DROP).unwrap();
+            conn.execute_batch(V3_SETTINGS).unwrap();
+            conn.execute_batch(V4_COOKIE_STAGING).unwrap();
+            conn.execute_batch(V5_STORE_META).unwrap();
+            conn.execute_batch("PRAGMA user_version = 5").unwrap();
+            conn.execute(
+                "INSERT INTO personas (id, fields) VALUES (?1, ?2)",
+                params![
+                    persona_id,
+                    r#"{"email":"alice@example.com","phone":"+1-555-0100"}"#
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO profiles (id, name, persona_id, color, max_width, max_height, created_at, updated_at)
+                 VALUES (?1, 'v5-user', ?2, '#adb1eb', 1512, 982, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                params![profile_id.to_string(), persona_id],
+            )
+            .unwrap();
+        }
+
+        let secrets = test_secrets();
+        let conn = open(&db, &secrets).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 6);
+        let profile = get_profile(&conn, &profile_id).unwrap();
+        assert_eq!(profile.name, "v5-user");
+        assert!(
+            conn.prepare("SELECT * FROM personas LIMIT 1").is_err(),
+            "personas table must be dropped at v6"
+        );
+        assert!(
+            conn.prepare("SELECT persona_id FROM profiles LIMIT 1")
+                .is_err(),
+            "profiles.persona_id column must be dropped at v6"
+        );
     }
 }

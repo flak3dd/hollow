@@ -41,6 +41,12 @@ pub const RESERVED_ARGS: &[&str] = &[
     "--remote-debugging-port",
     "--remote-debugging-address",
     "--proxy-server",
+    "--no-proxy-server",
+    "--proxy-bypass-list",
+    "--proxy-auto-detect",
+    "--proxy-pac-url",
+    "--remote-debugging-pipe",
+    "--remote-allow-origins",
     "--host-resolver-rules",
     "--no-first-run",
     "--no-default-browser-check",
@@ -48,12 +54,35 @@ pub const RESERVED_ARGS: &[&str] = &[
     // `--load-extension` it sees, so one in `extra_args` would silently drop
     // the theme extension and every custom extension, or vice versa.
     "--load-extension",
+    "--disable-extensions-except",
     // Would silently undo every extension, including the theme.
     "--disable-extensions",
     // Managed through `BrowserSettings::homepage`. A free-form override would
     // disagree with Preferences / startup URLs Hollow writes at launch.
     "--homepage",
 ];
+
+/// Returns `true` when `arg` names an entry in [`RESERVED_ARGS`], matching
+/// both `--flag` and single-dash `-flag` Chromium switch aliases, with or
+/// without an `=` value or whitespace-separated argument, case-insensitively.
+pub fn is_reserved_arg(arg: &str) -> bool {
+    let token = arg
+        .trim_start()
+        .split_once('=')
+        .map(|(n, _)| n)
+        .unwrap_or(arg.trim_start())
+        .split_whitespace()
+        .next()
+        .unwrap_or_default();
+    let bare = token.trim_start_matches('-');
+    if bare.is_empty() || !token.starts_with('-') {
+        return false;
+    }
+    let normalized = format!("--{bare}");
+    RESERVED_ARGS
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(&normalized))
+}
 
 /// Maximum number of extra arguments, as a denial-of-service guard on the
 /// command line itself.
@@ -444,18 +473,7 @@ impl BrowserSettings {
                     reason: "it contains a line break or a null byte",
                 });
             }
-            // The name is everything up to the first `=` or whitespace, so
-            // `--proxy-server=x`, `--proxy-server x` and a leading-space variant
-            // all reduce to the same reserved name. A deny list that only
-            // matched one spelling would be bypassed by using another.
-            let name = arg
-                .split_once('=')
-                .map(|(n, _)| n)
-                .unwrap_or(arg.as_str())
-                .split_whitespace()
-                .next()
-                .unwrap_or_default();
-            if RESERVED_ARGS.iter().any(|r| r.eq_ignore_ascii_case(name)) {
+            if is_reserved_arg(arg) {
                 return Err(DomainError::ReservedArg {
                     arg: truncate_for_error(arg),
                 });
@@ -486,6 +504,12 @@ impl BrowserSettings {
                 return Err(DomainError::InvalidExtensionPath {
                     path: truncate_for_error(ext),
                     reason: "it contains a control character",
+                });
+            }
+            if ext.contains(',') {
+                return Err(DomainError::InvalidExtensionPath {
+                    path: truncate_for_error(ext),
+                    reason: "it contains a comma, which splits --load-extension paths",
                 });
             }
         }
@@ -736,7 +760,10 @@ mod tests {
         for flag in [
             "--user-data-dir=/tmp/shared",
             "--user-data-dir /tmp/shared",
+            "-proxy-server=socks5://elsewhere:1080",
+            "--no-proxy-server",
             "--remote-debugging-port=9222",
+            "--remote-debugging-pipe",
             "--proxy-server=socks5://elsewhere:1080",
             "--host-resolver-rules=MAP * 127.0.0.1:1",
             "--no-first-run",
@@ -1094,6 +1121,18 @@ mod tests {
     fn a_control_character_in_an_extension_path_is_rejected() {
         let s = BrowserSettings {
             extensions: vec!["/opt/ext/bad\0dir".into()],
+            ..Default::default()
+        };
+        assert!(matches!(
+            s.validate(),
+            Err(DomainError::InvalidExtensionPath { .. })
+        ));
+    }
+
+    #[test]
+    fn a_comma_in_an_extension_path_is_rejected() {
+        let s = BrowserSettings {
+            extensions: vec!["/opt/ext/a,/opt/ext/b".into()],
             ..Default::default()
         };
         assert!(matches!(

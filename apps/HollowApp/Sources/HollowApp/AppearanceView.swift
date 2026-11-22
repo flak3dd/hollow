@@ -2,9 +2,7 @@
 //  AppearanceView.swift
 //  Hollow
 //
-//  Panel skin. Changes apply to the HTML panel and regenerate the browser
-//  theme extension, so both stay in step — the server derives the extension
-//  from this same record rather than letting the two be written separately.
+//  Panel skin and generated browser theme extension.
 //
 
 import SwiftUI
@@ -15,62 +13,85 @@ struct AppearanceView: View {
     @State private var loaded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            SectionLabel(text: "Appearance", trailing: "panel + browser theme")
-            Text("Apply updates the HTML panel immediately. Use Profile → Launch themed (or enable Preferences → Launch themed by default) so a running browser loads this skin as an engine extension.")
-                .font(Typo.small)
-                .foregroundStyle(Palette.textFaint)
-                .fixedSize(horizontal: false, vertical: true)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Appearance")
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(Palette.text)
+                    Text("Choose a skin for the web panel and themed browser launches. Hollow’s workspace colors are controlled separately in Preferences.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    preview
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel(text: "Skin")
+                    Card {
+                        VStack(alignment: .leading, spacing: 14) {
+                            skinPicker("Theme", options: Theme.allCases, selected: $draft.theme)
+                            skinPicker("Accent", options: Accent.allCases, selected: $draft.accent)
+                            skinPicker("Corners", options: Radius.allCases, selected: $draft.radius)
+                            skinPicker("Density", options: Density.allCases, selected: $draft.density)
 
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionLabel(text: "Skin")
-                        Card {
-                            VStack(alignment: .leading, spacing: 13) {
-                                FieldRow(label: "Theme") {
-                                    segmented(Theme.allCases, selected: $draft.theme)
-                                }
-                                FieldRow(label: "Accent") {
-                                    segmented(Accent.allCases, selected: $draft.accent)
-                                }
-                                FieldRow(label: "Corners") {
-                                    segmented(Radius.allCases, selected: $draft.radius)
-                                }
-                                FieldRow(label: "Density") {
-                                    segmented(Density.allCases, selected: $draft.density)
-                                }
+                            Rectangle().fill(Palette.stroke).frame(height: 1)
 
-                                Rectangle().fill(Palette.stroke).frame(height: 1)
+                            if !model.serverState.isRunning {
+                                Text("Start the server to load and apply appearance settings.")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else if draft != model.skin {
+                                Text("Unsaved changes")
+                                    .font(Typo.small.weight(.medium))
+                                    .foregroundStyle(Palette.text)
+                            } else {
+                                Text("No local changes")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                            }
 
-                                HStack(spacing: 9) {
-                                    Button {
-                                        Task { await model.setSkin(draft) }
-                                    } label: {
-                                        Text("Apply")
+                            HStack(spacing: 9) {
+                                Button("Apply skin") {
+                                    Task { await model.setSkin(draft) }
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                                .keyboardShortcut(.defaultAction)
+                                .disabled(!model.serverState.isRunning)
+
+                                if draft != model.skin {
+                                    Button("Revert changes") {
+                                        draft = model.skin
                                     }
-                                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-                                    .keyboardShortcut(.defaultAction)
-                                    .disabled(!model.serverState.isRunning)
-
-                                    if draft != model.skin {
-                                        Button {
-                                            draft = model.skin
-                                        } label: {
-                                            Text("Revert")
-                                        }
-                                        .buttonStyle(SlabButtonStyle())
-                                    }
+                                    .buttonStyle(SlabButtonStyle())
                                 }
                             }
                         }
                     }
                 }
+
+                preview
+
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel(text: "How it applies")
+                    Card {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Apply saves the skin for the web panel. To use it in a browser, launch the profile with Launch themed; a browser already running must be relaunched.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Themed launch requires a compatible engine pinned in Hollow’s data root. Theme and accent affect the browser; corners and density apply to the panel only. See Help for setup notes.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
             }
+            .frame(maxWidth: 800, alignment: .leading)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task(id: model.skin) {
             // Seed from the server, but not on every keystroke: the draft is the
@@ -81,77 +102,65 @@ struct AppearanceView: View {
         }
     }
 
-    // MARK: - Segmented controls
-
-    /// A row of choices, over the raw values the server stores.
-    ///
-    /// Generic over the enum rather than written four times: all four skin
-    /// enums are `RawRepresentable` with `String` values, and the caption is
-    /// the capitalised raw value, which is already what the panel shows.
-    private func segmented<T: Hashable & RawRepresentable>(
-        _ options: [T],
+    /// Native menu pickers provide keyboard and accessibility selection semantics
+    /// and remain usable when the detail pane is narrow.
+    private func skinPicker<T: Hashable & RawRepresentable>(
+        _ label: String,
+        options: [T],
         selected: Binding<T>
     ) -> some View where T.RawValue == String {
-        HStack(spacing: 5) {
-            ForEach(options, id: \.self) { option in
-                let isOn = option == selected.wrappedValue
-                Button {
-                    selected.wrappedValue = option
-                } label: {
-                    Text(option.rawValue.capitalized)
-                        .font(Typo.small)
-                        .foregroundStyle(isOn ? Palette.void : Palette.textDim)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(isOn ? Palette.accent : Color.white.opacity(0.05))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(isOn ? .clear : Palette.stroke, lineWidth: 1)
-                        )
-                        .contentShape(Rectangle())
+        HStack(alignment: .center, spacing: 12) {
+            Text(label)
+                .font(Typo.body)
+                .foregroundStyle(Palette.text)
+            Spacer(minLength: 12)
+            Picker(label, selection: selected) {
+                ForEach(options, id: \.self) { option in
+                    Text(option.rawValue.capitalized).tag(option)
                 }
-                .buttonStyle(.plain)
             }
-            Spacer()
+            .labelsHidden()
+            .accessibilityLabel(label)
+            .pickerStyle(.menu)
+            .frame(maxWidth: 200)
         }
     }
 
-    // MARK: - Preview
-
     private var preview: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Preview")
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Preview", trailing: "illustrative")
             Card {
-                HStack(spacing: 10) {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                HStack(spacing: 12) {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(accentColor)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 26, height: 26)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Sample profile")
                             .font(Typo.value)
                             .foregroundStyle(Palette.text)
-                        Text(draft.theme.rawValue.capitalized + " · " + draft.accent.rawValue)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
+                        Text("\(draft.theme.rawValue.capitalized) theme · \(draft.accent.rawValue.capitalized) accent")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Spacer()
-                    Text("Apply")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.void)
+                    Spacer(minLength: 0)
+                    Text("Sample")
+                        .font(Typo.small.weight(.medium))
+                        .foregroundStyle(Color.black.opacity(0.85))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
                         .background(accentColor)
                         .clipShape(RoundedRectangle(cornerRadius: radiusValue, style: .continuous))
+                        .accessibilityLabel("Sample shape: \(draft.radius.rawValue)")
                 }
             }
+            Text("This sample illustrates accent and corners, not the complete panel or browser.")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
         }
     }
 
-    /// The accent swatch, in the same order the CSS uses so the preview cannot
-    /// disagree with the panel.
     private var accentColor: Color {
         switch draft.accent {
         case .indigo: Color(red: 0.486, green: 0.545, blue: 0.965)

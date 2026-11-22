@@ -96,7 +96,7 @@ pub async fn apply_overrides(
     client: &CdpClient,
     overrides: &PostLaunchOverrides,
 ) -> Result<(), OverrideError> {
-    apply_via(client, None, overrides, false).await
+    apply_via(client, None, overrides, false, false).await
 }
 
 /// Applies the profile's overrides on an auxiliary CDP connection (such as the
@@ -106,7 +106,35 @@ pub async fn apply_overrides_tolerant(
     client: &CdpClient,
     overrides: &PostLaunchOverrides,
 ) -> Result<(), OverrideError> {
-    apply_via(client, None, overrides, true).await
+    apply_via(client, None, overrides, true, false).await
+}
+
+/// Queries Chrome's native `User-Agent` when `accept_languages` must be applied
+/// without a custom UA override, since CDP `Network.setUserAgentOverride`
+/// requires a non-absent `userAgent` string.
+async fn native_user_agent(client: &CdpClient, session: Option<&str>) -> Option<String> {
+    if let Ok(v) = send_via(client, None, "Browser.getVersion", json!({})).await {
+        if let Some(ua) = v.get("userAgent").and_then(|u| u.as_str()) {
+            if !ua.is_empty() {
+                return Some(ua.to_string());
+            }
+        }
+    }
+    if let Ok(v) = send_via(
+        client,
+        session,
+        "Runtime.evaluate",
+        json!({ "expression": "navigator.userAgent", "returnByValue": true }),
+    )
+    .await
+    {
+        if let Some(ua) = v.pointer("/result/value").and_then(|u| u.as_str()) {
+            if !ua.is_empty() {
+                return Some(ua.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Sends `method` on the connection itself, or inside a flattened session.
@@ -142,6 +170,7 @@ async fn apply_via(
     session: Option<&str>,
     overrides: &PostLaunchOverrides,
     tolerant: bool,
+    is_worker: bool,
 ) -> Result<(), OverrideError> {
     if let Some(tz) = &overrides.timezone {
         send_override(
@@ -173,67 +202,72 @@ async fn apply_via(
     }
 
     if needs_user_agent || needs_languages {
-        // `setUserAgentOverride` replaces the whole identity, so a field left
-        // out of the params keeps Chrome's current value rather than becoming
-        // empty. Both keys are always present when languages are set, because
-        // omitting `acceptLanguage` here would undo the locale override above.
-        let mut params = json!({});
-        if let Some(ua) = &overrides.user_agent {
-            params["userAgent"] = json!(ua);
-            let platform = derive_platform(ua);
-            if !platform.is_empty() {
-                params["platform"] = json!(platform);
+        let resolved_ua = match &overrides.user_agent {
+            Some(ua) => Some(ua.clone()),
+            None => native_user_agent(client, session).await,
+        };
+        if let Some(ua) = resolved_ua {
+            let mut params = json!({ "userAgent": ua });
+            if needs_user_agent {
+                let platform = derive_platform(&ua);
+                if !platform.is_empty() {
+                    params["platform"] = json!(platform);
+                }
+                if let Some(metadata) = derive_user_agent_metadata(&ua) {
+                    params["userAgentMetadata"] = metadata;
+                }
             }
-            if let Some(metadata) = derive_user_agent_metadata(ua) {
-                params["userAgentMetadata"] = metadata;
+            if let Some(langs) = &overrides.accept_languages {
+                params["acceptLanguage"] = json!(strip_quality_values(langs));
             }
-        }
-        if let Some(langs) = &overrides.accept_languages {
-            params["acceptLanguage"] = json!(strip_quality_values(langs));
-        }
-        send_override(
-            client,
-            session,
-            "Network.setUserAgentOverride",
-            params.clone(),
-            "user_agent",
-            tolerant,
-        )
-        .await?;
-        // The Emulation alias of the same override reaches the renderer's
-        // `navigator` on some Chrome builds where the Network form alone does
-        // not. It is the same setting, so a failure is not fatal to the
-        // identity: the Network form is the one the headers depend on.
-        if let Err(e) = send_via(client, session, "Emulation.setUserAgentOverride", params).await {
-            tracing::debug!(error = %e, "the renderer-side user agent alias did not land");
-        }
-    }
-
-    if let Some(geo) = &overrides.geolocation {
-        send_override(
-            client,
-            session,
-            "Emulation.setGeolocationOverride",
-            json!({
-                "latitude": geo.latitude,
-                "longitude": geo.longitude,
-                "accuracy": geo.accuracy_metres,
-            }),
-            "geolocation",
-            tolerant,
-        )
-        .await?;
-    }
-
-    if let Some(ua) = &overrides.user_agent {
-        if is_mobile_user_agent(ua) {
-            let _ = send_via(
+            send_override(
                 client,
                 session,
-                "Emulation.setTouchEmulationEnabled",
-                json!({ "enabled": true, "maxTouchPoints": 5 }),
+                "Network.setUserAgentOverride",
+                params.clone(),
+                "user_agent",
+                tolerant,
             )
-            .await;
+            .await?;
+            // The Emulation alias of the same override reaches the renderer's
+            // `navigator` on some Chrome builds where the Network form alone does
+            // not. It is the same setting, so a failure is not fatal to the
+            // identity: the Network form is the one the headers depend on.
+            if let Err(e) =
+                send_via(client, session, "Emulation.setUserAgentOverride", params).await
+            {
+                tracing::debug!(error = %e, "the renderer-side user agent alias did not land");
+            }
+        }
+    }
+
+    if !is_worker {
+        if let Some(geo) = &overrides.geolocation {
+            send_override(
+                client,
+                session,
+                "Emulation.setGeolocationOverride",
+                json!({
+                    "latitude": geo.latitude,
+                    "longitude": geo.longitude,
+                    "accuracy": geo.accuracy_metres,
+                }),
+                "geolocation",
+                tolerant,
+            )
+            .await?;
+        }
+
+        if let Some(ua) = &overrides.user_agent {
+            if is_mobile_user_agent(ua) {
+                let _ = send_via(
+                    client,
+                    session,
+                    "Emulation.setTouchEmulationEnabled",
+                    json!({ "enabled": true, "maxTouchPoints": 5 }),
+                )
+                .await;
+            }
         }
     }
 
@@ -247,7 +281,17 @@ async fn apply_via(
         .await;
     }
 
-    if let Some(source) = build_footprint_script(overrides) {
+    if is_worker {
+        if let Some(source) = build_worker_footprint_script(overrides) {
+            let _ = send_via(
+                client,
+                session,
+                "Runtime.evaluate",
+                json!({ "expression": source, "returnByValue": false }),
+            )
+            .await;
+        }
+    } else if let Some(source) = build_footprint_script(overrides) {
         let _ = send_via(client, session, "Page.enable", json!({})).await;
         send_override(
             client,
@@ -563,15 +607,16 @@ async fn apply_to_attached(
         .and_then(|w| w.as_bool())
         .unwrap_or(false);
 
-    // Pages and out-of-process iframes carry a `navigator` a page can read;
-    // workers and the browser's own plumbing do not, so only these two pay
-    // the round trips. Tolerant mode: a target that shares a renderer with
-    // one we already overridden may refuse a duplicate override, and that
-    // refusal is the state we wanted.
-    if kind == "page" || kind == "iframe" {
-        if let Err(e) = apply_via(client, Some(session), overrides, true).await {
+    // Pages, out-of-process iframes, and workers all carry a navigator /
+    // WebGL context that fingerprinting scripts inspect. Tolerant mode: a
+    // target that shares a renderer with one already overridden may refuse
+    // a duplicate override, and that refusal is the state we wanted.
+    let is_worker = matches!(kind, "worker" | "shared_worker" | "service_worker");
+    if kind == "page" || kind == "iframe" || is_worker {
+        if let Err(e) = apply_via(client, Some(session), overrides, true, is_worker).await {
             tracing::warn!(
                 session,
+                kind,
                 error = %e,
                 "could not apply the profile's overrides to a new target"
             );
@@ -964,15 +1009,8 @@ fn is_mobile_user_agent(ua: &str) -> bool {
         || lower.contains("android")
 }
 
-/// Builds the document-start hardware footprint script for `Page.addScriptToEvaluateOnNewDocument`.
-///
-/// Returns `None` when no hardware or WebGL footprint fields are enabled so an
-/// unconfigured profile injects nothing into pages.
-pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String> {
-    if !has_hardware_footprint(overrides) {
-        return None;
-    }
-
+/// Shared JavaScript helpers for hardware footprint and native-function cloaking.
+fn footprint_config_json(overrides: &PostLaunchOverrides) -> serde_json::Value {
     let raw64 = overrides.noise_seed.unwrap_or(0x9E37_79B9);
     let folded = ((raw64 >> 32) as u32) ^ (raw64 as u32);
     let seed = if folded == 0 { 0x9E37_79B9 } else { folded };
@@ -996,7 +1034,7 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
         .as_deref()
         .map(derive_platform)
         .filter(|p| !p.is_empty());
-    let cfg = json!({
+    json!({
         "userAgent": overrides.user_agent,
         "platform": platform,
         "cores": overrides.hardware_concurrency,
@@ -1011,14 +1049,34 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
         "audioNoise": overrides.audio_noise,
         "clientRectsNoise": overrides.client_rects_noise,
         "mediaDevicesSpoof": overrides.media_devices_spoof,
-        "seed": if seed == 0 { 0x9E37_79B9u32 } else { seed },
-    });
+        "seed": seed,
+    })
+}
 
+/// Builds the document-start hardware footprint script for `Page.addScriptToEvaluateOnNewDocument`.
+///
+/// Returns `None` when no hardware or WebGL footprint fields are enabled so an
+/// unconfigured profile injects nothing into pages.
+///
+/// Stores state inside the IIFE closure (and a non-enumerable symbol on
+/// `Function.prototype.toString` rather than any `window` global), uses
+/// concise object-method wrappers so `.prototype` is `undefined` and
+/// `.name`/`.length` match V8 built-ins, and clones canvases offscreen in
+/// `toDataURL`/`toBlob` so repeat readbacks remain consistent without mutating
+/// or un-XORing live canvas pixels.
+pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String> {
+    if !has_hardware_footprint(overrides) {
+        return None;
+    }
+
+    let cfg = footprint_config_json(overrides);
     Some(format!(
         r#"(() => {{
   const nextCfg = {cfg};
-  if (window.__hollowFootprintState) {{
-    window.__hollowFootprintState.apply(nextCfg);
+  const STATE_SYM = Symbol.for('v8::fp::state');
+  const existing = Function.prototype.toString && Function.prototype.toString[STATE_SYM];
+  if (existing && typeof existing.apply === 'function') {{
+    existing.apply(nextCfg);
     return;
   }}
   const nativeToString = Function.prototype.toString;
@@ -1029,12 +1087,14 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     }}
     return fn;
   }};
-  const patchedToString = markNative(function toString() {{
-    if (typeof this === 'function' && cloaked.has(this)) {{
-      return cloaked.get(this);
+  const patchedToString = markNative(({{
+    toString() {{
+      if (typeof this === 'function' && cloaked.has(this)) {{
+        return cloaked.get(this);
+      }}
+      return nativeToString.apply(this, arguments);
     }}
-    return nativeToString.apply(this, arguments);
-  }}, 'toString');
+  }}).toString, 'toString');
   Object.defineProperty(Function.prototype, 'toString', {{
     value: patchedToString,
     writable: true,
@@ -1043,13 +1103,15 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
   }});
   const defineGetter = (proto, prop, val) => {{
     if (!proto) return;
-    const getter = markNative(function () {{ return val; }}, `get ${{prop}}`);
+    const rawGetter = Object.getOwnPropertyDescriptor({{ get [prop]() {{ return val; }} }}, prop).get;
+    const getter = markNative(rawGetter, `get ${{prop}}`);
     Object.defineProperty(proto, prop, {{
       get: getter,
       enumerable: true,
       configurable: true
     }});
   }};
+  const noisedAudio = new WeakMap();
   const state = {{
     cfg: nextCfg,
     webglPatched: false,
@@ -1098,12 +1160,14 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
         const patchWebGL = (proto) => {{
           if (!proto || typeof proto.getParameter !== 'function') return;
           const orig = proto.getParameter;
-          const wrapped = markNative(function getParameter(pname) {{
-            const c = state.cfg;
-            if (pname === 37445 && c.webglVendor != null) return c.webglVendor;
-            if (pname === 37446 && c.webglRenderer != null) return c.webglRenderer;
-            return orig.apply(this, arguments);
-          }}, 'getParameter');
+          const wrapped = markNative(({{
+            getParameter(pname) {{
+              const c = state.cfg;
+              if (pname === 37445 && c.webglVendor != null) return c.webglVendor;
+              if (pname === 37446 && c.webglRenderer != null) return c.webglRenderer;
+              return orig.apply(this, arguments);
+            }}
+          }}).getParameter, 'getParameter');
           Object.defineProperty(proto, 'getParameter', {{
             value: wrapped,
             writable: true,
@@ -1127,60 +1191,109 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
           }}
           return img;
         }};
-        const wrappedGetImageData = markNative(function getImageData() {{
-          return perturbImageData(origGetImageData.apply(this, arguments));
-        }}, 'getImageData');
+        const wrappedGetImageData = markNative(({{
+          getImageData(sx, sy, sw, sh) {{
+            return perturbImageData(origGetImageData.apply(this, arguments));
+          }}
+        }}).getImageData, 'getImageData');
         Object.defineProperty(CanvasRenderingContext2D.prototype, 'getImageData', {{
           value: wrappedGetImageData,
           writable: true,
           configurable: true
         }});
+        const cloneNoisedCanvas = (sourceCanvas) => {{
+          if (!sourceCanvas || sourceCanvas.width <= 0 || sourceCanvas.height <= 0 || typeof document === 'undefined') return null;
+          try {{
+            const clone = document.createElement('canvas');
+            clone.width = sourceCanvas.width;
+            clone.height = sourceCanvas.height;
+            const cctx = clone.getContext('2d');
+            if (!cctx) return null;
+            cctx.drawImage(sourceCanvas, 0, 0);
+            const w = Math.min(clone.width, 16);
+            const h = Math.min(clone.height, 16);
+            const img = origGetImageData.call(cctx, 0, 0, w, h);
+            perturbImageData(img);
+            cctx.putImageData(img, 0, 0);
+            return clone;
+          }} catch (_) {{
+            return null;
+          }}
+        }};
         if (typeof HTMLCanvasElement !== 'undefined') {{
           const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
-          const wrappedToDataURL = markNative(function toDataURL() {{
-            if (state.cfg.canvasNoise) {{
-              try {{
-                const ctx = this.getContext('2d');
-                if (ctx && this.width > 0 && this.height > 0) {{
-                  const w = Math.min(this.width, 16);
-                  const h = Math.min(this.height, 16);
-                  const img = origGetImageData.call(ctx, 0, 0, w, h);
-                  perturbImageData(img);
-                  ctx.putImageData(img, 0, 0);
-                }}
-              }} catch (_) {{}}
+          const wrappedToDataURL = markNative(({{
+            toDataURL() {{
+              if (state.cfg.canvasNoise) {{
+                const clone = cloneNoisedCanvas(this);
+                if (clone) return origToDataURL.apply(clone, arguments);
+              }}
+              return origToDataURL.apply(this, arguments);
             }}
-            return origToDataURL.apply(this, arguments);
-          }}, 'toDataURL');
+          }}).toDataURL, 'toDataURL');
           Object.defineProperty(HTMLCanvasElement.prototype, 'toDataURL', {{
             value: wrappedToDataURL,
             writable: true,
             configurable: true
           }});
+          if (typeof HTMLCanvasElement.prototype.toBlob === 'function') {{
+            const origToBlob = HTMLCanvasElement.prototype.toBlob;
+            const wrappedToBlob = markNative(({{
+              toBlob(callback) {{
+                if (state.cfg.canvasNoise) {{
+                  const clone = cloneNoisedCanvas(this);
+                  if (clone) return origToBlob.apply(clone, arguments);
+                }}
+                return origToBlob.apply(this, arguments);
+              }}
+            }}).toBlob, 'toBlob');
+            Object.defineProperty(HTMLCanvasElement.prototype, 'toBlob', {{
+              value: wrappedToBlob,
+              writable: true,
+              configurable: true
+            }});
+          }}
         }}
       }}
       if (!this.audioPatched && cfg.audioNoise && typeof AudioBuffer !== 'undefined' && AudioBuffer.prototype) {{
         this.audioPatched = true;
-        const origGetChannelData = AudioBuffer.prototype.getChannelData;
-        const wrappedGetChannelData = markNative(function getChannelData() {{
-          const data = origGetChannelData.apply(this, arguments);
+        const perturbAudio = (buf) => {{
           const c = state.cfg;
-          if (c.audioNoise && data && data.length > 0 && data.__hollowNoisedSeed !== c.seed) {{
-            Object.defineProperty(data, '__hollowNoisedSeed', {{ value: c.seed, configurable: true, writable: true, enumerable: false }});
-            let s = (c.seed >>> 0) || 0x9e3779b9;
-            const step = Math.max(1, (s & 0x1f) + 7);
-            for (let i = 0; i < data.length; i += step) {{
-              s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
-              data[i] += ((s & 0x0f) - 8) * 1e-7;
-            }}
+          if (!c.audioNoise || !buf || !buf.length || noisedAudio.get(buf) === c.seed) return buf;
+          noisedAudio.set(buf, c.seed);
+          let s = (c.seed >>> 0) || 0x9e3779b9;
+          const step = Math.max(1, (s & 0x1f) + 7);
+          for (let i = 0; i < buf.length; i += step) {{
+            s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+            buf[i] += ((s & 0x0f) - 8) * 1e-7;
           }}
-          return data;
-        }}, 'getChannelData');
+          return buf;
+        }};
+        const origGetChannelData = AudioBuffer.prototype.getChannelData;
+        const wrappedGetChannelData = markNative(({{
+          getChannelData(channel) {{
+            return perturbAudio(origGetChannelData.apply(this, arguments));
+          }}
+        }}).getChannelData, 'getChannelData');
         Object.defineProperty(AudioBuffer.prototype, 'getChannelData', {{
           value: wrappedGetChannelData,
           writable: true,
           configurable: true
         }});
+        if (typeof AudioBuffer.prototype.copyFromChannel === 'function') {{
+          const origCopyFrom = AudioBuffer.prototype.copyFromChannel;
+          const wrappedCopyFrom = markNative(({{
+            copyFromChannel(destination, channelNumber) {{
+              origCopyFrom.apply(this, arguments);
+              perturbAudio(destination);
+            }}
+          }}).copyFromChannel, 'copyFromChannel');
+          Object.defineProperty(AudioBuffer.prototype, 'copyFromChannel', {{
+            value: wrappedCopyFrom,
+            writable: true,
+            configurable: true
+          }});
+        }}
       }}
       if (!this.rectsPatched && cfg.clientRectsNoise && typeof Element !== 'undefined' && typeof DOMRect !== 'undefined') {{
         this.rectsPatched = true;
@@ -1194,9 +1307,11 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
           if (!proto) return;
           if (typeof proto.getBoundingClientRect === 'function') {{
             const origBCR = proto.getBoundingClientRect;
-            const wrappedBCR = markNative(function getBoundingClientRect() {{
-              return perturbRect(origBCR.apply(this, arguments));
-            }}, 'getBoundingClientRect');
+            const wrappedBCR = markNative(({{
+              getBoundingClientRect() {{
+                return perturbRect(origBCR.apply(this, arguments));
+              }}
+            }}).getBoundingClientRect, 'getBoundingClientRect');
             Object.defineProperty(proto, 'getBoundingClientRect', {{
               value: wrappedBCR,
               writable: true,
@@ -1205,26 +1320,40 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
           }}
           if (typeof proto.getClientRects === 'function') {{
             const origCR = proto.getClientRects;
-            const wrappedCR = markNative(function getClientRects() {{
-              const list = origCR.apply(this, arguments);
-              if (!state.cfg.clientRectsNoise || !list || !list.length) return list;
-              for (let i = 0; i < list.length; i++) {{
-                const p = perturbRect(list[i]);
-                try {{
-                  Object.defineProperties(list[i], {{
-                    x: {{ value: p.x, configurable: true }},
-                    y: {{ value: p.y, configurable: true }},
-                    width: {{ value: p.width, configurable: true }},
-                    height: {{ value: p.height, configurable: true }},
-                    top: {{ value: p.top, configurable: true }},
-                    right: {{ value: p.right, configurable: true }},
-                    bottom: {{ value: p.bottom, configurable: true }},
-                    left: {{ value: p.left, configurable: true }}
+            const wrappedCR = markNative(({{
+              getClientRects() {{
+                const list = origCR.apply(this, arguments);
+                if (!state.cfg.clientRectsNoise || !list || !list.length) return list;
+                const rects = [];
+                for (let i = 0; i < list.length; i++) {{
+                  rects.push(perturbRect(list[i]));
+                }}
+                const fakeProto = typeof DOMRectList !== 'undefined' ? DOMRectList.prototype : Array.prototype;
+                const fakeList = Object.create(fakeProto);
+                for (let i = 0; i < rects.length; i++) {{
+                  Object.defineProperty(fakeList, i, {{ value: rects[i], enumerable: true, configurable: true }});
+                }}
+                const lenDesc = Object.getOwnPropertyDescriptor({{ get length() {{ return rects.length; }} }}, 'length');
+                Object.defineProperty(fakeList, 'length', {{
+                  get: markNative(lenDesc.get, 'get length'),
+                  enumerable: true,
+                  configurable: true
+                }});
+                Object.defineProperty(fakeList, 'item', {{
+                  value: markNative(({{ item(index) {{ return rects[index >>> 0] || null; }} }}).item, 'item'),
+                  enumerable: true,
+                  configurable: true
+                }});
+                if (typeof Symbol !== 'undefined' && Symbol.iterator) {{
+                  Object.defineProperty(fakeList, Symbol.iterator, {{
+                    value: markNative(({{ [Symbol.iterator]() {{ return rects[Symbol.iterator](); }} }})[Symbol.iterator], 'values'),
+                    enumerable: false,
+                    configurable: true
                   }});
-                }} catch (_) {{}}
+                }}
+                return fakeList;
               }}
-              return list;
-            }}, 'getClientRects');
+            }}).getClientRects, 'getClientRects');
             Object.defineProperty(proto, 'getClientRects', {{
               value: wrappedCR,
               writable: true,
@@ -1238,32 +1367,36 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
       if (!this.mediaPatched && cfg.mediaDevicesSpoof && typeof MediaDevices !== 'undefined' && MediaDevices.prototype) {{
         this.mediaPatched = true;
         const origEnumerate = MediaDevices.prototype.enumerateDevices;
-        const wrappedEnumerate = markNative(function enumerateDevices() {{
-          const c = state.cfg;
-          if (!c.mediaDevicesSpoof) return origEnumerate.apply(this, arguments);
-          const mkDevice = (kind) => {{
-            const proto = (typeof MediaDeviceInfo !== 'undefined' && MediaDeviceInfo.prototype) ? MediaDeviceInfo.prototype : Object.prototype;
-            const obj = Object.create(proto);
-            Object.defineProperties(obj, {{
-              deviceId: {{ value: '', enumerable: true }},
-              kind: {{ value: kind, enumerable: true }},
-              label: {{ value: '', enumerable: true }},
-              groupId: {{ value: '', enumerable: true }},
-              toJSON: {{
-                value: markNative(function toJSON() {{
-                  return {{ deviceId: '', kind, label: '', groupId: '' }};
-                }}, 'toJSON'),
-                enumerable: false
-              }}
-            }});
-            return obj;
-          }};
-          return Promise.resolve([
-            mkDevice('audioinput'),
-            mkDevice('videoinput'),
-            mkDevice('audiooutput')
-          ]);
-        }}, 'enumerateDevices');
+        const wrappedEnumerate = markNative(({{
+          enumerateDevices() {{
+            const c = state.cfg;
+            if (!c.mediaDevicesSpoof) return origEnumerate.apply(this, arguments);
+            const mkDevice = (kind) => {{
+              const proto = (typeof MediaDeviceInfo !== 'undefined' && MediaDeviceInfo.prototype) ? MediaDeviceInfo.prototype : Object.prototype;
+              const obj = Object.create(proto);
+              Object.defineProperties(obj, {{
+                deviceId: {{ value: '', enumerable: true }},
+                kind: {{ value: kind, enumerable: true }},
+                label: {{ value: '', enumerable: true }},
+                groupId: {{ value: '', enumerable: true }},
+                toJSON: {{
+                  value: markNative(({{
+                    toJSON() {{
+                      return {{ deviceId: '', kind, label: '', groupId: '' }};
+                    }}
+                  }}).toJSON, 'toJSON'),
+                  enumerable: false
+                }}
+              }});
+              return obj;
+            }};
+            return Promise.resolve([
+              mkDevice('audioinput'),
+              mkDevice('videoinput'),
+              mkDevice('audiooutput')
+            ]);
+          }}
+        }}).enumerateDevices, 'enumerateDevices');
         Object.defineProperty(MediaDevices.prototype, 'enumerateDevices', {{
           value: wrappedEnumerate,
           writable: true,
@@ -1272,13 +1405,83 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
       }}
     }}
   }};
-  Object.defineProperty(window, '__hollowFootprintState', {{
+  Object.defineProperty(patchedToString, STATE_SYM, {{
     value: state,
-    configurable: false,
+    configurable: true,
     enumerable: false,
     writable: false
   }});
   state.apply(nextCfg);
+}})();"#
+    ))
+}
+
+/// Builds a worker-safe footprint script (`WorkerNavigator` and `OffscreenCanvas`
+/// WebGL) evaluated in Dedicated, Shared, and Service Worker contexts.
+pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<String> {
+    if !has_hardware_footprint(overrides) {
+        return None;
+    }
+    let cfg = footprint_config_json(overrides);
+    Some(format!(
+        r#"(() => {{
+  const cfg = {cfg};
+  const nativeToString = Function.prototype.toString;
+  const cloaked = new WeakMap();
+  const markNative = (fn, name) => {{
+    if (typeof fn === 'function') cloaked.set(fn, `function ${{name}}() {{ [native code] }}`);
+    return fn;
+  }};
+  const patchedToString = markNative(({{
+    toString() {{
+      if (typeof this === 'function' && cloaked.has(this)) return cloaked.get(this);
+      return nativeToString.apply(this, arguments);
+    }}
+  }}).toString, 'toString');
+  Object.defineProperty(Function.prototype, 'toString', {{
+    value: patchedToString,
+    writable: true,
+    configurable: true,
+    enumerable: false
+  }});
+  const defineGetter = (proto, prop, val) => {{
+    if (!proto) return;
+    const rawGetter = Object.getOwnPropertyDescriptor({{ get [prop]() {{ return val; }} }}, prop).get;
+    Object.defineProperty(proto, prop, {{
+      get: markNative(rawGetter, `get ${{prop}}`),
+      enumerable: true,
+      configurable: true
+    }});
+  }};
+  if (typeof WorkerNavigator !== 'undefined' && WorkerNavigator.prototype) {{
+    if (cfg.userAgent != null) {{
+      defineGetter(WorkerNavigator.prototype, 'userAgent', cfg.userAgent);
+      const appVer = cfg.userAgent.startsWith('Mozilla/') ? cfg.userAgent.slice(8) : cfg.userAgent;
+      defineGetter(WorkerNavigator.prototype, 'appVersion', appVer);
+    }}
+    if (cfg.platform != null) defineGetter(WorkerNavigator.prototype, 'platform', cfg.platform);
+    if (cfg.cores != null) defineGetter(WorkerNavigator.prototype, 'hardwareConcurrency', cfg.cores);
+    if (cfg.memory != null) defineGetter(WorkerNavigator.prototype, 'deviceMemory', cfg.memory);
+  }}
+  if (cfg.webglVendor != null || cfg.webglRenderer != null) {{
+    const patchGL = (proto) => {{
+      if (!proto || typeof proto.getParameter !== 'function') return;
+      const orig = proto.getParameter;
+      Object.defineProperty(proto, 'getParameter', {{
+        value: markNative(({{
+          getParameter(pname) {{
+            if (pname === 37445 && cfg.webglVendor != null) return cfg.webglVendor;
+            if (pname === 37446 && cfg.webglRenderer != null) return cfg.webglRenderer;
+            return orig.apply(this, arguments);
+          }}
+        }}).getParameter, 'getParameter'),
+        writable: true,
+        configurable: true
+      }});
+    }};
+    if (typeof WebGLRenderingContext !== 'undefined') patchGL(WebGLRenderingContext.prototype);
+    if (typeof WebGL2RenderingContext !== 'undefined') patchGL(WebGL2RenderingContext.prototype);
+  }}
 }})();"#
     ))
 }
@@ -1549,5 +1752,32 @@ mod tests {
         assert!(script.contains("getBoundingClientRect"));
         assert!(script.contains("getClientRects"));
         assert!(script.contains("Range.prototype"));
+    }
+
+    #[test]
+    fn footprint_script_has_no_global_leaks_and_hardens_canvas_audio_and_workers() {
+        let o = PostLaunchOverrides {
+            hardware_concurrency: Some(8),
+            canvas_noise: true,
+            audio_noise: true,
+            client_rects_noise: true,
+            media_devices_spoof: true,
+            webgl_vendor: Some("Google Inc. (NVIDIA)".into()),
+            webgl_renderer: Some(
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)".into(),
+            ),
+            ..Default::default()
+        };
+        let script = build_footprint_script(&o).expect("footprint script");
+        assert!(!script.contains("__hollowFootprintState"));
+        assert!(!script.contains("__hollowNoisedSeed"));
+        assert!(script.contains("toBlob"));
+        assert!(script.contains("copyFromChannel"));
+        assert!(script.contains("document.createElement('canvas')"));
+
+        let worker_script = build_worker_footprint_script(&o).expect("worker footprint script");
+        assert!(worker_script.contains("WorkerNavigator"));
+        assert!(worker_script.contains("WebGLRenderingContext"));
+        assert!(build_worker_footprint_script(&PostLaunchOverrides::default()).is_none());
     }
 }

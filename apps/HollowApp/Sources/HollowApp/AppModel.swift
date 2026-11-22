@@ -34,14 +34,20 @@ struct Banner: Identifiable, Equatable {
     var action: Action? = nil
 }
 
+enum WorkspaceDataState: Equatable {
+    case notLoaded, loading, loaded, failed
+}
+
 @MainActor
 @Observable
 final class AppModel {
-    let server = ServerController()
+    let server: ServerController
 
     private(set) var profiles: [Profile] = []
     private(set) var proxies: [ProxyView] = []
     private(set) var identities: [GeoIdentity] = []
+    /// Whether the main workspace lists completed their latest refresh.
+    private(set) var workspaceDataState: WorkspaceDataState = .notLoaded
     /// Recent archive export paths. Kept in memory and mirrored to
     /// `<dataRoot>/recent-archives.json` so Archives → Recent exports survives relaunch.
     private(set) var recentArchives: [ArchiveExport] = []
@@ -99,12 +105,29 @@ final class AppModel {
     /// ProfileDetailView reports this so nav/quit can confirm discard.
     private(set) var dirtyProfileDraftId: String?
 
-    init() {
+    /// Injection keeps previews and UI tests away from the user's real data
+    /// directory while preserving the normal application default.
+    init(server: ServerController = ServerController()) {
+        self.server = server
         recentArchives = Self.loadRecentArchives(from: server.dataRoot)
         agentPromptHistory = Self.loadAgentPromptHistory(from: server.dataRoot)
+        server.onUnexpectedExit = { [weak self] message in
+            guard let self else { return }
+            self.running.removeAll()
+            self.busy.removeAll()
+            self.checkingFingerprint.removeAll()
+            self.loadingCookies.removeAll()
+            self.importingCookies.removeAll()
+            self.cleanupAgentTasks()
+            self.banner = Banner(level: .failure, text: message)
+        }
     }
 
     var serverState: ServerState { server.state }
+
+    var hasCurrentWorkspaceData: Bool {
+        serverState.isRunning && workspaceDataState == .loaded
+    }
 
     var selectedProfile: Profile? {
         profiles.first { $0.id == selectedProfileId }
@@ -165,12 +188,14 @@ final class AppModel {
 
     func refresh() async {
         guard let api = server.api else {
+            workspaceDataState = serverState.isRunning ? .failed : .notLoaded
             profiles = []
             proxies = []
             identities = []
             running.removeAll()
             return
         }
+        workspaceDataState = .loading
         do {
             async let fetchedProfiles = api.listProfiles()
             async let fetchedProxies = api.listProxies()
@@ -182,7 +207,9 @@ final class AppModel {
             if let cfg = try? await api.getAgentConfig() { self.agentConfig = cfg }
             await syncRunningFromServer()
             syncSelection()
+            workspaceDataState = .loaded
         } catch {
+            workspaceDataState = .failed
             report(error, doing: "load your data")
         }
     }
@@ -241,9 +268,13 @@ final class AppModel {
     /// Stops every live browser without stopping the API server.
     func stopAllLiveBrowsers() async {
         let count = running.count
+        guard server.api != nil else {
+            banner = Banner(level: .failure, text: "Could not request browser stops because the server is unavailable.")
+            return
+        }
         await stopAllBrowsers()
         if count > 0 {
-            banner = Banner(level: .info, text: "Stopped \(count) browser\(count == 1 ? "" : "s").")
+            banner = Banner(level: .info, text: "Attempted to stop \(count) tracked browser\(count == 1 ? "" : "s"). Failures may not be reported; check server status and logs.")
         }
     }
 
@@ -262,6 +293,7 @@ final class AppModel {
         )
     }
 
+    @discardableResult
     func createProfile(
         name: String,
         color: String?,
@@ -269,8 +301,8 @@ final class AppModel {
         homepage: String? = nil,
         identityId: String? = nil,
         hardwarePreset: HardwareFootprintPreset? = nil
-    ) async {
-        guard let api = server.api else { return }
+    ) async -> Profile? {
+        guard let api = server.api else { return nil }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = trimmed.isEmpty ? uniqueName(basedOn: "New profile") : uniqueName(basedOn: trimmed)
         var settings = BrowserSettings.default
@@ -296,8 +328,10 @@ final class AppModel {
             selectedProfileId = created.id
             clearBatchSelection()
             banner = Banner(level: .success, text: "Created \(created.name).")
+            return created
         } catch {
             report(error, doing: "create that profile")
+            return nil
         }
     }
 
@@ -1084,7 +1118,7 @@ final class AppModel {
     }
 
     private func refreshAgentTaskLoop() {
-        guard let api = server.api else { return }
+        guard server.api != nil else { return }
         agentPollGeneration += 1
         let generation = agentPollGeneration
         agentPollingTask?.cancel()
@@ -1101,6 +1135,7 @@ final class AppModel {
             while true {
                 if Task.isCancelled { return }
                 guard let self else { return }
+                guard let api = self.server.api else { return }
                 // List (not only get-by-id) so MCP-started tasks and reattach
                 // after tab switches stay in sync with the API registry.
                 let previouslyLive: Set<String> = await MainActor.run {
@@ -1357,10 +1392,12 @@ struct ProfileDraft: Equatable {
     var id: String?
     var name: String = ""
     var color: String = "#adb1eb"
-    var geometry = WindowGeometry(maxWidth: 1280, maxHeight: 800, minWidth: nil, minHeight: nil)
+    var geometry = WindowGeometry(maxWidth: 1512, maxHeight: 982, minWidth: nil, minHeight: nil)
     var settings = BrowserSettings.default
     var proxyId: String?
     var identityId: String?
+
+    init() {}
 
     init(profile: Profile) {
         id = profile.id
@@ -1378,10 +1415,16 @@ struct ProfileDraft: Equatable {
     /// as a replacement. Attachment ids are always encoded (nil → JSON null) so
     /// selecting Proxy/Identity → None actually clears on the server.
     var spec: ProfileSpec {
-        ProfileSpec(
+        let sanitizedGeometry = WindowGeometry(
+            maxWidth: (geometry.maxWidth ?? 0) > 0 ? geometry.maxWidth : 1512,
+            maxHeight: (geometry.maxHeight ?? 0) > 0 ? geometry.maxHeight : 982,
+            minWidth: geometry.minWidth.flatMap { $0 > 0 ? $0 : nil },
+            minHeight: geometry.minHeight.flatMap { $0 > 0 ? $0 : nil }
+        )
+        return ProfileSpec(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             color: color.isEmpty ? nil : color,
-            geometry: geometry,
+            geometry: sanitizedGeometry,
             settings: settings,
             proxyId: proxyId,
             identityId: identityId
@@ -1389,7 +1432,15 @@ struct ProfileDraft: Equatable {
     }
 
     var isValid: Bool {
-        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        let maxW = geometry.maxWidth ?? 1512
+        let maxH = geometry.maxHeight ?? 982
+        guard maxW > 0, maxH > 0 else { return false }
+        if let minW = geometry.minWidth, (minW <= 0 || minW > maxW) { return false }
+        if let minH = geometry.minHeight, (minH <= 0 || minH > maxH) { return false }
+        return true
     }
 }
 
@@ -1452,12 +1503,23 @@ struct ProxyDraft: Equatable {
         !isNew && hadStoredCredentials && password.isEmpty && input != nil
     }
 
+    private var hostHasInvalidCharacters: Bool {
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedHost.unicodeScalars.contains {
+            CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
+        }
+    }
+
     /// The `ProxyInput` the API expects, or `nil` when the draft is not yet
     /// sendable.
     var input: ProxyInput? {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty, !trimmedHost.isEmpty, let port = parsedPort else {
+        guard !trimmedName.isEmpty,
+              !trimmedHost.isEmpty,
+              !hostHasInvalidCharacters,
+              let port = parsedPort
+        else {
             return nil
         }
 
@@ -1473,7 +1535,7 @@ struct ProxyDraft: Equatable {
             port: port,
             username: trimmedUser.isEmpty ? nil : trimmedUser,
             password: password.isEmpty ? nil : password,
-            socksRemoteDns: socksRemoteDns,
+            socksRemoteDns: kind == .socks5 ? socksRemoteDns : false,
             expectedCountry: optional(expectedCountry),
             expectedIp: optional(expectedIp)
         )
@@ -1483,6 +1545,7 @@ struct ProxyDraft: Equatable {
     var validationMessage: String? {
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "A proxy needs a name." }
         if host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "A proxy needs a host." }
+        if hostHasInvalidCharacters { return "Host cannot contain whitespace or control characters." }
         if parsedPort == nil { return "The port must be between 1 and 65535." }
         let hasUser = !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if !password.isEmpty && !hasUser { return "A password needs a username to go with it." }
@@ -1756,8 +1819,11 @@ struct IdentityDraft: Equatable {
         let lang = language.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !tz.isEmpty, !lang.isEmpty else { return nil }
         guard let offset = Int(timezoneOffsetMinutes.trimmingCharacters(in: .whitespaces)),
+              (-840...840).contains(offset),
               let lat = Double(latitude.trimmingCharacters(in: .whitespaces)),
+              lat.isFinite, (-90.0...90.0).contains(lat),
               let lon = Double(longitude.trimmingCharacters(in: .whitespaces)),
+              lon.isFinite, (-180.0...180.0).contains(lon),
               let accuracy = UInt32(accuracyMetres.trimmingCharacters(in: .whitespaces))
         else { return nil }
         let langs = languagesCSV
@@ -1779,9 +1845,18 @@ struct IdentityDraft: Equatable {
     var validationMessage: String? {
         if timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Timezone is required." }
         if language.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Language is required." }
-        if Int(timezoneOffsetMinutes.trimmingCharacters(in: .whitespaces)) == nil { return "Offset must be an integer (minutes)." }
-        if Double(latitude.trimmingCharacters(in: .whitespaces)) == nil { return "Latitude must be a number." }
-        if Double(longitude.trimmingCharacters(in: .whitespaces)) == nil { return "Longitude must be a number." }
+        guard let offset = Int(timezoneOffsetMinutes.trimmingCharacters(in: .whitespaces)) else {
+            return "Offset must be an integer (minutes)."
+        }
+        if !(-840...840).contains(offset) { return "Timezone offset must be between -840 and 840 minutes." }
+        guard let lat = Double(latitude.trimmingCharacters(in: .whitespaces)), lat.isFinite else {
+            return "Latitude must be a number."
+        }
+        if !(-90.0...90.0).contains(lat) { return "Latitude must be between -90 and 90." }
+        guard let lon = Double(longitude.trimmingCharacters(in: .whitespaces)), lon.isFinite else {
+            return "Longitude must be a number."
+        }
+        if !(-180.0...180.0).contains(lon) { return "Longitude must be between -180 and 180." }
         if UInt32(accuracyMetres.trimmingCharacters(in: .whitespaces)) == nil { return "Accuracy must be a whole number." }
         return nil
     }

@@ -96,6 +96,9 @@ const TEXT_FOR_PROMPT: usize = 4_800;
 /// into the history and next-step prompt.
 const EXTRACT_CHARS_FOR_PROMPT: usize = 4_800;
 
+/// Maximum length of a model `thought` string, in bytes.
+const MAX_THOUGHT_BYTES: usize = 4096;
+
 /// How long one model call may take before the task fails.
 const LLM_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -194,10 +197,18 @@ impl Decision {
                 Ok(())
             }
         };
+        if let Some(thought) = self.thought() {
+            cap(thought, MAX_THOUGHT_BYTES, "thought")?;
+        }
         match self {
             Decision::Navigate { url, .. } => {
-                if url.trim().is_empty() {
+                let trimmed = url.trim();
+                if trimmed.is_empty() {
                     return Err("navigate needs a url".into());
+                }
+                let lower = trimmed.to_ascii_lowercase();
+                if !lower.starts_with("https://") && !lower.starts_with("http://") {
+                    return Err("navigate url must start with http:// or https://".into());
                 }
                 cap(url, 2048, "url")
             }
@@ -242,6 +253,9 @@ impl Decision {
 /// diagnosable in a step list in a way "internal error" is not.
 pub fn parse_decision(reply: &str) -> Result<Decision, String> {
     let mut body = reply.trim();
+    if body.contains("<think>") && !body.contains("</think>") {
+        return Err("the reply contained an unclosed <think> block".into());
+    }
     if let Some((_, after_think)) = body.rsplit_once("</think>") {
         let trimmed = after_think.trim();
         if trimmed.contains('{') {
@@ -371,8 +385,61 @@ Rules:
 - Choose `done` as soon as the task is complete, with a concise result answering the task. Choose `fail` only when it genuinely cannot be done.
 - If a step reports an error, read it and adapt; do not repeat the same action unchanged."#;
 
+fn extract_host_lower(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let after_scheme = if let Some(idx) = trimmed.find("://") {
+        let scheme = &trimmed[..idx];
+        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+            return None;
+        }
+        &trimmed[idx + 3..]
+    } else {
+        trimmed
+    };
+    let authority = after_scheme
+        .split(&['/', '?', '#'][..])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if authority.is_empty() {
+        return None;
+    }
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    let normalized = normalized
+        .strip_prefix("www.")
+        .unwrap_or(&normalized)
+        .to_string();
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+fn credential_matches_page(page_url: &str, site: &str) -> bool {
+    let trimmed = page_url.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
+        return true;
+    }
+    let Some(page_host) = extract_host_lower(trimmed) else {
+        return false;
+    };
+    let Some(site_host) = extract_host_lower(site) else {
+        return false;
+    };
+    page_host == site_host || page_host.ends_with(&format!(".{site_host}"))
+}
+
 /// The per-step user message: the task, the recent history, the page,
-/// and any site credentials available for the task.
+/// and any site credentials matching the current page.
 pub fn build_user_message(
     task: &str,
     history: &[StepRecord],
@@ -390,9 +457,13 @@ pub fn build_user_message(
         out.push_str("\n\n");
     }
 
-    if !credentials.is_empty() {
+    let matching_credentials: Vec<&SiteCredential> = credentials
+        .iter()
+        .filter(|c| credential_matches_page(&page.url, &c.site))
+        .collect();
+    if !matching_credentials.is_empty() {
         out.push_str("AVAILABLE CREDENTIALS:\n");
-        for c in credentials {
+        for c in matching_credentials {
             out.push_str(&format!("  site: {}\n", c.site));
             out.push_str(&format!("  username: {}\n", c.username));
             out.push_str(&format!("  password: {}\n\n", c.password));
@@ -1018,14 +1089,26 @@ impl AgentConfig {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&path, serde_json::to_vec_pretty(self)?)?;
+        let body = serde_json::to_vec_pretty(self)?;
+        let tmp = data_root.join(format!(".agent.{}.tmp", Uuid::new_v4()));
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&path)?.permissions();
-            perms.set_mode(0o600);
-            std::fs::set_permissions(&path, perms)?;
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            f.write_all(&body)?;
+            f.sync_all()?;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
         }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&tmp, &body)?;
+        }
+        std::fs::rename(&tmp, &path)?;
         Ok(())
     }
 
@@ -2829,5 +2912,47 @@ mod tests {
             overlay_refusal(AgentError::BadRequest("the task is empty".into())),
             "the task is empty"
         );
+    }
+
+    #[test]
+    fn security_hardening_guards_navigation_think_tags_thoughts_and_credentials() {
+        // Navigate rejects non-http(s) URLs.
+        let js_nav = Decision::Navigate {
+            url: "javascript:alert(1)".into(),
+            thought: None,
+        };
+        assert!(js_nav.validate().is_err());
+
+        let file_nav = Decision::Navigate {
+            url: "file:///etc/passwd".into(),
+            thought: None,
+        };
+        assert!(file_nav.validate().is_err());
+
+        // Overly long thoughts are rejected.
+        let long_thought = Decision::Click {
+            reference: "e1".into(),
+            thought: Some("x".repeat(MAX_THOUGHT_BYTES + 1)),
+        };
+        assert!(long_thought.validate().is_err());
+
+        // Unclosed <think> tag is rejected instead of parsing inner JSON.
+        let unclosed = parse_decision(r#"<think>oops {"action":"done","result":"hi"}"#);
+        assert!(unclosed.is_err());
+
+        // Site credentials are only injected for matching hosts (or blank page).
+        let creds = vec![SiteCredential {
+            site: "https://app.example.com".into(),
+            username: "alice".into(),
+            password: "super-secret-password".into(),
+        }];
+        let mut s = snap();
+        s.url = "https://evil.attacker.com/login".into();
+        let on_attacker = build_user_message("log in", &[], &s, &creds);
+        assert!(!on_attacker.contains("super-secret-password"));
+
+        s.url = "https://sub.app.example.com/auth".into();
+        let on_target = build_user_message("log in", &[], &s, &creds);
+        assert!(on_target.contains("super-secret-password"));
     }
 }

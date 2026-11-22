@@ -43,6 +43,7 @@ struct ProfileDetailView: View {
 
     @State private var draft: ProfileDraft?
     @State private var showingDeleteConfirm = false
+    @State private var showingDiscardConfirm = false
     @State private var showIdentifiers = false
     @State private var tab: ProfileDetailTab = .overview
 
@@ -56,8 +57,16 @@ struct ProfileDetailView: View {
 
     var body: some View {
         Group {
-            if let draft, let profile {
+            if let draft, let profile, draft.id == profile.id {
                 content(draft: Binding(get: { draft }, set: { self.draft = $0 }), profile: profile)
+            } else if profile != nil {
+                VStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading profile settings…")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 missing
             }
@@ -179,6 +188,72 @@ struct ProfileDetailView: View {
         }
     }
 
+    private func tabAccessibilityLabel(_ item: SubnavTabItem<ProfileDetailTab>) -> String {
+        switch item.tab {
+        case .overview:
+            return item.title
+        case .agent:
+            return item.badge == nil ? item.title : "Agent, live task"
+        case .browser:
+            return item.badge == nil ? item.title : "Browser, custom footprint"
+        case .cookies:
+            guard let count = item.badge else { return item.title }
+            return "Cookies, \(count)"
+        case .fingerprint:
+            guard let report = model.fingerprints[profileId], report.verified else { return item.title }
+            return report.isCoherent ? "Fingerprint, verified and coherent" : "Fingerprint, \(report.findings.count) findings"
+        }
+    }
+
+    private func profileTabs(draft: ProfileDraft) -> some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(subnavItems(draft: draft), id: \.tab) { item in
+                        let selected = tab == item.tab
+                        Button {
+                            tab = item.tab
+                        } label: {
+                            HStack(spacing: 6) {
+                                if let icon = item.icon {
+                                    Image(systemName: icon)
+                                        .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                        .foregroundStyle(selected ? Palette.accent : Palette.textDim)
+                                }
+                                Text(item.title)
+                                    .font(Typo.small.weight(selected ? .semibold : .medium))
+                                    .foregroundStyle(selected ? Palette.text : Palette.textDim)
+                                if let badge = item.badge {
+                                    PillBadge(text: badge, tint: item.badgeTint)
+                                }
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 8)
+                            .background(selected ? Palette.elevated : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(alignment: .bottom) {
+                                Rectangle()
+                                    .fill(Palette.accent)
+                                    .frame(height: 2)
+                                    .opacity(selected ? 1 : 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(tabAccessibilityLabel(item))
+                        .accessibilityAddTraits(selected ? [.isSelected] : [])
+                        .id(item.tab)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+            }
+            .onChange(of: tab) { _, selected in reader.scrollTo(selected, anchor: .center) }
+        }
+        .background(Palette.panel)
+        .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
+    }
+
     private func content(draft: Binding<ProfileDraft>, profile: Profile) -> some View {
         let proxyName: String? = draft.wrappedValue.proxyId.flatMap { pid in
             model.proxies.first(where: { $0.id == pid })?.name
@@ -188,6 +263,7 @@ struct ProfileDetailView: View {
                 profile: profile,
                 draft: draft.wrappedValue,
                 proxyName: proxyName,
+                proxyId: draft.wrappedValue.proxyId,
                 isRunning: isRunning,
                 debugPort: model.running[profileId],
                 isBusy: isBusy,
@@ -203,7 +279,7 @@ struct ProfileDetailView: View {
                 },
                 onStop: { Task { await model.stop(profileId: profileId) } },
                 onSave: { Task { await model.save(profileId: profileId, spec: draft.wrappedValue.spec) } },
-                onRevert: { reload() },
+                onRevert: { showingDiscardConfirm = true },
                 onVerify: {
                     tab = .fingerprint
                     Task { await model.inspectFingerprint(profileId: profileId) }
@@ -212,10 +288,7 @@ struct ProfileDetailView: View {
                 onDelete: { showingDeleteConfirm = true }
             )
 
-            SubnavTabBar(
-                items: subnavItems(draft: draft.wrappedValue),
-                selection: $tab
-            )
+            profileTabs(draft: draft.wrappedValue)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -268,10 +341,13 @@ struct ProfileDetailView: View {
                                 Task {
                                     let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
                                     await model.launch(profileId: profileId, themed: themed)
-                                    await model.loadCookies(profileId: profileId)
+                                    if model.running[profileId] != nil {
+                                        await model.loadCookies(profileId: profileId)
+                                    }
                                 }
                             }
                         )
+                        .id(profileId)
                     case .fingerprint:
                         FingerprintView(
                             profileId: profileId,
@@ -302,6 +378,16 @@ struct ProfileDetailView: View {
         } message: {
             Text("This removes the profile and its settings. Its browser and proxy endpoint are stopped first — a delete that could not stop them is refused rather than leaving them running.")
         }
+        .confirmationDialog(
+            "Discard unsaved changes?",
+            isPresented: $showingDiscardConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Discard changes", role: .destructive) { reload() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The profile will return to its last saved settings.")
+        }
     }
 
     // MARK: - Cards
@@ -312,36 +398,38 @@ struct ProfileDetailView: View {
 
     private func footprintSummaryCard(draft: Binding<ProfileDraft>) -> some View {
         let s = draft.wrappedValue.settings
-        let columns = [
-            GridItem(.flexible(minimum: 180), spacing: 10),
-            GridItem(.flexible(minimum: 180), spacing: 10),
-        ]
+        let columns = [GridItem(.adaptive(minimum: 210), spacing: 10)]
         let osPlatform: String = {
             if let ua = s.userAgent?.lowercased(), !ua.isEmpty {
-                if ua.contains("windows") { return "Windows · Chrome" }
+                if ua.contains("android") { return "Android · UA override" }
+                if ua.contains("iphone") || ua.contains("ipad") { return "iOS · UA override" }
+                if ua.contains("windows") { return "Windows · UA override" }
                 if ua.contains("macintosh") || ua.contains("mac os x") {
-                    return ua.contains("version/") && !ua.contains("chrome/") ? "macOS · Safari" : "macOS · Chrome"
+                    return "macOS · UA override"
                 }
-                if ua.contains("linux") { return "Linux · Chrome" }
+                if ua.contains("linux") { return "Linux · UA override" }
+                return "Custom user agent"
             }
-            return "Host Default (macOS)"
+            return "Browser default"
         }()
         let gpuSummary: String = {
             if let r = s.webglRenderer, !r.isEmpty {
                 return r
             }
-            return "Host Apple Silicon / Metal"
+            return "Renderer not overridden"
         }()
         let cpuRamSummary: String = {
-            let cores = s.hardwareConcurrency.map { "\($0) cores" } ?? "8 cores (default)"
-            let mem = s.deviceMemory.map { "\($0) GB RAM" } ?? "8 GB RAM"
+            let cores = s.hardwareConcurrency.map { "\($0) cores" } ?? "Default cores"
+            let mem = s.deviceMemory.map { "\($0) GB RAM" } ?? "Default memory"
             return "\(cores) · \(mem)"
         }()
         let screenSummary: String = {
-            if let w = s.screenWidth, let h = s.screenHeight {
-                return "\(w)×\(h)"
+            if s.screenWidth != nil || s.screenHeight != nil {
+                let width = s.screenWidth.map { String($0) } ?? "Default"
+                let height = s.screenHeight.map { String($0) } ?? "Default"
+                return "\(width) × \(height)"
             }
-            return "1440×900 / 1920×1080"
+            return "Browser default"
         }()
         let noiseSummary: String = {
             var enabled: [String] = []
@@ -349,30 +437,35 @@ struct ProfileDetailView: View {
             if s.audioNoise { enabled.append("Audio") }
             if s.clientRectsNoise { enabled.append("Rects") }
             if s.mediaDevicesSpoof { enabled.append("Media") }
-            return enabled.isEmpty ? "Noise: Off" : "Noise: \(enabled.joined(separator: " + "))"
+            return enabled.isEmpty ? "Noise overrides off" : "Noise: \(enabled.joined(separator: " + "))"
         }()
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                SectionLabel(text: "Active Footprint")
+            HStack(spacing: 8) {
+                SectionLabel(text: "Configured footprint")
                 if s.hasHardwareFootprint {
-                    PillBadge(text: "COMMON CROWD BLUEPRINT", tint: Palette.accent)
+                    PillBadge(text: "CUSTOM OVERRIDES", tint: Palette.accent)
                 } else {
-                    PillBadge(text: "HOST DEFAULT", tint: Palette.textDim)
+                    PillBadge(text: "NO HARDWARE OVERRIDES", tint: Palette.textDim)
                 }
-                Spacer()
+            }
+            Text("These are draft settings, not a measurement of the running browser. Use Fingerprint to inspect a live browser.")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
                 Button {
                     randomizeHardwareFootprint(draft: draft)
                 } label: {
                     Label("Randomize Common", systemImage: "dice")
                 }
-                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
                 .help("Pick a coherent common crowd fingerprint (UA, WebGL GPU, CPU/RAM, screen & noise seed)")
 
                 Button {
                     tab = .browser
                 } label: {
-                    Label("Customize in Browser →", systemImage: "slider.horizontal.3")
+                    Label("Browser settings", systemImage: "slider.horizontal.3")
                 }
                 .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
             }
@@ -380,28 +473,28 @@ struct ProfileDetailView: View {
             LazyVGrid(columns: columns, spacing: 10) {
                 MetricTile(
                     icon: "desktopcomputer",
-                    label: "Platform & Browser",
+                    label: "User agent",
                     value: osPlatform,
-                    detail: s.userAgent ?? "Uses native Chrome user-agent",
+                    detail: s.userAgent?.isEmpty == false ? s.userAgent : "No user-agent override",
                     tint: Palette.accent
                 )
                 MetricTile(
                     icon: "cpu",
                     label: "CPU & Memory",
                     value: cpuRamSummary,
-                    detail: "Common crowd hardware bucket",
-                    tint: Palette.live
+                    detail: "Configured overrides",
+                    tint: Palette.accent
                 )
                 MetricTile(
                     icon: "cube.transparent",
                     label: "WebGL GPU",
-                    value: s.webglVendor ?? "Google Inc.",
+                    value: (s.webglVendor?.isEmpty == false ? s.webglVendor : nil) ?? "Vendor not overridden",
                     detail: gpuSummary,
                     tint: Palette.accent
                 )
                 MetricTile(
                     icon: "display",
-                    label: "Display & Anti-Fingerprinting",
+                    label: "Display & noise",
                     value: screenSummary,
                     detail: noiseSummary,
                     tint: s.canvasNoise ? Palette.live : Palette.textDim
@@ -418,11 +511,12 @@ struct ProfileDetailView: View {
                     FieldRow(label: "Name") {
                         MonoField(placeholder: "Profile name", text: draft.name)
                             .frame(maxWidth: 280)
+                            .accessibilityLabel("Profile name")
                     }
                     FieldRow(label: "Colour") {
                         HStack(spacing: 8) {
                             ColorPicker(
-                                "",
+                                "Profile colour",
                                 selection: Binding(
                                     get: { Color(hex: draft.wrappedValue.color) ?? .accentColor },
                                     set: { draft.wrappedValue.color = $0.hexString }
@@ -439,14 +533,18 @@ struct ProfileDetailView: View {
                                 } label: {
                                     Circle()
                                         .fill(Color(hex: swatch) ?? Palette.accent)
-                                        .frame(width: 16, height: 16)
+                                        .frame(width: 18, height: 18)
                                         .overlay(
                                             Circle()
                                                 .strokeBorder(isSelected ? Palette.text : Palette.strokeStrong, lineWidth: isSelected ? 2 : 1)
                                         )
+                                        .frame(width: 22, height: 26)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .help("Select \(swatch)")
+                                .help("Select colour \(swatch)")
+                                .accessibilityLabel("Colour \(swatch)")
+                                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                             }
 
                             Text(draft.wrappedValue.color.uppercased())
@@ -457,6 +555,7 @@ struct ProfileDetailView: View {
                     FieldRow(label: "Homepage") {
                         MonoField(placeholder: "https://amiunique.org/", text: optionalBinding(draft, \.homepage))
                             .frame(maxWidth: 320)
+                            .accessibilityLabel("Homepage")
                     }
                 }
             }
@@ -472,6 +571,10 @@ struct ProfileDetailView: View {
                     FieldRow(label: "Proxy") {
                         Picker("Proxy", selection: draft.proxyId) {
                             Text("None — connect directly").tag(String?.none)
+                            if let selectedId = draft.wrappedValue.proxyId,
+                               !model.proxies.contains(where: { $0.id == selectedId }) {
+                                Text("Unavailable proxy (\(selectedId))").tag(String?.some(selectedId))
+                            }
                             ForEach(model.proxies) { proxy in
                                 let authTag = proxy.hasCredentials
                                     ? " · key"
@@ -487,6 +590,10 @@ struct ProfileDetailView: View {
                     FieldRow(label: "Identity") {
                         Picker("Identity", selection: draft.identityId) {
                             Text("None").tag(String?.none)
+                            if let selectedId = draft.wrappedValue.identityId,
+                               !model.identities.contains(where: { $0.id == selectedId }) {
+                                Text("Unavailable identity (\(selectedId))").tag(String?.some(selectedId))
+                            }
                             ForEach(model.identities) { identity in
                                 Text("\(identity.timezone) · \(identity.language)").tag(String?.some(identity.id))
                             }
@@ -495,6 +602,10 @@ struct ProfileDetailView: View {
                         .tint(Palette.accent)
                         .frame(maxWidth: 320)
                     }
+                    Text("The proxy above is a configuration, not a connection test. A running browser may not reflect unsaved changes.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
@@ -509,14 +620,16 @@ struct ProfileDetailView: View {
 
                     if let identityId = draft.wrappedValue.identityId,
                        let identity = model.identities.first(where: { $0.id == identityId }) {
-                        HStack(alignment: .center, spacing: 8) {
-                            Image(systemName: "info.circle.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(Palette.accent)
-                            Text("Identity geo active (\(identity.timezone) · \(identity.language) · \(identity.claimedOs.label) · \(String(format: "%.4f", identity.latitude)), \(String(format: "%.4f", identity.longitude))). Overrides free-form language, time zone, and unset hardware OS defaults at launch.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textDim)
-                            Spacer(minLength: 8)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "info.circle.fill")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Palette.accent)
+                                Text("Configured identity (\(identity.timezone) · \(identity.language) · \(identity.claimedOs.label) · \(String(format: "%.4f", identity.latitude)), \(String(format: "%.4f", identity.longitude))). Overrides free-form language, time zone, and unset hardware OS defaults at launch.")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             Button("Sync \(identity.claimedOs.label) Blueprint") {
                                 let preset = HardwareFootprintPreset.defaultFor(claimedOs: identity.claimedOs)
                                 var updated = draft.wrappedValue
@@ -531,11 +644,13 @@ struct ProfileDetailView: View {
                         MonoField(placeholder: "en-GB,en", text: optionalBinding(draft, \.acceptLanguages))
                             .frame(maxWidth: 320)
                             .opacity(hasIdentity ? 0.55 : 1.0)
+                            .accessibilityLabel("Languages")
                     }
                     FieldRow(label: "Time zone") {
                         MonoField(placeholder: "Europe/London", text: optionalBinding(draft, \.timezone))
                             .frame(maxWidth: 320)
                             .opacity(hasIdentity ? 0.55 : 1.0)
+                            .accessibilityLabel("Time zone")
                     }
 
                     Text("A proxied launch disables non-proxied WebRTC UDP and QUIC at launch, and refuses loopback/link-local destinations.")
@@ -633,6 +748,14 @@ struct ProfileDetailView: View {
                                 geometry: &updated.geometry,
                                 enableNoise: true
                             )
+                            draft.wrappedValue = updated
+                        },
+                        onResetFootprint: {
+                            var updated = draft.wrappedValue
+                            updated.settings.userAgent = nil
+                            updated.settings.clearHardwareFootprint()
+                            updated.geometry.maxWidth = 1512
+                            updated.geometry.maxHeight = 982
                             draft.wrappedValue = updated
                         }
                     )
@@ -787,9 +910,23 @@ struct ProfileDetailView: View {
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
                     HStack(spacing: 18) {
+                        let coreChoices: [Int?] = {
+                            if let cur = draft.wrappedValue.settings.hardwareConcurrency,
+                               !Self.cpuCoreOptions.contains(where: { $0 == cur }) {
+                                return Self.cpuCoreOptions + [cur]
+                            }
+                            return Self.cpuCoreOptions
+                        }()
+                        let ramChoices: [Int?] = {
+                            if let cur = draft.wrappedValue.settings.deviceMemory,
+                               !Self.deviceMemoryOptions.contains(where: { $0 == cur }) {
+                                return Self.deviceMemoryOptions + [cur]
+                            }
+                            return Self.deviceMemoryOptions
+                        }()
                         FieldRow(label: "CPU cores") {
                             Picker("CPU cores", selection: draft.settings.hardwareConcurrency) {
-                               ForEach(Self.cpuCoreOptions, id: \.self) { cores in
+                                ForEach(coreChoices, id: \.self) { cores in
                                     if let cores {
                                         Text("\(cores) cores").tag(Int?.some(cores))
                                     } else {
@@ -803,7 +940,7 @@ struct ProfileDetailView: View {
                         }
                         FieldRow(label: "Device RAM") {
                             Picker("Device RAM", selection: draft.settings.deviceMemory) {
-                                ForEach(Self.deviceMemoryOptions, id: \.self) { mem in
+                                ForEach(ramChoices, id: \.self) { mem in
                                     if let mem {
                                         Text("\(mem) GB").tag(Int?.some(mem))
                                     } else {
@@ -819,10 +956,14 @@ struct ProfileDetailView: View {
 
                     HStack(spacing: 18) {
                         FieldRow(label: "Screen width") {
-                            IntField(value: draft.settings.screenWidth).frame(width: 96)
+                            IntField(value: draft.settings.screenWidth)
+                                .frame(width: 96)
+                                .accessibilityLabel("Screen width")
                         }
                         FieldRow(label: "Screen height") {
-                            IntField(value: draft.settings.screenHeight).frame(width: 96)
+                            IntField(value: draft.settings.screenHeight)
+                                .frame(width: 96)
+                                .accessibilityLabel("Screen height")
                         }
                     }
 
@@ -949,18 +1090,37 @@ struct ProfileDetailView: View {
     private func webglOsMismatch(_ draft: ProfileDraft) -> (message: String, preset: HardwareFootprintPreset)? {
         guard let ua = draft.settings.userAgent?.lowercased(), !ua.isEmpty else { return nil }
         let renderer = (draft.settings.webglRenderer ?? "").lowercased()
-        if ua.contains("windows") {
-            if renderer.isEmpty || renderer.contains("apple") || renderer.contains("metal") {
-                if let winPreset = HardwareFootprintPreset.all.first(where: { $0.platform == "Windows" }) {
+        let catalog = HardwareFootprintPreset.all + HardwareFootprintPreset.commonPool
+        if ua.contains("android") {
+            if renderer.isEmpty || renderer.contains("apple") || renderer.contains("direct3d") || renderer.contains("d3d11") {
+                if let androidPreset = catalog.first(where: { $0.platform == "Android" }) {
                     return (
-                        "User agent claims Windows, but WebGL renderer is \(renderer.isEmpty ? "still exposing the macOS host GPU" : "set to an Apple GPU"). Fingerprinting sites will flag this OS/GPU contradiction.",
+                        "User agent claims Android, but WebGL renderer does not match a mobile Adreno/Mali GPU.",
+                        androidPreset
+                    )
+                }
+            }
+        } else if ua.contains("iphone") || ua.contains("ipad") {
+            if renderer.contains("direct3d") || renderer.contains("d3d11") || renderer.contains("mesa") {
+                if let macPreset = catalog.first(where: { $0.platform == "macOS" }) {
+                    return (
+                        "User agent claims iOS, but WebGL renderer names a non-Apple GPU.",
+                        macPreset
+                    )
+                }
+            }
+        } else if ua.contains("windows") {
+            if renderer.isEmpty || renderer.contains("apple") || renderer.contains("metal") || renderer.contains("mesa") {
+                if let winPreset = catalog.first(where: { $0.platform == "Windows" }) {
+                    return (
+                        "User agent claims Windows, but WebGL renderer is \(renderer.isEmpty ? "still exposing the host GPU" : "set to a non-Windows GPU"). Fingerprinting sites will flag this OS/GPU contradiction.",
                         winPreset
                     )
                 }
             }
-        } else if ua.contains("x11") || (ua.contains("linux") && !ua.contains("android")) {
-            if renderer.isEmpty || renderer.contains("apple") || renderer.contains("metal") || renderer.contains("direct3d") {
-                if let linuxPreset = HardwareFootprintPreset.all.first(where: { $0.platform == "Linux" }) {
+        } else if ua.contains("x11") || ua.contains("linux") {
+            if renderer.isEmpty || renderer.contains("apple") || renderer.contains("metal") || renderer.contains("direct3d") || renderer.contains("d3d11") {
+                if let linuxPreset = catalog.first(where: { $0.platform == "Linux" }) {
                     return (
                         "User agent claims Linux, but WebGL renderer does not match a Linux OpenGL/Mesa GPU.",
                         linuxPreset
@@ -968,10 +1128,10 @@ struct ProfileDetailView: View {
                 }
             }
         } else if ua.contains("macintosh") || ua.contains("mac os x") {
-            if renderer.contains("direct3d") || renderer.contains("d3d11") {
-                if let macPreset = HardwareFootprintPreset.all.first(where: { $0.platform == "macOS" }) {
+            if renderer.contains("direct3d") || renderer.contains("d3d11") || renderer.contains("mesa") {
+                if let macPreset = catalog.first(where: { $0.platform == "macOS" }) {
                     return (
-                        "User agent claims macOS, but WebGL renderer names Direct3D (Windows).",
+                        "User agent claims macOS, but WebGL renderer names a non-macOS GPU.",
                         macPreset
                     )
                 }
@@ -981,10 +1141,10 @@ struct ProfileDetailView: View {
     }
 
     private static let resolutionPresets: [(label: String, width: Int?, height: Int?)] = [
-        ("Default", nil, nil),
+        ("Auto", nil, nil),
         ("1280×800", 1280, 800),
         ("1440×900", 1440, 900),
-        ("1512×982", 1512, 982),
+        ("Default 1512×982", 1512, 982),
         ("1920×1080", 1920, 1080),
     ]
 
@@ -1017,18 +1177,26 @@ struct ProfileDetailView: View {
                     }
                     HStack(spacing: 18) {
                         FieldRow(label: "Max width") {
-                            IntField(value: draft.geometry.maxWidth).frame(width: 96)
+                            IntField(value: draft.geometry.maxWidth)
+                                .frame(width: 96)
+                                .accessibilityLabel("Maximum window width")
                         }
                         FieldRow(label: "Max height") {
-                            IntField(value: draft.geometry.maxHeight).frame(width: 96)
+                            IntField(value: draft.geometry.maxHeight)
+                                .frame(width: 96)
+                                .accessibilityLabel("Maximum window height")
                         }
                     }
                     HStack(spacing: 18) {
                         FieldRow(label: "Min width") {
-                            IntField(value: draft.geometry.minWidth).frame(width: 96)
+                            IntField(value: draft.geometry.minWidth)
+                                .frame(width: 96)
+                                .accessibilityLabel("Minimum window width")
                         }
                         FieldRow(label: "Min height") {
-                            IntField(value: draft.geometry.minHeight).frame(width: 96)
+                            IntField(value: draft.geometry.minHeight)
+                                .frame(width: 96)
+                                .accessibilityLabel("Minimum window height")
                         }
                     }
                     Text("Leave blank and the browser picks its own size.")
@@ -1218,12 +1386,17 @@ struct ProfileDetailView: View {
         guard draft.settings.autoAdjustFromProxyGeo else {
             return "When on, Save and Launch set language and timezone from the proxy's expected country. Off by default."
         }
-        if draft.identityId != nil {
+        if let identityId = draft.identityId {
+            guard model.identities.contains(where: { $0.id == identityId }) else {
+                return "The configured identity is unavailable. Check the Identity selection before launching."
+            }
             return "Identity is attached — its timezone and languages win at launch. Proxy-geo values still fill the free-form fields on Save for when you detach the identity."
         }
-        guard let proxyId = draft.proxyId,
-              let proxy = model.proxies.first(where: { $0.id == proxyId }) else {
+        guard let proxyId = draft.proxyId else {
             return "No proxy attached. Attach one with an Expected country, or turn this off and set language/timezone yourself."
+        }
+        guard let proxy = model.proxies.first(where: { $0.id == proxyId }) else {
+            return "The configured proxy is unavailable. Check the Proxy selection before relying on its country."
         }
         if let country = proxy.expectedCountry?.trimmingCharacters(in: .whitespacesAndNewlines),
            !country.isEmpty {
@@ -1251,6 +1424,7 @@ private struct ProfileHeader: View {
     let profile: Profile
     let draft: ProfileDraft
     let proxyName: String?
+    let proxyId: String?
     let isRunning: Bool
     let debugPort: Int?
     let isBusy: Bool
@@ -1268,56 +1442,143 @@ private struct ProfileHeader: View {
 
     private var osLabel: String {
         if let ua = draft.settings.userAgent?.lowercased(), !ua.isEmpty {
-            if ua.contains("windows") { return "WINDOWS" }
-            if ua.contains("macintosh") || ua.contains("mac os x") { return "MACOS" }
-            if ua.contains("linux") { return "LINUX" }
+            if ua.contains("android") { return "UA: Android" }
+            if ua.contains("iphone") || ua.contains("ipad") { return "UA: iOS" }
+            if ua.contains("windows") { return "UA: Windows" }
+            if ua.contains("macintosh") || ua.contains("mac os x") { return "UA: macOS" }
+            if ua.contains("linux") { return "UA: Linux" }
+            return "UA: custom"
         }
-        return "HOST OS"
+        return "UA: browser default"
+    }
+
+    private var networkLabel: String {
+        guard proxyId != nil else { return "Network: direct (configured)" }
+        guard let proxyName else { return "Configured proxy unavailable" }
+        return "Proxy: \(proxyName) (configured)"
+    }
+
+    private var browserStatus: String {
+        guard serverUp else { return "Server not ready · browser status may be stale" }
+        guard isRunning else { return "Browser not listed as running" }
+        if let debugPort { return "Browser listed as running · port \(debugPort)" }
+        return "Browser listed as running"
+    }
+
+    private var validationMessage: String? {
+        guard isDirty, !draft.isValid else { return nil }
+        if draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Save changes is disabled: enter a profile name."
+        }
+        return "Save changes is disabled: dimensions must be positive, and minimums cannot exceed maximums."
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            profileLamp(draft.color, running: isRunning, size: 12)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                profileLamp(draft.color, running: isRunning, size: 12)
+                    .padding(.top, 3)
+                    .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(draft.name.isEmpty ? profile.name : draft.name)
-                        .font(Typo.title)
-                        .foregroundStyle(Palette.text)
-                    if isDirty {
-                        PillBadge(text: "UNSAVED EDITS", tint: Palette.starting)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Text(draft.name.isEmpty ? profile.name : draft.name)
+                            .font(Typo.title)
+                            .foregroundStyle(Palette.text)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if isDirty {
+                            PillBadge(text: "UNSAVED CHANGES", tint: Palette.starting)
+                        }
                     }
+                    HStack(spacing: 6) {
+                        StatusDot(color: !serverUp ? Palette.textFaint : (isRunning ? Palette.live : Palette.textFaint), size: 6)
+                            .accessibilityHidden(true)
+                        Text(browserStatus)
+                            .font(Typo.small.weight(.medium))
+                            .foregroundStyle(Palette.textDim)
+                        if isBusy {
+                            Text("· Working…")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                        }
+                    }
+                    Text("\(networkLabel) · \(osLabel)")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                HStack(spacing: 6) {
-                    if isRunning, let debugPort {
-                        PillBadge(text: "RUNNING · :\(debugPort)", tint: Palette.live)
-                    } else {
-                        PillBadge(text: "READY", tint: Palette.textDim)
-                    }
-                    PillBadge(
-                        text: proxyName.map { "PROXY · \($0.uppercased())" } ?? "DIRECT",
-                        tint: proxyName != nil ? Palette.accent : Palette.textDim
-                    )
-                    PillBadge(
-                        text: osLabel,
-                        tint: draft.settings.hasHardwareFootprint ? Palette.accent : Palette.textDim
-                    )
+
+                Spacer(minLength: 8)
+                Button(action: onDuplicate) {
+                    Image(systemName: "plus.square.on.square")
+                }
+                .buttonStyle(SlabButtonStyle())
+                .help("Duplicate profile")
+                .disabled(isBusy || !serverUp)
+                .accessibilityLabel("Duplicate profile")
+
+                Button(action: onDelete) {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                .disabled(isBusy)
+                .help("Delete profile…")
+                .accessibilityLabel("Delete profile")
+                .accessibilityHint("Opens a confirmation before deleting this profile.")
+            }
+
+            if isDirty {
+                Text("Changes are not saved. Save or discard them before leaving.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let validationMessage {
+                    Label(validationMessage, systemImage: "exclamationmark.circle")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.starting)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !serverUp {
+                    Text("Start the server to save changes.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
                 }
             }
 
-            Spacer(minLength: 12)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    browserActions
+                    Spacer(minLength: 12)
+                    draftActions
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    browserActions
+                    draftActions
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .background(Palette.panel)
+        .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
+        .zIndex(1)
+    }
 
+    private var browserActions: some View {
+        HStack(spacing: 8) {
             if isRunning {
                 Button(action: onVerify) {
-                    Label("Verify", systemImage: "checkmark.shield")
+                    Label("Verify fingerprint", systemImage: "checkmark.shield")
                 }
                 .buttonStyle(SlabButtonStyle(tint: Palette.accent))
                 .help("Probe the live browser's fingerprint consistency")
 
                 Button(action: onStop) {
-                    Label("Stop", systemImage: "stop.fill")
+                    Label("Stop browser", systemImage: "stop.fill")
                 }
-                .buttonStyle(SlabButtonStyle(tint: Palette.failed, filled: true))
+                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
                 .disabled(isBusy)
             } else {
                 // Menu must not use SlabButtonStyle — custom ButtonStyle swallows
@@ -1350,50 +1611,37 @@ private struct ProfileHeader: View {
                         primaryTitle,
                         systemImage: defaultLaunchThemed ? "paintpalette.fill" : "play.fill"
                     )
-                    .slabMenuLabel(tint: Palette.live, filled: true)
+                    .slabMenuLabel(tint: Palette.accent, filled: true)
                 }
                 .menuStyle(.borderlessButton)
-                .disabled(isBusy || !serverUp)
-                .help("Default launch follows Preferences → Launch themed by default")
+                .disabled(isBusy || !serverUp || (isDirty && !draft.isValid))
+                .help(isDirty && !draft.isValid
+                    ? "Correct the profile name or dimensions before saving and launching."
+                    : "Default launch follows Preferences → Launch themed by default")
                 .accessibilityLabel(primaryTitle)
             }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
 
+    private var draftActions: some View {
+        HStack(spacing: 8) {
             if isDirty {
                 Button(action: onRevert) {
-                    Text("Revert")
+                    Text("Discard changes…")
                 }
                 .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
-                .help("Discard unsaved changes")
+                .help("Discard unsaved changes after confirmation")
             }
 
             Button(action: onSave) {
-                Text(isDirty ? "Save •" : "Save")
+                Text("Save changes")
             }
             .buttonStyle(SlabButtonStyle(tint: isDirty ? Palette.accent : Palette.textDim, filled: isDirty))
             .keyboardShortcut("s")
-            .disabled(!isDirty || !serverUp)
-
-            Button(action: onDuplicate) {
-                Image(systemName: "plus.square.on.square")
-            }
-            .buttonStyle(SlabButtonStyle())
-            .help("Duplicate profile")
-            .disabled(isBusy || !serverUp)
-            .accessibilityLabel("Duplicate profile")
-
-            Button(action: onDelete) {
-                Image(systemName: "trash")
-            }
-            .buttonStyle(SlabButtonStyle(tint: Palette.failed))
-            .disabled(isBusy)
-
-            Spacer(minLength: 0)
+            .disabled(!isDirty || !draft.isValid || !serverUp)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .background(Palette.panel)
-        .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
-        .zIndex(1)
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -1624,6 +1872,7 @@ struct UserAgentStudio: View {
     var claimedOs: ClaimedOs? = nil
     var currentRenderer: String? = nil
     var onApplyFootprint: ((HardwareFootprintPreset) -> Void)? = nil
+    var onResetFootprint: (() -> Void)? = nil
     @State private var copied: Bool = false
 
     private var isOverridden: Binding<Bool> {
@@ -1644,6 +1893,8 @@ struct UserAgentStudio: View {
                                 userAgent = common.userAgent
                             }
                         }
+                    } else if let onResetFootprint {
+                        onResetFootprint()
                     } else {
                         userAgent = nil
                     }
@@ -1690,7 +1941,11 @@ struct UserAgentStudio: View {
                 if isOverridden.wrappedValue {
                     Button {
                         withAnimation(Harmonica.spring()) {
-                            userAgent = nil
+                            if let onResetFootprint {
+                                onResetFootprint()
+                            } else {
+                                userAgent = nil
+                            }
                         }
                     } label: {
                         Label("Reset to Default", systemImage: "arrow.counterclockwise")
@@ -1711,7 +1966,11 @@ struct UserAgentStudio: View {
                         let isDefault = userAgent == nil || (userAgent?.isEmpty ?? true)
                         Button {
                             withAnimation(Harmonica.spring()) {
-                                userAgent = nil
+                                if let onResetFootprint {
+                                    onResetFootprint()
+                                } else {
+                                    userAgent = nil
+                                }
                             }
                         } label: {
                             HStack(spacing: 6) {

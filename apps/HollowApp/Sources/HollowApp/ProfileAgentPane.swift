@@ -68,11 +68,11 @@ struct ProfileAgentPane: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Agent")
+        VStack(alignment: .leading, spacing: 16) {
+            SectionLabel(text: "Local profile agent")
 
             Card {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "brain.head.profile")
                             .font(.system(size: 16))
@@ -81,7 +81,7 @@ struct ProfileAgentPane: View {
                             Text(profile?.name ?? "Unknown profile")
                                 .font(Typo.heading)
                                 .foregroundStyle(Palette.text)
-                            Text("Describe a task. Hollow drives this profile’s browser and records every step.")
+                            Text("Hollow runs tasks on this profile through its local API. This is separate from Browser Use Cloud.")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textDim)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -90,18 +90,29 @@ struct ProfileAgentPane: View {
 
                     endpointChip
 
-                    TextField("Task description…", text: $prompt, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(Typo.body)
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(3...8)
-                        .padding(8)
-                        .background(Palette.inset)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(Palette.strokeStrong, lineWidth: 1)
-                        )
-                        .disabled(isRunning)
+                    Text("The selected model provider receives the task and page observations; it may be remote. Review sensitive content before running.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Task description")
+                            .font(Typo.heading)
+                            .foregroundStyle(Palette.text)
+                        TextField("Describe what the agent should do…", text: $prompt, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .font(Typo.body)
+                            .foregroundStyle(Palette.text)
+                            .lineLimit(3...8)
+                            .padding(10)
+                            .background(Palette.inset)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+                            )
+                            .accessibilityLabel("Task description")
+                            .disabled(isRunning)
+                    }
 
                     if promptIsBlank && !isRunning {
                         HStack(spacing: 6) {
@@ -136,7 +147,7 @@ struct ProfileAgentPane: View {
                                 } else {
                                     Image(systemName: "play.fill").font(.system(size: 10))
                                 }
-                                Text(isRunning ? "Task running…" : "Run Task")
+                                Text(isRunning ? "Task in progress…" : "Run on this profile")
                             }
                         }
                         .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
@@ -146,16 +157,17 @@ struct ProfileAgentPane: View {
                             Button {
                                 cancelTask(id: task.id)
                             } label: {
-                                Text("Cancel")
+                                Text("Cancel task")
                             }
                             .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                            .help("Request cancellation of this task on the local API")
                         }
 
                         Spacer()
                     }
 
                     if liveTask != nil {
-                        Text("Running on hollow-api until Cancel or the task finishes. Closing this pane or switching tabs won’t stop it.")
+                        Text("The local API owns this task. Switching tabs or closing this pane won’t stop it; the agent checks for cancellation between steps. Follow the task status below.")
                             .font(Typo.small)
                             .foregroundStyle(Palette.textFaint)
                             .fixedSize(horizontal: false, vertical: true)
@@ -188,22 +200,20 @@ struct ProfileAgentPane: View {
             Button {
                 model.pendingOpenAgentsHub = true
             } label: {
-                HStack(spacing: 8) {
-                    StatusDot(color: Palette.live, size: 6)
-                    Text(ep.name)
-                        .font(Typo.monoSmall)
-                        .foregroundStyle(Palette.text)
-                    Text(ep.baseUrl)
-                        .font(Typo.monoSmall)
-                        .foregroundStyle(Palette.textFaint)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 0)
-                    if !ep.model.isEmpty {
-                        Text(ep.model)
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "server.rack")
+                        .foregroundStyle(Palette.accent)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Configured model · \(ep.name)")
+                            .font(Typo.small.weight(.medium))
+                            .foregroundStyle(Palette.text)
+                        Text("\(ep.model) · \(ep.baseUrl)")
                             .font(Typo.monoSmall)
                             .foregroundStyle(Palette.textDim)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
                     }
+                    Spacer(minLength: 0)
                     Image(systemName: "arrow.up.right.square")
                         .font(.system(size: 10))
                         .foregroundStyle(Palette.textFaint)
@@ -219,12 +229,14 @@ struct ProfileAgentPane: View {
             }
             .buttonStyle(.plain)
             .help("Open Agents hub to manage endpoints")
+            .accessibilityLabel("Configured model \(ep.name), \(ep.model), \(ep.baseUrl)")
+            .accessibilityHint("Open the Agents hub to manage model endpoints")
         } else {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.starting)
-                Text("No model endpoint configured.")
+                Text(model.serverState.isRunning ? "No model endpoint available." : "Start the server to load the model endpoint.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
@@ -256,6 +268,7 @@ struct ProfileAgentPane: View {
                     TextField("https://example.com (optional)", text: $targetUrl)
                         .textFieldStyle(.plain)
                         .font(Typo.mono)
+                        .accessibilityLabel("Optional start URL")
                         .disabled(isRunning)
                 }
 
@@ -263,6 +276,7 @@ struct ProfileAgentPane: View {
                     TextField("24 (max 64, optional)", text: $maxStepsInput)
                         .textFieldStyle(.plain)
                         .font(Typo.mono)
+                        .accessibilityLabel("Maximum steps, optional, up to 64")
                         .frame(maxWidth: 160)
                         .disabled(isRunning)
                 }
@@ -278,7 +292,7 @@ struct ProfileAgentPane: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "plus.circle").font(.system(size: 10))
-                                Text("Add").font(Typo.monoSmall)
+                                Text("Add login").font(Typo.monoSmall)
                             }
                         }
                         .buttonStyle(.plain)
@@ -289,7 +303,7 @@ struct ProfileAgentPane: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "doc.badge.arrow.up").font(.system(size: 10))
-                                Text("File").font(Typo.monoSmall)
+                                Text("Import file").font(Typo.monoSmall)
                             }
                         }
                         .buttonStyle(.plain)
@@ -297,11 +311,10 @@ struct ProfileAgentPane: View {
                         .disabled(isRunning)
                     }
 
-                    if credentialEntries.isEmpty {
-                        Text("Optional site logins the agent may use during the task.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textFaint)
-                    }
+                    Text("Optional site logins are sent to the selected model provider on matching sites and when the page is blank. Only add credentials you trust that provider to receive.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     ForEach($credentialEntries.indices, id: \.self) { i in
                         let entry = $credentialEntries[i]
@@ -333,6 +346,9 @@ struct ProfileAgentPane: View {
                                         .foregroundStyle(Palette.textFaint)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Remove login \(i + 1)")
+                                .accessibilityHint("Removes this site credential from the task")
+                                .help("Remove this login")
                                 .disabled(isRunning)
                             }
                         }
@@ -347,7 +363,7 @@ struct ProfileAgentPane: View {
             }
             .padding(.top, 6)
         } label: {
-            Text("Advanced")
+            Text("Task options and site credentials")
                 .font(Typo.small.weight(.medium))
                 .foregroundStyle(Palette.textDim)
         }
@@ -358,7 +374,7 @@ struct ProfileAgentPane: View {
 
     @ViewBuilder
     private var stepFeed: some View {
-        SectionLabel(text: "Steps")
+        SectionLabel(text: "Task activity")
 
         if let task = displayedTask {
             Card {
@@ -387,13 +403,20 @@ struct ProfileAgentPane: View {
                                 .font(Typo.monoSmall)
                                 .foregroundStyle(Palette.textFaint)
                         }
-                        if !isRunning && !task.task.isEmpty {
-                            Button("Reuse prompt") {
-                                prompt = task.task
-                            }
-                            .buttonStyle(SlabButtonStyle())
-                            .help("Copy this task’s prompt back into the composer")
+                    }
+
+                    Text(task.task)
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+
+                    if !isRunning && !task.task.isEmpty {
+                        Button("Reuse prompt") {
+                            prompt = task.task
                         }
+                        .buttonStyle(SlabButtonStyle())
+                        .help("Copy this task’s prompt back into the composer")
                     }
 
                     if task.steps.isEmpty {
@@ -405,21 +428,23 @@ struct ProfileAgentPane: View {
                         ScrollViewReader { proxy in
                             VStack(alignment: .leading, spacing: 3) {
                                 ForEach(task.steps, id: \.index) { step in
-                                    HStack(spacing: 6) {
+                                    HStack(alignment: .top, spacing: 8) {
                                         Text("\(step.index).")
                                             .font(Typo.monoSmall)
                                             .foregroundStyle(Palette.textFaint)
                                             .frame(width: 20, alignment: .leading)
-                                        Text(step.action.action)
-                                            .font(Typo.monoSmall)
-                                            .foregroundStyle(Palette.accent)
-                                            .frame(width: 72, alignment: .leading)
-                                        Text(step.outcome)
-                                            .font(Typo.monoSmall)
-                                            .foregroundStyle(Palette.textDim)
-                                            .lineLimit(2)
-                                            .truncationMode(.middle)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(step.action.action)
+                                                .font(Typo.monoSmall.weight(.medium))
+                                                .foregroundStyle(Palette.accent)
+                                            Text(step.outcome)
+                                                .font(Typo.monoSmall)
+                                                .foregroundStyle(Palette.textDim)
+                                                .lineLimit(3)
+                                                .truncationMode(.middle)
+                                        }
                                     }
+                                    .padding(.vertical, 3)
                                     .id(step.index)
                                 }
                             }
@@ -442,7 +467,7 @@ struct ProfileAgentPane: View {
                     if !task.isLive, let summary = task.error ?? task.result {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(task.isDone ? "RESULT" : "ERROR")
+                                Text(task.error != nil ? "ERROR" : "RESULT")
                                     .font(Typo.monoSmall)
                                     .foregroundStyle(Palette.textFaint)
                                 Spacer()
@@ -488,7 +513,7 @@ struct ProfileAgentPane: View {
                         Text("No tasks yet")
                             .font(Typo.body.weight(.medium))
                             .foregroundStyle(Palette.textDim)
-                        Text("Describe a task above and hit Run. Steps will appear here as the agent works.")
+                        Text("Describe a task above and run it on this profile. Steps and results appear here as the agent works.")
                             .font(Typo.small)
                             .foregroundStyle(Palette.textFaint)
                             .fixedSize(horizontal: false, vertical: true)
@@ -594,7 +619,17 @@ struct ProfileAgentPane: View {
     }
 
     private func cancelTask(id: String) {
-        Task { await model.cancelAgentTask(id: id) }
+        Task {
+            await model.cancelAgentTask(id: id)
+            let state = model.agentTasks.first(where: { $0.id == id })?.state
+            if state != "cancelled", model.banner?.text == "Task cancelled." {
+                model.banner = Banner(
+                    level: .info,
+                    text: state.map { "Cancellation requested. Latest task status: \($0)." }
+                        ?? "Cancellation requested; the final task status is unavailable."
+                )
+            }
+        }
     }
 
     private func importCredentialFile() {

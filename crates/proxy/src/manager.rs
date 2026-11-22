@@ -554,7 +554,7 @@ mod tests {
         cfg.expected_country = Some("AU".into());
         let opts = StartOptions {
             timeout: Duration::from_secs(5),
-            geo_url: Some("https://geo.test/json".into()),
+            geo_url: Some("http://geo.test/json".into()),
             ..Default::default()
         };
 
@@ -573,7 +573,7 @@ mod tests {
         cfg.expected_country = Some("AU".into());
         let opts = StartOptions {
             timeout: Duration::from_secs(5),
-            geo_url: Some("https://geo.test/json".into()),
+            geo_url: Some("http://geo.test/json".into()),
             ..Default::default()
         };
 
