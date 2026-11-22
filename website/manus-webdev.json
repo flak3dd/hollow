@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "projectId": "wdp_ac42150b2ab7fe46c486051c",
+  "description": "Promotional companion site for the Hollow macOS browser workspace and planned Windows option, with an app gallery and purchase flow prepared for future release.",
+  "managedGit": {
+    "baseCommit": "182b01b8752a386f74c36a83eb361057aa566422"
+  }
+}
