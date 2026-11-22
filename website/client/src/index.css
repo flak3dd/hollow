@@ -1358,3 +1358,190 @@ details[open] .faq-plus:after {
   flex-wrap:wrap;
 }
 
+/* =============================================================
+   Polish layer — subtle refinements (visual baseline preserved)
+   ============================================================= */
+
+/* Buttons: gentle lift + press feedback, keeps existing palette. */
+.button {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.button.primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 24px rgba(133, 141, 255, 0.25);
+}
+
+.button.primary:active {
+  transform: translateY(0);
+  box-shadow: 0 2px 10px rgba(133, 141, 255, 0.18);
+}
+
+/* Header CTA: consistent focus/hover affordance with the hero button. */
+.header-cta {
+  transition: background 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Gallery tabs / platform options: subtle background on hover. */
+.gallery-tab:hover,
+.platform-option:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+/* Inline links: nudge the trailing arrow on hover. */
+.text-link svg,
+.cap-foot svg {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.text-link:hover svg {
+  transform: translate(1px, -1px);
+}
+
+.text-link:hover .arrow-down,
+a.text-link:hover svg.lucide-arrow-down-right {
+  transform: translate(-1px, 1px);
+}
+
+/* Capability cards: arrow drifts toward its corner on hover. */
+.cap-card:hover .cap-arrow {
+  transform: translate(2px, -2px);
+}
+
+/* FAQ: color the plus marker with the question on hover. */
+.faq summary:hover .faq-plus:before,
+.faq summary:hover .faq-plus:after {
+  background: #d6daf0;
+}
+
+/* Purchase card: quiet lift to match the capability cards. */
+.purchase-card {
+  transition: border-color 250ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Orders page ------------------------------------------------- */
+.orders-card h2 {
+  font-size: 22px;
+  letter-spacing: -0.04em;
+  margin: 0 0 6px;
+}
+
+/* Scrollbar: match the dark identity instead of the default gray. */
+::-webkit-scrollbar {
+  width: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0b0e19;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #262c44;
+  border-radius: 5px;
+  border: 2px solid #0b0e19;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #343b58;
+}
+
+::-webkit-scrollbar-thumb:active {
+  background: #434b70;
+}
+
+/* 404 page ------------------------------------------------------ */
+.nf-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: radial-gradient(ellipse at 50% 18%, #171c33, #0b0e19 62%);
+}
+
+.nf-card {
+  width: min(100%, 480px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(19, 24, 39, 0.85);
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.4);
+  padding: 46px 40px 40px;
+}
+
+.nf-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  border: 1px solid #3a4059;
+  color: var(--accent);
+  background: rgba(166, 171, 255, 0.08);
+  margin-bottom: 24px;
+}
+
+.nf-card h1 {
+  font-size: 40px;
+  font-weight: 700;
+  letter-spacing: -0.05em;
+  margin: 18px 0 0;
+}
+
+.nf-card p {
+  color: var(--text-body);
+  font-size: 13px;
+  line-height: 1.8;
+  margin: 14px 0 0;
+}
+
+.nf-actions {
+  margin-top: 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+/* Neutralize shadcn Button's fixed height/padding so it matches the site buttons. */
+.nf-button {
+  height: auto;
+  min-height: 0;
+  padding: 15px 22px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  gap: 10px;
+}
+
+.nf-hint {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.nf-hint:hover {
+  color: var(--text-body);
+}
+
+@media (max-width: 700px) {
+  .nf-card {
+    padding: 36px 24px 32px;
+  }
+
+  .nf-card h1 {
+    font-size: 34px;
+  }
+}
+
+
