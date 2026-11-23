@@ -40,8 +40,8 @@ pub use playbooks::{
 };
 pub use proofs::{ClosureTier, HumanGateView, HumanTimeoutPolicy, ProofResult, ProofSpec};
 pub use schedule::{
-    ObserveSpec, ScheduleError, ScheduleRunRow, ScheduleSpec, ScheduleView,
-    MAX_OBSERVES, MAX_POSITIONS, MAX_RULE_BYTES, MAX_SCHEDULE_NAME_BYTES,
+    ObserveSpec, ScheduleError, ScheduleRunRow, ScheduleSpec, ScheduleView, MAX_OBSERVES,
+    MAX_POSITIONS, MAX_RULE_BYTES, MAX_SCHEDULE_NAME_BYTES,
 };
 pub use sessions::{
     InputRealismMode, SessionActResult, SessionAction, SessionError, SessionExpirePolicy,

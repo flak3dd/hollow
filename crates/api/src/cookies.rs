@@ -249,7 +249,9 @@ pub async fn clear(launcher: &Launcher, id: &ProfileId) -> Result<(), CookieOpEr
 }
 
 /// One WAF clearance cookie removed by [`purge_waf_tokens`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct PurgedWafToken {
     pub name: String,
@@ -258,7 +260,9 @@ pub struct PurgedWafToken {
 }
 
 /// Outcome of selectively purging WAF clearance cookies while preserving site logins.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct WafPurgeResult {
     pub purged: Vec<PurgedWafToken>,

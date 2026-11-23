@@ -1686,6 +1686,7 @@ struct CoherenceReport: Decodable, Equatable, Sendable {
     let pillars: PillarScores
     let gateProduct: Double
     let gates: [CoherenceGate]
+    let cardTerm: Double
     let storage: StorageForensics
     let workspaceCollision: WorkspaceIpCollision
     let liveCdpIncluded: Bool

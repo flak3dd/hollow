@@ -1,4 +1,4 @@
-//! 4-Pillar, 7-Gate Multiplicative Profile Coherence Engine & Offline Storage Forensics.
+//! 4-Pillar, 10-Gate Multiplicative Profile Coherence Engine & Offline Storage Forensics.
 //!
 //! # Architecture
 //!
@@ -12,11 +12,12 @@
 //! - `L3` (`browser_hardware`, weight `0.25`): static & live browser/GPU/UA coherence
 //! - `L4` (`storage_maturity`, weight `0.25`): cookie age dispersion, DOM storage parity, WAF hygiene
 //!
-//! and multiplies their weighted sum by seven deterministic coherence gates
-//! (`G1`–`G7`, each bounded to `0.15..=1.00`):
+//! and multiplies their weighted sum by ten deterministic coherence gates
+//! (`G1`–`G10`, each bounded to `0.15..=1.00`), then by an optional `CardTerm`
+//! multiplier in `0.0..=1.0` (1.0 outside a card context):
 //!
 //! ```text
-//! score = (0.30*L1 + 0.20*L2 + 0.25*L3 + 0.25*L4) * (G1 * G2 * G3 * G4 * G5 * G6 * G7)
+//! score = (0.30*L1 + 0.20*L2 + 0.25*L3 + 0.25*L4) * (G1 * G2 * ... * G10) * CardTerm
 //! ```
 //!
 //! Results are presented in three honest operational bands:
@@ -68,10 +69,10 @@ pub enum GateStatus {
     Veto,
 }
 
-/// One of the seven deterministic cross-layer coherence gates (`G1`–`G7`).
+/// One of the ten deterministic cross-layer coherence gates (`G1`–`G10`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CoherenceGate {
-    /// Stable gate identifier (`G1`..`G7`).
+    /// Stable gate identifier (`G1`..`G10`).
     pub id: String,
     /// Human-readable gate title.
     pub name: String,
@@ -210,18 +211,34 @@ pub struct CoherenceInput {
     pub workspace_collision: WorkspaceIpCollision,
     /// True when a DBSC hardware-bound session is launched on a different host.
     pub dbsc_cross_host_warning: bool,
+    // --- Card-layer inputs (G8–G10 + CardTerm). Optional; defaults are neutral. ---
+    /// Billing-address country/region vs. proxy egress geo, when a card is in play.
+    /// `None` = not a card context (gates read neutral). Divergence fires G8.
+    pub billing_geo_aligned: Option<bool>,
+    /// Recent failed attempts on this card within the cooldown window (velocity).
+    /// `None` = no card context. `Some(0)` = card context, no recent failures.
+    pub recent_failed_attempts: Option<u32>,
+    /// Whether the transaction was completed under a human-looking 3DS/step-up cadence.
+    /// `None` = not a card context / no 3DS in play. `Some(false)` = machine-like cadence or 3DS failure.
+    pub human_cadence_or_3ds: Option<bool>,
+    /// Card-term multiplier already resolved upstream (e.g. `0.0` if a red-banded
+    /// card must not be submitted at all). `None` = derive internally from the gates.
+    pub card_term_override: Option<f64>,
 }
 
-/// Complete output of the 4-Pillar, 7-Gate Multiplicative Coherence Engine.
+/// Complete output of the 4-Pillar, 10-Gate Multiplicative Coherence Engine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CoherenceReport {
     /// Final multiplicative coherence score in `0.0..=100.0` (rounded to 2 decimals).
     pub score: f64,
     pub band: CoherenceBand,
     pub pillars: PillarScores,
-    /// Product of all seven gate multipliers.
+    /// Product of all ten gate multipliers (G1–G10).
     pub gate_product: f64,
     pub gates: Vec<CoherenceGate>,
+    /// Card-term multiplier in `0.0..=1.0` applied to the final score (1.0 when
+    /// no card context). When `0.0`, the card transaction must not be submitted.
+    pub card_term: f64,
     pub storage: StorageForensics,
     pub workspace_collision: WorkspaceIpCollision,
     /// True when live CDP browser signals were included alongside offline checks.
@@ -605,9 +622,122 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
         }
     };
 
-    let gates = vec![g1, g2, g3, g4, g5, g6, g7];
+    // --- Card-layer gates G8..G10. Neutral (Pass, 1.00) when no card context. ---
+    let g8 = match input.billing_geo_aligned {
+        Some(false) => CoherenceGate {
+            id: "G8".into(),
+            name: "Billing–Egress Geo Alignment".into(),
+            multiplier: 0.45,
+            status: GateStatus::Veto,
+            remediation_code: "billing_geo_mismatch".into(),
+            summary: "Billing address geo does not match the current egress IP region.".into(),
+            remedy: Some(
+                "Route this profile through a proxy in the cardholder's billing region.".into(),
+            ),
+        },
+        Some(true) => CoherenceGate {
+            id: "G8".into(),
+            name: "Billing–Egress Geo Alignment".into(),
+            multiplier: 1.00,
+            status: GateStatus::Pass,
+            remediation_code: "ok".into(),
+            summary: "Billing address region aligns with the proxy egress geo.".into(),
+            remedy: None,
+        },
+        None => CoherenceGate {
+            id: "G8".into(),
+            name: "Billing–Egress Geo Alignment".into(),
+            multiplier: 1.00,
+            status: GateStatus::Pass,
+            remediation_code: "ok".into(),
+            summary: "No card context; billing geo not evaluated.".into(),
+            remedy: None,
+        },
+    };
+
+    let g9 = match input.recent_failed_attempts {
+        Some(n) if n >= 3 => CoherenceGate {
+            id: "G9".into(),
+            name: "Attempt Velocity / Cooldown".into(),
+            multiplier: 0.35,
+            status: GateStatus::Veto,
+            remediation_code: "attempt_velocity_exceeded".into(),
+            summary: format!("{n} recent failed attempts; exceeds the safe cooldown threshold."),
+            remedy: Some(
+                "Abandon this card for now—repeated declines compound issuer velocity risk.".into(),
+            ),
+        },
+        Some(n) if n >= 1 => CoherenceGate {
+            id: "G9".into(),
+            name: "Attempt Velocity / Cooldown".into(),
+            multiplier: 0.70,
+            status: GateStatus::Caution,
+            remediation_code: "elevated_attempt_velocity".into(),
+            summary: format!("{n} recent failed attempt(s); cooldown still winding down."),
+            remedy: Some(
+                "Wait for the cooldown window to expire before retrying this card.".into(),
+            ),
+        },
+        Some(_) => CoherenceGate {
+            id: "G9".into(),
+            name: "Attempt Velocity / Cooldown".into(),
+            multiplier: 1.00,
+            status: GateStatus::Pass,
+            remediation_code: "ok".into(),
+            summary: "No recent failed attempts inside the cooldown window.".into(),
+            remedy: None,
+        },
+        None => CoherenceGate {
+            id: "G9".into(),
+            name: "Attempt Velocity / Cooldown".into(),
+            multiplier: 1.00,
+            status: GateStatus::Pass,
+            remediation_code: "ok".into(),
+            summary: "No card context; attempt velocity not evaluated.".into(),
+            remedy: None,
+        },
+    };
+
+    let g10 = match input.human_cadence_or_3ds {
+        Some(false) => CoherenceGate {
+            id: "G10".into(),
+            name: "3DS / Human Cadence".into(),
+            multiplier: 0.55,
+            status: GateStatus::Caution,
+            remediation_code: "machine_like_cadence_or_3ds_fail".into(),
+            summary: "Machine-like cadence or a failed/challenged 3D Secure step-up.".into(),
+            remedy: Some(
+                "Slow the submission rhythm and complete the 3DS challenge before submitting."
+                    .into(),
+            ),
+        },
+        Some(true) => CoherenceGate {
+            id: "G10".into(),
+            name: "3DS / Human Cadence".into(),
+            multiplier: 1.00,
+            status: GateStatus::Pass,
+            remediation_code: "ok".into(),
+            summary: "Step-up passed under a human-looking cadence.".into(),
+            remedy: None,
+        },
+        None => CoherenceGate {
+            id: "G10".into(),
+            name: "3DS / Human Cadence".into(),
+            multiplier: 1.00,
+            status: GateStatus::Pass,
+            remediation_code: "ok".into(),
+            summary: "No card context; 3DS/cadence not evaluated.".into(),
+            remedy: None,
+        },
+    };
+
+    let gates = vec![g1, g2, g3, g4, g5, g6, g7, g8, g9, g10];
     let gate_product = round4(gates.iter().map(|g| g.multiplier).product::<f64>());
-    let score = round2((additive_baseline * gate_product).clamp(0.0, 100.0));
+    // CardTerm: separate 0..1 multiplier (1.0 outside a card context). The gate
+    // product already includes G8-G10; CardTerm is an *upstream* operator/terminal
+    // signal (e.g. 0.0 to hard-block a red card) that stands apart from the gates.
+    let card_term = input.card_term_override.unwrap_or(1.00).clamp(0.0, 1.0);
+    let score = round2((additive_baseline * gate_product * card_term).clamp(0.0, 100.0));
     let band = CoherenceBand::from_score(score);
 
     CoherenceReport {
@@ -622,11 +752,13 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
         },
         gate_product,
         gates,
+        card_term,
         storage: input.storage.clone(),
         workspace_collision: input.workspace_collision.clone(),
         live_cdp_included: input.live_report.is_some(),
-        disclaimer: "Diagnostic coherence and hygiene score only—not a guarantee of anonymity or evasion."
-            .into(),
+        disclaimer:
+            "Diagnostic coherence and hygiene score only—not a guarantee of anonymity or evasion."
+                .into(),
     }
 }
 
@@ -636,7 +768,10 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
 /// while macOS/Linux builds commonly use `Default/Cookies`.
 pub fn find_cookies_db(user_data_dir: &Path) -> Option<PathBuf> {
     let candidates = [
-        user_data_dir.join("Default").join("Network").join("Cookies"),
+        user_data_dir
+            .join("Default")
+            .join("Network")
+            .join("Cookies"),
         user_data_dir.join("Default").join("Cookies"),
     ];
     candidates.into_iter().find(|p| p.is_file())
@@ -694,9 +829,21 @@ pub fn inspect_storage(
     let sql = format!(
         "SELECT name, host_key, {}, {}, {}, {} FROM cookies",
         if has_creation { "creation_utc" } else { "0" },
-        if has_last_update { "last_update_utc" } else { "0" },
-        if has_top_frame { "top_frame_site_key" } else { "''" },
-        if has_encrypted { "encrypted_value" } else { "X''" },
+        if has_last_update {
+            "last_update_utc"
+        } else {
+            "0"
+        },
+        if has_top_frame {
+            "top_frame_site_key"
+        } else {
+            "''"
+        },
+        if has_encrypted {
+            "encrypted_value"
+        } else {
+            "X''"
+        },
     );
 
     let ip_changed = match (current_egress_ip, last_egress_ip) {
@@ -716,7 +863,14 @@ pub fn inspect_storage(
             let last_update_utc: i64 = row.get(3).unwrap_or(0);
             let top_frame: String = row.get(4).unwrap_or_default();
             let encrypted: Vec<u8> = row.get(5).unwrap_or_default();
-            Ok((name, host_key, creation_utc, last_update_utc, top_frame, encrypted))
+            Ok((
+                name,
+                host_key,
+                creation_utc,
+                last_update_utc,
+                top_frame,
+                encrypted,
+            ))
         }) {
             for row in rows.flatten() {
                 let (name, host_key, creation_utc, last_update_utc, top_frame, encrypted) = row;
@@ -852,7 +1006,75 @@ mod tests {
         assert_eq!(report.band, CoherenceBand::Ready);
         assert!(report.score >= 90.0, "got {}", report.score);
         assert_eq!(report.gate_product, 1.0);
-        assert_eq!(report.gates.len(), 7);
+        assert_eq!(report.gates.len(), 10);
+        assert_eq!(report.card_term, 1.0);
+        assert_eq!(
+            report
+                .gates
+                .iter()
+                .filter(|g| g.remediation_code == "ok")
+                .count(),
+            10
+        );
+    }
+
+    #[test]
+    fn card_gates_fire_and_gate_product_drops() {
+        let report = evaluate_coherence(&CoherenceInput {
+            has_proxy: true,
+            proxy_required: true,
+            observed_egress_ip: Some("185.220.101.42".into()),
+            storage: aged_storage(),
+            billing_geo_aligned: Some(false),
+            recent_failed_attempts: Some(4),
+            human_cadence_or_3ds: Some(false),
+            ..Default::default()
+        });
+        let g8 = report.gates.iter().find(|g| g.id == "G8").unwrap();
+        let g9 = report.gates.iter().find(|g| g.id == "G9").unwrap();
+        let g10 = report.gates.iter().find(|g| g.id == "G10").unwrap();
+        assert_eq!(g8.multiplier, 0.45);
+        assert_eq!(g8.status, GateStatus::Veto);
+        assert_eq!(g9.multiplier, 0.35);
+        assert_eq!(g9.status, GateStatus::Veto);
+        assert_eq!(g10.multiplier, 0.55);
+        assert_eq!(g10.status, GateStatus::Caution);
+        assert!(
+            report.gate_product < 1.0,
+            "gate_product={}",
+            report.gate_product
+        );
+    }
+
+    #[test]
+    fn card_term_override_zero_blocks_submission() {
+        let report = evaluate_coherence(&CoherenceInput {
+            has_proxy: true,
+            proxy_required: true,
+            observed_egress_ip: Some("185.220.101.42".into()),
+            storage: aged_storage(),
+            billing_geo_aligned: Some(true),
+            recent_failed_attempts: Some(0),
+            human_cadence_or_3ds: Some(true),
+            card_term_override: Some(0.0),
+            ..Default::default()
+        });
+        assert_eq!(report.card_term, 0.0);
+        assert_eq!(report.score, 0.0);
+        assert_eq!(report.band, CoherenceBand::Veto);
+    }
+
+    #[test]
+    fn no_card_context_leaves_card_term_one() {
+        let report = evaluate_coherence(&CoherenceInput {
+            has_proxy: true,
+            proxy_required: true,
+            observed_egress_ip: Some("185.220.101.42".into()),
+            storage: aged_storage(),
+            ..Default::default()
+        });
+        assert_eq!(report.card_term, 1.0);
+        assert_eq!(report.band, CoherenceBand::Ready);
     }
 
     #[test]
@@ -871,7 +1093,11 @@ mod tests {
         });
         assert!(report.pillars.additive_baseline >= 85.0);
         assert_eq!(report.band, CoherenceBand::Veto);
-        assert!(report.score < 45.0, "expected veto score, got {}", report.score);
+        assert!(
+            report.score < 45.0,
+            "expected veto score, got {}",
+            report.score
+        );
         let g6 = report.gates.iter().find(|g| g.id == "G6").unwrap();
         assert_eq!(g6.multiplier, 0.40);
         assert_eq!(g6.remediation_code, "workspace_ip_collision");
@@ -958,7 +1184,11 @@ mod tests {
             } else {
                 format!("sess_{i}")
             };
-            let enc: &[u8] = if i == 2 { b"v20encrypted" } else { b"v10encrypted" };
+            let enc: &[u8] = if i == 2 {
+                b"v20encrypted"
+            } else {
+                b"v10encrypted"
+            };
             conn.execute(
                 "INSERT INTO cookies (creation_utc, host_key, top_frame_site_key, name, encrypted_value, last_update_utc)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -994,7 +1224,10 @@ mod tests {
         assert_eq!(waf_clearance_vendor("_px3"), Some("HUMAN / PerimeterX"));
         assert_eq!(waf_clearance_vendor("reese84"), Some("Imperva / Incapsula"));
         assert_eq!(waf_clearance_vendor("aws-waf-token"), Some("AWS WAF"));
-        assert_eq!(waf_clearance_vendor("incap_ses_123_456"), Some("Imperva / Incapsula"));
+        assert_eq!(
+            waf_clearance_vendor("incap_ses_123_456"),
+            Some("Imperva / Incapsula")
+        );
         assert_eq!(waf_clearance_vendor("session_id"), None);
         assert_eq!(waf_clearance_vendor("auth_token"), None);
     }

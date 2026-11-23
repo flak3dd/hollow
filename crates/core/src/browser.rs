@@ -929,7 +929,11 @@ mod tests {
         let o = resolve_post_launch_overrides(&BrowserSettings::default(), Some(&id), None);
         assert!(o.user_agent.as_deref().unwrap().contains("Windows NT 10.0"));
         assert_eq!(o.webgl_vendor.as_deref(), Some("Google Inc. (Intel)"));
-        assert!(o.webgl_renderer.as_deref().unwrap().contains("Intel(R) UHD Graphics"));
+        assert!(o
+            .webgl_renderer
+            .as_deref()
+            .unwrap()
+            .contains("Intel(R) UHD Graphics"));
         assert_eq!(o.hardware_concurrency, Some(8));
         assert_eq!(o.device_memory, Some(8));
         assert_eq!(o.screen_width, Some(1920));

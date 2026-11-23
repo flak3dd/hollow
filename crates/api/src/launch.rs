@@ -57,7 +57,9 @@ pub enum LaunchError {
     #[error("the profile is already running")]
     AlreadyRunning,
 
-    #[error("profile is currently running in another Hollow process (pid {0}); stop it there first")]
+    #[error(
+        "profile is currently running in another Hollow process (pid {0}); stop it there first"
+    )]
     ForeignLease(u32),
 
     #[error(

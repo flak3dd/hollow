@@ -275,10 +275,7 @@ fn sse_stream_emits_step_started_and_task_finished_detail_and_health_probe() {
                 let mut tmp = [0u8; 4096];
                 let mut header_end: Option<usize> = None;
                 let mut expected_total: Option<usize> = None;
-                loop {
-                    let Ok(n) = stream.read(&mut tmp).await else {
-                        break;
-                    };
+                while let Ok(n) = stream.read(&mut tmp).await {
                     if n == 0 {
                         break;
                     }

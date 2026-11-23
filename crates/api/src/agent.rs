@@ -296,7 +296,9 @@ impl Decision {
     /// A concise, secret-safe summary of the action for live `step_started` SSE events.
     pub fn brief_label(&self) -> String {
         match self {
-            Decision::Navigate { url, .. } => format!("navigate {}", preview_body_snippet(url, 160)),
+            Decision::Navigate { url, .. } => {
+                format!("navigate {}", preview_body_snippet(url, 160))
+            }
             Decision::Click { reference, .. } => format!("click {reference}"),
             Decision::Fill { reference, .. } => format!("fill {reference}"),
             Decision::Press { reference, key, .. } => match reference {
@@ -330,7 +332,9 @@ impl Decision {
                 None => "new_tab".into(),
             },
             Decision::CloseTab { target_id, .. } => format!("close_tab {target_id}"),
-            Decision::UploadFile { reference, files, .. } => {
+            Decision::UploadFile {
+                reference, files, ..
+            } => {
                 format!("upload_file {reference} ({} file(s))", files.len())
             }
             Decision::HandleDialog { accept, .. } => {
@@ -757,7 +761,9 @@ pub fn build_user_message(
         .filter(|c| credential_matches_page(&page.url, &c.site))
         .collect();
     if !matching_credentials.is_empty() {
-        out.push_str("AVAILABLE CREDENTIALS (passwords are redacted from prompts; use Vault handles):\n");
+        out.push_str(
+            "AVAILABLE CREDENTIALS (passwords are redacted from prompts; use Vault handles):\n",
+        );
         for c in matching_credentials {
             out.push_str(&format!("  site: {}\n", c.site));
             out.push_str(&format!("  username: {}\n", c.username));
@@ -1937,10 +1943,7 @@ impl LlmDecider {
 /// Bounds and single-lines a raw response body or snippet so error payloads
 /// and structured logs stay readable and UTF-8 safe.
 fn preview_body_snippet(raw: &str, max_chars: usize) -> String {
-    let collapsed: String = raw
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = String::new();
     let mut chars = collapsed.chars();
     for _ in 0..max_chars {

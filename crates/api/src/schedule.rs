@@ -80,9 +80,7 @@ impl ObserveSpec {
             )));
         }
         if self.kind.len() > 64 {
-            return Err(ScheduleError::BadRequest(
-                "observe.kind is too long".into(),
-            ));
+            return Err(ScheduleError::BadRequest("observe.kind is too long".into()));
         }
         if let Some(sel) = &self.selector {
             if sel.is_empty() || sel.len() > MAX_RULE_BYTES {
@@ -182,7 +180,10 @@ impl ScheduleSpec {
                 crate::agent::MAX_TASK_BYTES
             )));
         }
-        let has_cron = self.cronish.as_deref().is_some_and(|c| !c.trim().is_empty());
+        let has_cron = self
+            .cronish
+            .as_deref()
+            .is_some_and(|c| !c.trim().is_empty());
         let has_window = self.repeat_window_secs.is_some_and(|s| s > 0);
         if has_cron == has_window {
             return Err(ScheduleError::BadRequest(
@@ -192,9 +193,7 @@ impl ScheduleSpec {
         if let Some(cron) = &self.cronish {
             let c = cron.trim();
             if c.len() > MAX_RULE_BYTES {
-                return Err(ScheduleError::BadRequest(
-                    "cronish is too long".into(),
-                ));
+                return Err(ScheduleError::BadRequest("cronish is too long".into()));
             }
             if !matches!(c, "hourly" | "daily" | "weekly" | "minutely") && !is_cronish(c) {
                 return Err(ScheduleError::BadRequest(format!(
@@ -204,11 +203,8 @@ impl ScheduleSpec {
         }
         if let Some(w) = &self.launch_window {
             for ts in [&w.start, &w.end].into_iter().flatten() {
-                if time::OffsetDateTime::parse(
-                    ts,
-                    &time::format_description::well_known::Rfc3339,
-                )
-                .is_err()
+                if time::OffsetDateTime::parse(ts, &time::format_description::well_known::Rfc3339)
+                    .is_err()
                 {
                     return Err(ScheduleError::BadRequest(format!(
                         "launch_window bound {ts:?} is not RFC 3339"
@@ -391,10 +387,16 @@ impl ScheduleCoordinator {
     pub async fn upsert(&self, spec: ScheduleSpec) -> Result<ScheduleView, ScheduleError> {
         spec.validate()?;
 
-        if let Some(key) = spec.idempotency_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        if let Some(key) = spec
+            .idempotency_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
             if let Some(existing) = self.service.get_schedule_by_idempotency(key).await? {
-                return ScheduleView::from_row(existing)
-                    .ok_or_else(|| ScheduleError::Store("stored schedule spec no longer parses".into()));
+                return ScheduleView::from_row(existing).ok_or_else(|| {
+                    ScheduleError::Store("stored schedule spec no longer parses".into())
+                });
             }
         }
 
@@ -859,7 +861,11 @@ pub async fn observe_now(
     let hub = agents.sessions();
     // Reuse the profile's session when one is open; the schedule should not
     // fight the imperative plane for the one-session-per-profile slot.
-    let existing = hub.list().await.into_iter().find(|s| s.profile_id == profile);
+    let existing = hub
+        .list()
+        .await
+        .into_iter()
+        .find(|s| s.profile_id == profile);
     let id = match existing {
         Some(s) => s.id,
         None => {
@@ -895,7 +901,10 @@ pub async fn wire_overlay(
 }
 
 /// Starts draining a previously-wired overlay receiver.
-pub fn serve_overlay(agents: &Arc<AgentRunner>, rx: mpsc::UnboundedReceiver<hollow_gateway::OverlayRun>) {
+pub fn serve_overlay(
+    agents: &Arc<AgentRunner>,
+    rx: mpsc::UnboundedReceiver<hollow_gateway::OverlayRun>,
+) {
     Arc::clone(agents).serve_overlay_runs(rx);
 }
 
@@ -972,15 +981,31 @@ mod tests {
         // 5-field cron: */15 * * * * matches :15, skips :16, deduplicates within :15.
         let cron = spec();
         assert!(due_now(&cron, t0, None));
-        assert!(!due_now(&cron, t0 + time::Duration::seconds(30), Some(t0.unix_timestamp())));
+        assert!(!due_now(
+            &cron,
+            t0 + time::Duration::seconds(30),
+            Some(t0.unix_timestamp())
+        ));
         assert!(!due_now(&cron, t_plus_60, None));
-        assert!(due_now(&cron, t0 + time::Duration::minutes(15), Some(t0.unix_timestamp())));
+        assert!(due_now(
+            &cron,
+            t0 + time::Duration::minutes(15),
+            Some(t0.unix_timestamp())
+        ));
 
         // Named shorthands: hourly / daily enforce 3600s / 86400s.
         let mut daily = spec();
         daily.cronish = Some("daily".into());
         assert!(due_now(&daily, t0, None));
-        assert!(!due_now(&daily, t0 + time::Duration::hours(2), Some(t0.unix_timestamp())));
-        assert!(due_now(&daily, t0 + time::Duration::hours(24), Some(t0.unix_timestamp())));
+        assert!(!due_now(
+            &daily,
+            t0 + time::Duration::hours(2),
+            Some(t0.unix_timestamp())
+        ));
+        assert!(due_now(
+            &daily,
+            t0 + time::Duration::hours(24),
+            Some(t0.unix_timestamp())
+        ));
     }
 }

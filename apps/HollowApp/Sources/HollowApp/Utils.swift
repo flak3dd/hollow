@@ -121,11 +121,15 @@ extension View {
 // MARK: - Binding utilities
 
 extension Binding {
-    /// Creates a binding that transforms values
-    func map<T>(transform: @escaping (Value) -> T, reverseTransform: @escaping (T) -> Value) -> Binding<T> {
+    /// Creates a binding that transforms values on the main actor.
+    @MainActor
+    func map<T>(
+        transform: @escaping @Sendable (Value) -> T,
+        reverseTransform: @escaping @Sendable (T) -> Value
+    ) -> Binding<T> {
         Binding<T>(
-            get: { transform(wrappedValue) },
-            set: { wrappedValue = reverseTransform($0) }
+            get: { transform(self.wrappedValue) },
+            set: { self.wrappedValue = reverseTransform($0) }
         )
     }
 }
@@ -152,15 +156,14 @@ extension Date {
 // MARK: - Task utilities
 
 extension Task where Success == Never, Failure == Never {
-    /// Runs a task with a timeout
+    /// Runs an async operation with a bounded timeout.
     static func timeout(_ duration: Duration, operation: @escaping @Sendable () async throws -> Void) async {
-        try? await withThrowingTaskGroup(of: Void.self) { group in
+        await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 try await operation()
             }
             group.addTask {
                 try await Task.sleep(for: duration)
-                throw CancellationError()
             }
             
             _ = try? await group.next()

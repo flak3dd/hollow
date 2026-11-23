@@ -267,6 +267,10 @@ pub async fn audit_coherence(
         storage,
         workspace_collision,
         dbsc_cross_host_warning: false,
+        billing_geo_aligned: None,
+        recent_failed_attempts: None,
+        human_cadence_or_3ds: None,
+        card_term_override: None,
     };
 
     Ok(evaluate_coherence(&input))

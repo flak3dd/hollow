@@ -1139,4 +1139,63 @@ struct WireContractTests {
         #expect(failed.error?.contains("text/html") == true)
     }
 
+    @Test("CoherenceReport decodes 10-gate G1..G10 payload and card_term snake_case")
+    func coherenceReportDecodesTenGatesAndCardTerm() throws {
+        let json = Data(#"""
+        {
+          "score": 91.4,
+          "band": "ready",
+          "pillars": {
+            "ip_network": 24.0,
+            "transport_wire": 25.0,
+            "browser_hardware": 24.4,
+            "storage_maturity": 18.0,
+            "additive_baseline": 91.4
+          },
+          "gate_product": 1.0,
+          "gates": [
+            {"id": "G1", "name": "Direct egress disabled", "multiplier": 1.0, "status": "pass", "remediation_code": "OK", "summary": "ok", "remedy": null},
+            {"id": "G2", "name": "WebRTC protected", "multiplier": 1.0, "status": "pass", "remediation_code": "OK", "summary": "ok", "remedy": null},
+            {"id": "G3", "name": "Geo-locale aligned", "multiplier": 1.0, "status": "pass", "remediation_code": "OK", "summary": "ok", "remedy": null},
+            {"id": "G4", "name": "OS-GPU parity", "multiplier": 1.0, "status": "pass", "remediation_code": "OK", "summary": "ok", "remedy": null},
+            {"id": "G5", "name": "Storage coherence", "multiplier": 1.0, "status": "pass", "remediation_code": "OK", "summary": "ok", "remedy": null},
+            {"id": "G6", "name": "Workspace IP uniqueness", "multiplier": 1.0, "status": "pass", "remediation_code": "OK", "summary": "ok", "remedy": null},
+            {"id": "G7", "name": "Automation concealed", "multiplier": 1.0, "status": "pass", "remediation_code": "OK", "summary": "ok", "remedy": null},
+            {"id": "G8", "name": "Billing-geo alignment", "multiplier": 1.0, "status": "pass", "remediation_code": "OK", "summary": "neutral", "remedy": null},
+            {"id": "G9", "name": "Card velocity cooldown", "multiplier": 1.0, "status": "pass", "remediation_code": "OK", "summary": "neutral", "remedy": null},
+            {"id": "G10", "name": "3DS & human cadence", "multiplier": 1.0, "status": "pass", "remediation_code": "OK", "summary": "neutral", "remedy": null}
+          ],
+          "card_term": 1.0,
+          "storage": {
+            "cookies_db_found": true,
+            "total_cookies": 12,
+            "distinct_hosts": 4,
+            "cookie_age_span_hours": 48.0,
+            "updated_cookie_count": 3,
+            "partitioned_cookie_count": 1,
+            "v20_abe_cookie_count": 0,
+            "cookie_robot_burst_detected": false,
+            "local_storage_present": true,
+            "indexed_db_present": true,
+            "storage_decoupled": false,
+            "waf_tokens": [],
+            "is_day_zero_cold": false
+          },
+          "workspace_collision": {
+            "shared_endpoint": null,
+            "colliding_profiles": [],
+            "is_cgnat": false
+          },
+          "live_cdp_included": true,
+          "disclaimer": "Heuristic pre-flight."
+        }
+        """#.utf8)
+        let report = try decoder.decode(CoherenceReport.self, from: json)
+        #expect(report.band == .ready)
+        #expect(report.gates.count == 10)
+        #expect(report.gates.last?.id == "G10")
+        #expect(report.cardTerm == 1.0)
+        #expect(report.liveCdpIncluded == true)
+    }
+
 }

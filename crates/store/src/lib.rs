@@ -20,7 +20,7 @@ mod proxy;
 pub use automation::{
     decode_totp_secret, generate_totp_at, normalize_strict_origin, now_rfc3339, sha256_bytes,
     sha256_hex, totp_from_key_bytes, validate_vault_alias, BatchStore, PendingSelectorHeal,
-    PlaybookStore, ScopedTokenRecord, ScopedTokenStore, ScheduleStore, SealedVaultMaterial,
+    PlaybookStore, ScheduleStore, ScopedTokenRecord, ScopedTokenStore, SealedVaultMaterial,
     StoredBatchRow, StoredPlaybookRow, StoredScheduleRow, StoredStepRow, StoredTaskRow,
     TaskJournalStore, TokenCapabilities, VaultSecretRecord, VaultStore,
 };
@@ -158,12 +158,19 @@ pub fn open(path: &Path, secrets: &SecretBox) -> Result<Connection, StoreError> 
         })?;
     }
     let conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     // Verify schema version and master key compatibility BEFORE enabling WAL or
     // running migrations so an incompatible or wrong-key open never mutates a
     // single byte of an existing database.
     preflight_compatibility(&conn, secrets)?;
-    // WAL keeps readers from blocking the supervisor's writes.
-    conn.pragma_update(None, "journal_mode", "WAL")?;
+    // WAL keeps readers from blocking the supervisor's writes. Avoid issuing a
+    // redundant mode-switch pragma when WAL is already active so secondary
+    // processes (`hollow-mcp` alongside `hollow-api`) do not contend for an
+    // exclusive header lock on startup.
+    let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
     migrate::apply(&conn, secrets)?;
@@ -1506,5 +1513,30 @@ mod tests {
                 .is_err(),
             "profiles.persona_id column must be dropped at v6"
         );
+    }
+
+    #[test]
+    fn concurrent_open_sets_busy_timeout_and_allows_shared_wal_access() {
+        let dir = TempDir::new("concurrent-wal-open");
+        let db = dir.join("hollow.db");
+        let secrets = test_secrets();
+
+        let conn_api = open(&db, &secrets).unwrap();
+        let timeout_ms: i64 = conn_api
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(timeout_ms, 5000);
+
+        // Simulate `hollow-api` holding an active read cursor / WAL snapshot
+        // while `hollow-mcp` opens the same database file concurrently.
+        let mut stmt = conn_api.prepare("SELECT id FROM profiles").unwrap();
+        let _rows = stmt.query([]).unwrap();
+
+        let conn_mcp = open(&db, &secrets).unwrap();
+        let mcp_timeout_ms: i64 = conn_mcp
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mcp_timeout_ms, 5000);
+        assert_eq!(list_profiles(&conn_mcp).unwrap().len(), 0);
     }
 }

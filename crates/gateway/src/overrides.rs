@@ -1070,7 +1070,8 @@ fn footprint_config_json(overrides: &PostLaunchOverrides) -> serde_json::Value {
         .as_deref()
         .map(derive_platform)
         .filter(|p| !p.is_empty());
-    let target_os: Option<&'static str> = overrides.user_agent.as_deref().and_then(derive_target_os);
+    let target_os: Option<&'static str> =
+        overrides.user_agent.as_deref().and_then(derive_target_os);
     let chrome_major: Option<u32> = overrides.user_agent.as_deref().and_then(parse_chrome_major);
     json!({
         "userAgent": overrides.user_agent,

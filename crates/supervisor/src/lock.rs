@@ -109,7 +109,11 @@ mod win32 {
     }
 
     extern "system" {
-        pub fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+        pub fn OpenProcess(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_process_id: u32,
+        ) -> *mut c_void;
         pub fn GetExitCodeProcess(h_process: *mut c_void, lp_exit_code: *mut u32) -> i32;
         pub fn TerminateProcess(h_process: *mut c_void, u_exit_code: u32) -> i32;
         pub fn CloseHandle(h_object: *mut c_void) -> i32;

@@ -1587,11 +1587,10 @@ impl<'a> ScheduleStore<'a> {
                 row.updated_at,
             ],
         )?;
-        self.get(&row.id)?
-            .ok_or_else(|| StoreError::CorruptRow {
-                id: row.id.clone(),
-                message: "schedule row vanished after upsert".into(),
-            })
+        self.get(&row.id)?.ok_or_else(|| StoreError::CorruptRow {
+            id: row.id.clone(),
+            message: "schedule row vanished after upsert".into(),
+        })
     }
 
     pub fn get(&self, id: &str) -> Result<Option<StoredScheduleRow>, StoreError> {
@@ -1622,7 +1621,11 @@ impl<'a> ScheduleStore<'a> {
     }
 
     /// Newest first; `active_only` selects what the scheduler would run.
-    pub fn list(&self, limit: usize, active_only: bool) -> Result<Vec<StoredScheduleRow>, StoreError> {
+    pub fn list(
+        &self,
+        limit: usize,
+        active_only: bool,
+    ) -> Result<Vec<StoredScheduleRow>, StoreError> {
         let sql = if active_only {
             "SELECT id, name, profile_id, active, idempotency_key, spec_json, created_at, updated_at
              FROM automation_schedules WHERE active = 1 ORDER BY created_at DESC, id DESC LIMIT ?1"

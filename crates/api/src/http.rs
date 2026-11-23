@@ -29,6 +29,7 @@ use crate::auth::Auth;
 use crate::batches::BatchSpec;
 use crate::launch::{LaunchError, Launcher};
 use crate::playbooks::{PlaybookInput, PromoteHealsRequest, RunPlaybookRequest};
+use crate::schedule::{OverlayRunBody, OverlayRunResult, ScheduleSpec};
 use crate::service::{ApiError, IdentityInput, ProfileSpec, ProxyInput, Service};
 use crate::sessions::{
     SessionAction, SessionError, SessionNetworkConfigRequest, SessionObserveRequest,
@@ -41,7 +42,6 @@ use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use crate::schedule::{OverlayRunBody, OverlayRunResult, ScheduleSpec};
 use hollow_core::cookie::MAX_COOKIE_FILE_BYTES;
 use hollow_core::{IdentityId, ProfileId, ProxyId, Skin};
 use std::collections::HashMap;
@@ -443,7 +443,9 @@ async fn authorize_scoped_request(
                 caps.run_batches
             }
         }
-        ["agent", "config"] | ["agent", "config", "health"] => !restricted && is_read && caps.observe,
+        ["agent", "config"] | ["agent", "config", "health"] => {
+            !restricted && is_read && caps.observe
+        }
         ["agent", "schedules"] => {
             if is_read {
                 !restricted && (caps.observe || caps.manage_profiles)
@@ -1982,6 +1984,15 @@ pub async fn serve(
     ));
     let (ticker_tx, ticker_rx) = tokio::sync::watch::channel(false);
     schedules.spawn_ticker_with_shutdown(15, ticker_rx);
+    // Wire the launcher's overlay-run sender to a receiver and start draining it.
+    // `wire_overlay` creates the channel, gives the sender to the launcher (so a
+    // future bar can reach us), and hands back the receiver for `serve_overlay`
+    // to drain into the agent runner.
+    let mut overlay_rx = None;
+    crate::schedule::wire_overlay(&launcher, &agents, &mut overlay_rx).await;
+    if let Some(rx) = overlay_rx.take() {
+        crate::schedule::serve_overlay(&agents, rx);
+    }
     let app = router_with_schedules(service.clone(), auth, launcher, agents, schedules);
 
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -4736,8 +4747,11 @@ mod delete_profile_tests {
         assert_eq!(coh.0, 200, "{}", coh.1);
         let coh_json: serde_json::Value = serde_json::from_str(&coh.1).unwrap();
         assert_eq!(coh_json["band"], "veto");
-        assert_eq!(coh_json["gates"].as_array().unwrap().len(), 7);
-        assert_eq!(coh_json["storage"]["waf_tokens"].as_array().unwrap().len(), 2);
+        assert_eq!(coh_json["gates"].as_array().unwrap().len(), 10);
+        assert_eq!(
+            coh_json["storage"]["waf_tokens"].as_array().unwrap().len(),
+            2
+        );
         assert_eq!(
             coh_json["workspace_collision"]["colliding_profiles"][0],
             "Beta"
