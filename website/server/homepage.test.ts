@@ -34,6 +34,16 @@ describe("homepage release information", () => {
     expect(markup).toContain("Website Login &amp; 2FA");
     expect(markup).toContain("65 Native MCP Tools");
     expect(markup).toContain("Hardware &amp; WebGL Footprint Studio");
+    expect(markup).toContain("Multi-Provider Model Hub &amp; Health Probe");
+    expect(markup).toContain("GET /agent/config/health");
+    expect(markup).toContain("step_started");
+    expect(markup).toContain("30 Crowd Presets");
+    expect(markup).toContain("4-Pillar, 7-Gate Coherence Audit");
+    expect(markup).toContain("Selective WAF Purge");
+    expect(markup).toContain("Portable archives.");
+    expect(markup).toContain("Origin-pinned Vault.");
+    expect(markup).toContain("Filtered Network Tap");
+    expect(markup).toContain("Self-Healing Hybrid Playbooks");
   });
 
   it("links to Terms of Service and Privacy Policy in the footer and renders both pages", () => {

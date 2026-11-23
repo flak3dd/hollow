@@ -23,9 +23,9 @@ pub mod theme_extension;
 pub mod vault;
 
 pub use agent::{
-    AgentConfig, AgentConfigInput, AgentConfigView, AgentError, AgentRunner, LocalEndpoint,
-    LocalEndpointInput, LocalEndpointView, ResumeTaskRequest, SiteCredential, TaskEvent, TaskId,
-    TaskSpec, TaskState, TaskView,
+    AgentConfig, AgentConfigHealth, AgentConfigInput, AgentConfigView, AgentError, AgentRunner,
+    LocalEndpoint, LocalEndpointInput, LocalEndpointView, ResumeTaskRequest, SiteCredential,
+    TaskEvent, TaskId, TaskSpec, TaskState, TaskView,
 };
 pub use archives::{ArchiveExport, ArchiveInspectView, ArchiveOpError, ArchivePathBody};
 pub use batches::{

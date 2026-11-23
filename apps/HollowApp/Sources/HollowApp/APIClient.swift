@@ -387,6 +387,10 @@ struct APIClient: Sendable {
         try await send(path: "/agent/config", method: "GET", body: Optional<Data>.none)
     }
 
+    func getAgentConfigHealth() async throws -> AgentConfigHealth {
+        try await send(path: "/agent/config/health", method: "GET", body: Optional<Data>.none)
+    }
+
     func setAgentConfig(_ input: AgentConfigInput) async throws -> AgentConfigView {
         try await send(path: "/agent/config", method: "PUT", body: try encoder.encode(input))
     }

@@ -1023,6 +1023,8 @@ final class AppModel {
 
     private(set) var agentTasks: [AgentTaskView] = []
     private(set) var agentConfig: AgentConfigView?
+    private(set) var agentConfigHealth: AgentConfigHealth?
+    private(set) var checkingAgentHealth = false
     private(set) var agentBusy: Set<String> = []
     private(set) var agentPollingTask: Task<Void, Never>?
     /// Bumps whenever a new poll loop starts so a cancelled loop cannot clear a newer one.
@@ -1034,6 +1036,32 @@ final class AppModel {
             agentConfig = try await api.getAgentConfig()
         } catch {
             agentConfig = nil
+        }
+    }
+
+    func checkAgentConfigHealth() async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to test the model endpoint.")
+            return
+        }
+        checkingAgentHealth = true
+        defer { checkingAgentHealth = false }
+        do {
+            let health = try await api.getAgentConfigHealth()
+            agentConfigHealth = health
+            if health.reachable {
+                banner = Banner(
+                    level: .success,
+                    text: "Model endpoint reachable (\(health.model) · \(health.latencyMs) ms)."
+                )
+            } else {
+                banner = Banner(
+                    level: .failure,
+                    text: health.error ?? "Model endpoint is unreachable."
+                )
+            }
+        } catch {
+            report(error, doing: "test the model endpoint")
         }
     }
 
@@ -1051,6 +1079,7 @@ final class AppModel {
                 activeEndpointId: nil
             )
             agentConfig = try await api.setAgentConfig(input)
+            agentConfigHealth = nil
             banner = Banner(level: .success, text: "Agent configuration saved.")
         } catch {
             report(error, doing: "save agent configuration")
@@ -1072,6 +1101,7 @@ final class AppModel {
                 activeEndpointId: activeEndpointId
             )
             agentConfig = try await api.setAgentConfig(input)
+            agentConfigHealth = nil
             banner = Banner(level: .success, text: "Local endpoints saved.")
         } catch {
             report(error, doing: "save local agent endpoints")
@@ -1093,6 +1123,7 @@ final class AppModel {
                 activeEndpointId: id
             )
             agentConfig = try await api.setAgentConfig(input)
+            agentConfigHealth = nil
         } catch {
             report(error, doing: "select active agent endpoint")
         }

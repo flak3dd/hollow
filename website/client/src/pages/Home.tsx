@@ -1,5 +1,7 @@
 import { useState } from "react";
 import {
+  Activity,
+  Archive,
   ArrowUpRight,
   Bot,
   Cable,
@@ -9,8 +11,10 @@ import {
   Download,
   Fingerprint,
   Globe2,
+  KeyRound,
   Layers3,
   Menu,
+  Radio,
   ScanSearch,
   ShieldCheck,
   Sparkles,
@@ -83,11 +87,11 @@ const profileSettingScreens = [
     name: "Hardware & WebGL",
     title: "Hardware & WebGL Footprint Studio.",
     description:
-      "Apply one-click crowd-blending device blueprints or fine-tune CPU cores, RAM, logical screen resolution, WebGL vendor/renderer strings, User-Agent overrides, and a deterministic 64-bit entropy seed for Canvas, AudioContext, ClientRects, and MediaDevices.",
+      "Apply 16 one-click device blueprints and 30 crowd-blending Chrome 157/158 & Edge 157/158 presets, or fine-tune CPU cores, RAM, logical screen resolution, PCI-ID ANGLE WebGL strings, OS-aligned JS font allowlists, 48-key Keyboard layout maps, and deterministic 64-bit entropy seeds.",
     image: "/manus-storage/screen-profile-browser.webp",
     alt: "Hollow macOS Browser tab showing Hardware and WebGL Footprint Studio, device blueprints, noise toggles, and 64-bit seed",
     label: "PROFILE → BROWSER TAB · OFFLINE PREVIEW CAPTURE",
-    chips: ["1–128 cores & GB RAM", "WebGL Vendor / Renderer", "64-bit Noise Seed", "Sec-CH-UA Sync"],
+    chips: ["30 Crowd Presets", "PCI-ID ANGLE WebGL", "Font & Keyboard Alignment", "64-bit Noise Seed"],
   },
   {
     id: "overview",
@@ -95,23 +99,23 @@ const profileSettingScreens = [
     name: "Overview, Proxy & Geo",
     title: "Network route lock & geo identity attachments.",
     description:
-      "Review a profile's active footprint summary at a glance, attach HTTP CONNECT or SOCKS5h proxies with encrypted write-only credentials, enable Require proxy to block accidental direct launches, and sync language and timezone to your verified proxy egress country.",
+      "Review a profile's active footprint summary and verified launch egress IP at a glance, attach HTTP CONNECT or SOCKS5h proxies with encrypted write-only credentials and transient upstream retry, enable Require proxy to block accidental direct launches, and sync language and timezone to your egress country.",
     image: "/manus-storage/screen-profile-overview.webp",
     alt: "Hollow macOS Overview tab showing configured footprint summary, SOCKS5 proxy attachment, route lock, and Berlin geo identity",
     label: "PROFILE → OVERVIEW TAB · OFFLINE PREVIEW CAPTURE",
-    chips: ["HTTP CONNECT / SOCKS5h", "Require Proxy Lock", "WebRTC & QUIC Guard", "Geo Identity Sync"],
+    chips: ["HTTP CONNECT / SOCKS5h", "Verified Egress IP", "Require Proxy Lock", "Geo Identity Sync"],
   },
   {
     id: "fingerprint",
     number: "03",
-    name: "Fingerprint Inspector",
-    title: "27-check live CDP fingerprint inspector.",
+    name: "Coherence & Inspector",
+    title: "4-Pillar Coherence Audit, WAF Purge & 27-Check Inspector.",
     description:
-      "Inspect a running profile's reported platform, Chrome build, CPU/RAM, WebGL GPU, display geometry, and Accept-Language headers against its configured settings. Results highlight cross-signal mismatches and are diagnostic—not a stealth certification.",
+      "Run the 4-Pillar, 7-Gate Multiplicative Coherence & Hygiene Audit (offline or live via CDP) to score IP/Network, Transport Wire, Browser/Hardware, and Storage Maturity, catch cross-profile IP collisions, selectively purge stale WAF clearance tokens without losing login cookies, and inspect 27 live browser signals.",
     image: "/manus-storage/screen-profile-fingerprint.webp",
     alt: "Hollow macOS Fingerprint Inspector showing live browser snapshot, zero inconsistencies reported, and 27-check catalog",
     label: "PROFILE → FINGERPRINT TAB · OFFLINE PREVIEW CAPTURE",
-    chips: ["27 Local Checks", "Live Browser Snapshot", "Cross-Signal Diff", "Diagnostic Only"],
+    chips: ["4-Pillar · 7-Gate Audit", "Selective WAF Purge", "27 Live CDP Checks", "IP Collision Guard"],
   },
 ];
 
@@ -119,30 +123,30 @@ const profileSettingSpecs = [
   {
     icon: Cpu,
     kicker: "DEVICE BLUEPRINTS",
-    title: "Hardware, GPU & screen controls",
-    text: "Pick crowd-blending presets (macOS Apple Silicon, Windows RTX 3060 / Intel UHD / Iris Xe, Linux Mesa, Android Pixel 9) or manually set hardwareConcurrency (1–128), deviceMemory (1–128 GB), WebGL UNMASKED vendor/renderer, and logical viewport dimensions.",
-    tags: ["Randomize Blueprint", "Reset to Host", "200–16384 px"],
+    title: "16 blueprints & 30 crowd-blending presets",
+    text: "Pick across 16 curated blueprints and 30 Chrome 157/158 & Edge 157/158 presets (macOS M1–M4 Pro, Windows RTX 3060/4060/4070 / RX 7600 / Intel UHD / Iris Xe, Linux Mesa, Android Pixel 9 & Galaxy S25) or set hardwareConcurrency (1–128), deviceMemory, PCI-ID WebGL strings, and viewport dimensions manually.",
+    tags: ["16 Blueprints", "30 Crowd Presets", "Chrome 157/158 & Edge", "200–16384 px"],
   },
   {
     icon: Fingerprint,
     kicker: "DETERMINISTIC ENTROPY",
-    title: "64-bit noise seeds & native cloaking",
-    text: "Each profile carries a repeatable 64-bit noiseSeed driving subtle Canvas 2D, AudioContext, DOM ClientRects, and MediaDevices perturbations—injected before page scripts across main documents, iframes, and Web Workers with native Function.prototype.toString cloaking.",
-    tags: ["Canvas 2D", "AudioContext", "ClientRects", "Workers & Iframes"],
+    title: "64-bit noise seeds, WebGL isolation & native cloaking",
+    text: "Each profile carries a repeatable 64-bit noiseSeed driving optional Canvas 2D, AudioContext, DOM ClientRects, and MediaDevices controls—injected across main documents, iframes, and Web Workers with WebGL canvas isolation so 2D perturbations never corrupt WebGL outputs.",
+    tags: ["Canvas 2D Isolation", "AudioContext", "ClientRects", "Workers & Iframes"],
   },
   {
     icon: UserRound,
     kicker: "IDENTITY CONSISTENCY",
-    title: "User-Agent & Client Hints alignment",
-    text: "Use stable Chrome presets or supply a custom User-Agent string. Hollow aligns high-entropy Sec-CH-UA headers (brands, platform, platformVersion, architecture, model) and surfaces warnings if your User-Agent conflicts with an attached Geo Identity.",
-    tags: ["Sec-CH-UA", "Custom UA", "OS Mismatch Alerts"],
+    title: "Navigator, JS font, keyboard & Client Hints alignment",
+    text: "Align high-entropy Sec-CH-UA headers, Navigator properties, OS-matched JS font probe allowlists, and a 48-key Keyboard.getLayoutMap surface alongside stable Chrome 157/158 & Edge 157/158 presets, with automatic warnings if your User-Agent conflicts with an attached Geo Identity.",
+    tags: ["Sec-CH-UA", "JS Font Allowlist", "Keyboard Layout Map", "OS Mismatch Alerts"],
   },
   {
     icon: ShieldCheck,
     kicker: "NETWORK ISOLATION",
-    title: "Proxy route lock & leak suppression",
-    text: "Route profiles through HTTP CONNECT or SOCKS5h (remote DNS) with XChaCha20-Poly1305 encrypted credentials. Enable Require proxy to block direct fallback (preserved on archive import), lock routes while running, and suppress non-proxied WebRTC UDP & QUIC.",
-    tags: ["SOCKS5h", "XChaCha20-Poly1305", "No WebRTC UDP"],
+    title: "Proxy route lock, verified egress IP & leak suppression",
+    text: "Route profiles through HTTP CONNECT or SOCKS5h (remote DNS) with XChaCha20-Poly1305 encrypted credentials and fast retry on transient rotating-proxy drops. Launch persists the verified egress IP onto the profile, enforces Require proxy locks, and suppresses non-proxied WebRTC UDP & QUIC.",
+    tags: ["Verified Egress IP", "SOCKS5h", "XChaCha20-Poly1305", "No WebRTC UDP"],
   },
   {
     icon: Globe2,
@@ -157,6 +161,27 @@ const profileSettingSpecs = [
     title: "Encrypted Cookie Studio & offline staging",
     text: "Import or export Netscape cookies.txt and JSON cookie jars. Imports on stopped profiles are stored in crash-safe encrypted offline staging and hydrated via CDP before homepage navigation; running profiles support live search, delete, and clear.",
     tags: ["Netscape / JSON", "Offline Staging", "CDP Hydration"],
+  },
+  {
+    icon: ScanSearch,
+    kicker: "COHERENCE & HYGIENE",
+    title: "4-Pillar, 7-Gate Coherence Audit & WAF purge",
+    text: "Score every profile across IP/Network, Transport Wire, Browser/Hardware, and Storage Maturity—offline or live via CDP. Detect cross-profile IP collisions, audit cookie-jar age and maturity, and selectively purge stale Cloudflare/DataDome/Akamai WAF clearance tokens while keeping real login cookies intact.",
+    tags: ["4-Pillar · 7-Gate", "Storage Forensics", "Selective WAF Purge"],
+  },
+  {
+    icon: Archive,
+    kicker: "PORTABLE ARCHIVES",
+    title: "Encrypted profile export, inspect & import",
+    text: "Package any stopped profile—including browser settings, 64-bit entropy seed, geo identity, staged cookies, and Require proxy route locks—into a portable archive. Inspect its manifest before importing cleanly as a new profile on another workstation.",
+    tags: ["Export Archive", "Manifest Inspect", "Preserves Route Lock"],
+  },
+  {
+    icon: KeyRound,
+    kicker: "SECRET VAULT & NETWORK TAP",
+    title: "Origin-pinned Vault, TOTP & filtered Network Tap",
+    text: "Store encrypted usernames, passwords, TOTP secrets, and bearer tokens bound to allowed origins ({{secret:alias}}) with cross-origin taint locks so models never see plaintext secrets. Attach filtered JSON/HTTP Network Taps with automatic header redaction during live sessions.",
+    tags: ["Origin-Pinned Vault", "TOTP & Tokens", "Filtered Network Tap"],
   },
 ];
 
@@ -195,13 +220,13 @@ const automationScreens = [
     name: "Profile Agent",
     title: "Run multi-step AI tasks inside any profile.",
     description:
-      "Describe a goal in plain English or start from built-in recipes (Audit fingerprint, Verify egress IP, Summarize page, Extract links). Tasks are managed by hollow-api so they survive tab switches, stream every navigate/extract/done step, redact site credentials from model prompts, and save prompt history for 1-click reuse.",
+      "Describe a goal in plain English (⌘↩ to run) or launch from icon-equipped starter recipes (Audit fingerprint, Verify egress IP, Summarize page, Extract links). hollow-api streams live step_started, step_recorded, and terminal task_finished SSE events, surfaces full HTTP status and body previews if an upstream model returns non-JSON, redacts credentials, and saves prompt history.",
     video: "/manus-storage/hollow-profile-agent-demo.mp4",
     poster: "/manus-storage/hollow-profile-agent-demo-poster.webp",
     image: "/manus-storage/hollow-profile-agent-demo-poster.webp",
     alt: "Video walkthrough of Hollow's Profile Agent running an Extract links recipe, surviving a tab switch, and outputting structured JSON",
     label: "PROFILE → AGENT · 14S WORKFLOW WALKTHROUGH",
-    chips: ["Starter Recipes", "Live Step Feed", "Survives Tab Switch", "Prompt History"],
+    chips: ["Live SSE step_started", "Starter Recipes", "Non-JSON Diagnostics", "Prompt History"],
   },
   {
     id: "agents-hub",
@@ -209,13 +234,13 @@ const automationScreens = [
     name: "Model & Provider Hub",
     title: "Bring your own local or hosted vision models.",
     description:
-      "Configure any OpenAI-compatible endpoint—local Ollama, LM Studio, or vLLM alongside hosted OpenRouter or OpenAI—with write-only stored API keys. Test and save new endpoints, switch active models in one click, or dispatch tasks through optional Browser Use Cloud V4 with Keychain-backed credentials.",
+      "Configure any OpenAI-compatible endpoint—local Ollama, LM Studio, or vLLM alongside hosted OpenRouter or OpenAI—with write-only stored API keys. Run a one-click Endpoint Health Probe (/agent/config/health) to verify reachability, latency, and JSON compliance before starting tasks, switch active endpoints in one click, or dispatch hosted tasks via Browser Use Cloud V4.",
     video: "/manus-storage/hollow-model-hub-demo.mp4",
     poster: "/manus-storage/hollow-model-hub-demo-poster.webp",
     image: "/manus-storage/hollow-model-hub-demo-poster.webp",
     alt: "Video walkthrough of Hollow's Model and Provider Hub adding an LM Studio local vision endpoint, switching to OpenRouter Sonnet, and showing Browser Use Cloud V4",
     label: "AGENTS HUB · 14S PROVIDER WALKTHROUGH",
-    chips: ["Ollama / vLLM / LM Studio", "OpenRouter / OpenAI", "Write-Only Keys", "Browser Use Cloud"],
+    chips: ["Endpoint Health Probe", "Ollama / vLLM / LM Studio", "Write-Only Keys", "Browser Use Cloud"],
   },
 ];
 
@@ -223,16 +248,16 @@ const automationLayers = [
   {
     n: "01",
     icon: Bot,
-    title: "Built-In Local Profile Agent",
-    text: "Run vision-guided browser tasks directly from Profile → Agent. hollow-api owns task execution so runs survive UI navigation, record external completion proofs, redact credentials from LLM prompts, and enter awaiting_human whenever a site requires manual intervention.",
-    meta: "RECIPES · STEP FEED · RESUME",
+    title: "Built-In Local Profile Agent & Live SSE",
+    text: "Run vision-guided browser tasks directly from Profile → Agent or the local web panel. hollow-api streams live step_started, step_recorded, gate_requested, and task_finished SSE events (GET /tasks/{id}/events), captures HTTP status and body previews on non-JSON model replies, redacts credentials, and pauses cleanly in awaiting_human when operator review is needed.",
+    meta: "LIVE SSE · DIAGNOSTIC CAPTURE · RESUME",
   },
   {
     n: "02",
-    icon: Cpu,
-    title: "Multi-Provider Model Hub",
-    text: "Connect local Ollama, LM Studio, or vLLM servers over loopback—or hosted OpenAI and OpenRouter endpoints—without locking into a single vendor. API keys are stored write-only and never echoed back to the UI.",
-    meta: "OPENAI-COMPATIBLE · BROWSER USE V4",
+    icon: Activity,
+    title: "Multi-Provider Model Hub & Health Probe",
+    text: "Connect local Ollama, LM Studio, or vLLM servers over loopback—or hosted OpenAI and OpenRouter endpoints—with write-only keys. Probe any active endpoint on demand via GET /agent/config/health to verify reachability, latency, and JSON compliance before dispatching a task.",
+    meta: "HEALTH PROBE · OPENAI-COMPATIBLE · BROWSER USE V4",
   },
   {
     n: "03",
@@ -243,10 +268,24 @@ const automationLayers = [
   },
   {
     n: "04",
+    icon: Radio,
+    title: "Stateful CDP Sessions & Filtered Network Tap",
+    text: "Open imperative browser sessions with DOM snapshot refs and 14 typed verbs (click, fill, press, select, toggle, hover, scroll, wait, tab management, file upload, dialogs, screenshots), plus filtered JSON/HTTP response capture with header redaction.",
+    meta: "14 TYPED VERBS · DOM REFS · NETWORK TAP",
+  },
+  {
+    n: "05",
+    icon: Layers3,
+    title: "Self-Healing Hybrid Playbooks & Fleet Batches",
+    text: "Record live session steps into secret-scrubbed Hybrid Playbooks with quarantined selector self-healing (explicitly promote or discard healed locators), and fan out workloads across multiple profiles with Fleet Batches and live partition SSE events.",
+    meta: "HYBRID PLAYBOOKS · QUARANTINED HEALS · FLEET BATCHES",
+  },
+  {
+    n: "06",
     icon: TerminalSquare,
-    title: "Loopback REST API, Playbooks & Fleets",
-    text: "Automate Chromium via 127.0.0.1:8787 using revocable profile-scoped hlw_tok_ bearer tokens, 14 typed browser verbs, origin-pinned Vault secrets ({{secret:...}}) with cross-origin taint locks, record-and-replay Hybrid Playbooks, and multi-profile Fleet Batches.",
-    meta: "127.0.0.1:8787 · 14 VERBS · VAULT TAINT LOCK",
+    title: "Scoped API Tokens, Vault & Localhost Web Panel",
+    text: "Control Hollow via 127.0.0.1:8787 using revocable profile-scoped hlw_tok_ bearer tokens with per-profile ACLs and rate limits, origin-pinned Vault secrets ({{secret:...}}), and the built-in localhost control panel with single-use bootstrap nonce exchange.",
+    meta: "127.0.0.1:8787 · SCOPED TOKENS · WEB PANEL",
   },
 ];
 
@@ -260,22 +299,28 @@ const mcpSnippet = `{
 }`;
 
 const capabilities = [
-  { n: "01", icon: Layers3, title: "Separate profiles.", text: "Give each browser profile its own settings and dedicated browser data directory." },
-  { n: "02", icon: UserRound, title: "Custom user agents.", text: "Choose a preset or set a custom user-agent string for a profile." },
-  { n: "03", icon: Fingerprint, title: "Fingerprint controls.", text: "Adjust hardware and WebGL settings, with optional canvas, audio and ClientRects noise controls." },
-  { n: "04", icon: Cookie, title: "Cookie management.", text: "Import and export Netscape or JSON cookies; inspect, delete or clear cookies in a running profile." },
-  { n: "05", icon: Globe2, title: "Geo identities.", text: "Keep timezone, language and location settings together in reusable identities you can attach to profiles." },
-  { n: "06", icon: Cable, title: "Proxy configuration.", text: "Configure a proxy for a profile and review its setup. Verify the active route before relying on it." },
-  { n: "07", icon: ScanSearch, title: "Fingerprint inspector.", text: "Probe a running profile for inconsistencies between its reported signals. Results are diagnostic, not a stealth certification." },
-  { n: "08", icon: TerminalSquare, title: "Automation tools.", text: "Work with the built-in Profile Agent, 65 MCP tools, Hybrid Playbooks and the local loopback API." },
+  { n: "01", icon: Layers3, title: "Separate profiles.", text: "Give each browser profile its own settings, color badge, window geometry, and dedicated browser data directory." },
+  { n: "02", icon: Cpu, title: "30 crowd presets.", text: "Apply 16 hardware blueprints and 30 Chrome 157/158 & Edge 157/158 presets across macOS, Windows, Linux, and Android." },
+  { n: "03", icon: Fingerprint, title: "Signal alignment.", text: "Align Navigator properties, PCI-ID WebGL renderers, OS JS font allowlists, 48-key keyboard layout, and 64-bit noise seeds." },
+  { n: "04", icon: Cookie, title: "Cookie Studio.", text: "Import and export Netscape or JSON jars, stage encrypted cookies offline, and search, delete, or clear cookies live." },
+  { n: "05", icon: ScanSearch, title: "Coherence & WAF purge.", text: "Run the 4-Pillar, 7-Gate Coherence Audit, detect IP collisions, and purge stale WAF clearance tokens while keeping logins." },
+  { n: "06", icon: Globe2, title: "Geo identities.", text: "Bundle timezone, Accept-Language, GPS coordinates, and claimed OS—with optional sync to verified proxy egress country." },
+  { n: "07", icon: Cable, title: "Proxy route locks.", text: "Attach HTTP CONNECT or SOCKS5h proxies with encrypted write-only credentials, Require proxy locks, and verified egress IP capture." },
+  { n: "08", icon: Archive, title: "Portable archives.", text: "Export stopped profiles (with settings, staged cookies, and route locks) to archives, inspect manifests, and import cleanly." },
+  { n: "09", icon: KeyRound, title: "Origin-pinned Vault.", text: "Store encrypted credentials and TOTP secrets injected locally only on matching origins—never exposed to LLM prompts." },
+  { n: "10", icon: Activity, title: "Agent & health probe.", text: "Run local Profile Agents with live SSE step_started/task_finished streams, non-JSON diagnostics, and /agent/config/health checks." },
+  { n: "11", icon: Radio, title: "Sessions & Playbooks.", text: "Use 14 typed CDP verbs, filtered JSON/HTTP Network Taps, and record-and-replay Hybrid Playbooks with quarantined selector heals." },
+  { n: "12", icon: TerminalSquare, title: "65 MCP tools & Fleets.", text: "Connect Claude Desktop, Cursor, or Codex over stdio MCP, orchestrate Fleet Batches, and mint profile-scoped hlw_tok_ API tokens." },
 ];
 
 const faqs = [
-  { q: "What is Hollow?", a: "Hollow is a browser workspace with anti-detect-oriented profile controls, user-agent and fingerprint settings, cookie management, proxies and AI/MCP automation tools for macOS and Windows." },
-  { q: "Can I customise user agents and fingerprint signals?", a: "Profiles support one-click device blueprints, custom user-agent strings with Sec-CH-UA alignment, CPU/RAM/WebGL/screen settings, and deterministic 64-bit canvas, audio, ClientRects and MediaDevices noise. The 27-check fingerprint inspector checks a running profile for inconsistencies; it does not certify stealth." },
-  { q: "How do proxies, route locks and geo identities work?", a: "Each profile supports HTTP CONNECT and SOCKS5h proxies with encrypted write-only credentials. Enabling Require proxy prevents accidental direct launches, non-proxied WebRTC UDP and QUIC are suppressed automatically, and Geo Identities bundle timezone, language and GPS coordinates with optional auto-sync to your proxy's country." },
+  { q: "What is Hollow?", a: "Hollow is a browser workspace with anti-detect-oriented profile controls, user-agent and fingerprint settings, 4-Pillar Coherence Audits, selective WAF token purging, encrypted cookies, portable archives, proxies, an origin-pinned Secret Vault, and AI/MCP automation tools for macOS and Windows." },
+  { q: "Can I customise user agents and fingerprint signals?", a: "Profiles support 16 curated hardware blueprints and 30 crowd-blending Chrome 157/158 & Edge 157/158 presets, custom user-agent strings with Sec-CH-UA alignment, Navigator, JS font allowlist, and 48-key keyboard layout alignment, CPU/RAM/PCI-ID WebGL/screen settings, and deterministic 64-bit noise controls. The 27-check fingerprint inspector checks a running profile for inconsistencies; it does not certify stealth." },
+  { q: "What is the 4-Pillar Coherence Audit and selective WAF token purge?", a: "Hollow evaluates each profile offline or live via CDP across four pillars—IP & Network, Transport Wire, Browser & Hardware, and Storage Maturity—using 7 multiplicative gates plus workspace IP-collision checks. Selective WAF purge clears stale third-party clearance tokens (such as Cloudflare, DataDome, or Akamai) while preserving your site login cookies." },
+  { q: "How do proxies, route locks and geo identities work?", a: "Each profile supports HTTP CONNECT and SOCKS5h proxies with encrypted write-only credentials and automatic retry on transient upstream drops. Launch persists the verified egress IP onto the profile, Require proxy prevents accidental direct launches, non-proxied WebRTC UDP and QUIC are suppressed automatically, and Geo Identities bundle timezone, language and GPS coordinates." },
+  { q: "How do Portable Profile Archives and the Origin-Pinned Secret Vault work?", a: "Stopped profiles can be exported to portable archives (preserving settings, fingerprint seeds, geo identities, staged cookies, and Require proxy locks) and inspected before import. The Secret Vault encrypts usernames, passwords, TOTP secrets, and tokens pinned to allowed origins so automation injects them locally without exposing plaintext to vision models." },
   { q: "How does cookie management work?", a: "You can import Netscape or JSON cookie files. In a running profile, you can inspect, delete, clear or export cookies. Imports made while the profile is stopped are encrypted in offline staging and hydrated via CDP before the next launch." },
-  { q: "What automation tools are included?", a: "Hollow ships with a built-in Profile Agent (supporting Ollama, vLLM, LM Studio, OpenRouter, OpenAI and optional Browser Use Cloud), a 65-tool stdio MCP server (hollow-mcp) for Claude Desktop, Cursor and Codex, plus a loopback REST API (127.0.0.1:8787) with scoped tokens, origin-pinned Vault secrets, Hybrid Playbooks and Fleet Batches." },
+  { q: "What automation tools are included?", a: "Hollow ships with a built-in Profile Agent (with live step_started/task_finished SSE streaming, non-JSON HTTP diagnostic capture, and one-click /agent/config/health endpoint probes for Ollama, vLLM, LM Studio, OpenRouter, OpenAI and Browser Use Cloud), stateful CDP sessions with 14 typed verbs and filtered Network Taps, record-and-replay Hybrid Playbooks with quarantined selector heals, Fleet Batches, a 65-tool stdio MCP server (hollow-mcp), a built-in localhost web panel, and a loopback REST API (127.0.0.1:8787) with scoped hlw_tok_ tokens." },
   { q: "Where can I download Hollow for macOS and Windows?", a: "Both builds are available directly from this page: Download for macOS (.zip) and Download for Windows (portable win-x64 .zip)." },
   { q: "When can I purchase a subscription?", a: "Paid checkout is not active yet. The planned subscription is US$9.99 per month, with an access key intended after purchase." },
   { q: "Does Hollow guarantee anonymity or bypass detection?", a: "No. Hollow is designed for profile separation and configuration visibility; it does not guarantee anonymity or bypass of third-party detection. Always verify the behavior of your own setup." },
@@ -492,10 +537,11 @@ function ProfileSettingsSpecsSection() {
             <span>every browser profile.</span>
           </h2>
         </div>
-        <p>
-          Hardware blueprints, deterministic 64-bit noise seeds, Sec-CH-UA alignment, proxy leak locks, geo identities,
-          and encrypted offline cookie staging—documented clearly.
-        </p>
+            <p>
+              Hardware blueprints, deterministic 64-bit noise seeds, Sec-CH-UA &amp; JS font alignment, proxy leak locks,
+              4-Pillar Coherence Audits with selective WAF purge, portable encrypted archives, and origin-pinned Vault
+              secrets—documented clearly.
+            </p>
       </div>
       <div className="spec-grid">
         {profileSettingSpecs.map(({ icon: Icon, kicker, title, text, tags }) => (
@@ -628,7 +674,7 @@ function AutomationShowcase() {
                 <span className="cap-icon">
                   <Icon size={19} strokeWidth={1.5} />
                 </span>
-                <span className="number-mark">{n} / 04</span>
+                <span className="number-mark">{n} / 06</span>
               </div>
               <h3>{title}</h3>
               <p>{text}</p>
@@ -839,7 +885,7 @@ function Home() {
                       <span className="cap-icon">
                         <Icon size={21} strokeWidth={1.5} />
                       </span>
-                      <span>{n} / 08</span>
+                      <span>{n} / 12</span>
                     </div>
                     <h3>{title}</h3>
                     <p>{text}</p>
@@ -901,7 +947,7 @@ function Home() {
             {faqs.map(({ q, a }, i) => (
               <details key={q}>
                 <summary>
-                  <span className="faq-number">0{i + 1}</span>
+                  <span className="faq-number">{String(i + 1).padStart(2, "0")}</span>
                   <span>{q}</span>
                   <span className="faq-plus" aria-hidden="true" />
                 </summary>

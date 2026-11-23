@@ -76,6 +76,7 @@ struct AgentsView: View {
     @State private var buStatusText: String?
     @State private var buPollingTask: Task<Void, Never>?
     @State private var selectedRecipeTab: Int = 0
+    @State private var copiedBuResult: Bool = false
 
     // MARK: - Local agent state
 
@@ -88,6 +89,9 @@ struct AgentsView: View {
     @State private var showAgentKey: Bool = false
     @State private var recipeApplyProfileId: String?
     @State private var recipeCopiedHint = false
+    @FocusState private var agentKeyFocused: Bool
+    @FocusState private var buKeyFocused: Bool
+    @FocusState private var buTaskFocused: Bool
 
     private var selectedPreset: Binding<AgentPreset>? {
         guard let id = selectedPresetId,
@@ -171,21 +175,53 @@ struct AgentsView: View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel(text: "Local connection")
             Card {
-                VStack(alignment: .leading, spacing: 10) {
-                    if case let .running(port) = model.serverState {
-                        row("STATUS", "Online", tint: Palette.live)
-                        row("API", "http://127.0.0.1:\(port)")
-                        row("MCP", "stdio · hollow-mcp")
-                        row("TOOLS", "\(Self.mcpTools.count) MCP tools available")
-                    } else {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.circle")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Palette.textFaint)
-                            Text("Server not running. Start it to use local agent connections and settings.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-                        }
+                if case let .running(port) = model.serverState {
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 10),
+                            GridItem(.flexible(), spacing: 10),
+                            GridItem(.flexible(), spacing: 10),
+                            GridItem(.flexible(), spacing: 10),
+                        ],
+                        spacing: 10
+                    ) {
+                        MetricTile(
+                            icon: "circle.fill",
+                            label: "Status",
+                            value: "Online",
+                            detail: "Local daemon active",
+                            tint: Palette.live
+                        )
+                        MetricTile(
+                            icon: "network",
+                            label: "HTTP API",
+                            value: "127.0.0.1:\(port)",
+                            detail: "Bearer authenticated",
+                            tint: Palette.accent
+                        )
+                        MetricTile(
+                            icon: "terminal",
+                            label: "MCP",
+                            value: "stdio",
+                            detail: "hollow-mcp",
+                            tint: Palette.accent
+                        )
+                        MetricTile(
+                            icon: "wrench.and.screwdriver",
+                            label: "Tools",
+                            value: "\(Self.mcpTools.count) tools",
+                            detail: "MCP catalog ready",
+                            tint: Palette.accent
+                        )
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Palette.textFaint)
+                        Text("Server not running. Start it to use local agent connections and settings.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textFaint)
                     }
                 }
             }
@@ -196,99 +232,138 @@ struct AgentsView: View {
 
     private var localAgentCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Local profile agent")
+            SectionLabel(
+                text: "Local profile agent",
+                trailing: (model.agentConfig?.endpoints.isEmpty == false)
+                    ? "\(model.agentConfig?.endpoints.count ?? 0) endpoint\((model.agentConfig?.endpoints.count ?? 0) == 1 ? "" : "s")"
+                    : nil
+            )
             Card {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .center, spacing: 12) {
                         Image(systemName: "brain.head.profile")
-                            .font(.system(size: 16))
+                            .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(Palette.accent)
+                            .frame(width: 34, height: 34)
+                            .background(Palette.accent.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .accessibilityHidden(true)
+
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Model provider")
-                                .font(Typo.heading)
+                                .font(Typo.value)
                                 .foregroundStyle(Palette.text)
-                            Text("Configure an OpenAI-compatible endpoint for Profile → Agent. Hollow runs the browser locally, but the model endpoint may be remote and receives task and page information.")
+                            Text("Configure OpenAI-compatible endpoints for Profile → Agent. Hollow runs the browser locally, while the model endpoint may be remote.")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textDim)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+
+                        Spacer(minLength: 0)
                     }
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
                     // Local endpoints catalogue — pick which OpenAI-compat
                     // server on the LAN (or elsewhere) local agent tasks use.
-                    Text("Saved endpoints")
-                        .font(Typo.heading)
-                        .foregroundStyle(Palette.text)
-
-                    FieldRow(label: "Active") {
-                        Picker("Active endpoint", selection: Binding(
-                            get: { model.agentConfig?.activeEndpointId ?? editingEndpointId },
-                            set: { newId in
-                                guard let newId else { return }
-                                selectActiveEndpoint(id: newId)
-                            }
-                        )) {
-                            ForEach(model.agentConfig?.endpoints ?? []) { ep in
-                                Text("\(ep.name) · \(ep.model)").tag(String?.some(ep.id))
-                            }
+                    HStack(spacing: 8) {
+                        Text("SAVED ENDPOINTS")
+                            .font(Typo.monoSmall)
+                            .tracking(0.6)
+                            .foregroundStyle(Palette.textFaint)
+                        Spacer(minLength: 8)
+                        let hasKey = model.agentConfig?.hasApiKey
+                        HStack(spacing: 6) {
+                            StatusDot(color: hasKey == true ? Palette.live : Palette.textFaint, size: 6)
+                            Text(hasKey.map { $0 ? "Active key configured" : "No key on active endpoint" } ?? "Key status unavailable")
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(hasKey == true ? Palette.live : Palette.textDim)
                         }
-                        .labelsHidden()
-                        .accessibilityLabel("Active model endpoint")
-                        .tint(Palette.accent)
-                        .frame(maxWidth: 320)
-                        .disabled(!(model.agentConfig?.endpoints.isEmpty == false) || !model.serverState.isRunning)
                     }
 
                     if let endpoints = model.agentConfig?.endpoints, !endpoints.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(spacing: 8) {
                             ForEach(endpoints) { ep in
-                                HStack(spacing: 8) {
+                                let isActive = ep.id == model.agentConfig?.activeEndpointId
+                                let isEditing = editingEndpointId == ep.id
+                                HStack(spacing: 10) {
                                     StatusDot(
-                                        color: ep.id == model.agentConfig?.activeEndpointId
-                                            ? Palette.live : Palette.textFaint,
-                                        size: 6
+                                        color: isActive ? Palette.live : Palette.textFaint,
+                                        size: 7,
+                                        glow: isActive
                                     )
-                                    VStack(alignment: .leading, spacing: 1) {
+                                    VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 6) {
                                             Text(ep.name)
-                                                .font(Typo.small.weight(.medium))
+                                                .font(Typo.small.weight(.semibold))
                                                 .foregroundStyle(Palette.text)
-                                            Text(ep.id == model.agentConfig?.activeEndpointId ? "Active" : "Saved")
-                                                .font(Typo.monoSmall)
-                                                .foregroundStyle(Palette.textDim)
+                                                .lineLimit(1)
+                                            PillBadge(
+                                                text: isActive ? "ACTIVE" : "SAVED",
+                                                tint: isActive ? Palette.live : Palette.textDim
+                                            )
+                                            if ep.hasApiKey {
+                                                PillBadge(text: "KEY STORED", tint: Palette.live)
+                                            }
+                                            if isEditing {
+                                                PillBadge(text: "EDITING", tint: Palette.accent)
+                                            }
                                         }
-                                        Text("\(ep.model) @ \(ep.baseUrl)")
+                                        Text("\(ep.model) · \(ep.baseUrl)")
                                             .font(Typo.monoSmall)
-                                            .foregroundStyle(Palette.textFaint)
+                                            .foregroundStyle(Palette.textDim)
                                             .lineLimit(1)
+                                            .truncationMode(.middle)
                                     }
+
                                     Spacer(minLength: 8)
-                                    if ep.hasApiKey {
-                                        Text("Key stored")
-                                            .font(Typo.monoSmall)
-                                            .foregroundStyle(Palette.live)
+
+                                    HStack(spacing: 6) {
+                                        if !isActive {
+                                            Button {
+                                                selectActiveEndpoint(id: ep.id)
+                                            } label: {
+                                                Label("Use", systemImage: "checkmark.circle")
+                                            }
+                                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+                                            .disabled(!model.serverState.isRunning)
+                                            .accessibilityLabel("Set \(ep.name) as active endpoint")
+                                            .help("Set this endpoint as active")
+                                        }
+
+                                        Button {
+                                            loadEndpointIntoForm(ep)
+                                        } label: {
+                                            Label("Edit", systemImage: "pencil")
+                                        }
+                                        .buttonStyle(SlabButtonStyle(tint: isEditing ? Palette.accent : Palette.textDim, compact: true))
+                                        .accessibilityLabel("Edit endpoint \(ep.name)")
+
+                                        Button {
+                                            deleteEndpoint(id: ep.id)
+                                        } label: {
+                                            Label("Delete", systemImage: "trash")
+                                        }
+                                        .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                                        .accessibilityLabel("Delete endpoint \(ep.name)")
+                                        .disabled(endpoints.count <= 1 || !model.serverState.isRunning)
+                                        .help(endpoints.count <= 1
+                                              ? "Keep at least one endpoint"
+                                              : "Remove this saved endpoint")
                                     }
-                                    Button("Edit") {
-                                        loadEndpointIntoForm(ep)
-                                    }
-                                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
-                                    .controlSize(.small)
-                                    .accessibilityLabel("Edit endpoint \(ep.name)")
-                                    Button("Delete") {
-                                        deleteEndpoint(id: ep.id)
-                                    }
-                                    .buttonStyle(SlabButtonStyle(tint: Palette.failed))
-                                    .controlSize(.small)
-                                    .accessibilityLabel("Delete endpoint \(ep.name)")
-                                    .disabled((model.agentConfig?.endpoints.count ?? 0) <= 1
-                                              || !model.serverState.isRunning)
-                                    .help((model.agentConfig?.endpoints.count ?? 0) <= 1
-                                          ? "Keep at least one endpoint"
-                                          : "Remove this saved endpoint")
                                 }
-                                .padding(.vertical, 2)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 9)
+                                .background(Palette.inset)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(
+                                            isActive ? Palette.live.opacity(0.42)
+                                                : (isEditing ? Palette.accent.opacity(0.45) : Palette.stroke),
+                                            lineWidth: 1
+                                        )
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
                         }
                     } else {
@@ -299,130 +374,208 @@ struct AgentsView: View {
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
-                    Text(editingEndpointId == nil ? "New endpoint" : "Edit endpoint")
-                        .font(Typo.heading)
-                        .foregroundStyle(Palette.text)
-
-                    FieldRow(label: "Name") {
-                        TextField("e.g. GX10 Venus", text: $agentEndpointNameInput)
-                            .textFieldStyle(.plain)
-                            .font(Typo.mono)
-                            .accessibilityLabel("Endpoint name")
-                            .padding(8)
-                            .background(Palette.inset)
-                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.strokeStrong, lineWidth: 1))
-                            .frame(maxWidth: 360)
+                    HStack(spacing: 8) {
+                        Text(editingEndpointId == nil ? "NEW ENDPOINT" : "EDIT ENDPOINT")
+                            .font(Typo.monoSmall)
+                            .tracking(0.6)
+                            .foregroundStyle(Palette.textFaint)
+                        PillBadge(
+                            text: editingEndpointId == nil ? "CREATE" : "EDITING",
+                            tint: Palette.accent
+                        )
+                        Spacer(minLength: 0)
                     }
 
-                    FieldRow(label: "Model") {
-                        TextField("e.g. UI-Venus", text: $agentModelInput)
-                            .textFieldStyle(.plain)
-                            .font(Typo.mono)
-                            .accessibilityLabel("Model name")
-                            .padding(8)
-                            .background(Palette.inset)
-                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.strokeStrong, lineWidth: 1))
-                            .frame(maxWidth: 360)
-                    }
-
-                    FieldRow(label: "Base URL") {
-                        TextField("https://api.openai.com/v1", text: $agentBaseUrlInput)
-                            .textFieldStyle(.plain)
-                            .font(Typo.mono)
-                            .accessibilityLabel("Endpoint base URL")
-                            .padding(8)
-                            .background(Palette.inset)
-                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.strokeStrong, lineWidth: 1))
-                            .frame(maxWidth: 360)
-                    }
-
-                    FieldRow(label: "API Key") {
-                        HStack(spacing: 8) {
-                            if showAgentKey {
-                                TextField("Enter API key", text: $agentApiKeyInput)
-                                    .textFieldStyle(.plain)
-                                    .font(Typo.mono)
-                            } else {
-                                SecureField("Enter API key", text: $agentApiKeyInput)
-                                    .textFieldStyle(.plain)
-                                    .font(Typo.mono)
+                    // 2-column structured field grid: Name + Model, Base URL + API Key
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Name")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                MonoField(placeholder: "e.g. GX10 Venus", text: $agentEndpointNameInput)
+                                    .accessibilityLabel("Endpoint name")
                             }
-                            Button {
-                                showAgentKey.toggle()
-                            } label: {
-                                Image(systemName: showAgentKey ? "eye.slash" : "eye")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Palette.textFaint)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Model")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                MonoField(placeholder: "e.g. UI-Venus", text: $agentModelInput)
+                                    .accessibilityLabel("Model name")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(showAgentKey ? "Hide model provider API key" : "Show model provider API key")
-                            .help(showAgentKey ? "Hide API key" : "Show API key")
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .padding(8)
-                        .background(Palette.inset)
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.strokeStrong, lineWidth: 1))
-                        .frame(maxWidth: 360)
+
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Base URL")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                MonoField(placeholder: "https://api.openai.com/v1", text: $agentBaseUrlInput)
+                                    .accessibilityLabel("Endpoint base URL")
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("API Key")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                HStack(spacing: 8) {
+                                    if showAgentKey {
+                                        TextField("Leave blank to keep stored key", text: $agentApiKeyInput)
+                                            .textFieldStyle(.plain)
+                                            .focused($agentKeyFocused)
+                                            .font(Typo.mono)
+                                            .foregroundStyle(Palette.text)
+                                    } else {
+                                        SecureField("Leave blank to keep stored key", text: $agentApiKeyInput)
+                                            .textFieldStyle(.plain)
+                                            .focused($agentKeyFocused)
+                                            .font(Typo.mono)
+                                            .foregroundStyle(Palette.text)
+                                    }
+                                    Button {
+                                        showAgentKey.toggle()
+                                    } label: {
+                                        Image(systemName: showAgentKey ? "eye.slash" : "eye")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(Palette.textFaint)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(showAgentKey ? "Hide model provider API key" : "Show model provider API key")
+                                    .help(showAgentKey ? "Hide API key" : "Show API key")
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(agentKeyFocused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
+                                )
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
 
-                    Text("Stored keys are not shown. Leave the key blank when editing to keep the existing key.")
+                    Text("Stored keys are never echoed back. Leave API Key blank when editing to preserve the existing key.")
                         .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
+                        .foregroundStyle(Palette.textFaint)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    HStack(spacing: 8) {
-                        Button {
-                            beginNewEndpoint()
-                        } label: { Text("New endpoint").font(Typo.monoSmall) }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
-                            .disabled(!model.serverState.isRunning)
-
+                    HStack(spacing: 10) {
                         Button {
                             saveAgentConfig()
                         } label: {
-                            Text(editingEndpointId == nil ? "Add endpoint" : "Save endpoint")
-                                .font(Typo.monoSmall)
+                            Label(
+                                editingEndpointId == nil ? "Add endpoint" : "Save endpoint",
+                                systemImage: editingEndpointId == nil ? "plus" : "checkmark"
+                            )
                         }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
                         .disabled(!model.serverState.isRunning)
                         .help(model.serverState.isRunning
                               ? "Write endpoints to agent.json under the data directory"
                               : "Start the server to save agent configuration")
 
+                        Button {
+                            beginNewEndpoint()
+                        } label: {
+                            Label(
+                                editingEndpointId == nil ? "Reset fields" : "New endpoint",
+                                systemImage: editingEndpointId == nil ? "arrow.counterclockwise" : "plus.square"
+                            )
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
+                        .disabled(!model.serverState.isRunning)
+
+                        Button {
+                            Task { await model.checkAgentConfigHealth() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if model.checkingAgentHealth {
+                                    ProgressView().scaleEffect(0.55).frame(width: 11, height: 11)
+                                } else {
+                                    Image(systemName: "antenna.radiowaves.left.and.right")
+                                        .font(.system(size: 11))
+                                }
+                                Text(model.checkingAgentHealth ? "Testing…" : "Test active")
+                            }
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        .disabled(!model.serverState.isRunning || model.checkingAgentHealth)
+                        .help("Send a minimal /chat/completions probe to verify the active endpoint responds with JSON")
+
+                        Spacer(minLength: 0)
+
+                        if let health = model.agentConfigHealth {
+                            PillBadge(
+                                text: health.reachable
+                                    ? "OK · \(health.latencyMs) ms"
+                                    : (health.statusCode.map { "HTTP \($0)" } ?? "UNREACHABLE"),
+                                tint: health.reachable ? Palette.live : Palette.failed
+                            )
+                        }
                     }
-                    HStack(spacing: 6) {
-                        let hasKey = model.agentConfig?.hasApiKey
-                        StatusDot(color: hasKey == true ? Palette.live : Palette.textFaint, size: 6)
-                        Text(hasKey.map { $0 ? "Active endpoint key configured" : "No key on active endpoint" } ?? "Key status unavailable")
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(hasKey == true ? Palette.live : Palette.textDim)
+
+                    if let health = model.agentConfigHealth, !health.reachable, let err = health.error {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Palette.failed)
+                                .padding(.top, 1)
+                            Text(err)
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(Palette.failed)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Palette.failed.opacity(0.08))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Palette.failed.opacity(0.32), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "arrow.right.circle")
-                            .font(.system(size: 12))
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: "arrow.right.circle.fill")
+                            .font(.system(size: 14))
                             .foregroundStyle(Palette.accent)
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text("Run tasks from Profile → Agent")
-                                .font(Typo.small.weight(.medium))
-                                .foregroundStyle(Palette.textDim)
-                            Text("Select a profile in the sidebar, open the Agent tab, and use the composer there. This hub only configures endpoints and lists history.")
+                                .font(Typo.small.weight(.semibold))
+                                .foregroundStyle(Palette.text)
+                            Text("Select a profile in the sidebar and open its Agent tab to compose and monitor runs.")
                                 .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
+                                .foregroundStyle(Palette.textDim)
                                 .fixedSize(horizontal: false, vertical: true)
-                            if let pid = model.selectedProfileId,
-                               model.profiles.contains(where: { $0.id == pid }) {
-                                Button {
-                                    model.openProfileAgent(profileId: pid)
-                                } label: {
-                                    Text("Open selected profile’s Agent")
-                                        .font(Typo.monoSmall)
-                                }
-                                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        }
+                        Spacer(minLength: 8)
+                        if let pid = model.selectedProfileId,
+                           model.profiles.contains(where: { $0.id == pid }) {
+                            Button {
+                                model.openProfileAgent(profileId: pid)
+                            } label: {
+                                Label("Open profile Agent", systemImage: "arrow.right")
                             }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
                         }
                     }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                    .background(Palette.elevated.opacity(0.45))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Palette.stroke, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             }
         }
@@ -453,11 +606,18 @@ struct AgentsView: View {
                                 .foregroundStyle(Palette.textFaint)
                         }
                     } else {
+                        let tasks = sortedAgentTasks
                         VStack(spacing: 0) {
-                            ForEach(sortedAgentTasks) { task in
-                                taskHistoryRow(task)
+                            ForEach(Array(tasks.enumerated()), id: \.element.id) { offset, task in
+                                taskHistoryRow(task, isLast: offset == tasks.count - 1)
                             }
                         }
+                        .background(Palette.inset)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Palette.stroke, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                 }
             }
@@ -468,7 +628,7 @@ struct AgentsView: View {
         model.agentTasks.sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    private func taskHistoryRow(_ task: AgentTaskView) -> some View {
+    private func taskHistoryRow(_ task: AgentTaskView, isLast: Bool) -> some View {
         let profileName = model.profiles.first(where: { $0.id == task.profileId })?.name
             ?? (String(task.profileId.prefix(8)) + "…")
         let statusColor: Color = task.isDone ? Palette.live
@@ -491,12 +651,7 @@ struct AgentsView: View {
                                 .font(Typo.body)
                                 .foregroundStyle(Palette.text)
                                 .lineLimit(1)
-                            Text(task.state.uppercased())
-                                .font(Typo.monoSmall)
-                                .foregroundStyle(statusColor)
-                                .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(statusColor.opacity(0.12))
-                                .clipShape(RoundedRectangle(cornerRadius: 3))
+                            PillBadge(text: task.state.uppercased(), tint: statusColor)
                         }
                         Text(task.task)
                             .font(Typo.monoSmall)
@@ -524,25 +679,31 @@ struct AgentsView: View {
                   : "Open profile Agent and fill this task description")
 
             if task.isAwaitingHuman {
-                Button("Resume") {
+                Button {
                     Task {
                         await model.resumeAgentTask(id: task.id)
                     }
+                } label: {
+                    Label("Resume", systemImage: "play.fill")
                 }
-                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
             }
 
             if task.isLive {
-                Button("Cancel task") {
+                Button {
                     cancelLocalTask(id: task.id)
+                } label: {
+                    Label("Cancel", systemImage: "stop.fill")
                 }
-                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
                 .padding(.trailing, 8)
                 .help("Request cancellation of this task on the local API")
             }
         }
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Palette.stroke).frame(height: 0.5)
+            if !isLast {
+                Rectangle().fill(Palette.stroke).frame(height: 0.5)
+            }
         }
     }
 
@@ -585,18 +746,27 @@ struct AgentsView: View {
                                 .foregroundStyle(Palette.textFaint)
                         }
                     } else {
+                        let history = model.agentPromptHistory
                         VStack(spacing: 0) {
-                            ForEach(Array(model.agentPromptHistory.enumerated()), id: \.offset) { _, item in
-                                promptHistoryRow(item)
+                            ForEach(Array(history.enumerated()), id: \.offset) { offset, item in
+                                promptHistoryRow(item, isLast: offset == history.count - 1)
                             }
                         }
+                        .background(Palette.inset)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Palette.stroke, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 
                         HStack {
                             Spacer(minLength: 0)
-                            Button("Clear history") {
+                            Button {
                                 model.clearAgentPromptHistory()
+                            } label: {
+                                Label("Clear history", systemImage: "trash")
                             }
-                            .buttonStyle(SlabButtonStyle())
+                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
                             .help("Remove all saved task descriptions")
                         }
                     }
@@ -605,7 +775,7 @@ struct AgentsView: View {
         }
     }
 
-    private func promptHistoryRow(_ item: String) -> some View {
+    private func promptHistoryRow(_ item: String, isLast: Bool) -> some View {
         let profileId = recipeApplyProfileId ?? model.selectedProfileId ?? model.profiles.first?.id
         return Button {
             if let profileId {
@@ -641,7 +811,9 @@ struct AgentsView: View {
         }
         .buttonStyle(.plain)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Palette.stroke).frame(height: 0.5)
+            if !isLast {
+                Rectangle().fill(Palette.stroke).frame(height: 0.5)
+            }
         }
         .help("Open Profile → Agent with this prompt")
     }
@@ -653,113 +825,151 @@ struct AgentsView: View {
             Card {
                 VStack(alignment: .leading, spacing: 14) {
                     // Title and badge
-                    HStack(alignment: .top, spacing: 10) {
+                    HStack(alignment: .center, spacing: 12) {
                         Image(systemName: "sparkles.rectangle.stack")
-                            .font(.system(size: 16))
+                            .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(Palette.accent)
+                            .frame(width: 34, height: 34)
+                            .background(Palette.accent.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .accessibilityHidden(true)
 
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text("Hosted browser tasks")
-                                    .font(Typo.heading)
+                                    .font(Typo.value)
                                     .foregroundStyle(Palette.text)
-                                Text("API V4")
-                                    .font(Typo.monoSmall)
-                                    .foregroundStyle(Palette.textFaint)
+                                PillBadge(text: "API V4", tint: Palette.accent)
                             }
                             Text("Run a separate hosted task with Browser Use Cloud. The task and selected model are sent to Browser Use; do not include sensitive information unless you intend to share it.")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textDim)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+
+                        Spacer(minLength: 0)
                     }
 
-                    Text("Hosted runs do not automatically control a Hollow profile. The profile picker below only selects a port for the separate CDP integration snippet.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Palette.inset)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.accent)
+                            .padding(.top, 1)
+                        Text("Hosted runs do not automatically control a Hollow profile. The profile picker below only selects a port for the separate CDP integration snippet.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Palette.inset)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Palette.stroke, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
-                    // Configuration: API Key & Model
-                    VStack(alignment: .leading, spacing: 10) {
-                        FieldRow(label: "API Key") {
-                            HStack(spacing: 8) {
-                                if showApiKey {
-                                    TextField("Enter BROWSER_USE_API_KEY", text: $buApiKeyInput)
-                                        .textFieldStyle(.plain)
-                                        .font(Typo.mono)
-                                        .foregroundStyle(Palette.text)
-                                } else {
-                                    SecureField("Enter BROWSER_USE_API_KEY", text: $buApiKeyInput)
-                                        .textFieldStyle(.plain)
-                                        .font(Typo.mono)
-                                        .foregroundStyle(Palette.text)
-                                }
+                    // Configuration: API Key, Model & CDP profile
+                    VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("BROWSER USE API KEY")
+                                .font(Typo.monoSmall)
+                                .tracking(0.6)
+                                .foregroundStyle(Palette.textFaint)
 
-                                Button {
-                                    showApiKey.toggle()
-                                } label: {
-                                    Image(systemName: showApiKey ? "eye.slash" : "eye")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(Palette.textFaint)
+                            HStack(spacing: 8) {
+                                HStack(spacing: 8) {
+                                    if showApiKey {
+                                        TextField("Enter BROWSER_USE_API_KEY", text: $buApiKeyInput)
+                                            .textFieldStyle(.plain)
+                                            .focused($buKeyFocused)
+                                            .font(Typo.mono)
+                                            .foregroundStyle(Palette.text)
+                                    } else {
+                                        SecureField("Enter BROWSER_USE_API_KEY", text: $buApiKeyInput)
+                                            .textFieldStyle(.plain)
+                                            .focused($buKeyFocused)
+                                            .font(Typo.mono)
+                                            .foregroundStyle(Palette.text)
+                                    }
+
+                                    Button {
+                                        showApiKey.toggle()
+                                    } label: {
+                                        Image(systemName: showApiKey ? "eye.slash" : "eye")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(Palette.textFaint)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(showApiKey ? "Hide Browser Use API key" : "Show Browser Use API key")
+                                    .help(showApiKey ? "Hide API key" : "Show API key")
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(showApiKey ? "Hide Browser Use API key" : "Show Browser Use API key")
-                                .help(showApiKey ? "Hide API key" : "Show API key")
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(buKeyFocused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
+                                )
+                                .frame(maxWidth: 420)
 
                                 Button {
                                     buConfig.apiKey = buApiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
                                     saveBuConfig()
                                 } label: {
-                                    Text("Save key")
+                                    Label("Save key", systemImage: "key.fill")
                                 }
-                                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+
+                                Spacer(minLength: 0)
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Palette.inset)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
-                            )
-                            .frame(maxWidth: 360)
+
+                            Text("Stored securely in macOS Keychain. Legacy keys saved in browser-use-config.json are migrated automatically.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textFaint)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
 
-                        Text("Stored securely in macOS Keychain. Legacy keys saved in browser-use-config.json are migrated automatically.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textDim)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        FieldRow(label: "Model") {
-                            Picker("Model Tier", selection: $buConfig.selectedModel) {
-                                ForEach(BrowserUseModelTier.allCases) { tier in
-                                    Text(tier.label).tag(tier)
+                        HStack(alignment: .top, spacing: 14) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("MODEL TIER")
+                                    .font(Typo.monoSmall)
+                                    .tracking(0.6)
+                                    .foregroundStyle(Palette.textFaint)
+                                Picker("Model Tier", selection: $buConfig.selectedModel) {
+                                    ForEach(BrowserUseModelTier.allCases) { tier in
+                                        Text(tier.label).tag(tier)
+                                    }
                                 }
+                                .labelsHidden()
+                                .tint(Palette.accent)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .onChange(of: buConfig.selectedModel) { _, _ in saveBuConfig() }
                             }
-                            .labelsHidden()
-                            .tint(Palette.accent)
-                            .frame(maxWidth: 320)
-                            .onChange(of: buConfig.selectedModel) { _, _ in saveBuConfig() }
-                        }
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
-                        FieldRow(label: "CDP profile") {
-                            Picker("Profile for CDP snippet", selection: $buConfig.targetProfileId) {
-                                Text("None (example port)").tag(String?.none)
-                                ForEach(model.profiles) { profile in
-                                    let isRunning = model.running[profile.id] != nil
-                                    Text("\(profile.name) \(isRunning ? "(Running)" : "")").tag(String?.some(profile.id))
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("CDP SNIPPET PROFILE")
+                                    .font(Typo.monoSmall)
+                                    .tracking(0.6)
+                                    .foregroundStyle(Palette.textFaint)
+                                Picker("Profile for CDP snippet", selection: $buConfig.targetProfileId) {
+                                    Text("None (example port)").tag(String?.none)
+                                    ForEach(model.profiles) { profile in
+                                        let isRunning = model.running[profile.id] != nil
+                                        Text("\(profile.name) \(isRunning ? "(Running)" : "")").tag(String?.some(profile.id))
+                                    }
                                 }
+                                .labelsHidden()
+                                .accessibilityLabel("Profile for CDP integration snippet")
+                                .tint(Palette.accent)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .onChange(of: buConfig.targetProfileId) { _, _ in saveBuConfig() }
                             }
-                            .labelsHidden()
-                            .accessibilityLabel("Profile for CDP integration snippet")
-                            .tint(Palette.accent)
-                            .frame(maxWidth: 320)
-                            .onChange(of: buConfig.targetProfileId) { _, _ in saveBuConfig() }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
                         if let targetId = buConfig.targetProfileId, let port = model.running[targetId] {
@@ -772,7 +982,7 @@ struct AgentsView: View {
                         } else {
                             Text("No running profile selected; the CDP snippet uses example port 9222. Verify the port before using it.")
                                 .font(Typo.small)
-                                .foregroundStyle(Palette.textDim)
+                                .foregroundStyle(Palette.textFaint)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -780,21 +990,24 @@ struct AgentsView: View {
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
                     // Interactive Task Runner
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Run a hosted task")
-                            .font(Typo.heading)
-                            .foregroundStyle(Palette.text)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("HOSTED TASK PROMPT")
+                            .font(Typo.monoSmall)
+                            .tracking(0.6)
+                            .foregroundStyle(Palette.textFaint)
 
                         TextField("Describe the browser automation task...", text: $buTaskPrompt, axis: .vertical)
                             .textFieldStyle(.plain)
+                            .focused($buTaskFocused)
                             .font(Typo.body)
                             .foregroundStyle(Palette.text)
-                            .lineLimit(2...4)
-                            .padding(8)
-                            .background(Palette.inset)
+                            .lineLimit(2...5)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 9)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(buTaskFocused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
                             )
                             .accessibilityLabel("Browser Use Cloud task description")
 
@@ -821,13 +1034,13 @@ struct AgentsView: View {
                                 Button {
                                     cancelBrowserUseTask()
                                 } label: {
-                                    Text("Request cancellation")
+                                    Label("Request cancellation", systemImage: "stop.fill")
                                 }
                                 .buttonStyle(SlabButtonStyle(tint: Palette.failed))
                                 .help("Stop monitoring and request cancellation if a run ID is available; cancellation is not verified")
                             }
 
-                            Spacer()
+                            Spacer(minLength: 0)
                         }
 
                         recipeApplyBar(prompt: buTaskPrompt)
@@ -841,24 +1054,20 @@ struct AgentsView: View {
                         }
 
                         if let run = buCurrentRun {
-                            VStack(alignment: .leading, spacing: 6) {
+                            let runTint = run.isCompleted ? Palette.live : (run.isFailed ? Palette.failed : Palette.starting)
+                            VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 8) {
                                     Text("RUN \(run.id.prefix(12))…")
                                         .font(Typo.monoSmall)
                                         .foregroundStyle(Palette.textFaint)
 
-                                    Text("\(isBuExecuting ? "STATUS" : "LAST REPORTED") · \(run.status.uppercased())")
-                                        .font(Typo.monoSmall)
-                                        .foregroundStyle(run.isCompleted ? Palette.live : (run.isFailed ? Palette.failed : Palette.starting))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background((run.isCompleted ? Palette.live : (run.isFailed ? Palette.failed : Palette.starting)).opacity(0.12))
-                                        .clipShape(RoundedRectangle(cornerRadius: 3))
+                                    PillBadge(
+                                        text: "\(isBuExecuting ? "STATUS" : "LAST REPORTED") · \(run.status.uppercased())",
+                                        tint: runTint
+                                    )
 
                                     if let modelUsed = run.model {
-                                        Text(modelUsed)
-                                            .font(Typo.monoSmall)
-                                            .foregroundStyle(Palette.accent)
+                                        PillBadge(text: modelUsed, tint: Palette.accent)
                                     }
 
                                     Spacer()
@@ -867,12 +1076,18 @@ struct AgentsView: View {
                                         Button {
                                             NSPasteboard.general.clearContents()
                                             NSPasteboard.general.setString(res, forType: .string)
+                                            copiedBuResult = true
+                                            Task {
+                                                try? await Task.sleep(for: .seconds(2))
+                                                copiedBuResult = false
+                                            }
                                         } label: {
-                                            Label("Copy Result", systemImage: "doc.on.doc")
-                                                .font(Typo.monoSmall)
+                                            Label(
+                                                copiedBuResult ? "Copied" : "Copy result",
+                                                systemImage: copiedBuResult ? "checkmark" : "doc.on.doc"
+                                            )
                                         }
-                                        .buttonStyle(.plain)
-                                        .foregroundStyle(Palette.textDim)
+                                        .buttonStyle(SlabButtonStyle(tint: copiedBuResult ? Palette.live : Palette.textDim, compact: true))
                                     }
                                 }
 
@@ -880,13 +1095,14 @@ struct AgentsView: View {
                                     Text(res)
                                         .font(Typo.monoSmall)
                                         .foregroundStyle(Palette.text)
-                                        .padding(8)
+                                        .padding(10)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .background(Palette.inset)
                                         .overlay(
-                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
                                                 .strokeBorder(Palette.strokeStrong, lineWidth: 1)
                                         )
+                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                         .textSelection(.enabled)
                                 }
 
@@ -894,9 +1110,14 @@ struct AgentsView: View {
                                     Text(err)
                                         .font(Typo.monoSmall)
                                         .foregroundStyle(Palette.failed)
-                                        .padding(8)
+                                        .padding(10)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(Palette.failed.opacity(0.1))
+                                        .background(Palette.failed.opacity(0.08))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .strokeBorder(Palette.failed.opacity(0.32), lineWidth: 1)
+                                        )
+                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 }
                             }
                             .padding(.top, 4)
@@ -1156,43 +1377,57 @@ struct AgentsView: View {
     // MARK: - Recipe → Profile Agent
 
     private func recipeApplyBar(prompt: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Reuse this prompt in the local profile agent")
-                .font(Typo.small.weight(.medium))
-                .foregroundStyle(Palette.textDim)
-            Picker("Profile for prompt", selection: $recipeApplyProfileId) {
-                Text("Select a profile").tag(String?.none)
-                ForEach(model.profiles) { profile in
-                    Text(profile.name).tag(String?.some(profile.id))
-                }
-            }
-            .labelsHidden()
-            .accessibilityLabel("Profile for prompt reuse")
-            .tint(Palette.accent)
-            .frame(maxWidth: 260)
+        VStack(alignment: .leading, spacing: 6) {
+            Text("SEND TO LOCAL PROFILE AGENT")
+                .font(Typo.monoSmall)
+                .tracking(0.6)
+                .foregroundStyle(Palette.textFaint)
             HStack(spacing: 8) {
+                Picker("Profile for prompt", selection: $recipeApplyProfileId) {
+                    Text("Select a profile").tag(String?.none)
+                    ForEach(model.profiles) { profile in
+                        Text(profile.name).tag(String?.some(profile.id))
+                    }
+                }
+                .labelsHidden()
+                .accessibilityLabel("Profile for prompt reuse")
+                .tint(Palette.accent)
+                .frame(maxWidth: 240)
+
                 Button {
                     applyRecipePrompt(prompt)
                 } label: {
-                    Text("Open local agent")
-                        .font(Typo.monoSmall)
+                    Label("Open local agent", systemImage: "arrow.up.right.square")
                 }
-                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
                 .disabled(
                     recipeApplyProfileId == nil
                         || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 )
                 .help("Prefill Profile → Agent with this prompt; this does not start a task")
+
                 Button {
                     copyRecipePrompt(prompt)
                 } label: {
-                    Text(recipeCopiedHint ? "Copied" : "Copy prompt")
-                        .font(Typo.monoSmall)
+                    Label(
+                        recipeCopiedHint ? "Copied" : "Copy prompt",
+                        systemImage: recipeCopiedHint ? "checkmark" : "doc.on.doc"
+                    )
                 }
-                .buttonStyle(SlabButtonStyle(tint: recipeCopiedHint ? Palette.live : Palette.textDim))
+                .buttonStyle(SlabButtonStyle(tint: recipeCopiedHint ? Palette.live : Palette.textDim, compact: true))
                 .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Spacer(minLength: 0)
             }
         }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .background(Palette.elevated.opacity(0.4))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Palette.stroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func applyRecipePrompt(_ prompt: String) {
@@ -1547,7 +1782,7 @@ struct AgentsView: View {
                         } label: {
                             Label("Add preset", systemImage: "plus")
                         }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
 
                         Spacer()
                     }
@@ -1576,13 +1811,19 @@ struct AgentsView: View {
 
     private var presetList: some View {
         VStack(spacing: 0) {
-            ForEach(presets) { preset in
-                presetRow(preset)
+            ForEach(Array(presets.enumerated()), id: \.element.id) { offset, preset in
+                presetRow(preset, isLast: offset == presets.count - 1)
             }
         }
+        .background(Palette.inset)
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Palette.stroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
-    private func presetRow(_ preset: AgentPreset) -> some View {
+    private func presetRow(_ preset: AgentPreset, isLast: Bool) -> some View {
         let isSelected = selectedPresetId == preset.id
         return HStack(spacing: 10) {
             Button {
@@ -1590,12 +1831,12 @@ struct AgentsView: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: preset.provider.icon)
-                        .font(.system(size: 11))
+                        .font(.system(size: 12))
                         .foregroundStyle(isSelected ? Palette.accent : Palette.textDim)
-                        .frame(width: 16)
+                        .frame(width: 18)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(preset.name.isEmpty ? "Untitled" : preset.name)
-                            .font(Typo.body)
+                            .font(Typo.body.weight(isSelected ? .medium : .regular))
                             .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
                             .lineLimit(1)
                         Text(preset.provider.rawValue)
@@ -1604,9 +1845,10 @@ struct AgentsView: View {
                     }
                     Spacer(minLength: 8)
                     if !preset.allowedProfiles.isEmpty {
-                        Text("\(preset.allowedProfiles.count) profile\(preset.allowedProfiles.count == 1 ? "" : "s")")
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
+                        PillBadge(
+                            text: "\(preset.allowedProfiles.count) profile\(preset.allowedProfiles.count == 1 ? "" : "s")",
+                            tint: Palette.textDim
+                        )
                     }
                 }
                 .contentShape(Rectangle())
@@ -1621,22 +1863,19 @@ struct AgentsView: View {
                     if selectedPresetId == preset.id { selectedPresetId = nil }
                 }
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(Palette.textFaint)
+                Label("Delete", systemImage: "trash")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
             .accessibilityLabel("Delete preset \(preset.name.isEmpty ? "Untitled" : preset.name)")
             .help("Delete this preset")
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(isSelected ? Palette.accent.opacity(0.12) : .clear)
-        )
+        .padding(.vertical, 8)
+        .background(isSelected ? Palette.accent.opacity(0.12) : .clear)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Palette.stroke).frame(height: 0.5)
+            if !isLast {
+                Rectangle().fill(Palette.stroke).frame(height: 0.5)
+            }
         }
     }
 
@@ -1644,14 +1883,23 @@ struct AgentsView: View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel(text: "Configure: \(preset.wrappedValue.name.isEmpty ? "Untitled" : preset.wrappedValue.name)")
             Card {
-                VStack(alignment: .leading, spacing: 12) {
-                    // Name & provider
-                    VStack(alignment: .leading, spacing: 10) {
-                        FieldRow(label: "Name") {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Name & provider side by side
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("NAME")
+                                .font(Typo.monoSmall)
+                                .tracking(0.6)
+                                .foregroundStyle(Palette.textFaint)
                             MonoField(placeholder: "Agent name", text: preset.name)
-                                .frame(maxWidth: 200)
                         }
-                        FieldRow(label: "Provider") {
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("PROVIDER")
+                                .font(Typo.monoSmall)
+                                .tracking(0.6)
+                                .foregroundStyle(Palette.textFaint)
                             Picker("Provider", selection: preset.provider) {
                                 ForEach(AgentProvider.allCases, id: \.self) { p in
                                     Label(p.rawValue, systemImage: p.icon).tag(p)
@@ -1659,8 +1907,9 @@ struct AgentsView: View {
                             }
                             .labelsHidden()
                             .tint(Palette.accent)
-                            .frame(maxWidth: 240)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
@@ -1697,13 +1946,13 @@ struct AgentsView: View {
                                                     .font(.system(size: 9, weight: .semibold))
                                             }
                                         }
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
                                         .background(selected ? Palette.accent.opacity(0.2) : Palette.inset)
                                         .foregroundStyle(selected ? Palette.accent : Palette.textDim)
-                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                         .overlay(
-                                            RoundedRectangle(cornerRadius: 4)
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
                                                 .strokeBorder(selected ? Palette.accent.opacity(0.5) : Palette.strokeStrong, lineWidth: 1)
                                         )
                                     }
@@ -1743,20 +1992,23 @@ struct AgentsView: View {
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
                     // Notes (can seed Profile → Agent composer)
-                    FieldRow(label: "Notes") {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("NOTES / DEFAULT PROMPT")
+                            .font(Typo.monoSmall)
+                            .tracking(0.6)
+                            .foregroundStyle(Palette.textFaint)
                         TextField("Optional notes / task prompt for this agent", text: preset.notes, axis: .vertical)
                             .textFieldStyle(.plain)
                             .font(Typo.mono)
                             .foregroundStyle(Palette.text)
                             .lineLimit(2...4)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Palette.inset)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     .strokeBorder(Palette.strokeStrong, lineWidth: 1)
                             )
-                            .frame(maxWidth: 360)
                     }
 
                     recipeApplyBar(prompt: preset.wrappedValue.notes)
@@ -1814,7 +2066,7 @@ struct AgentsView: View {
                 } label: {
                     Label(copiedField == id ? "Copied" : "Copy", systemImage: copiedField == id ? "checkmark" : "doc.on.doc")
                 }
-                .buttonStyle(SlabButtonStyle(tint: copiedField == id ? Palette.live : Palette.textDim))
+                .buttonStyle(SlabButtonStyle(tint: copiedField == id ? Palette.live : Palette.textDim, compact: true))
             }
 
             Text(content)
@@ -1825,9 +2077,10 @@ struct AgentsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Palette.inset)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(Palette.strokeStrong, lineWidth: 1)
                 )
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
     }
 

@@ -310,17 +310,18 @@ struct StatusDot: View {
 struct SlabButtonStyle: ButtonStyle {
     var tint: Color = Palette.text
     var filled = false
+    var compact = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: compact ? 6 : 8, style: .continuous)
         configuration.label
-            .font(Typo.body.weight(.medium))
+            .font((compact ? Typo.small : Typo.body).weight(.medium))
             .foregroundStyle(filled ? Palette.contrastingInk(on: tint, scheme: colorScheme) : tint)
-            .padding(.horizontal, 13)
-            .padding(.vertical, 7)
+            .padding(.horizontal, compact ? 10 : 13)
+            .padding(.vertical, compact ? 5 : 7)
             .background(
                 shape.fill(filled ? tint : Palette.elevated.opacity(configuration.isPressed ? 0.95 : 0.65))
             )

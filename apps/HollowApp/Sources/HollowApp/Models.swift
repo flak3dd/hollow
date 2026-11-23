@@ -421,7 +421,24 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         return pool.randomElement() ?? all[0]
     }
 
+    /// Short one-line hardware summary for tooltips and blueprint pickers.
+    var summary: String {
+        "\(hardwareConcurrency) cores · \(deviceMemory) GB · \(windowWidth)×\(windowHeight)"
+    }
+
+    /// Combined deduplicated catalog of featured blueprints and crowd-blending presets.
+    static var catalog: [HardwareFootprintPreset] {
+        var seen = Set<String>()
+        return (all + commonPool).filter { seen.insert($0.id).inserted }
+    }
+
+    /// Filters featured blueprints by platform label (`"macOS"`, `"Windows"`, `"Linux"`, `"Android"`).
+    static func presets(for platform: String) -> [HardwareFootprintPreset] {
+        all.filter { $0.platform.caseInsensitiveCompare(platform) == .orderedSame }
+    }
+
     static let all: [HardwareFootprintPreset] = [
+        // MARK: macOS
         HardwareFootprintPreset(
             id: "macos-m3-pro",
             name: "MacBook Apple M1/M3",
@@ -449,6 +466,47 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowHeight: 900
         ),
         HardwareFootprintPreset(
+            id: "macos-m3-air",
+            name: "MacBook Air 13\" M3",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+            windowWidth: 1470,
+            windowHeight: 956
+        ),
+        HardwareFootprintPreset(
+            id: "macos-m4-pro",
+            name: "MacBook Pro 14\" M4",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            hardwareConcurrency: 10,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)",
+            windowWidth: 1512,
+            windowHeight: 982
+        ),
+        HardwareFootprintPreset(
+            id: "macos-studio-m2",
+            name: "Mac Studio M2 Max",
+            platform: "macOS",
+            icon: "desktopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            hardwareConcurrency: 12,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Max, Unspecified Version)",
+            windowWidth: 2560,
+            windowHeight: 1440
+        ),
+
+        // MARK: Windows
+        HardwareFootprintPreset(
             id: "win11-rtx3060",
             name: "RTX 3060 Desktop",
             platform: "Windows",
@@ -475,6 +533,60 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowHeight: 1080
         ),
         HardwareFootprintPreset(
+            id: "win11-rtx4070",
+            name: "RTX 4070 Workstation",
+            platform: "Windows",
+            icon: "desktopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            hardwareConcurrency: 16,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (NVIDIA)",
+            webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 (0x00002786) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 2560,
+            windowHeight: 1440
+        ),
+        HardwareFootprintPreset(
+            id: "win11-rtx4060-laptop",
+            name: "RTX 4060 Gaming Laptop",
+            platform: "Windows",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            hardwareConcurrency: 12,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (NVIDIA)",
+            webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU (0x000028E0) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "win11-radeon-780m",
+            name: "Ryzen Radeon 780M Laptop",
+            platform: "Windows",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (AMD)",
+            webglRenderer: "ANGLE (AMD, AMD Radeon 780M Graphics (0x000015BF) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1200
+        ),
+        HardwareFootprintPreset(
+            id: "win11-edge-iris-xe",
+            name: "Edge 157 · Intel Iris Xe",
+            platform: "Windows",
+            icon: "window.shade.closed",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Intel)",
+            webglRenderer: "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+
+        // MARK: Linux
+        HardwareFootprintPreset(
             id: "linux-radeon",
             name: "Radeon RX 6700 XT",
             platform: "Linux",
@@ -488,6 +600,34 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowHeight: 1080
         ),
         HardwareFootprintPreset(
+            id: "linux-intel-iris",
+            name: "Ubuntu · Mesa Intel Iris Xe",
+            platform: "Linux",
+            icon: "terminal",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Intel)",
+            webglRenderer: "ANGLE (Intel, Mesa Intel(R) Xe Graphics (TGL GT2), OpenGL 4.6)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "linux-nvidia-rtx3070",
+            name: "Fedora · NVIDIA RTX 3070",
+            platform: "Linux",
+            icon: "terminal",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            hardwareConcurrency: 12,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (NVIDIA Corporation)",
+            webglRenderer: "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3070/PCIe/SSE2, OpenGL 4.5.0)",
+            windowWidth: 2560,
+            windowHeight: 1440
+        ),
+
+        // MARK: Mobile
+        HardwareFootprintPreset(
             id: "android-pixel9",
             name: "Pixel 9 Mobile",
             platform: "Android",
@@ -500,13 +640,28 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowWidth: 412,
             windowHeight: 915
         ),
+        HardwareFootprintPreset(
+            id: "android-galaxy-s24",
+            name: "Galaxy S24 Ultra",
+            platform: "Android",
+            icon: "phone",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Qualcomm)",
+            webglRenderer: "ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)",
+            windowWidth: 384,
+            windowHeight: 832
+        ),
     ]
 
     /// Extended catalogue of high-frequency, crowd-blending desktop fingerprints
     /// used by User-Agent and Blueprint randomisation. Every entry pairs a
-    /// current stable Chromium release (Chrome 157 & 158) with Chromium's 8 GB
-    /// `deviceMemory` cap, 8 logical CPU cores, and top-share GPU/resolution pairs.
+    /// current stable Chromium release (Chrome 157 & 158 / Edge 157 & 158) with
+    /// Chromium's 8 GB `deviceMemory` cap, 8 logical CPU cores, and top-share
+    /// GPU/resolution pairs.
     static let commonPool: [HardwareFootprintPreset] = [
+        // Windows (14 crowd entries)
         HardwareFootprintPreset(
             id: "common-win-chrome157-uhd",
             name: "Chrome 157 · Intel UHD Graphics",
@@ -573,6 +728,19 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowHeight: 1080
         ),
         HardwareFootprintPreset(
+            id: "common-win-chrome158-uhd770",
+            name: "Chrome 158 · Intel UHD 770",
+            platform: "Windows",
+            icon: "desktopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Intel)",
+            webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics 770 (0x00004680) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
             id: "common-win-chrome157-rtx3060",
             name: "Chrome 157 · NVIDIA RTX 3060",
             platform: "Windows",
@@ -589,7 +757,7 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             id: "common-win-chrome158-rtx3060",
             name: "Chrome 158 · NVIDIA RTX 3060",
             platform: "Windows",
-            icon: "laptopcomputer",
+            icon: "desktopcomputer",
             userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
@@ -598,7 +766,86 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowWidth: 1920,
             windowHeight: 1080
         ),
-        // macOS (Chrome 157 & 158 with Apple M1 / M2 & 1440×900 logical display)
+        HardwareFootprintPreset(
+            id: "common-win-chrome157-rtx4060",
+            name: "Chrome 157 · NVIDIA RTX 4060",
+            platform: "Windows",
+            icon: "desktopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (NVIDIA)",
+            webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "common-win-chrome158-gtx1650",
+            name: "Chrome 158 · NVIDIA GTX 1650",
+            platform: "Windows",
+            icon: "desktopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (NVIDIA)",
+            webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 (0x00001F82) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "common-win-chrome157-radeon-vega",
+            name: "Chrome 157 · AMD Radeon Graphics",
+            platform: "Windows",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (AMD)",
+            webglRenderer: "ANGLE (AMD, AMD Radeon(TM) Graphics (0x00001638) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1536,
+            windowHeight: 864
+        ),
+        HardwareFootprintPreset(
+            id: "common-win-chrome158-radeon-780m",
+            name: "Chrome 158 · AMD Radeon 780M",
+            platform: "Windows",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (AMD)",
+            webglRenderer: "ANGLE (AMD, AMD Radeon 780M Graphics (0x000015BF) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "common-win-edge157-uhd",
+            name: "Edge 157 · Intel UHD Graphics",
+            platform: "Windows",
+            icon: "window.shade.closed",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Intel)",
+            webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1536,
+            windowHeight: 864
+        ),
+        HardwareFootprintPreset(
+            id: "common-win-edge158-irisxe",
+            name: "Edge 158 · Intel Iris Xe",
+            platform: "Windows",
+            icon: "window.shade.closed",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Intel)",
+            webglRenderer: "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+
+        // macOS (10 crowd entries — Apple M1/M2/M3/M4 & native logical displays)
         HardwareFootprintPreset(
             id: "common-mac-chrome157-m1",
             name: "Chrome 157 · Apple M1",
@@ -626,6 +873,19 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowHeight: 900
         ),
         HardwareFootprintPreset(
+            id: "common-mac-chrome157-m1pro",
+            name: "Chrome 157 · Apple M1 Pro",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)",
+            windowWidth: 1512,
+            windowHeight: 982
+        ),
+        HardwareFootprintPreset(
             id: "common-mac-chrome157-m2",
             name: "Chrome 157 · Apple M2",
             platform: "macOS",
@@ -648,10 +908,76 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
             webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
-            windowWidth: 1440,
-            windowHeight: 900
+            windowWidth: 1470,
+            windowHeight: 956
         ),
-        // Linux (Chrome 157 & 158 with Mesa Intel UHD 620 / AMD Radeon)
+        HardwareFootprintPreset(
+            id: "common-mac-chrome158-m2pro",
+            name: "Chrome 158 · Apple M2 Pro",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)",
+            windowWidth: 1512,
+            windowHeight: 982
+        ),
+        HardwareFootprintPreset(
+            id: "common-mac-chrome157-m3",
+            name: "Chrome 157 · Apple M3",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+            windowWidth: 1470,
+            windowHeight: 956
+        ),
+        HardwareFootprintPreset(
+            id: "common-mac-chrome158-m3",
+            name: "Chrome 158 · Apple M3",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+            windowWidth: 1512,
+            windowHeight: 982
+        ),
+        HardwareFootprintPreset(
+            id: "common-mac-chrome157-m4",
+            name: "Chrome 157 · Apple M4",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)",
+            windowWidth: 1512,
+            windowHeight: 982
+        ),
+        HardwareFootprintPreset(
+            id: "common-mac-chrome158-m4",
+            name: "Chrome 158 · Apple M4",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)",
+            windowWidth: 1680,
+            windowHeight: 1050
+        ),
+
+        // Linux (6 crowd entries — Mesa Intel / AMD Radeon / NVIDIA)
         HardwareFootprintPreset(
             id: "common-linux-chrome157-uhd620",
             name: "Chrome 157 · Mesa Intel UHD 620",
@@ -666,8 +992,34 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowHeight: 1080
         ),
         HardwareFootprintPreset(
+            id: "common-linux-chrome158-irisxe",
+            name: "Chrome 158 · Mesa Intel Iris Xe",
+            platform: "Linux",
+            icon: "terminal",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Intel)",
+            webglRenderer: "ANGLE (Intel, Mesa Intel(R) Xe Graphics (TGL GT2), OpenGL 4.6)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "common-linux-chrome157-rpl",
+            name: "Chrome 157 · Mesa Intel Graphics (RPL-P)",
+            platform: "Linux",
+            icon: "terminal",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Intel)",
+            webglRenderer: "ANGLE (Intel, Mesa Intel(R) Graphics (RPL-P), OpenGL 4.6)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
             id: "common-linux-chrome158-radeon",
-            name: "Chrome 158 · AMD Radeon",
+            name: "Chrome 158 · AMD Radeon RX 6700 XT",
             platform: "Linux",
             icon: "terminal",
             userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
@@ -675,6 +1027,32 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             deviceMemory: 8,
             webglVendor: "Google Inc. (AMD)",
             webglRenderer: "ANGLE (AMD, AMD Radeon RX 6700 XT (navi22, LLVM 15.0.7), OpenGL 4.6)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "common-linux-chrome157-radeon6600",
+            name: "Chrome 157 · AMD Radeon RX 6600",
+            platform: "Linux",
+            icon: "terminal",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (AMD)",
+            webglRenderer: "ANGLE (AMD, AMD Radeon RX 6600 (navi23, LLVM 15.0.7), OpenGL 4.6)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "common-linux-chrome158-rtx3060",
+            name: "Chrome 158 · NVIDIA RTX 3060",
+            platform: "Linux",
+            icon: "terminal",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (NVIDIA Corporation)",
+            webglRenderer: "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3060/PCIe/SSE2, OpenGL 4.5.0)",
             windowWidth: 1920,
             windowHeight: 1080
         ),
@@ -1213,6 +1591,16 @@ struct AgentConfigView: Codable, Sendable {
     /// Saved local OpenAI-compatible endpoints; empty only before first load.
     var endpoints: [LocalEndpointView]
     var activeEndpointId: String?
+}
+
+struct AgentConfigHealth: Codable, Equatable, Sendable {
+    let reachable: Bool
+    let configured: Bool
+    let baseUrl: String
+    let model: String
+    let statusCode: Int?
+    let latencyMs: Int
+    let error: String?
 }
 
 struct AgentConfigInput: Codable, Sendable {

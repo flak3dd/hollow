@@ -854,8 +854,32 @@ struct WireContractTests {
 
     @Test("HardwareFootprintPreset applies coherent settings and round-trips snake_case JSON")
     func hardwareFootprintPresetsRoundTrip() throws {
-        #expect(HardwareFootprintPreset.all.count == 6)
-        #expect(HardwareFootprintPreset.commonPool.count == 13)
+        #expect(HardwareFootprintPreset.all.count == 16)
+        #expect(HardwareFootprintPreset.commonPool.count == 30)
+        let allIds = HardwareFootprintPreset.catalog.map(\.id)
+        #expect(allIds.count == HardwareFootprintPreset.all.count + HardwareFootprintPreset.commonPool.count)
+        for item in HardwareFootprintPreset.catalog {
+            #expect(item.userAgent.contains("Chrome/"))
+            #expect(item.hardwareConcurrency >= 4 && item.hardwareConcurrency <= 32)
+            #expect(item.deviceMemory == 8)
+            #expect(item.windowWidth > 0 && item.windowHeight > 0)
+            switch item.platform {
+            case "macOS":
+                #expect(item.userAgent.contains("Macintosh"))
+                #expect(item.webglRenderer.contains("Apple"))
+            case "Windows":
+                #expect(item.userAgent.contains("Windows NT"))
+                #expect(item.webglRenderer.contains("Direct3D11"))
+            case "Linux":
+                #expect(item.userAgent.contains("Linux x86_64"))
+                #expect(item.webglRenderer.contains("OpenGL"))
+            case "Android":
+                #expect(item.userAgent.contains("Android"))
+                #expect(item.webglRenderer.contains("OpenGL ES"))
+            default:
+                Issue.record("Unexpected preset platform: \(item.platform)")
+            }
+        }
         var settings = BrowserSettings.default
         var geometry = WindowGeometry(maxWidth: nil, maxHeight: nil, minWidth: nil, minHeight: nil)
         #expect(!settings.hasHardwareFootprint)
@@ -1070,6 +1094,45 @@ struct WireContractTests {
         let detachData = try encoder.encode(try #require(state).spec)
         let detachObject = try #require(JSONSerialization.jsonObject(with: detachData) as? [String: Any])
         #expect(detachObject["proxy_id"] is NSNull)
+    }
+
+    @Test("AgentConfigHealth decodes healthy and non-JSON error snake_case server payloads")
+    func agentConfigHealthDecodesSnakeCase() throws {
+        let okJson = Data(#"""
+        {
+          "reachable": true,
+          "configured": true,
+          "base_url": "http://127.0.0.1:11434/v1",
+          "model": "qwen2.5-vl:32b",
+          "status_code": 200,
+          "latency_ms": 42
+        }
+        """#.utf8)
+        let healthy = try decoder.decode(AgentConfigHealth.self, from: okJson)
+        #expect(healthy.reachable == true)
+        #expect(healthy.configured == true)
+        #expect(healthy.baseUrl == "http://127.0.0.1:11434/v1")
+        #expect(healthy.model == "qwen2.5-vl:32b")
+        #expect(healthy.statusCode == 200)
+        #expect(healthy.latencyMs == 42)
+        #expect(healthy.error == nil)
+
+        let badJson = Data(#"""
+        {
+          "reachable": false,
+          "configured": true,
+          "base_url": "https://proxy.example/v1",
+          "model": "gpt-4o",
+          "status_code": 502,
+          "latency_ms": 118,
+          "error": "reply was not JSON (status 502 Bad Gateway, content-type text/html, body: \"<html>Bad Gateway</html>\")"
+        }
+        """#.utf8)
+        let failed = try decoder.decode(AgentConfigHealth.self, from: badJson)
+        #expect(failed.reachable == false)
+        #expect(failed.statusCode == 502)
+        #expect(failed.latencyMs == 118)
+        #expect(failed.error?.contains("text/html") == true)
     }
 
 }

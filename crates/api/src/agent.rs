@@ -293,6 +293,59 @@ impl Decision {
         }
     }
 
+    /// A concise, secret-safe summary of the action for live `step_started` SSE events.
+    pub fn brief_label(&self) -> String {
+        match self {
+            Decision::Navigate { url, .. } => format!("navigate {}", preview_body_snippet(url, 160)),
+            Decision::Click { reference, .. } => format!("click {reference}"),
+            Decision::Fill { reference, .. } => format!("fill {reference}"),
+            Decision::Press { reference, key, .. } => match reference {
+                Some(r) => format!("press {key} on {r}"),
+                None => format!("press {key}"),
+            },
+            Decision::Select {
+                reference, option, ..
+            } => format!("select {} on {reference}", preview_body_snippet(option, 60)),
+            Decision::Toggle { reference, .. } => format!("toggle {reference}"),
+            Decision::Hover { reference, .. } => format!("hover {reference}"),
+            Decision::Scroll {
+                reference,
+                dx,
+                dy,
+                edge,
+                ..
+            } => {
+                if let Some(edge) = edge {
+                    format!("scroll to {edge}")
+                } else if let Some(r) = reference {
+                    format!("scroll {r} ({dx:.0},{dy:.0})")
+                } else {
+                    format!("scroll ({dx:.0},{dy:.0})")
+                }
+            }
+            Decision::Wait { kind, .. } => format!("wait {kind}"),
+            Decision::SwitchTab { target_id, .. } => format!("switch_tab {target_id}"),
+            Decision::NewTab { url, .. } => match url {
+                Some(u) => format!("new_tab {}", preview_body_snippet(u, 140)),
+                None => "new_tab".into(),
+            },
+            Decision::CloseTab { target_id, .. } => format!("close_tab {target_id}"),
+            Decision::UploadFile { reference, files, .. } => {
+                format!("upload_file {reference} ({} file(s))", files.len())
+            }
+            Decision::HandleDialog { accept, .. } => {
+                format!("handle_dialog accept={accept}")
+            }
+            Decision::Extract { expression, .. } => {
+                format!("extract {}", preview_body_snippet(expression, 100))
+            }
+            Decision::Screenshot { format, .. } => format!("screenshot ({format})"),
+            Decision::RequestHuman { kind, .. } => format!("request_human ({kind})"),
+            Decision::Done { .. } => "done".into(),
+            Decision::Fail { reason } => format!("fail {}", preview_body_snippet(reason, 120)),
+        }
+    }
+
     /// True when replaying this action after an unclean daemon crash could
     /// double-submit a form or repeat an external side effect.
     pub fn is_mutating(&self) -> bool {
@@ -1834,10 +1887,37 @@ impl LlmDecider {
         }
 
         let status = resp.status();
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("the model's reply was not JSON ({e})"))?;
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("unknown")
+            .to_string();
+        let raw_body = resp.text().await.map_err(|e| {
+            tracing::warn!(
+                status = %status,
+                content_type = %content_type,
+                error = %e,
+                "failed to read model reply body"
+            );
+            format!(
+                "could not read the model's reply body (status {status}, content-type {content_type}): {e}"
+            )
+        })?;
+        let body: serde_json::Value = serde_json::from_str(&raw_body).map_err(|e| {
+            let preview = preview_body_snippet(&raw_body, 280);
+            tracing::warn!(
+                status = %status,
+                content_type = %content_type,
+                body_len = raw_body.len(),
+                body_preview = %preview,
+                error = %e,
+                "model reply was not valid JSON"
+            );
+            format!(
+                "the model's reply was not JSON (status {status}, content-type {content_type}, body: {preview:?}): {e}"
+            )
+        })?;
         if !status.is_success() {
             let detail = body
                 .get("error")
@@ -1852,6 +1932,27 @@ impl LlmDecider {
             .map(str::to_string)
             .ok_or_else(|| "the model's reply had no message content".into())
     }
+}
+
+/// Bounds and single-lines a raw response body or snippet so error payloads
+/// and structured logs stay readable and UTF-8 safe.
+fn preview_body_snippet(raw: &str, max_chars: usize) -> String {
+    let collapsed: String = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = String::new();
+    let mut chars = collapsed.chars();
+    for _ in 0..max_chars {
+        match chars.next() {
+            Some(c) => out.push(c),
+            None => return out,
+        }
+    }
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -2094,6 +2195,20 @@ pub struct AgentConfigView {
     pub endpoints: Vec<LocalEndpointView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_endpoint_id: Option<String>,
+}
+
+/// Lightweight liveness probe result for the active OpenAI-compatible model endpoint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentConfigHealth {
+    pub reachable: bool,
+    pub configured: bool,
+    pub base_url: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<u16>,
+    pub latency_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// A named endpoint as supplied by a client when replacing the catalogue.
@@ -2721,6 +2836,25 @@ impl TaskShared {
         }
     }
 
+    async fn emit_step_started(&self, step_index: u32, detail: String) {
+        let mut inner = self.inner.lock().await;
+        if !inner.state.is_live() {
+            return;
+        }
+        inner.state = TaskState::Running;
+        inner.updated_at = OffsetDateTime::now_utc();
+        inner.event_seq += 1;
+        let _ = self.events.send(TaskEvent {
+            seq: inner.event_seq,
+            task_id: self.id,
+            kind: "step_started".into(),
+            state: TaskState::Running,
+            step_index: Some(step_index),
+            detail: Some(detail),
+            timestamp: hollow_store::now_rfc3339(),
+        });
+    }
+
     async fn log_intent(&self, step_index: u32, decision: &Decision, url_before: Option<&str>) {
         if let Some(ref svc) = self.service {
             let action_json = serde_json::to_string(decision).unwrap_or_else(|_| "{}".into());
@@ -2770,13 +2904,16 @@ impl TaskShared {
             }
             inner.updated_at = OffsetDateTime::now_utc();
             inner.event_seq += 1;
+            let detail = payload
+                .filter(|s| !s.is_empty())
+                .or_else(|| Some(state.as_str().to_string()));
             let _ = self.events.send(TaskEvent {
                 seq: inner.event_seq,
                 task_id: self.id,
                 kind: "task_finished".into(),
                 state,
                 step_index: None,
-                detail: payload,
+                detail,
                 timestamp: hollow_store::now_rfc3339(),
             });
             tracing::info!(
@@ -2953,6 +3090,144 @@ impl AgentRunner {
     /// The provider configuration as it stands right now.
     pub fn config(&self) -> AgentConfigView {
         AgentConfig::load(&self.data_root).view()
+    }
+
+    /// Probes the active OpenAI-compatible endpoint with a short-lived minimal
+    /// `/chat/completions` POST so operators can confirm reachability and JSON
+    /// compliance before starting a task.
+    pub async fn probe_config_health(&self) -> AgentConfigHealth {
+        let cfg = AgentConfig::load(&self.data_root);
+        let base_url = cfg.base_url.trim().trim_end_matches('/').to_string();
+        let model = cfg.model.trim().to_string();
+        if base_url.is_empty() || model.is_empty() {
+            return AgentConfigHealth {
+                reachable: false,
+                configured: false,
+                base_url,
+                model,
+                status_code: None,
+                latency_ms: 0,
+                error: Some(
+                    "No LLM model endpoint configured. Set base_url and model in Agents settings."
+                        .into(),
+                ),
+            };
+        }
+
+        let url = format!("{base_url}/chat/completions");
+        let client = match reqwest::Client::builder()
+            .timeout(Duration::from_secs(8))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return AgentConfigHealth {
+                    reachable: false,
+                    configured: true,
+                    base_url,
+                    model,
+                    status_code: None,
+                    latency_ms: 0,
+                    error: Some(format!("could not build HTTP client: {e}")),
+                };
+            }
+        };
+
+        let payload = serde_json::json!({
+            "model": model,
+            "messages": [{ "role": "user", "content": "ping" }],
+            "max_tokens": 1,
+        });
+        let mut req = client.post(&url).json(&payload);
+        if let Some(key) = cfg
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            req = req.bearer_auth(key);
+        }
+
+        let started = std::time::Instant::now();
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                return AgentConfigHealth {
+                    reachable: false,
+                    configured: true,
+                    base_url,
+                    model,
+                    status_code: None,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    error: Some(format!("could not reach {url}: {e}")),
+                };
+            }
+        };
+
+        let latency_ms = started.elapsed().as_millis() as u64;
+        let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("unknown")
+            .to_string();
+        let raw_body = resp.text().await.unwrap_or_default();
+
+        match serde_json::from_str::<serde_json::Value>(&raw_body) {
+            Ok(body) if status.is_success() => {
+                let _ = body;
+                AgentConfigHealth {
+                    reachable: true,
+                    configured: true,
+                    base_url,
+                    model,
+                    status_code: Some(status.as_u16()),
+                    latency_ms,
+                    error: None,
+                }
+            }
+            Ok(body) => {
+                let detail = body
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                    .or_else(|| body.get("detail").and_then(|d| d.as_str()))
+                    .map(|s| preview_body_snippet(s, 220))
+                    .unwrap_or_else(|| preview_body_snippet(&raw_body, 220));
+                AgentConfigHealth {
+                    reachable: false,
+                    configured: true,
+                    base_url,
+                    model,
+                    status_code: Some(status.as_u16()),
+                    latency_ms,
+                    error: Some(format!("provider answered {status}: {detail}")),
+                }
+            }
+            Err(e) => {
+                let preview = preview_body_snippet(&raw_body, 220);
+                tracing::warn!(
+                    status = %status,
+                    content_type = %content_type,
+                    body_len = raw_body.len(),
+                    body_preview = %preview,
+                    error = %e,
+                    "agent config health probe received non-JSON reply"
+                );
+                AgentConfigHealth {
+                    reachable: false,
+                    configured: true,
+                    base_url,
+                    model,
+                    status_code: Some(status.as_u16()),
+                    latency_ms,
+                    error: Some(format!(
+                        "reply was not JSON (status {status}, content-type {content_type}, body: {preview:?}): {e}"
+                    )),
+                }
+            }
+        }
     }
 
     /// Replaces parts of the provider configuration and persists it.
@@ -3520,6 +3795,11 @@ async fn drive_to_completion<D: Decider>(
                 .await;
             return Terminal::Cancelled;
         }
+        let start_nav = Decision::Navigate {
+            url: url.clone(),
+            thought: Some("the starting url".into()),
+        };
+        shared.emit_step_started(0, start_nav.brief_label()).await;
         let outcome = match driver.navigate(url).await {
             Ok(_) => format!("navigated to {url}"),
             Err(e) => format!("could not navigate to {url}: {e}"),
@@ -3527,10 +3807,7 @@ async fn drive_to_completion<D: Decider>(
         shared
             .record(StepRecord {
                 index: 0,
-                action: Decision::Navigate {
-                    url: url.clone(),
-                    thought: Some("the starting url".into()),
-                },
+                action: start_nav,
                 outcome,
             })
             .await;
@@ -3615,12 +3892,17 @@ async fn drive_to_completion<D: Decider>(
             continue;
         }
 
+        let recorded_action = redact_legacy_credentials(&decision, &spec.credentials);
+        shared
+            .emit_step_started(index, recorded_action.brief_label())
+            .await;
         if decision.is_mutating() {
-            shared.log_intent(index, &decision, Some(&page.url)).await;
+            shared
+                .log_intent(index, &recorded_action, Some(&page.url))
+                .await;
         }
 
         let outcome = execute(driver, &refs, &decision).await;
-        let recorded_action = redact_legacy_credentials(&decision, &spec.credentials);
 
         match decision {
             Decision::Done { result } => {
@@ -4814,5 +5096,240 @@ mod tests {
         let final_view = shared.view().await;
         assert_eq!(final_view.state, TaskState::Done);
         assert_eq!(final_view.result.as_deref(), Some("authenticated"));
+    }
+
+    async fn spawn_mock_http_server(
+        status_line: &'static str,
+        content_type: &'static str,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (format!("http://{addr}/v1"), handle)
+    }
+
+    #[tokio::test]
+    async fn chat_with_model_non_json_reply_captures_status_content_type_and_preview() {
+        let (base_url, server) = spawn_mock_http_server(
+            "200 OK",
+            "text/html; charset=utf-8",
+            "<html><body><h1>Cloudflare Gateway Error</h1></body></html>",
+        )
+        .await;
+
+        let decider = LlmDecider::new(
+            "inspect page".into(),
+            AgentConfig {
+                base_url,
+                model: "test-model".into(),
+                api_key: None,
+                endpoints: vec![],
+                active_endpoint_id: None,
+            },
+            vec![],
+        );
+
+        let err = decider
+            .chat("system", "user")
+            .await
+            .expect_err("HTML response must fail JSON decoding");
+        assert!(
+            err.contains("the model's reply was not JSON"),
+            "missing prefix: {err}"
+        );
+        assert!(err.contains("200"), "missing HTTP status: {err}");
+        assert!(err.contains("text/html"), "missing content-type: {err}");
+        assert!(
+            err.contains("Cloudflare Gateway Error"),
+            "missing body preview: {err}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn drive_to_completion_emits_step_started_and_task_finished_detail() {
+        let spec = TaskSpec {
+            task: "click and finish".into(),
+            url: Some("https://example.com/start".into()),
+            max_steps: Some(4),
+            credentials: vec![SiteCredential {
+                site: "https://example.com".into(),
+                username: "alice".into(),
+                password: "ultra-secret-password".into(),
+            }],
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+
+        let page = FakePage {
+            actions: Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        let shared = Arc::new(TaskShared::new(ProfileId::new(), spec.task.clone()));
+        let mut rx = shared.events.subscribe();
+        let mut decider = Scripted(
+            vec![
+                Decision::Fill {
+                    reference: "e2".into(),
+                    value: "ultra-secret-password".into(),
+                    thought: None,
+                },
+                Decision::Done {
+                    result: "all checks passed".into(),
+                },
+            ]
+            .into(),
+        );
+
+        drive_to_completion(&page, &mut decider, &spec, &shared).await;
+
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+
+        let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "step_started",
+                "step_recorded",
+                "step_started",
+                "step_recorded",
+                "step_started",
+                "step_recorded",
+                "task_finished",
+            ],
+            "expected step_started before each step_recorded followed by task_finished: {events:?}"
+        );
+        assert_eq!(events[0].step_index, Some(0));
+        assert!(
+            events[0]
+                .detail
+                .as_deref()
+                .unwrap_or("")
+                .contains("navigate https://example.com/start"),
+            "{:?}",
+            events[0]
+        );
+        // Password must never appear in step_started detail.
+        assert_eq!(events[2].step_index, Some(1));
+        assert_eq!(events[2].detail.as_deref(), Some("fill e2"));
+        for ev in &events {
+            if let Some(detail) = &ev.detail {
+                assert!(
+                    !detail.contains("ultra-secret-password"),
+                    "password leaked into SSE event: {ev:?}"
+                );
+            }
+        }
+        let finished = events.last().unwrap();
+        assert_eq!(finished.state, TaskState::Done);
+        assert_eq!(finished.detail.as_deref(), Some("all checks passed"));
+
+        // Failure path also populates task_finished detail with the error payload.
+        let shared_fail = Arc::new(TaskShared::new(ProfileId::new(), "fail".into()));
+        let mut rx_fail = shared_fail.events.subscribe();
+        let mut empty_decider = Scripted(vec![].into());
+        drive_to_completion(
+            &page,
+            &mut empty_decider,
+            &TaskSpec {
+                task: "fail".into(),
+                ..Default::default()
+            }
+            .normalized()
+            .unwrap(),
+            &shared_fail,
+        )
+        .await;
+        let mut fail_events = Vec::new();
+        while let Ok(ev) = rx_fail.try_recv() {
+            fail_events.push(ev);
+        }
+        let fail_finished = fail_events.last().expect("task_finished on failure");
+        assert_eq!(fail_finished.kind, "task_finished");
+        assert_eq!(fail_finished.state, TaskState::Failed);
+        assert!(
+            fail_finished
+                .detail
+                .as_deref()
+                .is_some_and(|d| !d.is_empty()),
+            "task_finished detail must carry the failure payload: {fail_finished:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_config_health_reports_reachable_and_catches_non_json_endpoints() {
+        let (runner, _) = runner().await;
+
+        // 1. Blank config -> configured: false, reachable: false.
+        let blank = runner.probe_config_health().await;
+        assert!(!blank.configured);
+        assert!(!blank.reachable);
+        assert!(blank.error.is_some());
+
+        // 2. Healthy JSON 200 -> reachable: true.
+        let (ok_url, ok_srv) = spawn_mock_http_server(
+            "200 OK",
+            "application/json",
+            r#"{"choices":[{"message":{"content":"pong"}}]}"#,
+        )
+        .await;
+        runner
+            .set_config(AgentConfigInput {
+                base_url: Some(ok_url.clone()),
+                model: Some("probe-model".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let ok_health = runner.probe_config_health().await;
+        assert!(ok_health.configured);
+        assert!(ok_health.reachable, "{ok_health:?}");
+        assert_eq!(ok_health.status_code, Some(200));
+        assert_eq!(ok_health.model, "probe-model");
+        assert!(ok_health.error.is_none());
+        ok_srv.abort();
+
+        // 3. HTML 200 (misconfigured proxy/path) -> reachable: false with diagnostic.
+        let (html_url, html_srv) = spawn_mock_http_server(
+            "200 OK",
+            "text/html",
+            "<!doctype html><html><body>Login Required</body></html>",
+        )
+        .await;
+        runner
+            .set_config(AgentConfigInput {
+                base_url: Some(html_url),
+                model: Some("probe-model".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let html_health = runner.probe_config_health().await;
+        assert!(html_health.configured);
+        assert!(!html_health.reachable);
+        assert_eq!(html_health.status_code, Some(200));
+        let err = html_health.error.expect("diagnostic error");
+        assert!(err.contains("text/html"), "{err}");
+        assert!(err.contains("Login Required"), "{err}");
+        html_srv.abort();
     }
 }

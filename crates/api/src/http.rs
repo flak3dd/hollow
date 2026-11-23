@@ -39,8 +39,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use crate::schedule::{OverlayRunBody, OverlayRunResult, ScheduleSpec};
 use hollow_core::cookie::MAX_COOKIE_FILE_BYTES;
 use hollow_core::{IdentityId, ProfileId, ProxyId, Skin};
 use std::collections::HashMap;
@@ -190,6 +191,14 @@ pub fn router(
         .route("/batches/{id}/cancel", post(cancel_batch))
         .route("/batches/{id}/events", get(stream_batch_events))
         .route("/agent/config", get(get_agent_config).put(put_agent_config))
+        .route("/agent/config/health", get(get_agent_config_health))
+        .route("/agent/schedules", get(list_schedules))
+        .route("/agent/schedules", post(upsert_schedule))
+        .route("/agent/schedules/{id}", get(get_schedule))
+        .route("/agent/schedules/{id}/active", put(set_schedule_active))
+        .route("/agent/schedules/{id}", delete(delete_schedule))
+        .route("/agent/budget", get(budget_snapshot))
+        .route("/agent/overlay-run", post(overlay_run))
         // `from_fn` cannot extract `State`; `from_fn_with_state` is the variant
         // that can. The layer is the only place a request is admitted, so this
         // is also the only place a future route could bypass it.
@@ -428,7 +437,31 @@ async fn authorize_scoped_request(
                 caps.run_batches
             }
         }
-        ["agent", "config"] => !restricted && is_read && caps.observe,
+        ["agent", "config"] | ["agent", "config", "health"] => !restricted && is_read && caps.observe,
+        ["agent", "schedules"] => !restricted && caps.manage_profiles,
+        ["agent", "schedules", id_str, "active"] => {
+            let Ok(_) = uuid::Uuid::parse_str(id_str) else {
+                return false;
+            };
+            !restricted && caps.manage_profiles
+        }
+        ["agent", "schedules", id_str] => {
+            let Ok(_) = uuid::Uuid::parse_str(id_str) else {
+                return false;
+            };
+            if is_read {
+                !restricted && (caps.observe || caps.manage_profiles)
+            } else {
+                !restricted && caps.manage_profiles
+            }
+        }
+        ["agent", "budget"] => !restricted && is_read && caps.observe,
+        ["agent", "overlay-run"] => {
+            if restricted {
+                return false;
+            }
+            caps.run_tasks || caps.run_playbooks || caps.session_act
+        }
         ["archives", ..] => !restricted && caps.manage_profiles,
         _ => false,
     }
@@ -1229,8 +1262,121 @@ async fn cancel_task(State(s): State<AppState>, Path(id): Path<String>) -> Respo
     }
 }
 
+/// Lists all schedules. Supports `?active_only=true` to drop inactive ones.
+///
+/// A schedule is a cron-ish (or `repeat_window_secs`) thing that the agent tick
+/// loop fires: when due, it starts a task on the schedule's profile using the
+/// schedule's task string and first position URL. Reading schedules is cheap
+/// and does not touch profile state; writing needs manage_profiles.
+async fn list_schedules(
+    State(s): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let active_only = q.get("active_only").map_or(false, |v| v == "true");
+    match s.schedule_coordinator.list(active_only).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// Gets one schedule by id.
+async fn get_schedule(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.schedule_coordinator.get(&id).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// Upserts a schedule. `PUT` semantics: the same call is used to create and to
+/// replace an existing schedule (identified by name + profile). On replace, the
+/// new spec wins; runs history is preserved per schedule id.
+///
+/// Body is a [`ScheduleSpec`] (JSON). Cron-ish uses five fields plus the named
+/// shorthands `hourly` / `daily`. Without `cronish`, set `repeat_window_secs` to
+/// fire on a fixed cadence inside the launch window.
+async fn upsert_schedule(State(s): State<AppState>, Json(spec): Json<ScheduleSpec>) -> Response {
+    match s.schedule_coordinator.upsert(spec).await {
+        Ok(view) => (StatusCode::OK, Json(view)).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// Sets a schedule active / inactive. Inactive schedules are skipped by the tick
+/// loop but keep their runs history and spec.
+async fn set_schedule_active(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<HashMap<String, bool>>,
+) -> Response {
+    let active = body.get("active").copied().unwrap_or(false);
+    match s.schedule_coordinator.set_active(&id, active).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// Deletes a schedule and its runs. Idempotent: a schedule that does not exist
+/// is a success (nothing to delete).
+async fn delete_schedule(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.schedule_coordinator.delete(&id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// Budget snapshot: how many tasks / sessions / batch partitions are live and how
+/// much action budget the open sessions have left. Read-only, cheap, meant for
+/// dashboards and the scheduled-run gate that refuses to start a task when the
+/// agent is saturated.
+async fn budget_snapshot(State(s): State<AppState>) -> Response {
+    let snap = crate::schedule::budget_snapshot(&s.agents).await;
+    Json(snap).into_response()
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct OverlayRunHttpBody {
+    #[serde(alias = "profile_id")]
+    profile: String,
+    task: String,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+/// Overlay-run passthrough: same body the in-page bar sends through the
+/// `__hollowRun` binding. Starts a task on the profile named in the body and
+/// returns the task id or a refusal message. This is the HTTP mirror of the bar
+/// path, so scripts and remote runners can drive a profile the same way the UI
+/// does.
+async fn overlay_run(State(s): State<AppState>, Json(body): Json<OverlayRunHttpBody>) -> Response {
+    let profile = match parse_id(&body.profile) {
+        Ok(pid) => pid,
+        Err(_) => {
+            return Json(OverlayRunResult {
+                ok: false,
+                message: "Bad profile id.".into(),
+                task_id: None,
+            })
+            .into_response();
+        }
+    };
+    let result = crate::schedule::run_overlay(
+        &s.agents,
+        profile,
+        OverlayRunBody {
+            task: body.task,
+            url: body.url,
+        },
+    )
+    .await;
+    Json(result).into_response()
+}
+
 async fn get_agent_config(State(s): State<AppState>) -> Response {
     Json(s.agents.config()).into_response()
+}
+
+async fn get_agent_config_health(State(s): State<AppState>) -> Response {
+    Json(s.agents.probe_config_health().await).into_response()
 }
 
 /// Replaces parts of the agent's model configuration.

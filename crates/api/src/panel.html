@@ -12,9 +12,9 @@
      even where a template would be shorter, because `textContent` cannot
      interpret a string as markup.
 
-  2. The two markers below are replaced once each by `panel.rs`. They are not
-     user input and the replacement is a straight substitution of a value that
-     the server has already constrained to a closed set of constants.
+  2. The marker below is replaced once by `panel.rs`. It is not user input
+     and the replacement is a straight substitution of a value that the server
+     has already constrained to a closed set of constants.
 -->
 <html lang="en">
 <head>
@@ -36,7 +36,7 @@ body {
   color: var(--text);
   font: var(--font)/1.5 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
-.wrap { max-width: 60rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+.wrap { max-width: 64rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
 header { display: flex; align-items: baseline; gap: .75rem; margin-bottom: 1.75rem; }
 h1 { font-size: 1.15rem; font-weight: 600; margin: 0; letter-spacing: -.01em; }
 .sub { color: var(--dim); font-size: .85rem; }
@@ -47,19 +47,24 @@ section {
   margin-bottom: 1.25rem;
   overflow: hidden;
 }
+.sec-head {
+  display: flex; align-items: center; gap: .6rem;
+  padding: .85rem var(--pad) .5rem;
+}
+.sec-head h2 { padding: 0; }
 h2 {
   font-size: .75rem; font-weight: 600; text-transform: uppercase;
   letter-spacing: .08em; color: var(--dim);
   margin: 0; padding: .85rem var(--pad) .5rem;
 }
 .row {
-  display: flex; align-items: center; gap: .75rem;
+  display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
   padding: var(--pad);
   border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
 }
 .row:first-of-type { border-top: 0; }
-.grow { flex: 1; min-width: 0; }
-.name { font-weight: 500; overflow-wrap: anywhere; }
+.grow { flex: 1; min-width: 12rem; }
+.name { font-weight: 500; overflow-wrap: anywhere; display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
 .meta {
   color: var(--dim); font-size: .8rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   overflow-wrap: anywhere;
@@ -68,22 +73,56 @@ h2 {
   width: .7rem; height: .7rem; border-radius: 50%; flex: none;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 20%, transparent);
 }
-.empty { padding: 1.25rem var(--pad); color: var(--dim); }
-form.inline { display: flex; gap: .5rem; }
-input, select, button {
+.badge {
+  display: inline-block;
+  padding: .1rem .45rem;
+  font-size: .7rem;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--dim);
+}
+.badge.ok { background: color-mix(in srgb, #22c55e 18%, transparent); color: #22c55e; }
+.badge.accent { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+.badge.warn { background: color-mix(in srgb, #f59e0b 18%, transparent); color: #f59e0b; }
+.badge.bad { background: color-mix(in srgb, #ef4444 18%, transparent); color: #ef4444; }
+.empty { padding: 1.25rem var(--pad); color: var(--dim); margin: 0; }
+form.inline, .inline { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .55rem .75rem;
+}
+@media (max-width: 640px) {
+  .grid-2 { grid-template-columns: 1fr; }
+}
+.field { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
+.field label {
+  font-size: .7rem; font-weight: 600; text-transform: uppercase;
+  letter-spacing: .06em; color: var(--dim);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+input, select, textarea, button {
   font: inherit; color: inherit;
   padding: .45rem .6rem;
   background: var(--bg);
   border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
   border-radius: calc(var(--radius) * .6);
 }
-input { flex: 1; min-width: 0; }
+input, textarea { flex: 1; min-width: 0; width: 100%; }
+textarea { resize: vertical; min-height: 3.6rem; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; }
 button {
   background: var(--accent); color: var(--on-accent);
   border-color: transparent; cursor: pointer; font-weight: 500;
+  white-space: nowrap;
 }
 button.ghost { background: transparent; color: var(--dim); border-color: color-mix(in srgb, var(--text) 18%, transparent); }
-button:hover { filter: brightness(1.08); }
+button.danger { background: transparent; color: #e05d7b; border-color: color-mix(in srgb, #e05d7b 35%, transparent); }
+button.sm { padding: .3rem .55rem; font-size: .8rem; }
+button:hover:not(:disabled) { filter: brightness(1.08); }
+button:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .skins { display: flex; flex-wrap: wrap; gap: .5rem; padding: 0 var(--pad) var(--pad); }
 .skin-pick {
@@ -98,15 +137,54 @@ button:hover { filter: brightness(1.08); }
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .skin-pick .swatch { width: .8rem; height: .8rem; }
-.status { min-height: 1.25rem; padding: 0 var(--pad) var(--pad); color: var(--dim); font-size: .85rem; }
-.status.bad { color: #c4577a; }
+.status { min-height: 1.25rem; padding: 0 var(--pad) var(--pad); color: var(--dim); font-size: .85rem; margin: 0; }
+.status.bad { color: #e05d7b; }
+.status.ok { color: #22c55e; }
 .drawer {
   padding: var(--pad);
   background: color-mix(in srgb, var(--bg) 45%, var(--surface));
   border-top: 1px dashed color-mix(in srgb, var(--text) 12%, transparent);
-  display: flex; flex-direction: column; gap: .6rem;
+  display: flex; flex-direction: column; gap: .65rem;
 }
-.drawer-row { display: flex; gap: .5rem; align-items: center; }
+.drawer-row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.pad { padding: var(--pad); display: flex; flex-direction: column; gap: .7rem; }
+.log-box {
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
+  border-radius: calc(var(--radius) * .6);
+  padding: .6rem .75rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .78rem;
+  max-height: 15rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+}
+.log-line { display: flex; gap: .5rem; align-items: baseline; }
+.log-line .ev-kind { color: var(--accent); font-weight: 600; flex: none; }
+.log-line .ev-detail { color: var(--text); overflow-wrap: anywhere; }
+.diag-box {
+  background: color-mix(in srgb, #ef4444 10%, var(--bg));
+  border: 1px solid color-mix(in srgb, #ef4444 35%, transparent);
+  border-radius: calc(var(--radius) * .6);
+  padding: .55rem .75rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .78rem;
+  color: #e05d7b;
+  overflow-wrap: anywhere;
+}
+.result-box {
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
+  border-radius: calc(var(--radius) * .6);
+  padding: .55rem .75rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .78rem;
+  overflow-wrap: anywhere;
+}
+.check-inline { display: inline-flex; align-items: center; gap: .4rem; font-size: .82rem; color: var(--dim); }
+.check-inline input { width: auto; flex: none; }
 </style>
 </head>
 <body>
@@ -115,7 +193,8 @@ button:hover { filter: brightness(1.08); }
     <h1>Hollow</h1>
     <span class="sub" id="endpoint"></span>
     <span class="grow"></span>
-    <button type="button" class="ghost" id="lock-btn" style="display:none">Lock</button>
+    <button type="button" class="ghost sm" id="refresh-btn" style="display:none">Refresh</button>
+    <button type="button" class="ghost sm" id="lock-btn" style="display:none">Lock</button>
   </header>
 
   <section id="auth-gate">
@@ -129,34 +208,122 @@ button:hover { filter: brightness(1.08); }
 
   <div id="app-body" style="display:none">
   <section>
-    <h2>Profiles</h2>
+    <div class="sec-head">
+      <h2>Profiles</h2>
+      <span class="badge" id="profiles-count">0</span>
+      <span class="grow"></span>
+    </div>
     <div id="profiles"><p class="empty">Loading&hellip;</p></div>
-    <form id="new-profile" style="padding: var(--pad); display: flex; flex-direction: column; gap: .5rem">
+    <form id="new-profile" class="pad" style="border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
       <div class="inline">
         <input name="name" placeholder="New profile name" maxlength="128" autocomplete="off" required>
-        <button type="submit">Create</button>
+        <button type="submit">Create profile</button>
       </div>
-      <div class="inline" style="align-items: center">
-        <select name="ua_preset" id="new-profile-ua-preset" style="flex: 0 0 13rem">
-          <option value="">Default engine user agent</option>
-          <option value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36">Chrome 157 (Windows)</option>
-          <option value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36">Chrome 158 (Windows)</option>
-          <option value="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36">Chrome 157 (macOS)</option>
-          <option value="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36">Chrome 158 (macOS)</option>
-          <option value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0">Edge 157 (Windows)</option>
-          <option value="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36">Chrome 157 (Linux)</option>
-          <option value="Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36">Chrome 157 (Pixel 9)</option>
-        </select>
-        <input name="user_agent" id="new-profile-ua" placeholder="User agent string (or pick preset)" autocomplete="off" style="font-family: ui-monospace, monospace; font-size: .8rem">
+      <div class="grid-2">
+        <div class="field">
+          <label for="new-profile-blueprint">Hardware blueprint</label>
+          <select name="blueprint" id="new-profile-blueprint"></select>
+        </div>
+        <div class="field">
+          <label for="new-profile-ua">User agent override</label>
+          <input name="user_agent" id="new-profile-ua" class="mono" placeholder="Auto-filled from blueprint or custom UA" autocomplete="off">
+        </div>
       </div>
     </form>
     <p class="status" id="profile-status"></p>
   </section>
 
   <section>
-    <h2>Proxies</h2>
+    <div class="sec-head">
+      <h2>Agent Model Provider &amp; Health</h2>
+      <span class="badge" id="agent-health-badge" style="display:none"></span>
+      <span class="grow"></span>
+      <button type="button" class="ghost sm" id="test-endpoint-btn">Test endpoint</button>
+    </div>
+    <div id="agent-endpoints"><p class="empty">Loading endpoints&hellip;</p></div>
+    <div id="agent-health-detail" style="display:none; padding: 0 var(--pad) var(--pad)"></div>
+    <form id="agent-endpoint-form" class="pad" style="border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
+      <div class="inline" style="justify-content: space-between">
+        <span class="meta" id="endpoint-form-mode">New endpoint</span>
+        <button type="button" class="ghost sm" id="endpoint-reset-btn">New / Reset</button>
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label for="ep-name">Name</label>
+          <input id="ep-name" name="name" class="mono" placeholder="e.g. Local Ollama Vision" autocomplete="off" required>
+        </div>
+        <div class="field">
+          <label for="ep-model">Model</label>
+          <input id="ep-model" name="model" class="mono" placeholder="e.g. qwen2.5-vl:32b" autocomplete="off" required>
+        </div>
+        <div class="field">
+          <label for="ep-base-url">Base URL</label>
+          <input id="ep-base-url" name="base_url" class="mono" placeholder="http://127.0.0.1:11434/v1" autocomplete="off" required>
+        </div>
+        <div class="field">
+          <label for="ep-api-key">API Key (write-only)</label>
+          <input id="ep-api-key" name="api_key" type="password" class="mono" placeholder="Leave blank to keep stored key" autocomplete="new-password">
+        </div>
+      </div>
+      <div class="inline">
+        <button type="submit" id="ep-submit-btn">Save endpoint</button>
+        <span class="meta">Keys are stored write-only in agent.json (mode 0600) and never echoed back.</span>
+      </div>
+    </form>
+    <p class="status" id="agent-config-status"></p>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <h2>Agent Tasks &amp; Live SSE Stream</h2>
+      <span class="badge" id="tasks-count">0</span>
+      <span class="grow"></span>
+    </div>
+    <form id="new-task-form" class="pad">
+      <div class="grid-2">
+        <div class="field">
+          <label for="task-profile">Target profile</label>
+          <select id="task-profile" name="profile_id" required></select>
+        </div>
+        <div class="field">
+          <label for="task-url">Start URL (optional)</label>
+          <input id="task-url" name="url" class="mono" placeholder="https://example.com" autocomplete="off">
+        </div>
+      </div>
+      <div class="field">
+        <label for="task-prompt">Task description</label>
+        <textarea id="task-prompt" name="task" placeholder="Describe what the profile agent should do…" required></textarea>
+      </div>
+      <div class="inline">
+        <button type="button" class="ghost sm recipe-btn" data-recipe="fingerprint">Audit fingerprint</button>
+        <button type="button" class="ghost sm recipe-btn" data-recipe="ip">Verify egress IP</button>
+        <button type="button" class="ghost sm recipe-btn" data-recipe="summary">Summarize page</button>
+        <button type="button" class="ghost sm recipe-btn" data-recipe="links">Extract links</button>
+        <span class="grow"></span>
+        <input id="task-max-steps" name="max_steps" class="mono" inputmode="numeric" placeholder="Max steps (24)" style="flex:0 0 9rem">
+        <button type="submit">Run task</button>
+      </div>
+    </form>
+    <div id="sse-live-panel" style="display:none; padding: 0 var(--pad) var(--pad)">
+      <div class="inline" style="margin-bottom: .45rem">
+        <span class="badge accent" id="sse-state-badge">STREAMING</span>
+        <span class="meta" id="sse-task-label"></span>
+        <span class="grow"></span>
+        <button type="button" class="ghost sm" id="sse-close-btn">Disconnect stream</button>
+      </div>
+      <div class="log-box" id="sse-log"></div>
+    </div>
+    <div id="tasks-list"><p class="empty">No agent tasks yet.</p></div>
+    <p class="status" id="task-status"></p>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <h2>Proxies</h2>
+      <span class="badge" id="proxies-count">0</span>
+    </div>
     <div id="proxies"><p class="empty">Loading&hellip;</p></div>
-    <form class="inline" id="new-proxy" style="padding: var(--pad)">
+    <form class="inline" id="new-proxy" style="padding: var(--pad); border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
       <input name="name" placeholder="Name" autocomplete="off" required>
       <input name="host" placeholder="host" autocomplete="off" required style="flex:1.2">
       <input name="port" placeholder="port" inputmode="numeric" style="flex:0 0 5rem" required>
@@ -164,10 +331,8 @@ button:hover { filter: brightness(1.08); }
         <option value="http">http</option>
         <option value="socks5">socks5</option>
       </select>
-      <input name="username" placeholder="user (optional)" autocomplete="off"
-             style="flex:0 0 9rem">
-      <input name="password" placeholder="password" type="password"
-             autocomplete="new-password" style="flex:0 0 9rem">
+      <input name="username" placeholder="user (optional)" autocomplete="off" style="flex:0 0 9rem">
+      <input name="password" placeholder="password" type="password" autocomplete="new-password" style="flex:0 0 9rem">
       <button type="submit">Create</button>
     </form>
     <p class="status" id="proxy-status"></p>
@@ -184,6 +349,12 @@ button:hover { filter: brightness(1.08); }
 <script>
 const STORAGE_KEY = "hollow_panel_token";
 let sessionToken = sessionStorage.getItem(STORAGE_KEY) || "";
+let cachedProfiles = [];
+let cachedProxies = [];
+let cachedRunning = {};
+let cachedAgentConfig = null;
+let editingEndpointId = null;
+let activeSseAbort = null;
 
 const SKIN_FIELDS = ["theme", "accent", "radius", "density"];
 const ACCENTS = ["indigo", "teal", "amber", "rose", "moss", "slate"];
@@ -192,19 +363,87 @@ const ACCENT_HEX = {
   rose: "#c4577a", moss: "#5b8c4a", slate: "#4a5568",
 };
 
-const UA_PRESETS = [
-  { name: "Default engine user agent", value: "" },
-  { name: "Chrome 157 (Windows)", value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36" },
-  { name: "Chrome 158 (Windows)", value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36" },
-  { name: "Chrome 157 (macOS)", value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36" },
-  { name: "Chrome 158 (macOS)", value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36" },
-  { name: "Edge 157 (Windows)", value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0" },
-  { name: "Chrome 157 (Linux)", value: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36" },
-  { name: "Chrome 157 (Pixel 9)", value: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36" },
+const STARTER_RECIPES = {
+  fingerprint: "Open https://amiunique.org/fingerprint and summarize the reported browser platform, user agent, timezone, and WebGL renderer.",
+  ip: "Open https://ipinfo.io/json and report the observed IP address, country, region, and ASN.",
+  summary: "Summarize the main content and key takeaways of the active page.",
+  links: "List the top navigation and content links on the active page with their titles and URLs.",
+};
+
+const FOOTPRINT_BLUEPRINTS = [
+  { id: "", name: "Default engine settings", settings: null },
+  {
+    id: "win-rtx3060-157",
+    name: "Windows 11 · Chrome 157 · RTX 3060 (1920×1080)",
+    settings: {
+      user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+      hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080,
+      webgl_vendor: "Google Inc. (NVIDIA)",
+      webgl_renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    },
+  },
+  {
+    id: "win-rtx4060-158",
+    name: "Windows 11 · Chrome 158 · RTX 4060 (2560×1440)",
+    settings: {
+      user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      hardware_concurrency: 12, device_memory: 8, screen_width: 2560, screen_height: 1440,
+      webgl_vendor: "Google Inc. (NVIDIA)",
+      webgl_renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    },
+  },
+  {
+    id: "win-irisxe-edge157",
+    name: "Windows 11 · Edge 157 · Intel Iris Xe (1920×1080)",
+    settings: {
+      user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
+      hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080,
+      webgl_vendor: "Google Inc. (Intel)",
+      webgl_renderer: "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    },
+  },
+  {
+    id: "mac-m3-157",
+    name: "macOS · Chrome 157 · Apple M3 (1512×982)",
+    settings: {
+      user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+      hardware_concurrency: 8, device_memory: 8, screen_width: 1512, screen_height: 982,
+      webgl_vendor: "Google Inc. (Apple)",
+      webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+    },
+  },
+  {
+    id: "mac-m4pro-158",
+    name: "macOS · Chrome 158 · Apple M4 Pro (1728×1117)",
+    settings: {
+      user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      hardware_concurrency: 12, device_memory: 8, screen_width: 1728, screen_height: 1117,
+      webgl_vendor: "Google Inc. (Apple)",
+      webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)",
+    },
+  },
+  {
+    id: "linux-mesa-157",
+    name: "Linux · Chrome 157 · Mesa Intel (1920×1080)",
+    settings: {
+      user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+      hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080,
+      webgl_vendor: "Google Inc. (Intel)",
+      webgl_renderer: "ANGLE (Intel, Mesa Intel(R) Graphics (ADL GT2), OpenGL 4.6)",
+    },
+  },
+  {
+    id: "android-pixel9-157",
+    name: "Android 15 · Chrome 157 · Pixel 9 (412×915)",
+    settings: {
+      user_agent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
+      hardware_concurrency: 8, device_memory: 8, screen_width: 412, screen_height: 915,
+      webgl_vendor: "ARM",
+      webgl_renderer: "Mali-G715",
+    },
+  },
 ];
 
-// The server rendered the saved skin into the stylesheet. Reading it back out
-// of a custom property avoids a second source of truth for the current value.
 function currentSkin() {
   const s = getComputedStyle(document.documentElement);
   const pick = (name) => s.getPropertyValue(name).trim();
@@ -224,6 +463,7 @@ function el(tag, props, children) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
     if (k === "class") n.className = v;
+    else if (k === "checked") n.checked = Boolean(v);
     else n.setAttribute(k, v);
   }
   for (const c of children || []) n.append(c);
@@ -234,6 +474,7 @@ function setUnlockedUI(unlocked) {
   document.getElementById("auth-gate").style.display = unlocked ? "none" : "";
   document.getElementById("app-body").style.display = unlocked ? "" : "none";
   document.getElementById("lock-btn").style.display = unlocked ? "" : "none";
+  document.getElementById("refresh-btn").style.display = unlocked ? "" : "none";
 }
 
 async function api(method, path, body) {
@@ -266,20 +507,17 @@ async function api(method, path, body) {
   return parsed;
 }
 
-function say(el, message, bad) {
-  el.textContent = message;
-  el.className = bad ? "status bad" : "status";
+function say(target, message, bad, ok) {
+  target.textContent = message;
+  target.className = bad ? "status bad" : ok ? "status ok" : "status";
 }
 
-// A short description of how a profile's browser will launch, so the panel
-// does not quietly hide state the user can set elsewhere. Empty when the
-// profile is configured entirely by default, which is most of them.
 function settingsSummary(p) {
   const s = p.settings || {};
   const bits = [];
   if (s.headless) bits.push("headless");
   if (s.hide_automation) bits.push("automation hidden");
-  if (s.user_agent) bits.push("custom user agent");
+  if (s.user_agent) bits.push("custom UA");
   if (s.timezone) bits.push(s.timezone);
   if (s.accept_languages) bits.push("languages set");
   if (s.auto_adjust_from_proxy_geo) bits.push("proxy geo sync");
@@ -289,28 +527,66 @@ function settingsSummary(p) {
   if (s.screen_width && s.screen_height) bits.push(s.screen_width + "×" + s.screen_height);
   if (s.canvas_noise || s.audio_noise || s.client_rects_noise || s.media_devices_spoof) bits.push("noise active");
   const extra = (s.extra_args || []).length;
-  if (extra) bits.push(extra + " extra argument" + (extra === 1 ? "" : "s"));
+  if (extra) bits.push(extra + " extra arg" + (extra === 1 ? "" : "s"));
   const exts = (s.extensions || []).length;
   if (exts) bits.push(exts + " extension" + (exts === 1 ? "" : "s"));
   return bits.join(" · ");
 }
 
+function populateBlueprintSelect(selectEl) {
+  selectEl.textContent = "";
+  for (const bp of FOOTPRINT_BLUEPRINTS) {
+    selectEl.append(el("option", { value: bp.id }, [bp.name]));
+  }
+}
+
 function renderProfiles(profiles) {
+  cachedProfiles = profiles;
+  document.getElementById("profiles-count").textContent = String(profiles.length);
+
+  // Sync task composer profile dropdown
+  const taskSelect = document.getElementById("task-profile");
+  const prevSelected = taskSelect.value;
+  taskSelect.textContent = "";
+  if (!profiles.length) {
+    taskSelect.append(el("option", { value: "" }, ["No profiles available"]));
+  } else {
+    for (const p of profiles) {
+      const opt = el("option", { value: p.id }, [p.name]);
+      if (p.id === prevSelected) opt.selected = true;
+      taskSelect.append(opt);
+    }
+  }
+
   const host = document.getElementById("profiles");
   host.textContent = "";
   if (!profiles.length) {
     host.append(el("p", { class: "empty" }, ["No profiles yet."]));
     return;
   }
+
   for (const p of profiles) {
+    const runningPort = cachedRunning[p.id];
+    const proxy = cachedProxies.find((x) => x.id === p.proxy_id);
+    const nameRowChildren = [document.createTextNode(p.name)];
+    if (runningPort) {
+      nameRowChildren.push(el("span", { class: "badge ok" }, ["LIVE :" + runningPort]));
+    }
+    if (proxy) {
+      nameRowChildren.push(el("span", { class: "badge accent" }, [proxy.name + (p.proxy_required ? " · LOCKED" : "")]));
+    }
+    if (p.observed_egress_ip) {
+      nameRowChildren.push(el("span", { class: "badge ok" }, ["EGRESS " + p.observed_egress_ip]));
+    }
+
     const summary = settingsSummary(p);
     const metaNodes = [
-      el("div", { class: "name" }, [p.name]),
+      el("div", { class: "name" }, nameRowChildren),
       el("div", { class: "meta" }, [p.id]),
     ];
     if (summary) metaNodes.push(el("div", { class: "meta" }, [summary]));
     if (p.settings && p.settings.user_agent) {
-      metaNodes.push(el("div", { class: "meta", style: "color:var(--accent); font-family:ui-monospace,monospace" }, ["UA: " + p.settings.user_agent]));
+      metaNodes.push(el("div", { class: "meta", style: "color:var(--accent)" }, ["UA: " + p.settings.user_agent]));
     }
     const row = el("div", { class: "row" }, [
       el("span", { class: "swatch" }),
@@ -318,67 +594,108 @@ function renderProfiles(profiles) {
     ]);
     row.querySelector(".swatch").style.background = p.color;
 
-    // UA editing drawer
+    // Footprint & Route editing drawer
     const drawer = el("div", { class: "drawer", style: "display:none" });
-    const drawerTitle = el("div", { style: "font-size:.8rem; font-weight:600; color:var(--dim)" }, ["User Agent Override:"]);
-    const presetSelect = el("select", { style: "flex:0 0 13rem" });
-    for (const opt of UA_PRESETS) {
-      const o = el("option", { value: opt.value }, [opt.name]);
-      if (p.settings && p.settings.user_agent === opt.value) o.selected = true;
-      presetSelect.append(o);
-    }
+    const bpSelect = el("select", {});
+    populateBlueprintSelect(bpSelect);
     const uaInput = el("input", {
+      class: "mono",
       placeholder: "Custom user agent string",
       value: (p.settings && p.settings.user_agent) || "",
-      style: "font-family:ui-monospace,monospace; font-size:.8rem",
     });
-    presetSelect.addEventListener("change", () => {
-      uaInput.value = presetSelect.value;
+    bpSelect.addEventListener("change", () => {
+      const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === bpSelect.value);
+      if (bp && bp.settings && bp.settings.user_agent) uaInput.value = bp.settings.user_agent;
     });
 
-    const saveUaBtn = el("button", { type: "button" }, ["Save UA"]);
-    saveUaBtn.addEventListener("click", async () => {
-      saveUaBtn.disabled = true;
+    const proxySelect = el("select", {});
+    proxySelect.append(el("option", { value: "" }, ["Direct (no proxy)"]));
+    for (const px of cachedProxies) {
+      const opt = el("option", { value: px.id }, [px.name + " (" + px.kind + "://" + px.host + ":" + px.port + ")"]);
+      if (p.proxy_id === px.id) opt.selected = true;
+      proxySelect.append(opt);
+    }
+    const reqCheck = el("input", { type: "checkbox", checked: Boolean(p.proxy_required) });
+    proxySelect.addEventListener("change", () => {
+      if (proxySelect.value) reqCheck.checked = true;
+    });
+
+    const saveBtn = el("button", { type: "button", class: "sm" }, ["Save profile"]);
+    saveBtn.addEventListener("click", async () => {
+      saveBtn.disabled = true;
       try {
+        const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === bpSelect.value);
         const val = uaInput.value.trim();
-        const settings = Object.assign({}, p.settings || {}, { user_agent: val ? val : null });
-        await api("PATCH", "/profiles/" + encodeURIComponent(p.id), { name: p.name, settings });
+        const settings = Object.assign(
+          {},
+          p.settings || {},
+          bp && bp.settings ? bp.settings : {},
+          { user_agent: val ? val : null }
+        );
+        const nextProxyId = proxySelect.value ? proxySelect.value : null;
+        await api("PATCH", "/profiles/" + encodeURIComponent(p.id), {
+          name: p.name,
+          proxy_id: nextProxyId,
+          proxy_required: nextProxyId ? reqCheck.checked : false,
+          settings,
+        });
+        say(document.getElementById("profile-status"), "Saved " + p.name + ".", false, true);
         await refresh();
       } catch (e) {
         say(document.getElementById("profile-status"), e.message, true);
-        saveUaBtn.disabled = false;
+        saveBtn.disabled = false;
       }
     });
 
-    const resetUaBtn = el("button", { class: "ghost", type: "button" }, ["Reset to Default"]);
-    resetUaBtn.addEventListener("click", async () => {
-      resetUaBtn.disabled = true;
-      try {
-        const settings = Object.assign({}, p.settings || {}, { user_agent: null });
-        await api("PATCH", "/profiles/" + encodeURIComponent(p.id), { name: p.name, settings });
-        await refresh();
-      } catch (e) {
-        say(document.getElementById("profile-status"), e.message, true);
-        resetUaBtn.disabled = false;
-      }
-    });
-
-    const cancelDrawerBtn = el("button", { class: "ghost", type: "button" }, ["Cancel"]);
-    cancelDrawerBtn.addEventListener("click", () => {
-      drawer.style.display = "none";
-    });
+    const cancelDrawerBtn = el("button", { class: "ghost sm", type: "button" }, ["Close"]);
+    cancelDrawerBtn.addEventListener("click", () => { drawer.style.display = "none"; });
 
     drawer.append(
-      drawerTitle,
-      el("div", { class: "drawer-row" }, [presetSelect, uaInput, saveUaBtn, resetUaBtn, cancelDrawerBtn])
+      el("div", { class: "grid-2" }, [
+        el("div", { class: "field" }, [el("label", {}, ["Hardware blueprint"]), bpSelect]),
+        el("div", { class: "field" }, [el("label", {}, ["User agent override"]), uaInput]),
+        el("div", { class: "field" }, [el("label", {}, ["Attached proxy"]), proxySelect]),
+        el("div", { class: "field", style: "justify-content: flex-end" }, [
+          el("label", { class: "check-inline" }, [reqCheck, document.createTextNode("Require proxy (block direct launch)")]),
+        ]),
+      ]),
+      el("div", { class: "drawer-row" }, [saveBtn, cancelDrawerBtn])
     );
 
-    const uaBtn = el("button", { class: "ghost", type: "button" }, ["User Agent"]);
-    uaBtn.addEventListener("click", () => {
+    const launchBtn = el("button", { class: runningPort ? "ghost sm" : "sm", type: "button" }, [runningPort ? "Stop" : "Launch"]);
+    launchBtn.addEventListener("click", async () => {
+      launchBtn.disabled = true;
+      const statusEl = document.getElementById("profile-status");
+      try {
+        if (runningPort) {
+          say(statusEl, "Stopping " + p.name + "…", false);
+          await api("POST", "/profiles/" + encodeURIComponent(p.id) + "/stop");
+          say(statusEl, "Stopped " + p.name + ".", false, true);
+        } else {
+          say(statusEl, "Launching " + p.name + "…", false);
+          const launched = await api("POST", "/profiles/" + encodeURIComponent(p.id) + "/launch", { themed: true });
+          const ipNote = launched && launched.egress_ip ? " · verified egress " + launched.egress_ip : "";
+          say(statusEl, "Launched " + p.name + ipNote + ".", false, true);
+        }
+        await refresh();
+      } catch (e) {
+        say(statusEl, e.message, true);
+        launchBtn.disabled = false;
+      }
+    });
+
+    const cfgBtn = el("button", { class: "ghost sm", type: "button" }, ["Configure"]);
+    cfgBtn.addEventListener("click", () => {
       drawer.style.display = drawer.style.display === "none" ? "flex" : "none";
     });
 
-    const del = el("button", { class: "ghost", type: "button" }, ["Delete"]);
+    const agentBtn = el("button", { class: "ghost sm", type: "button" }, ["Run Agent"]);
+    agentBtn.addEventListener("click", () => {
+      document.getElementById("task-profile").value = p.id;
+      document.getElementById("task-prompt").focus();
+    });
+
+    const del = el("button", { class: "danger sm", type: "button" }, ["Delete"]);
     del.addEventListener("click", async () => {
       del.disabled = true;
       try {
@@ -389,12 +706,309 @@ function renderProfiles(profiles) {
         del.disabled = false;
       }
     });
-    row.append(uaBtn, del);
+
+    row.append(launchBtn, agentBtn, cfgBtn, del);
     host.append(row, drawer);
   }
 }
 
+function renderAgentConfig(cfg) {
+  cachedAgentConfig = cfg;
+  const host = document.getElementById("agent-endpoints");
+  host.textContent = "";
+  const endpoints = (cfg && cfg.endpoints) || [];
+  if (!endpoints.length) {
+    host.append(el("p", { class: "empty" }, ["No model endpoints saved yet. Add one below."]));
+    return;
+  }
+
+  for (const ep of endpoints) {
+    const isActive = cfg.active_endpoint_id === ep.id;
+    const badges = [document.createTextNode(ep.name)];
+    badges.push(el("span", { class: isActive ? "badge ok" : "badge" }, [isActive ? "ACTIVE" : "SAVED"]));
+    if (ep.has_api_key) badges.push(el("span", { class: "badge ok" }, ["KEY STORED"]));
+
+    const actions = [];
+    if (!isActive) {
+      const useBtn = el("button", { class: "ghost sm", type: "button" }, ["Use"]);
+      useBtn.addEventListener("click", async () => {
+        useBtn.disabled = true;
+        try {
+          const updated = await api("PUT", "/agent/config", { active_endpoint_id: ep.id });
+          renderAgentConfig(updated);
+          clearHealthDisplay();
+          say(document.getElementById("agent-config-status"), "Switched active endpoint to " + ep.name + ".", false, true);
+        } catch (e) {
+          say(document.getElementById("agent-config-status"), e.message, true);
+          useBtn.disabled = false;
+        }
+      });
+      actions.push(useBtn);
+    }
+
+    const editBtn = el("button", { class: "ghost sm", type: "button" }, ["Edit"]);
+    editBtn.addEventListener("click", () => {
+      editingEndpointId = ep.id;
+      document.getElementById("ep-name").value = ep.name;
+      document.getElementById("ep-model").value = ep.model;
+      document.getElementById("ep-base-url").value = ep.base_url;
+      document.getElementById("ep-api-key").value = "";
+      document.getElementById("endpoint-form-mode").textContent = "Editing: " + ep.name;
+      document.getElementById("ep-submit-btn").textContent = "Update endpoint";
+    });
+    actions.push(editBtn);
+
+    const delBtn = el("button", { class: "danger sm", type: "button" }, ["Delete"]);
+    if (endpoints.length <= 1) delBtn.disabled = true;
+    delBtn.addEventListener("click", async () => {
+      delBtn.disabled = true;
+      try {
+        const remaining = endpoints.filter((x) => x.id !== ep.id).map((x) => ({
+          id: x.id, name: x.name, base_url: x.base_url, model: x.model,
+        }));
+        const nextActive = isActive && remaining.length ? remaining[0].id : cfg.active_endpoint_id;
+        const updated = await api("PUT", "/agent/config", {
+          endpoints: remaining,
+          active_endpoint_id: nextActive,
+        });
+        renderAgentConfig(updated);
+        clearHealthDisplay();
+        say(document.getElementById("agent-config-status"), "Removed endpoint " + ep.name + ".", false);
+      } catch (e) {
+        say(document.getElementById("agent-config-status"), e.message, true);
+        delBtn.disabled = false;
+      }
+    });
+    actions.push(delBtn);
+
+    host.append(el("div", { class: "row" }, [
+      el("span", { class: "grow" }, [
+        el("div", { class: "name" }, badges),
+        el("div", { class: "meta" }, [ep.model + " · " + ep.base_url]),
+      ]),
+      ...actions,
+    ]));
+  }
+}
+
+function clearHealthDisplay() {
+  const badge = document.getElementById("agent-health-badge");
+  const detail = document.getElementById("agent-health-detail");
+  badge.style.display = "none";
+  detail.style.display = "none";
+  detail.textContent = "";
+}
+
+async function probeAgentHealth() {
+  const btn = document.getElementById("test-endpoint-btn");
+  const badge = document.getElementById("agent-health-badge");
+  const detail = document.getElementById("agent-health-detail");
+  const statusEl = document.getElementById("agent-config-status");
+  btn.disabled = true;
+  btn.textContent = "Testing…";
+  try {
+    const h = await api("GET", "/agent/config/health");
+    badge.style.display = "";
+    if (h.reachable) {
+      badge.className = "badge ok";
+      badge.textContent = "OK · " + h.latency_ms + " ms";
+      detail.style.display = "none";
+      detail.textContent = "";
+      say(statusEl, "Active endpoint reachable (" + h.model + " · HTTP " + h.status_code + " · " + h.latency_ms + " ms).", false, true);
+    } else {
+      badge.className = "badge bad";
+      badge.textContent = h.status_code ? "HTTP " + h.status_code : "UNREACHABLE";
+      detail.style.display = "";
+      detail.textContent = "";
+      detail.append(el("div", { class: "diag-box" }, [h.error || "Endpoint did not return a valid JSON response."]));
+      say(statusEl, "Health probe failed.", true);
+    }
+  } catch (e) {
+    say(statusEl, e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Test endpoint";
+  }
+}
+
+function taskStateBadgeClass(state) {
+  if (state === "done") return "badge ok";
+  if (state === "failed" || state === "cancelled" || state === "detached") return "badge bad";
+  if (state === "awaiting_human") return "badge warn";
+  return "badge accent";
+}
+
+function appendSseLine(kind, detailText) {
+  const log = document.getElementById("sse-log");
+  log.append(el("div", { class: "log-line" }, [
+    el("span", { class: "ev-kind" }, [kind]),
+    el("span", { class: "ev-detail" }, [detailText]),
+  ]));
+  log.scrollTop = log.scrollHeight;
+}
+
+function stopSseStream() {
+  if (activeSseAbort) {
+    activeSseAbort.abort();
+    activeSseAbort = null;
+  }
+}
+
+async function watchTaskSse(taskId) {
+  stopSseStream();
+  const panel = document.getElementById("sse-live-panel");
+  const log = document.getElementById("sse-log");
+  const badge = document.getElementById("sse-state-badge");
+  const label = document.getElementById("sse-task-label");
+  panel.style.display = "";
+  log.textContent = "";
+  badge.className = "badge accent";
+  badge.textContent = "STREAMING";
+  label.textContent = "SSE · /tasks/" + taskId.slice(0, 12) + "…/events";
+
+  const controller = new AbortController();
+  activeSseAbort = controller;
+  try {
+    const res = await fetch("/tasks/" + encodeURIComponent(taskId) + "/events", {
+      method: "GET",
+      headers: { Authorization: "Bearer " + sessionToken, Accept: "text/event-stream" },
+      signal: controller.signal,
+    });
+    if (!res.ok || !res.body) {
+      appendSseLine("error", "Could not open SSE stream (HTTP " + res.status + ").");
+      return;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let eventName = "message";
+    let dataLines = [];
+
+    const flushEvent = () => {
+      if (!dataLines.length) return;
+      const raw = dataLines.join("\n");
+      dataLines = [];
+      let parsed = null;
+      try { parsed = JSON.parse(raw); } catch (_) { /* plain */ }
+      if (eventName === "task_snapshot" && parsed) {
+        badge.className = taskStateBadgeClass(parsed.state);
+        badge.textContent = String(parsed.state || "").toUpperCase();
+        appendSseLine("snapshot", "state=" + parsed.state + " (" + ((parsed.steps || []).length) + " steps)");
+      } else if (eventName === "step_replay" && parsed) {
+        const act = parsed.action && parsed.action.action ? parsed.action.action : "step";
+        appendSseLine("replay #" + parsed.index, act + " → " + (parsed.outcome || ""));
+      } else if (parsed && parsed.kind) {
+        badge.className = taskStateBadgeClass(parsed.state);
+        badge.textContent = String(parsed.state || "").toUpperCase();
+        const prefix = parsed.step_index !== undefined && parsed.step_index !== null
+          ? parsed.kind + " #" + parsed.step_index
+          : parsed.kind;
+        appendSseLine(prefix, parsed.detail || parsed.state);
+        if (parsed.kind === "task_finished" || parsed.kind === "gate_requested") {
+          refreshTasksOnly();
+        }
+      }
+      eventName = "message";
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, idx).replace(/\r$/, "");
+        buffer = buffer.slice(idx + 1);
+        if (line === "") {
+          flushEvent();
+        } else if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+    }
+    flushEvent();
+    await refreshTasksOnly();
+  } catch (e) {
+    if (e.name !== "AbortError") {
+      appendSseLine("stream_error", e.message);
+    }
+  }
+}
+
+function renderTasks(tasks) {
+  document.getElementById("tasks-count").textContent = String(tasks.length);
+  const host = document.getElementById("tasks-list");
+  host.textContent = "";
+  if (!tasks.length) {
+    host.append(el("p", { class: "empty" }, ["No agent tasks yet. Compose one above to stream live steps."]));
+    return;
+  }
+
+  for (const t of tasks.slice(0, 12)) {
+    const profile = cachedProfiles.find((p) => p.id === t.profile_id);
+    const isLive = ["queued", "launching", "running", "awaiting_human", "verifying"].includes(t.state);
+    const metaNodes = [
+      el("div", { class: "name" }, [
+        document.createTextNode(profile ? profile.name : t.profile_id.slice(0, 8) + "…"),
+        el("span", { class: taskStateBadgeClass(t.state) }, [String(t.state).toUpperCase()]),
+        el("span", { class: "badge" }, [(t.steps || []).length + " step" + ((t.steps || []).length === 1 ? "" : "s")]),
+      ]),
+      el("div", { class: "meta" }, [t.task]),
+    ];
+    if (t.error) {
+      metaNodes.push(el("div", { class: "diag-box", style: "margin-top:.35rem" }, [t.error]));
+    } else if (t.result) {
+      metaNodes.push(el("div", { class: "result-box", style: "margin-top:.35rem" }, [t.result]));
+    }
+
+    const buttons = [];
+    const watchBtn = el("button", { class: "ghost sm", type: "button" }, ["Watch SSE"]);
+    watchBtn.addEventListener("click", () => watchTaskSse(t.id));
+    buttons.push(watchBtn);
+
+    if (t.state === "awaiting_human") {
+      const resumeBtn = el("button", { class: "sm", type: "button" }, ["Resume"]);
+      resumeBtn.addEventListener("click", async () => {
+        resumeBtn.disabled = true;
+        try {
+          await api("POST", "/tasks/" + encodeURIComponent(t.id) + "/resume", {});
+          await refreshTasksOnly();
+          watchTaskSse(t.id);
+        } catch (e) {
+          say(document.getElementById("task-status"), e.message, true);
+          resumeBtn.disabled = false;
+        }
+      });
+      buttons.push(resumeBtn);
+    }
+
+    if (isLive) {
+      const cancelBtn = el("button", { class: "danger sm", type: "button" }, ["Cancel"]);
+      cancelBtn.addEventListener("click", async () => {
+        cancelBtn.disabled = true;
+        try {
+          await api("POST", "/tasks/" + encodeURIComponent(t.id) + "/cancel");
+          await refreshTasksOnly();
+        } catch (e) {
+          say(document.getElementById("task-status"), e.message, true);
+          cancelBtn.disabled = false;
+        }
+      });
+      buttons.push(cancelBtn);
+    }
+
+    host.append(el("div", { class: "row" }, [
+      el("span", { class: "grow" }, metaNodes),
+      ...buttons,
+    ]));
+  }
+}
+
 function renderProxies(proxies) {
+  cachedProxies = proxies;
+  document.getElementById("proxies-count").textContent = String(proxies.length);
   const host = document.getElementById("proxies");
   host.textContent = "";
   if (!proxies.length) {
@@ -403,7 +1017,7 @@ function renderProxies(proxies) {
   }
   for (const p of proxies) {
     const auth = p.has_credentials ? " · auth" : "";
-    const del = el("button", { class: "ghost", type: "button" }, ["Delete"]);
+    const del = el("button", { class: "danger sm", type: "button" }, ["Delete"]);
     del.addEventListener("click", async () => {
       del.disabled = true;
       try {
@@ -462,22 +1076,38 @@ function renderSkins() {
   }
 }
 
-async function refresh() {
-  const [profiles, proxies] = await Promise.all([
-    api("GET", "/profiles"),
-    api("GET", "/proxies"),
-  ]);
-  renderProfiles(profiles);
-  renderProxies(proxies);
+async function refreshTasksOnly() {
+  try {
+    const tasks = await api("GET", "/tasks");
+    renderTasks(tasks || []);
+  } catch (_) { /* ignore transient poll errors */ }
 }
 
-const newProfileUaPreset = document.getElementById("new-profile-ua-preset");
-const newProfileUa = document.getElementById("new-profile-ua");
-if (newProfileUaPreset && newProfileUa) {
-  newProfileUaPreset.addEventListener("change", (e) => {
-    newProfileUa.value = e.target.value;
-  });
+async function refresh() {
+  const [profiles, proxies, runningList, agentCfg, tasks] = await Promise.all([
+    api("GET", "/profiles"),
+    api("GET", "/proxies"),
+    api("GET", "/running").catch(() => []),
+    api("GET", "/agent/config").catch(() => null),
+    api("GET", "/tasks").catch(() => []),
+  ]);
+  cachedRunning = {};
+  for (const r of (runningList || [])) {
+    if (r && r.profile_id) cachedRunning[r.profile_id] = r.debug_port;
+  }
+  renderProxies(proxies || []);
+  renderProfiles(profiles || []);
+  if (agentCfg) renderAgentConfig(agentCfg);
+  renderTasks(tasks || []);
 }
+
+const newProfileBp = document.getElementById("new-profile-blueprint");
+const newProfileUa = document.getElementById("new-profile-ua");
+populateBlueprintSelect(newProfileBp);
+newProfileBp.addEventListener("change", () => {
+  const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === newProfileBp.value);
+  newProfileUa.value = (bp && bp.settings && bp.settings.user_agent) || "";
+});
 
 document.getElementById("new-profile").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -487,14 +1117,117 @@ document.getElementById("new-profile").addEventListener("submit", async (e) => {
   try {
     const name = form.name.value.trim();
     const ua = (form.user_agent.value || "").trim();
+    const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === newProfileBp.value);
     const payload = { name };
-    if (ua) {
-      payload.settings = { user_agent: ua, homepage: "https://amiunique.org/" };
+    if (bp && bp.settings) {
+      payload.settings = Object.assign({}, bp.settings, ua ? { user_agent: ua } : {});
+    } else if (ua) {
+      payload.settings = { user_agent: ua };
     }
     await api("POST", "/profiles", payload);
     form.reset();
-    say(status, "Created.", false);
+    say(status, "Created profile " + name + ".", false, true);
     await refresh();
+  } catch (err) {
+    say(status, err.message, true);
+  }
+});
+
+document.getElementById("endpoint-reset-btn").addEventListener("click", () => {
+  editingEndpointId = null;
+  document.getElementById("agent-endpoint-form").reset();
+  document.getElementById("endpoint-form-mode").textContent = "New endpoint";
+  document.getElementById("ep-submit-btn").textContent = "Save endpoint";
+});
+
+document.getElementById("agent-endpoint-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const status = document.getElementById("agent-config-status");
+  const name = f.name.value.trim();
+  const model = f.model.value.trim();
+  const baseUrl = f.base_url.value.trim();
+  const apiKey = f.api_key.value.trim();
+  if (!name || !model || !baseUrl) {
+    say(status, "Name, model, and base URL are required.", true);
+    return;
+  }
+  say(status, "Saving endpoint…", false);
+  try {
+    const existing = ((cachedAgentConfig && cachedAgentConfig.endpoints) || []).map((x) => ({
+      id: x.id, name: x.name, base_url: x.base_url, model: x.model,
+    }));
+    let activeId = editingEndpointId;
+    if (editingEndpointId) {
+      const idx = existing.findIndex((x) => x.id === editingEndpointId);
+      if (idx >= 0) {
+        existing[idx] = {
+          id: editingEndpointId, name, base_url: baseUrl, model,
+          ...(apiKey ? { api_key: apiKey } : {}),
+        };
+      }
+    } else {
+      activeId = "ep-" + Date.now();
+      existing.push({
+        id: activeId, name, base_url: baseUrl, model,
+        ...(apiKey ? { api_key: apiKey } : {}),
+      });
+    }
+    const updated = await api("PUT", "/agent/config", {
+      endpoints: existing,
+      active_endpoint_id: activeId,
+    });
+    renderAgentConfig(updated);
+    clearHealthDisplay();
+    editingEndpointId = null;
+    f.reset();
+    document.getElementById("endpoint-form-mode").textContent = "New endpoint";
+    document.getElementById("ep-submit-btn").textContent = "Save endpoint";
+    say(status, "Saved endpoint " + name + ".", false, true);
+  } catch (err) {
+    say(status, err.message, true);
+  }
+});
+
+document.getElementById("test-endpoint-btn").addEventListener("click", probeAgentHealth);
+
+for (const btn of document.querySelectorAll(".recipe-btn")) {
+  btn.addEventListener("click", () => {
+    const key = btn.getAttribute("data-recipe");
+    if (STARTER_RECIPES[key]) {
+      document.getElementById("task-prompt").value = STARTER_RECIPES[key];
+    }
+  });
+}
+
+document.getElementById("sse-close-btn").addEventListener("click", () => {
+  stopSseStream();
+  document.getElementById("sse-live-panel").style.display = "none";
+});
+
+document.getElementById("new-task-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const status = document.getElementById("task-status");
+  const profileId = f.profile_id.value;
+  const taskText = f.task.value.trim();
+  if (!profileId || !taskText) {
+    say(status, "Select a profile and enter a task description.", true);
+    return;
+  }
+  const urlVal = f.url.value.trim();
+  const stepsVal = Number(f.max_steps.value.trim());
+  const spec = {
+    task: taskText,
+    ...(urlVal ? { url: urlVal } : {}),
+    ...(stepsVal > 0 ? { max_steps: Math.min(stepsVal, 64) } : {}),
+  };
+  say(status, "Starting task…", false);
+  try {
+    const created = await api("POST", "/profiles/" + encodeURIComponent(profileId) + "/task", spec);
+    say(status, "Task " + created.id.slice(0, 12) + "… started — streaming live SSE events.", false, true);
+    await refreshTasksOnly();
+    watchTaskSse(created.id);
   } catch (err) {
     say(status, err.message, true);
   }
@@ -511,13 +1244,11 @@ document.getElementById("new-proxy").addEventListener("submit", async (e) => {
       host: f.host.value.trim(),
       port: Number(f.port.value),
       kind: f.kind.value,
-      // Sent only when typed, and never read back: the API has no field to
-      // return a password on, which is the whole point of the shape.
       ...(f.username.value.trim() ? { username: f.username.value.trim() } : {}),
       ...(f.password.value ? { password: f.password.value } : {}),
     });
     f.reset();
-    say(status, "Created.", false);
+    say(status, "Created.", false, true);
     await refresh();
   } catch (err) {
     say(status, err.message, true);
@@ -527,7 +1258,10 @@ document.getElementById("new-proxy").addEventListener("submit", async (e) => {
 document.getElementById("endpoint").textContent = location.origin;
 renderSkins();
 
+document.getElementById("refresh-btn").addEventListener("click", () => { refresh(); });
+
 document.getElementById("lock-btn").addEventListener("click", () => {
+  stopSseStream();
   sessionToken = "";
   sessionStorage.removeItem(STORAGE_KEY);
   setUnlockedUI(false);
