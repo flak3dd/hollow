@@ -7,22 +7,52 @@ pub mod agent;
 pub mod appearance;
 pub mod archives;
 pub mod auth;
+pub mod batches;
 pub mod cookies;
 pub mod fingerprint;
 pub mod http;
 pub mod launch;
 pub mod mcp;
 pub mod panel;
+pub mod playbooks;
+pub mod proofs;
+pub mod schedule;
 pub mod service;
+pub mod sessions;
 pub mod theme_extension;
+pub mod vault;
 
 pub use agent::{
     AgentConfig, AgentConfigInput, AgentConfigView, AgentError, AgentRunner, LocalEndpoint,
-    LocalEndpointInput, LocalEndpointView, SiteCredential, TaskId, TaskSpec, TaskState, TaskView,
+    LocalEndpointInput, LocalEndpointView, ResumeTaskRequest, SiteCredential, TaskEvent, TaskId,
+    TaskSpec, TaskState, TaskView,
 };
 pub use archives::{ArchiveExport, ArchiveInspectView, ArchiveOpError, ArchivePathBody};
+pub use batches::{
+    BatchCoordinator, BatchEvent, BatchPartitionView, BatchSpec, BatchView, BatchWorkload,
+    PartitionState,
+};
 pub use cookies::{CookieImportResult, CookieOpError};
 pub use fingerprint::{FingerprintError, FingerprintReport};
+pub use playbooks::{
+    LocatorMissPolicy, PendingHealView, PlaybookInput, PlaybookParameter, PlaybookRunResult,
+    PlaybookStep, PlaybookStepTrace, PlaybookView, PromoteHealsRequest, RunPlaybookRequest,
+};
+pub use proofs::{ClosureTier, HumanGateView, HumanTimeoutPolicy, ProofResult, ProofSpec};
+pub use schedule::{
+    ObserveSpec, ScheduleError, ScheduleRunRow, ScheduleSpec, ScheduleView,
+    MAX_OBSERVES, MAX_POSITIONS, MAX_RULE_BYTES, MAX_SCHEDULE_NAME_BYTES,
+};
+pub use sessions::{
+    InputRealismMode, SessionActResult, SessionAction, SessionError, SessionExpirePolicy,
+    SessionHub, SessionNetworkConfigRequest, SessionObservation, SessionObserveRequest,
+    SessionOpenSpec, SessionView, StopRecordingRequest,
+};
+pub use vault::{
+    MintedScopedToken, NavigationPolicy, ScopedTokenCapabilitiesInput, ScopedTokenInput,
+    ScopedTokenView, VaultSecretInput, VaultSecretView,
+};
 
 pub use http::{serve, ServerHandle};
+pub use schedule::ScheduleCoordinator;
 pub use service::{ApiError, IdentityInput, ProxyInput, ProxyView, Service};

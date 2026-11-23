@@ -101,13 +101,13 @@ impl ClaimedOs {
     pub fn default_user_agent(&self) -> &'static str {
         match self {
             Self::Macos => {
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
             }
             Self::Windows => {
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
             }
             Self::Linux => {
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
             }
         }
     }
@@ -116,7 +116,7 @@ impl ClaimedOs {
     pub fn default_webgl_vendor(&self) -> &'static str {
         match self {
             Self::Macos => "Google Inc. (Apple)",
-            Self::Windows => "Google Inc. (NVIDIA)",
+            Self::Windows => "Google Inc. (Intel)",
             Self::Linux => "Google Inc. (AMD)",
         }
     }
@@ -126,7 +126,7 @@ impl ClaimedOs {
         match self {
             Self::Macos => "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
             Self::Windows => {
-                "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+                "ANGLE (Intel, Intel(R) UHD Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
             }
             Self::Linux => "ANGLE (AMD, AMD Radeon RX 6700 XT (navi22, LLVM 15.0.7), OpenGL 4.6)",
         }

@@ -47,12 +47,18 @@
 
 use crate::engine::{Engine, EngineError};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
+#[cfg(target_os = "macos")]
 const PLUTIL: &str = "/usr/bin/plutil";
+#[cfg(target_os = "macos")]
 const CODESIGN: &str = "/usr/bin/codesign";
+#[cfg(target_os = "macos")]
 const XATTR: &str = "/usr/bin/xattr";
+#[cfg(target_os = "macos")]
 const CP: &str = "/bin/cp";
+#[cfg(target_os = "macos")]
 const DITTO: &str = "/usr/bin/ditto";
 
 /// The file in a profile's branding directory recording what the copy was
@@ -174,6 +180,19 @@ pub fn display_name(profile_name: &str) -> String {
 /// Every step reports what the failing command said, because "branding failed"
 /// is not actionable and the two interesting causes - a copy that ran out of
 /// space, a signature macOS refused - read very differently.
+#[cfg(not(target_os = "macos"))]
+pub fn brand(
+    engine: &Engine,
+    _profile_name: &str,
+    _dir: &Path,
+    _icon: Option<&Path>,
+) -> Result<Branded, EngineError> {
+    Err(EngineError::NotABundle {
+        path: engine.binary.clone(),
+    })
+}
+
+#[cfg(target_os = "macos")]
 pub fn brand(
     engine: &Engine,
     profile_name: &str,
@@ -282,6 +301,7 @@ pub fn brand(
 /// The display name leads and the browser's own name follows in parentheses,
 /// so a launch log still says which browser ran - the point of the rename is
 /// that the *user* sees the profile name, not that the log forgets the engine.
+#[cfg(target_os = "macos")]
 fn renamed(engine: &Engine, display: &str, binary: PathBuf) -> Engine {
     Engine {
         kind: engine.kind,
@@ -296,6 +316,7 @@ fn renamed(engine: &Engine, display: &str, binary: PathBuf) -> Engine {
 /// what lets the bundle be renamed without renaming the binary inside it. The
 /// scan of `Contents/MacOS/` is the fallback for a bundle with no declared
 /// executable: one file there is unambiguous, several are not.
+#[cfg(target_os = "macos")]
 fn inner_binary(bundle: &Path) -> Option<PathBuf> {
     let plist = bundle.join("Contents").join("Info.plist");
     if let Some(exe) = plutil_extract(&plist, "CFBundleExecutable") {
@@ -317,6 +338,7 @@ fn inner_binary(bundle: &Path) -> Option<PathBuf> {
 /// diverge. Filesystems that cannot clone say so rather than failing the copy,
 /// so `ditto` is the fallback - and `ditto` is the better of the two for a
 /// bundle anyway, since it preserves resource forks and symlinks.
+#[cfg(target_os = "macos")]
 fn copy_bundle(source: &Path, dest: &Path) -> Result<(), String> {
     if let Ok(out) = Command::new(CP).arg("-Rc").arg(source).arg(dest).output() {
         if out.status.success() {
@@ -345,6 +367,7 @@ fn copy_bundle(source: &Path, dest: &Path) -> Result<(), String> {
 /// `app.icns`, and returns whether the icon was installed. `CFBundleIconName`
 /// has already been removed by the caller; without that, this file is
 /// secondary to the compiled asset catalogue and changes nothing on screen.
+#[cfg(target_os = "macos")]
 fn install_icon(bundle: &Path, plist: &Path, icon: &Path) -> Result<bool, EngineError> {
     let file = plutil_extract(plist, "CFBundleIconFile").unwrap_or_else(|| "app.icns".into());
     let dest = bundle.join("Contents").join("Resources").join(file);
@@ -393,6 +416,7 @@ fn install_icon(bundle: &Path, plist: &Path, icon: &Path) -> Result<bool, Engine
 ///
 /// Plain ad-hoc, keeping only the identifier, is what actually starts - see
 /// `a_real_browser_brands_and_starts`.
+#[cfg(target_os = "macos")]
 fn sign(bundle: &Path, plist: &Path) -> Result<(), EngineError> {
     let identifier =
         plutil_extract(plist, "CFBundleIdentifier").unwrap_or_else(|| "com.google.Chrome".into());
@@ -417,6 +441,7 @@ fn sign(bundle: &Path, plist: &Path) -> Result<(), EngineError> {
 /// disk. Only `.app` directories are considered, and only after the new copy
 /// exists, so this can never be the step that leaves a profile with nothing to
 /// launch.
+#[cfg(target_os = "macos")]
 fn forget_other_bundles(dir: &Path, keep: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -440,6 +465,7 @@ fn forget_other_bundles(dir: &Path, keep: &Path) {
 }
 
 /// Runs a command, returning its stdout or what it said on stderr.
+#[cfg(target_os = "macos")]
 fn run(cmd: &mut Command, at: &Path) -> Result<String, EngineError> {
     let out = cmd.output().map_err(|e| EngineError::Branding {
         path: at.to_path_buf(),
@@ -463,6 +489,7 @@ fn run(cmd: &mut Command, at: &Path) -> Result<String, EngineError> {
 /// stderr first, because that is where these tools explain themselves, then
 /// stdout, then the exit status - a tool that fails silently still has to
 /// produce something an operator can act on.
+#[cfg(target_os = "macos")]
 fn said(out: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if !stderr.is_empty() {
@@ -476,6 +503,7 @@ fn said(out: &std::process::Output) -> String {
 }
 
 /// Sets a string value in a property list, in place.
+#[cfg(target_os = "macos")]
 fn set_plist_string(plist: &Path, key: &str, value: &str) -> Result<(), EngineError> {
     run(
         Command::new(PLUTIL)
@@ -487,6 +515,7 @@ fn set_plist_string(plist: &Path, key: &str, value: &str) -> Result<(), EngineEr
 }
 
 /// Reads one top-level key from a property list.
+#[cfg(target_os = "macos")]
 fn plutil_extract(plist: &Path, key: &str) -> Option<String> {
     let out = Command::new(PLUTIL)
         .args(["-extract", key, "raw", "-o", "-"])
@@ -505,6 +534,7 @@ fn plutil_extract(plist: &Path, key: &str) -> Option<String> {
 /// 0 rather than an error because it is only ever compared for equality with a
 /// recorded stamp: an unreadable file then simply never matches, which
 /// rebuilds - the safe direction.
+#[cfg(target_os = "macos")]
 fn mtime(path: &Path) -> u64 {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
@@ -514,18 +544,20 @@ fn mtime(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(target_os = "macos")]
 fn read_stamp(path: &Path) -> Option<BrandStamp> {
     let bytes = std::fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
+#[cfg(target_os = "macos")]
 fn write_stamp(path: &Path, stamp: &BrandStamp) -> std::io::Result<()> {
     let json = serde_json::to_vec_pretty(stamp)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     std::fs::write(path, json)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

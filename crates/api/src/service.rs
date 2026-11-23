@@ -79,6 +79,11 @@ pub struct ProfileSpec {
         skip_serializing_if = "Option::is_none"
     )]
     pub identity_id: Option<Option<IdentityId>>,
+    /// Whether this profile refuses direct launches when `proxy_id` is `None`.
+    /// Omitted leaves the current flag unchanged unless a proxy is attached
+    /// (which defaults `proxy_required` to `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_required: Option<bool>,
 }
 
 /// A proxy as the outside world is allowed to see it.
@@ -134,10 +139,19 @@ pub struct ProxyInput {
     pub expected_country: Option<String>,
     #[serde(default)]
     pub expected_ip: Option<String>,
+    /// When `true` on an update and both `username` and `password` are omitted,
+    /// keep the proxy's existing sealed credentials instead of clearing them.
+    #[serde(default)]
+    pub preserve_credentials: bool,
 }
 
 impl ProxyInput {
     fn to_config(&self, id: ProxyId) -> Result<ProxyConfig, ApiError> {
+        if self.kind == ProxyKind::WireGuard {
+            return Err(ApiError::BadRequest(
+                "WireGuard proxies are not yet supported; use HTTP or SOCKS5".into(),
+            ));
+        }
         // A username without a password is a half-configured proxy that will
         // fail to authenticate at the far end, where the error will look like a
         // proxy problem rather than a configuration one.
@@ -294,6 +308,7 @@ impl From<StoreError> for ApiError {
             StoreError::NotFound(id) => ApiError::NotFound(id.to_string()),
             StoreError::RowNotFound(what) => ApiError::NotFound(what),
             StoreError::Domain(d) => ApiError::BadRequest(d.to_string()),
+            StoreError::Validation(m) => ApiError::BadRequest(m),
             StoreError::StillReferenced { kind, id, count } => ApiError::Conflict {
                 message: format!("{kind} {id} is still referenced by {count} profile(s)"),
                 detail: None,
@@ -479,17 +494,26 @@ impl Service {
         })
     }
 
-    /// Replaces a proxy. Credentials are replaced wholesale, including with
-    /// nothing: sending no password clears it rather than leaving the old one.
+    /// Replaces a proxy. Credentials are replaced wholesale by default,
+    /// including with nothing: sending no password clears it unless
+    /// `preserve_credentials` is explicitly set to `true`.
     pub async fn update_proxy(
         &self,
         id: &ProxyId,
         input: ProxyInput,
     ) -> Result<ProxyView, ApiError> {
-        let config = input.to_config(*id)?;
+        let mut config = input.to_config(*id)?;
         let conn = self.conn.lock().await;
         let store = ProxyStore::new(&conn, &self.secrets);
-        store.get_summary(id).map_err(ApiError::from)?;
+        if input.preserve_credentials && input.username.is_none() && input.password.is_none() {
+            let existing = match store.get_with_credentials(id) {
+                Ok(stored) => stored,
+                Err(e) => return Err(credential_error(id, &proxy_label(&store, id), e)),
+            };
+            config.credentials = existing.config.credentials;
+        } else {
+            store.get_summary(id).map_err(ApiError::from)?;
+        }
         store.upsert(&config).map_err(ApiError::from)?;
         Ok(ProxyView {
             id: *id,
@@ -670,6 +694,13 @@ impl Service {
         }
         if let Some(proxy_id) = spec.proxy_id {
             profile.proxy_id = proxy_id;
+            if proxy_id.is_some() {
+                profile.proxy_required = spec.proxy_required.unwrap_or(true);
+            } else if let Some(req) = spec.proxy_required {
+                profile.proxy_required = req;
+            }
+        } else if let Some(req) = spec.proxy_required {
+            profile.proxy_required = req;
         }
         if let Some(identity_id) = spec.identity_id {
             profile.identity_id = identity_id;
@@ -752,6 +783,22 @@ impl Service {
     /// `None`. Falling back to "no proxy" would launch the profile onto a direct
     /// connection, so the DNS and IP leaks the proxy was configured to prevent
     /// would happen silently, and the browser would look like it was working.
+    /// Persists the verified egress IP observed when a profile launches.
+    pub async fn record_observed_egress_ip(
+        &self,
+        id: &ProfileId,
+        egress_ip: Option<String>,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        let mut profile = hollow_store::get_profile(&conn, id)?;
+        if profile.observed_egress_ip != egress_ip {
+            profile.observed_egress_ip = egress_ip;
+            profile.updated_at = hollow_store::now();
+            hollow_store::upsert_profile(&conn, &profile)?;
+        }
+        Ok(())
+    }
+
     pub async fn profile_proxy(&self, id: &ProfileId) -> Result<Option<ProxyConfig>, ApiError> {
         let Some(proxy_id) = self.get_profile(id).await?.proxy_id else {
             return Ok(None);
@@ -810,7 +857,7 @@ impl Service {
     ) -> Result<(), ApiError> {
         let profile_id = *profile_id;
         let conn = self.conn.lock().await;
-        CookieStagingStore::new(&conn)
+        CookieStagingStore::with_secrets(&conn, &self.secrets)
             .stage(&profile_id, cookies, skipped)
             .map_err(ApiError::from)?;
         Ok(())
@@ -826,25 +873,569 @@ impl Service {
     ) -> Result<u64, ApiError> {
         let profile_id = *profile_id;
         let conn = self.conn.lock().await;
-        CookieStagingStore::new(&conn)
+        CookieStagingStore::with_secrets(&conn, &self.secrets)
             .count(&profile_id)
+            .map_err(ApiError::from)
+    }
+
+    /// Reads staged imports alongside row ids without deleting them, so launch
+    /// drains can acknowledge each batch only after CDP injection completes.
+    pub async fn peek_staged_cookie_imports(
+        &self,
+        profile_id: &ProfileId,
+    ) -> Result<Vec<(i64, StagedCookieImport)>, ApiError> {
+        let profile_id = *profile_id;
+        let conn = self.conn.lock().await;
+        CookieStagingStore::with_secrets(&conn, &self.secrets)
+            .peek_with_ids(&profile_id)
+            .map_err(ApiError::from)
+    }
+
+    /// Deletes acknowledged staged cookie import row ids for a profile.
+    pub async fn ack_staged_cookie_imports(
+        &self,
+        profile_id: &ProfileId,
+        ids: &[i64],
+    ) -> Result<(), ApiError> {
+        let profile_id = *profile_id;
+        let conn = self.conn.lock().await;
+        CookieStagingStore::with_secrets(&conn, &self.secrets)
+            .delete_ids(&profile_id, ids)
             .map_err(ApiError::from)
     }
 
     /// Removes and returns every staged import for a profile, oldest first.
     ///
     /// Shared by every launch caller — the HTTP route, the MCP tool, and the
-    /// agent runner — so there is one drain contract rather than three. Once
-    /// read, the rows are gone and the caller owns what happens to cookies the
-    /// browser then refuses; this method does nothing about those itself.
+    /// agent runner — so there is one drain contract rather than three.
     pub async fn take_staged_cookie_imports(
         &self,
         profile_id: &ProfileId,
     ) -> Result<Vec<StagedCookieImport>, ApiError> {
         let profile_id = *profile_id;
         let conn = self.conn.lock().await;
-        CookieStagingStore::new(&conn)
+        CookieStagingStore::with_secrets(&conn, &self.secrets)
             .take(&profile_id)
+            .map_err(ApiError::from)
+    }
+
+    // ---- secret vault (Pillar 4 / Decision A2) ----
+
+    pub async fn list_vault_secrets(&self) -> Result<Vec<crate::vault::VaultSecretView>, ApiError> {
+        let conn = self.conn.lock().await;
+        let list = hollow_store::VaultStore::new(&conn, &self.secrets)
+            .list()
+            .map_err(ApiError::from)?;
+        Ok(list
+            .into_iter()
+            .map(crate::vault::VaultSecretView::from)
+            .collect())
+    }
+
+    pub async fn get_vault_secret(
+        &self,
+        id: &str,
+    ) -> Result<crate::vault::VaultSecretView, ApiError> {
+        let conn = self.conn.lock().await;
+        let (rec, _) = hollow_store::VaultStore::new(&conn, &self.secrets)
+            .get_by_id(id)
+            .map_err(ApiError::from)?;
+        Ok(crate::vault::VaultSecretView::from(rec))
+    }
+
+    pub(crate) async fn open_vault_secret_by_alias(
+        &self,
+        alias: &str,
+    ) -> Result<
+        (
+            hollow_store::VaultSecretRecord,
+            hollow_store::SealedVaultMaterial,
+        ),
+        ApiError,
+    > {
+        let conn = self.conn.lock().await;
+        hollow_store::VaultStore::new(&conn, &self.secrets)
+            .get_by_alias(alias)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn create_vault_secret(
+        &self,
+        input: crate::vault::VaultSecretInput,
+    ) -> Result<crate::vault::VaultSecretView, ApiError> {
+        if let Some(pid) = input.profile_id {
+            let _ = self.get_profile(&pid).await?;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let mat = hollow_store::SealedVaultMaterial {
+            username: input.username.filter(|s| !s.is_empty()),
+            password: input.password.filter(|s| !s.is_empty()),
+            totp_secret: input.totp_secret.filter(|s| !s.is_empty()),
+            api_token: input.api_token.filter(|s| !s.is_empty()),
+        };
+        let conn = self.conn.lock().await;
+        let store = hollow_store::VaultStore::new(&conn, &self.secrets);
+        if store.get_by_alias(&input.alias).is_ok() {
+            return Err(ApiError::Conflict {
+                message: format!("vault secret with alias {:?} already exists", input.alias),
+                detail: None,
+            });
+        }
+        let rec = store
+            .upsert(
+                &id,
+                &input.alias,
+                &input.primary_origin,
+                &input.allowed_origins,
+                input.profile_id,
+                input.allow_non_password_input,
+                &mat,
+            )
+            .map_err(ApiError::from)?;
+        Ok(crate::vault::VaultSecretView::from(rec))
+    }
+
+    pub async fn update_vault_secret(
+        &self,
+        id: &str,
+        input: crate::vault::VaultSecretInput,
+    ) -> Result<crate::vault::VaultSecretView, ApiError> {
+        if let Some(pid) = input.profile_id {
+            let _ = self.get_profile(&pid).await?;
+        }
+        let conn = self.conn.lock().await;
+        let store = hollow_store::VaultStore::new(&conn, &self.secrets);
+        let (_, prev_mat) = store.get_by_id(id).map_err(ApiError::from)?;
+        let mat = hollow_store::SealedVaultMaterial {
+            username: match input.username {
+                Some(s) if s.is_empty() => None,
+                Some(s) => Some(s),
+                None => prev_mat.username.clone(),
+            },
+            password: match input.password {
+                Some(s) if s.is_empty() => None,
+                Some(s) => Some(s),
+                None => prev_mat.password.clone(),
+            },
+            totp_secret: match input.totp_secret {
+                Some(s) if s.is_empty() => None,
+                Some(s) => Some(s),
+                None => prev_mat.totp_secret.clone(),
+            },
+            api_token: match input.api_token {
+                Some(s) if s.is_empty() => None,
+                Some(s) => Some(s),
+                None => prev_mat.api_token.clone(),
+            },
+        };
+        let rec = store
+            .upsert(
+                id,
+                &input.alias,
+                &input.primary_origin,
+                &input.allowed_origins,
+                input.profile_id,
+                input.allow_non_password_input,
+                &mat,
+            )
+            .map_err(ApiError::from)?;
+        Ok(crate::vault::VaultSecretView::from(rec))
+    }
+
+    pub async fn delete_vault_secret(&self, id: &str) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::VaultStore::new(&conn, &self.secrets)
+            .delete(id)
+            .map_err(ApiError::from)
+    }
+
+    // ---- scoped automation tokens (Pillar 7) ----
+
+    pub async fn mint_scoped_token(
+        &self,
+        input: crate::vault::ScopedTokenInput,
+    ) -> Result<crate::vault::MintedScopedToken, ApiError> {
+        for pid in &input.allowed_profiles {
+            let _ = self.get_profile(pid).await?;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let raw_token = crate::vault::generate_scoped_token_string();
+        let caps: hollow_store::TokenCapabilities = input.capabilities.into();
+        let rate = input.rate_limit_per_min.unwrap_or(120);
+        let expires_at = crate::vault::compute_expiry_rfc3339(input.ttl_seconds);
+
+        let conn = self.conn.lock().await;
+        let rec = hollow_store::ScopedTokenStore::new(&conn)
+            .insert(
+                &id,
+                &input.name,
+                &raw_token,
+                &input.allowed_profiles,
+                &caps,
+                rate,
+                expires_at.as_deref(),
+            )
+            .map_err(ApiError::from)?;
+        Ok(crate::vault::MintedScopedToken {
+            token: raw_token,
+            record: crate::vault::ScopedTokenView::from(rec),
+        })
+    }
+
+    pub async fn list_scoped_tokens(&self) -> Result<Vec<crate::vault::ScopedTokenView>, ApiError> {
+        let conn = self.conn.lock().await;
+        let rows = hollow_store::ScopedTokenStore::new(&conn)
+            .list()
+            .map_err(ApiError::from)?;
+        Ok(rows
+            .into_iter()
+            .map(crate::vault::ScopedTokenView::from)
+            .collect())
+    }
+
+    pub async fn verify_scoped_token(
+        &self,
+        raw_token: &str,
+    ) -> Result<Option<hollow_store::ScopedTokenRecord>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ScopedTokenStore::new(&conn)
+            .verify_and_touch(raw_token)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn revoke_scoped_token(&self, id: &str) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ScopedTokenStore::new(&conn)
+            .revoke(id)
+            .map_err(ApiError::from)
+    }
+
+    // ---- durable task journal (Pillar 3) ----
+
+    pub async fn get_task_by_idempotency(
+        &self,
+        key: &str,
+    ) -> Result<Option<hollow_store::StoredTaskRow>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .get_by_idempotency_key(key)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn upsert_task_journal(
+        &self,
+        row: &hollow_store::StoredTaskRow,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .upsert_task(row)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn get_task_journal(
+        &self,
+        id: &str,
+    ) -> Result<Option<hollow_store::StoredTaskRow>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .get_task(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_task_journals(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<hollow_store::StoredTaskRow>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .list_tasks(limit)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn log_task_step_intent(
+        &self,
+        task_id: &str,
+        step_index: u32,
+        action_json: &str,
+        url_before: Option<&str>,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .log_step_intent(task_id, step_index, action_json, url_before)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn complete_task_step(
+        &self,
+        task_id: &str,
+        step_index: u32,
+        phase: &str,
+        outcome: &str,
+        url_after: Option<&str>,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .complete_step(task_id, step_index, phase, outcome, url_after)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_task_steps(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<hollow_store::StoredStepRow>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .list_steps(task_id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn reconcile_tasks_cold_wake(&self) -> Result<usize, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .reconcile_cold_wake()
+            .map_err(ApiError::from)
+    }
+
+    // ---- hybrid playbooks & quarantined heals (Pillar 6 / Decision A4) ----
+
+    pub async fn create_playbook(
+        &self,
+        input: crate::playbooks::PlaybookInput,
+    ) -> Result<crate::playbooks::PlaybookView, ApiError> {
+        let id = format!("pbk_{}", uuid::Uuid::new_v4().simple());
+        self.save_playbook_row(&id, input).await
+    }
+
+    pub async fn update_playbook(
+        &self,
+        id: &str,
+        input: crate::playbooks::PlaybookInput,
+    ) -> Result<crate::playbooks::PlaybookView, ApiError> {
+        let _ = self.get_playbook(id).await?;
+        self.save_playbook_row(id, input).await
+    }
+
+    async fn save_playbook_row(
+        &self,
+        id: &str,
+        input: crate::playbooks::PlaybookInput,
+    ) -> Result<crate::playbooks::PlaybookView, ApiError> {
+        let name = input.name.trim().to_string();
+        if name.is_empty() || name.len() > 128 {
+            return Err(ApiError::BadRequest(
+                "playbook name must be 1..=128 characters".into(),
+            ));
+        }
+        if input.steps.is_empty() || input.steps.len() > 200 {
+            return Err(ApiError::BadRequest(
+                "playbook must contain 1..=200 steps".into(),
+            ));
+        }
+        let now = hollow_store::now_rfc3339();
+        let row = hollow_store::StoredPlaybookRow {
+            id: id.to_string(),
+            name,
+            description: input.description.trim().to_string(),
+            version: 1,
+            parameters_json: serde_json::to_string(&input.parameters)
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?,
+            steps_json: serde_json::to_string(&input.steps)
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?,
+            proofs_json: serde_json::to_string(&input.proofs)
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?,
+            on_locator_miss: input.on_locator_miss.as_str().to_string(),
+            pending_heals_json: "[]".into(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let conn = self.conn.lock().await;
+        let saved = hollow_store::PlaybookStore::new(&conn)
+            .upsert(&row)
+            .map_err(ApiError::from)?;
+        Ok(crate::playbooks::PlaybookView::from_row(saved))
+    }
+
+    pub async fn get_playbook(&self, id: &str) -> Result<crate::playbooks::PlaybookView, ApiError> {
+        let conn = self.conn.lock().await;
+        let row = hollow_store::PlaybookStore::new(&conn)
+            .get(id)
+            .map_err(ApiError::from)?
+            .ok_or_else(|| ApiError::NotFound(format!("playbook {id}")))?;
+        Ok(crate::playbooks::PlaybookView::from_row(row))
+    }
+
+    pub async fn list_playbooks(&self) -> Result<Vec<crate::playbooks::PlaybookView>, ApiError> {
+        let conn = self.conn.lock().await;
+        let rows = hollow_store::PlaybookStore::new(&conn)
+            .list()
+            .map_err(ApiError::from)?;
+        Ok(rows
+            .into_iter()
+            .map(crate::playbooks::PlaybookView::from_row)
+            .collect())
+    }
+
+    pub async fn delete_playbook(&self, id: &str) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::PlaybookStore::new(&conn)
+            .delete(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn record_playbook_heal(
+        &self,
+        id: &str,
+        heal: hollow_store::PendingSelectorHeal,
+    ) -> Result<Vec<crate::playbooks::PendingHealView>, ApiError> {
+        let conn = self.conn.lock().await;
+        let heals = hollow_store::PlaybookStore::new(&conn)
+            .record_pending_heal(id, heal)
+            .map_err(ApiError::from)?;
+        Ok(heals
+            .into_iter()
+            .map(crate::playbooks::PendingHealView::from)
+            .collect())
+    }
+
+    pub async fn promote_playbook_heals(
+        &self,
+        id: &str,
+        heal_ids: &[String],
+    ) -> Result<crate::playbooks::PlaybookView, ApiError> {
+        let conn = self.conn.lock().await;
+        let store = hollow_store::PlaybookStore::new(&conn);
+        let row = store
+            .get(id)
+            .map_err(ApiError::from)?
+            .ok_or_else(|| ApiError::NotFound(format!("playbook {id}")))?;
+        let steps: Vec<crate::playbooks::PlaybookStep> =
+            serde_json::from_str(&row.steps_json).unwrap_or_default();
+        let heals: Vec<hollow_store::PendingSelectorHeal> =
+            serde_json::from_str(&row.pending_heals_json).unwrap_or_default();
+        let (next_steps, remaining_heals) =
+            crate::playbooks::apply_promoted_heals(steps, heals, heal_ids);
+        let next_steps_json =
+            serde_json::to_string(&next_steps).map_err(|e| ApiError::Internal(e.to_string()))?;
+        let updated = store
+            .update_steps_and_heals(id, &next_steps_json, &remaining_heals)
+            .map_err(ApiError::from)?;
+        Ok(crate::playbooks::PlaybookView::from_row(updated))
+    }
+
+    pub async fn discard_playbook_heals(
+        &self,
+        id: &str,
+    ) -> Result<crate::playbooks::PlaybookView, ApiError> {
+        let conn = self.conn.lock().await;
+        let store = hollow_store::PlaybookStore::new(&conn);
+        let row = store
+            .get(id)
+            .map_err(ApiError::from)?
+            .ok_or_else(|| ApiError::NotFound(format!("playbook {id}")))?;
+        let updated = store
+            .update_steps_and_heals(id, &row.steps_json, &[])
+            .map_err(ApiError::from)?;
+        Ok(crate::playbooks::PlaybookView::from_row(updated))
+    }
+
+    // ---- fleet batches (Pillar 7) ----
+
+    pub async fn get_batch_by_idempotency(
+        &self,
+        key: &str,
+    ) -> Result<Option<hollow_store::StoredBatchRow>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::BatchStore::new(&conn)
+            .get_by_idempotency_key(key)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn upsert_batch(&self, row: &hollow_store::StoredBatchRow) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::BatchStore::new(&conn)
+            .upsert(row)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn get_batch(
+        &self,
+        id: &str,
+    ) -> Result<Option<hollow_store::StoredBatchRow>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::BatchStore::new(&conn)
+            .get(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_batches(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<hollow_store::StoredBatchRow>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::BatchStore::new(&conn)
+            .list(limit)
+            .map_err(ApiError::from)
+    }
+
+    // ---- recurring schedules (Schema v9) ----
+
+    /// Verifies a profile exists before a schedule is written against it.
+    pub async fn assert_profile_exists(&self, id: &ProfileId) -> Result<(), ApiError> {
+        self.get_profile(id).await.map(|_| ())
+    }
+
+    pub async fn upsert_schedule(
+        &self,
+        row: &hollow_store::StoredScheduleRow,
+    ) -> Result<hollow_store::StoredScheduleRow, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ScheduleStore::new(&conn)
+            .upsert(row)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn get_schedule(
+        &self,
+        id: &str,
+    ) -> Result<Option<hollow_store::StoredScheduleRow>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ScheduleStore::new(&conn)
+            .get(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn get_schedule_by_idempotency(
+        &self,
+        key: &str,
+    ) -> Result<Option<hollow_store::StoredScheduleRow>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ScheduleStore::new(&conn)
+            .get_by_idempotency_key(key)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_schedules(
+        &self,
+        limit: usize,
+        active_only: bool,
+    ) -> Result<Vec<hollow_store::StoredScheduleRow>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ScheduleStore::new(&conn)
+            .list(limit, active_only)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn set_schedule_active(&self, id: &str, active: bool) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ScheduleStore::new(&conn)
+            .set_active(id, active)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn delete_schedule(&self, id: &str) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ScheduleStore::new(&conn)
+            .delete(id)
             .map_err(ApiError::from)
     }
 }
@@ -871,6 +1462,7 @@ mod tests {
             socks_remote_dns: Some(true),
             expected_country: Some("AU".into()),
             expected_ip: None,
+            preserve_credentials: false,
         }
     }
 

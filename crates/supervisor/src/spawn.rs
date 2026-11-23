@@ -226,8 +226,9 @@ pub fn terminate_instance(
         }
         return Ok(());
     };
-    // SIGTERM first so the engine can flush its profile to disk. A hard
+    // SIGTERM first on Unix so the engine can flush its profile to disk. A hard
     // kill can leave a profile's cookies and history truncated.
+    #[cfg(unix)]
     if let Some(raw_pid) = crate::lock::valid_posix_pid(child.id()) {
         unsafe {
             libc::kill(raw_pid, libc::SIGTERM);

@@ -23,6 +23,7 @@ struct ProfileAgentPane: View {
     @State private var credentialEntries: [SiteCredentialModel] = []
     @State private var advancedExpanded = false
     @State private var copiedResult = false
+    @State private var operatorResumeNote: String = ""
 
     private static let starterRecipes: [(title: String, prompt: String)] = [
         ("Audit fingerprint", "Open https://amiunique.org/fingerprint and summarize the reported browser platform, user agent, timezone, and WebGL renderer."),
@@ -410,6 +411,52 @@ struct ProfileAgentPane: View {
                         .foregroundStyle(Palette.textDim)
                         .lineLimit(2)
                         .textSelection(.enabled)
+
+                    if task.isAwaitingHuman {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "hand.raised.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Palette.starting)
+                                Text("PAUSED FOR OPERATOR (\(task.humanGate?.kind.uppercased() ?? "REVIEW"))")
+                                    .font(Typo.monoSmall.weight(.semibold))
+                                    .foregroundStyle(Palette.starting)
+                            }
+                            Text(task.humanGate?.reason ?? "Complete the required verification in the profile browser window, then resume.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                            TextField("Optional note for the agent (e.g. Completed 2FA)…", text: $operatorResumeNote)
+                                .textFieldStyle(.plain)
+                                .font(Typo.monoSmall)
+                                .padding(6)
+                                .background(Palette.inset)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .strokeBorder(Palette.stroke, lineWidth: 1)
+                                )
+                            HStack(spacing: 8) {
+                                Button("Resume task") {
+                                    let note = operatorResumeNote
+                                    operatorResumeNote = ""
+                                    Task {
+                                        await model.resumeAgentTask(id: task.id, operatorNote: note)
+                                    }
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+                                Button("Cancel task") {
+                                    cancelTask(id: task.id)
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                            }
+                        }
+                        .padding(10)
+                        .background(Palette.starting.opacity(0.08))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Palette.starting.opacity(0.35), lineWidth: 1)
+                        )
+                    }
 
                     if !isRunning && !task.task.isEmpty {
                         Button("Reuse prompt") {

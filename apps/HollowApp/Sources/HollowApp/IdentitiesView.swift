@@ -19,6 +19,13 @@ struct IdentitiesView: View {
     @State private var confirmingDelete: GeoIdentity?
     @State private var query = ""
 
+    init(model: AppModel, initialIdentity: GeoIdentity? = nil) {
+        self.model = model
+        if let initialIdentity {
+            self._draft = State(initialValue: IdentityDraft(identity: initialIdentity))
+        }
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             list
@@ -216,7 +223,7 @@ struct IdentitiesView: View {
     @ViewBuilder
     private var editor: some View {
         if let draft {
-            form(Binding(get: { draft }, set: { self.draft = $0 }))
+            form(Binding(get: { self.draft ?? draft }, set: { self.draft = $0 }))
         } else {
             placeholder
         }

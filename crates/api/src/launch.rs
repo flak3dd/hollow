@@ -57,6 +57,15 @@ pub enum LaunchError {
     #[error("the profile is already running")]
     AlreadyRunning,
 
+    #[error("profile is currently running in another Hollow process (pid {0}); stop it there first")]
+    ForeignLease(u32),
+
+    #[error(
+        "this profile requires a proxy before launching; attach a proxy or \
+         explicitly allow direct access"
+    )]
+    ProxyRequired,
+
     #[error("no free debugging port")]
     NoPort,
 
@@ -78,6 +87,10 @@ pub struct Launched {
     /// identical in a screenshot if the theme failed to apply and nothing says
     /// otherwise.
     pub themed: bool,
+    /// Verified proxy egress IP observed at launch, when a proxy with egress
+    /// verification is attached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_ip: Option<String>,
 }
 
 /// Where a vendored engine version is pinned, if anywhere.
@@ -105,21 +118,51 @@ struct Tracked {
     expected_os: String,
     /// Whether this profile was launched in headless mode.
     headless_expected: bool,
+    /// Which proxy (if any) was bound into Chrome's `--proxy-server` flag at
+    /// launch time.
+    applied_proxy_id: Option<hollow_core::ProxyId>,
     /// Held so the proxy endpoint outlives the browser, and stops when this is
     /// dropped. See the note in `hollow-proxy`: a proxy that outlives its
     /// profile is a listener that outlives it. That is also why this is
     /// underscore-prefixed rather than simply read somewhere: it is read by
     /// nobody and exists entirely for its `Drop`.
     _proxy: Option<ProxyHandle>,
-    /// Held so the override watcher - and the in-page agent bar it installs -
-    /// outlives the browser, and stops when this is dropped, for the same
-    /// reason as the proxy: a watch that outlives its browser is a connection
-    /// with nothing left to watch, and a bar whose Run button reaches a task
-    /// registry that no longer exists.
+    /// Held so the override watcher outlives the browser and stops when this is
+    /// dropped.
     _watch: Option<hollow_gateway::OverrideWatch>,
+    /// Exclusive OS `flock` lease preventing concurrent launches across
+    /// `hollow-api` and `hollow-mcp` processes.
+    _lease: hollow_supervisor::CrossProcessLease,
     /// CDP attach budget for this instance (freshly branded copies need extra
     /// time for first-launch macOS code-signature verification).
     attach_timeout: Duration,
+}
+
+/// RAII guard serializing per-profile `Starting` / `Stopping` transitions
+/// within a single `Launcher` before `running` has an entry.
+struct TransitionGuard<'a> {
+    set: &'a std::sync::Mutex<std::collections::HashSet<ProfileId>>,
+    id: ProfileId,
+}
+
+impl<'a> TransitionGuard<'a> {
+    fn try_enter(
+        set: &'a std::sync::Mutex<std::collections::HashSet<ProfileId>>,
+        id: ProfileId,
+    ) -> Option<Self> {
+        let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.insert(id) {
+            return None;
+        }
+        Some(Self { set, id })
+    }
+}
+
+impl Drop for TransitionGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.set.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&self.id);
+    }
 }
 
 /// Whether a launch has to confirm the proxy's egress before starting a browser.
@@ -421,13 +464,9 @@ pub struct Launcher {
     proxies: ProxyManager,
     /// The running instances, kept so a stop has something to act on.
     running: Mutex<std::collections::HashMap<ProfileId, Tracked>>,
+    /// Profiles currently mid-launch or mid-stop inside this process.
+    in_transition: std::sync::Mutex<std::collections::HashSet<ProfileId>>,
     data_root: PathBuf,
-    /// Where a task typed into a launched browser's in-page bar goes.
-    ///
-    /// `None` until somebody sets it, and that is a supported state: the MCP
-    /// binary launches browsers without any task registry of its own to hand a
-    /// task to, and its browsers simply have no bar. Set once at startup by
-    /// whichever process does own a registry.
     overlay_runs: Mutex<Option<tokio::sync::mpsc::UnboundedSender<hollow_gateway::OverlayRun>>>,
 }
 
@@ -437,17 +476,13 @@ impl Launcher {
             supervisor: Mutex::new(Supervisor::new()),
             proxies: ProxyManager::new(),
             running: Mutex::new(std::collections::HashMap::new()),
+            in_transition: std::sync::Mutex::new(std::collections::HashSet::new()),
             data_root: data_root.into(),
             overlay_runs: Mutex::new(None),
         }
     }
 
-    /// Connects launched browsers' in-page bars to a task registry.
-    ///
-    /// Taken by value and cloned per launch, so the receiver is the caller's
-    /// to hold - see `AgentRunner::serve_overlay_runs`. Called once, before
-    /// the first launch; a second call replaces the first, which would strand
-    /// a receiver, so the last writer wins by design rather than by accident.
+    /// Kept for API compatibility; page-world agent bar injection is disabled.
     pub async fn set_overlay_runs(
         &self,
         runs: tokio::sync::mpsc::UnboundedSender<hollow_gateway::OverlayRun>,
@@ -455,13 +490,11 @@ impl Launcher {
         *self.overlay_runs.lock().await = Some(runs);
     }
 
-    /// The bar for one profile, if there is a registry listening.
-    async fn overlay_tap(&self, profile: &Profile) -> Option<hollow_gateway::OverlayTap> {
-        let runs = self.overlay_runs.lock().await.clone()?;
-        Some(hollow_gateway::OverlayTap::new(
-            hollow_gateway::Overlay::new(profile.id, profile.name.clone()),
-            runs,
-        ))
+    /// Page-world agent bar (`__hollowRun`) is disabled so untrusted pages and
+    /// iframes cannot invoke browser tasks or inspect prompts.
+    async fn overlay_tap(&self, _profile: &Profile) -> Option<hollow_gateway::OverlayTap> {
+        let _ = &self.overlay_runs;
+        None
     }
 
     pub fn data_root(&self) -> &Path {
@@ -590,6 +623,20 @@ impl Launcher {
         }
     }
 
+    /// Removes a deleted profile's on-disk user-data directory (`profiles/<id>/`).
+    pub fn forget_profile_data(&self, id: &ProfileId) {
+        let dir = self.data_root.join("profiles").join(id.to_string());
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(
+                    profile = %id,
+                    error = %e,
+                    "could not remove a deleted profile's data directory"
+                );
+            }
+        }
+    }
+
     /// Starts a profile's browser.
     ///
     /// Order matters here and is not incidental. The proxy is started first
@@ -606,14 +653,26 @@ impl Launcher {
         identity: Option<&GeoIdentity>,
         themed: bool,
     ) -> Result<Launched, LaunchError> {
+        if profile.proxy_required && upstream.is_none() {
+            return Err(LaunchError::ProxyRequired);
+        }
+
         // A window the user closed, or a browser that crashed, leaves an entry
         // behind. Reaping first is what lets such a profile start again instead
         // of reporting `already_running` forever.
         self.reap().await;
 
+        let _transition = TransitionGuard::try_enter(&self.in_transition, profile.id)
+            .ok_or(LaunchError::AlreadyRunning)?;
+
         if self.running.lock().await.contains_key(&profile.id) {
             return Err(LaunchError::AlreadyRunning);
         }
+
+        let mut lease =
+            hollow_supervisor::CrossProcessLease::try_acquire(&self.data_root, profile.id)
+                .map_err(|e| LaunchError::Spawn(format!("could not acquire profile lease: {e}")))?
+                .ok_or(LaunchError::AlreadyRunning)?;
 
         let engine = self.resolve_engine(themed)?;
         // Named after the profile, so ten open windows are ten identifiable
@@ -688,10 +747,10 @@ impl Launcher {
         // disagreement the validator exists to catch, introduced by our own
         // launch path.
         let settings: BrowserSettings = profile.settings.clone();
-        // Homepage doubles as the first-window URL so launch opens there even
-        // when Preferences have not been honoured yet (fresh profile, or a
-        // Chrome build that ignores startup_urls until the second start).
-        let initial_url = settings.homepage.clone();
+        // Start on `about:blank` so Chrome never navigates to an external
+        // homepage before CDP identity overrides and staged cookies have been
+        // applied. Callers invoke `open_homepage` after `apply_staged`.
+        let initial_url = Some("about:blank".to_string());
         let req = LaunchRequest {
             profile_id: profile.id,
             engine: engine.clone(),
@@ -719,6 +778,7 @@ impl Launcher {
                 return Err(e);
             }
         };
+        let _ = lease.record_running(instance.pid, port, &req.user_data_dir);
 
         // Overrides cannot be command-line flags - a user agent on the command
         // line is visible in the process table - so they are applied here, once
@@ -762,14 +822,20 @@ impl Launcher {
         let resolved_overrides = post_launch_overrides_for(&req.settings, identity, proxy_country);
         let expected_os = infer_expected_os(&resolved_overrides, identity);
         let headless_expected = req.settings.headless;
+        let egress_ip = proxy
+            .as_ref()
+            .and_then(|h| h.egress())
+            .map(|e| e.ip.to_string());
         self.running.lock().await.insert(
             profile.id,
             Tracked {
                 instance,
                 expected_os,
                 headless_expected,
+                applied_proxy_id: upstream.map(|u| u.id),
                 _proxy: proxy,
                 _watch: watch,
+                _lease: lease,
                 attach_timeout,
             },
         );
@@ -779,6 +845,7 @@ impl Launcher {
             engine: engine.name,
             debug_port: port,
             themed,
+            egress_ip,
         })
     }
 
@@ -903,16 +970,65 @@ impl Launcher {
     /// while it flushes and exits. The proxy goes with it when this function
     /// returns, whether or not the browser obliged: a listener left behind for a
     /// browser that may or may not be gone is the orphan this all avoids.
+    /// Navigates the first page of a running profile to its configured homepage
+    /// after identity overrides and staged cookies have been applied.
+    pub async fn open_homepage(&self, id: &ProfileId, homepage: Option<&str>) {
+        let Some(url) = homepage.map(str::trim).filter(|u| !u.is_empty()) else {
+            return;
+        };
+        if url.eq_ignore_ascii_case("about:blank") {
+            return;
+        }
+        let (port, has_watch) = {
+            let running = self.running.lock().await;
+            let Some(tracked) = running.get(id) else {
+                return;
+            };
+            (tracked.instance.debug_port, tracked._watch.is_some())
+        };
+        // Real Chrome instances already attached during `apply_identity_overrides`;
+        // non-CDP test stubs will have `has_watch == false` and fail fast here.
+        let timeout = if has_watch {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(150)
+        };
+        let Ok(target) = hollow_cdp::attach_first_page(port, timeout).await else {
+            return;
+        };
+        let Ok(client) = hollow_cdp::CdpClient::connect(&target.ws_url).await else {
+            return;
+        };
+        if let Err(e) = client.send("Page.navigate", json!({ "url": url })).await {
+            tracing::warn!(profile = %id, %url, error = %e, "could not navigate to profile homepage after launch");
+        }
+        client.close().await;
+    }
+
     pub async fn stop(&self, id: &ProfileId) -> Result<(), LaunchError> {
+        let _transition = TransitionGuard::try_enter(&self.in_transition, *id)
+            .ok_or(LaunchError::AlreadyRunning)?;
         let Some(tracked) = self.running.lock().await.remove(id) else {
+            let foreign = hollow_supervisor::inspect_active_leases(&self.data_root);
+            if let Some(record) = foreign.get(id) {
+                if record.owner_pid != std::process::id()
+                    && record
+                        .browser_pid
+                        .is_none_or(hollow_supervisor::pid_is_alive)
+                {
+                    return Err(LaunchError::ForeignLease(record.owner_pid));
+                }
+            }
             return Ok(());
         };
         let Tracked {
             mut instance,
             _proxy,
             _watch,
+            mut _lease,
             ..
         } = tracked;
+        let _ = _lease.record_stopping(instance.pid);
         self.supervisor
             .lock()
             .await
@@ -926,6 +1042,7 @@ impl Launcher {
         drop(_watch);
         drop(_proxy);
         self.proxies.stop(*id);
+        drop(_lease);
         Ok(())
     }
 
@@ -938,53 +1055,162 @@ impl Launcher {
         self.proxies.port_for(id).is_some()
     }
 
-    /// Whether a profile has a browser this launcher started.
+    /// Whether a profile has a browser this launcher (or another active Hollow
+    /// process sharing `data_root`) started.
     ///
-    /// `None` for a process this launcher did not start - including one started
-    /// outside Hollow - so the answer is "not tracked" rather than a false
-    /// "stopped". A tracked-but-exited process answers `Some(false)`.
+    /// `None` for a profile with no local tracking and no active lease. A
+    /// locally tracked-but-exited process answers `Some(false)`.
     pub async fn is_running(&self, id: &ProfileId) -> Option<bool> {
-        self.running
-            .lock()
-            .await
-            .get_mut(id)
-            .map(|t| !t.instance.has_exited())
+        if let Some(tracked) = self.running.lock().await.get_mut(id) {
+            return Some(!tracked.instance.has_exited());
+        }
+        let foreign = hollow_supervisor::inspect_active_leases(&self.data_root);
+        foreign.get(id).and_then(|record| {
+            record
+                .browser_pid
+                .is_none_or(hollow_supervisor::pid_is_alive)
+                .then_some(true)
+        })
     }
 
-    /// Every live profile and its CDP debug port.
-    ///
-    /// Reaps first so a browser that exited on its own is not reported as
-    /// running.
-    pub async fn running_ports(&self) -> std::collections::HashMap<ProfileId, u16> {
-        self.reap().await;
-        let mut running = self.running.lock().await;
-        running
-            .iter_mut()
-            .filter_map(|(id, t)| {
-                if t.instance.has_exited() {
-                    None
-                } else {
-                    Some((*id, t.instance.debug_port))
-                }
-            })
-            .collect()
-    }
-
-    /// The CDP port of a live instance, or `None` if the profile is not
-    /// running.
-    ///
-    /// Reaps first, so a browser that exited on its own reports as not running
-    /// rather than handing back a port nothing is listening on. That matters
-    /// because the caller attaches to this port, and an attach to a dead
-    /// browser's port fails with a timeout that says nothing about why.
-    pub async fn debug_port(&self, id: &ProfileId) -> Option<u16> {
+    /// Returns `Some(applied_proxy_id)` if `id` is currently running in this
+    /// launcher, or `None` if stopped or untracked locally.
+    pub async fn applied_proxy_id(&self, id: &ProfileId) -> Option<Option<hollow_core::ProxyId>> {
         self.reap().await;
         let mut running = self.running.lock().await;
         let tracked = running.get_mut(id)?;
         if tracked.instance.has_exited() {
             return None;
         }
-        Some(tracked.instance.debug_port)
+        Some(tracked.applied_proxy_id)
+    }
+
+    /// Returns locally running profiles whose launched `--proxy-server` route
+    /// uses `proxy_id`.
+    pub async fn profiles_using_proxy(&self, proxy_id: &hollow_core::ProxyId) -> Vec<ProfileId> {
+        self.reap().await;
+        let mut running = self.running.lock().await;
+        running
+            .iter_mut()
+            .filter_map(|(id, t)| {
+                if !t.instance.has_exited() && t.applied_proxy_id == Some(*proxy_id) {
+                    Some(*id)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Rejects proxy route changes on a profile while its browser is running.
+    pub async fn ensure_profile_route_mutable(
+        &self,
+        existing: &Profile,
+        spec: &crate::service::ProfileSpec,
+    ) -> Result<(), crate::service::ApiError> {
+        if self.is_running(&existing.id).await != Some(true) {
+            return Ok(());
+        }
+        if let Some(next_proxy) = spec.proxy_id {
+            if next_proxy != existing.proxy_id {
+                return Err(crate::service::ApiError::Conflict {
+                    message: "cannot change proxy routing while this profile's browser is running; stop the profile first so traffic never stays on the previous route".into(),
+                    detail: None,
+                });
+            }
+        }
+        if spec.proxy_required == Some(true) && existing.proxy_id.is_none() {
+            return Err(crate::service::ApiError::Conflict {
+                message: "cannot require a proxy while this profile is running on a direct connection; stop the profile first".into(),
+                detail: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Rejects updating or deleting a proxy while any running profile is
+    /// actively routing through it.
+    pub async fn ensure_proxy_mutable(
+        &self,
+        service: &crate::service::Service,
+        proxy_id: &hollow_core::ProxyId,
+    ) -> Result<(), crate::service::ApiError> {
+        if !self.profiles_using_proxy(proxy_id).await.is_empty() {
+            return Err(crate::service::ApiError::Conflict {
+                message: "cannot modify or delete a proxy while a running profile is actively routing through it; stop the profile first".into(),
+                detail: None,
+            });
+        }
+        if let Ok(profiles) = service.list_profiles().await {
+            for p in profiles
+                .into_iter()
+                .filter(|p| p.proxy_id == Some(*proxy_id))
+            {
+                if self.is_running(&p.id).await == Some(true) {
+                    return Err(crate::service::ApiError::Conflict {
+                        message: "cannot modify or delete a proxy while a running profile is actively routing through it; stop the profile first".into(),
+                        detail: None,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every live profile and its CDP debug port.
+    ///
+    /// Reaps first so a browser that exited on its own is not reported as
+    /// running, and merges active cross-process leases under `data_root`.
+    pub async fn running_ports(&self) -> std::collections::HashMap<ProfileId, u16> {
+        self.reap().await;
+        let mut ports: std::collections::HashMap<ProfileId, u16> = {
+            let mut running = self.running.lock().await;
+            running
+                .iter_mut()
+                .filter_map(|(id, t)| {
+                    if t.instance.has_exited() {
+                        None
+                    } else {
+                        Some((*id, t.instance.debug_port))
+                    }
+                })
+                .collect()
+        };
+        for (id, record) in hollow_supervisor::inspect_active_leases(&self.data_root) {
+            if let Some(port) = record.debug_port {
+                if record
+                    .browser_pid
+                    .is_none_or(hollow_supervisor::pid_is_alive)
+                {
+                    ports.entry(id).or_insert(port);
+                }
+            }
+        }
+        ports
+    }
+
+    /// The CDP port of a live instance, or `None` if the profile is not
+    /// running.
+    ///
+    /// Reaps first, so a browser that exited on its own reports as not running
+    /// rather than handing back a port nothing is listening on.
+    pub async fn debug_port(&self, id: &ProfileId) -> Option<u16> {
+        self.reap().await;
+        if let Some(tracked) = self.running.lock().await.get_mut(id) {
+            if tracked.instance.has_exited() {
+                return None;
+            }
+            return Some(tracked.instance.debug_port);
+        }
+        let foreign = hollow_supervisor::inspect_active_leases(&self.data_root);
+        let record = foreign.get(id)?;
+        if !record
+            .browser_pid
+            .is_none_or(hollow_supervisor::pid_is_alive)
+        {
+            return None;
+        }
+        record.debug_port
     }
 
     /// CDP attach timeout configured for a live instance (longer when its
@@ -1036,6 +1262,8 @@ impl Launcher {
             LaunchError::Engine(_) => "engine",
             LaunchError::Proxy(_) => "proxy",
             LaunchError::AlreadyRunning => "already_running",
+            LaunchError::ForeignLease(_) => "foreign_lease",
+            LaunchError::ProxyRequired => "proxy_required",
             LaunchError::NoPort => "no_port",
             LaunchError::Spawn(_) => "spawn",
         };
@@ -2132,5 +2360,70 @@ mod proxy_lifetime_tests {
             singleton_lock_owned_pid("myhost-4242", 9999, Some("myhost"), &unrelated, &dir),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn proxy_required_blocks_direct_launch_until_proxy_attached_or_cleared() {
+        let r = root("proxy-required");
+        let log = r.join("args.log");
+        let binary = stub_engine(&r.join("src"), &log);
+        pin(&r, &binary);
+
+        let l = Launcher::new(&r);
+        let mut profile = Profile::new("needs-proxy".into()).unwrap();
+        profile.proxy_required = true;
+
+        let err = l.launch(&profile, None, None, false).await.unwrap_err();
+        assert!(matches!(err, LaunchError::ProxyRequired), "got {err:?}");
+        assert_eq!(Launcher::error_json(&err)["error"], "proxy_required");
+        assert_eq!(l.is_running(&profile.id).await, None);
+
+        profile.proxy_required = false;
+        let launched = l.launch(&profile, None, None, false).await.unwrap();
+        assert!(launched.debug_port >= 9222);
+        l.stop(&profile.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_and_cross_launcher_launches_admit_only_one_owner() {
+        let r = root("lease-concurrency");
+        let log = r.join("args.log");
+        let binary = stub_engine(&r.join("src"), &log);
+        pin(&r, &binary);
+
+        let l1 = Launcher::new(&r);
+        let l2 = Launcher::new(&r);
+        let profile = Profile::new("single-owner".into()).unwrap();
+
+        // Concurrent in-process launches on the same Launcher must admit only one.
+        let (r1, r2) = tokio::join!(
+            l1.launch(&profile, None, None, false),
+            l1.launch(&profile, None, None, false)
+        );
+        let ok_count = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
+        assert_eq!(
+            ok_count, 1,
+            "expected exactly one launch to win: {r1:?} vs {r2:?}"
+        );
+        let err = r1.err().or_else(|| r2.err()).unwrap();
+        assert!(matches!(err, LaunchError::AlreadyRunning), "got {err:?}");
+
+        // A second Launcher sharing data_root sees the active flock lease and
+        // refuses a duplicate launch.
+        assert_eq!(l2.is_running(&profile.id).await, Some(true));
+        let port = l1.debug_port(&profile.id).await.unwrap();
+        assert_eq!(
+            l2.running_ports().await.get(&profile.id).copied(),
+            Some(port)
+        );
+        let err2 = l2.launch(&profile, None, None, false).await.unwrap_err();
+        assert!(matches!(err2, LaunchError::AlreadyRunning), "got {err2:?}");
+
+        // Once l1 stops the profile, its lease drops and l2 can launch cleanly.
+        l1.stop(&profile.id).await.unwrap();
+        assert_eq!(l2.is_running(&profile.id).await, None);
+        let relaunched = l2.launch(&profile, None, None, false).await.unwrap();
+        assert!(relaunched.debug_port >= 9222);
+        l2.stop(&profile.id).await.unwrap();
     }
 }

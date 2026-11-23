@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="supported-color-schemes" content="dark light" />
+  <title>{{subject | default: "Hollow — The Full Anti-Detect Browser With Customisable Per-Profile Configs"}}</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      supported-color-schemes: dark light;
+    }
+    body, table, td, p, a {
+      -webkit-text-size-adjust: 100%;
+      -ms-text-size-adjust: 100%;
+    }
+    body {
+      margin: 0 !important;
+      padding: 0 !important;
+      background-color: #060913;
+      color: #eef1ff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif;
+    }
+    .wrapper {
+      width: 100%;
+      background-color: #060913;
+      padding: 36px 14px;
+    }
+    .container {
+      width: 100%;
+      max-width: 600px;
+      margin: 0 auto;
+      background-color: #0c1224;
+      border: 1px solid #22305a;
+      border-radius: 18px;
+      overflow: hidden;
+    }
+    .eyebrow {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: #8f9bff;
+    }
+    .pill {
+      display: inline-block;
+      background-color: #152046;
+      border: 1px solid #304487;
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: #b0baff;
+    }
+    .h1 {
+      margin: 16px 0 14px 0;
+      font-size: 34px;
+      line-height: 1.12;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      color: #ffffff;
+    }
+    .h1 span {
+      color: #8f9bff;
+    }
+    .lead {
+      margin: 0 0 24px 0;
+      font-size: 16px;
+      line-height: 1.62;
+      color: #b9c3e4;
+    }
+    .config-console {
+      background-color: #080d1b;
+      border: 1px solid #2a3a6e;
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin-bottom: 22px;
+    }
+    .config-row {
+      padding: 7px 0;
+      border-bottom: 1px solid #162040;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+    }
+    .config-key {
+      color: #7f8db8;
+    }
+    .config-val {
+      color: #e6ebff;
+      text-align: right;
+      font-weight: 600;
+    }
+    .config-accent {
+      color: #7ef2d4;
+      text-align: right;
+      font-weight: 600;
+    }
+    .feature-card {
+      background-color: #111a34;
+      border: 1px solid #23325e;
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 12px;
+    }
+    .feature-num {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      color: #7d8bff;
+      letter-spacing: 0.08em;
+    }
+    .feature-title {
+      margin: 5px 0 6px 0;
+      font-size: 16px;
+      font-weight: 600;
+      color: #f5f7ff;
+    }
+    .feature-desc {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.56;
+      color: #aeb8dc;
+    }
+    .cta-primary {
+      display: inline-block;
+      background-color: #5b6cff;
+      color: #ffffff !important;
+      text-decoration: none;
+      font-size: 15px;
+      font-weight: 700;
+      padding: 14px 28px;
+      border-radius: 999px;
+    }
+    .cta-secondary {
+      display: inline-block;
+      color: #a8b3ff !important;
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 600;
+      padding: 14px 16px;
+    }
+    .status-strip {
+      background-color: #080c19;
+      border-top: 1px solid #1b2547;
+      border-bottom: 1px solid #1b2547;
+      padding: 14px 32px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      color: #939ec8;
+    }
+    .footer {
+      padding: 24px 32px 30px 32px;
+      font-size: 12px;
+      line-height: 1.6;
+      color: #7c87ad;
+    }
+    .footer a {
+      color: #9ba6ff;
+      text-decoration: underline;
+    }
+    @media only screen and (max-width: 620px) {
+      .pad-main { padding: 26px 18px !important; }
+      .status-strip, .footer { padding-left: 18px !important; padding-right: 18px !important; }
+      .h1 { font-size: 27px !important; }
+    }
+  </style>
+</head>
+<body>
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
+    {{preheader | default: "Full anti-detect browser workspace: customize User-Agent, Client Hints, WebGL, noise seeds, Geo Identities, cookies & proxies per profile."}}&#8199;&#65279;&#847;
+  </div>
+
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="wrapper">
+    <tr>
+      <td align="center">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="600" class="container">
+          <!-- Brand Bar -->
+          <tr>
+            <td class="pad-main" style="padding: 28px 32px 10px 32px;">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                <tr>
+                  <td align="left" style="font-size: 20px; font-weight: 700; color: #f7f9ff; letter-spacing: -0.03em;">
+                    hollow<span style="color: #5b6cff;">.</span>
+                  </td>
+                  <td align="right">
+                    <span class="pill">FULL ANTI-DETECT BROWSER</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Hero -->
+          <tr>
+            <td class="pad-main" style="padding: 18px 32px 28px 32px;">
+              <div class="eyebrow">
+                &#9679; UNIQUE CUSTOMISABLE CONFIGS &middot; ZERO SHARED FINGERPRINTS
+              </div>
+              <h1 class="h1">
+                Every signal. Every layer.<br />
+                <span>Customised per profile.</span>
+              </h1>
+              <p class="lead">
+                <strong>Hollow</strong> is a full anti-detect browser workspace built from the ground up so every profile runs as its own completely independent, custom-configured machine—with granular control over fingerprints, hardware, noise seeds, cookies, geo identities, and proxy routes.
+              </p>
+
+              <!-- Live Custom Config Preview Card -->
+              <div class="config-console">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom: 8px;">
+                  <tr>
+                    <td class="eyebrow" style="font-size: 10px;">PROFILE CONFIG // CUSTOM BLUEPRINT #042</td>
+                    <td align="right" style="font-family: ui-monospace, Menlo, monospace; font-size: 10px; color: #7ef2d4;">ISOLATED &bull; SEEDED</td>
+                  </tr>
+                </table>
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td class="config-row config-key">UA + Sec-CH-UA</td>
+                    <td class="config-row config-val">Chrome 134 &middot; Windows 11 x64</td>
+                  </tr>
+                  <tr>
+                    <td class="config-row config-key">WebGL GPU</td>
+                    <td class="config-row config-val">ANGLE (NVIDIA RTX 3060 Direct3D11)</td>
+                  </tr>
+                  <tr>
+                    <td class="config-row config-key">CPU / RAM / Screen</td>
+                    <td class="config-row config-val">8 Cores &middot; 8 GB &middot; 1920&times;1080</td>
+                  </tr>
+                  <tr>
+                    <td class="config-row config-key">Entropy Seed</td>
+                    <td class="config-row config-accent">0x8F4C2A91 (Canvas &bull; Audio &bull; Rects)</td>
+                  </tr>
+                  <tr>
+                    <td class="config-row config-key">Geo + Route</td>
+                    <td class="config-row config-val">Europe/Berlin &middot; de-DE &middot; SOCKS5h Locked</td>
+                  </tr>
+                  <tr>
+                    <td class="config-row config-key" style="border-bottom:none; padding-bottom:0;">Scope</td>
+                    <td class="config-row config-accent" style="border-bottom:none; padding-bottom:0;">Pages + Iframes + Web Workers</td>
+                  </tr>
+                </table>
+              </div>
+
+              <!-- 3 Core Anti-Detect Pillars -->
+              <div class="feature-card">
+                <div class="feature-num">01 / DEEP HARDWARE &amp; ENTROPY CUSTOMISATION</div>
+                <p class="feature-title">Dial in every browser fingerprint parameter—or randomize in one click.</p>
+                <p class="feature-desc">
+                  Customize User-Agent, high-entropy <code style="font-family: ui-monospace, Menlo, monospace; font-size: 0.92em; background: #182348; color: #dbe2ff; padding: 1px 5px; border-radius: 4px;">Sec-CH-UA</code> Client Hints, WebGL vendor &amp; renderer, CPU concurrency, device memory, viewport geometry, MediaDevices, and deterministic 64-bit Canvas, Web Audio, and ClientRects noise seeds with native <code style="font-family: ui-monospace, Menlo, monospace; font-size: 0.92em; background: #182348; color: #dbe2ff; padding: 1px 5px; border-radius: 4px;">toString()</code> cloaking.
+                </p>
+              </div>
+
+              <div class="feature-card">
+                <div class="feature-num">02 / TRUE ISOLATION, COOKIE JARS &amp; GEO IDENTITIES</div>
+                <p class="feature-title">Zero cross-contamination across 10 or 1,000 profiles.</p>
+                <p class="feature-desc">
+                  Each profile owns a dedicated Chromium <code style="font-family: ui-monospace, Menlo, monospace; font-size: 0.92em; background: #182348; color: #dbe2ff; padding: 1px 5px; border-radius: 4px;">--user-data-dir</code>, isolated storage, offline-staged or live Netscape/JSON cookie jars, reusable city/GPS Geo Identities, and locked per-profile HTTP CONNECT or SOCKS5h proxies.
+                </p>
+              </div>
+
+              <div class="feature-card" style="margin-bottom: 26px;">
+                <div class="feature-num">03 / AI-READY &amp; 100% LOCAL-FIRST</div>
+                <p class="feature-title">Automate custom anti-detect configs without cloud bloat.</p>
+                <p class="feature-desc">
+                  Drive your custom-configured profiles manually in named windows, with built-in AI browser agents, or through 65 native MCP tools &amp; REST API—with unlimited local profiles and planned US$9.99/month subscriptions.
+                </p>
+              </div>
+
+              <!-- CTAs -->
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td>
+                    <a href="{{cta_url}}" class="cta-primary">{{cta_label | default: "Build Your First Custom Config &rarr;"}}</a>
+                  </td>
+                  <td>
+                    <a href="{{site_url}}#capabilities" class="cta-secondary">Explore all controls &nearr;</a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Status Strip -->
+          <tr>
+            <td class="status-strip">
+              UNLIMITED CUSTOM CONFIGS &middot; MACOS &amp; WINDOWS &middot; LOCAL-FIRST
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td class="footer">
+              <p style="margin: 0 0 8px 0;">
+                Hollow Anti-Detect Browser Workspace &middot; Available for macOS &amp; Windows &middot; Your configs, cookies, and encrypted proxies stay on your machine.
+              </p>
+              <p style="margin: 0 0 6px 0;">
+                &copy; 2026 Hollow &middot;
+                <a href="{{site_url}}#questions">FAQ</a> &middot;
+                <a href="{{unsubscribe_url}}">Unsubscribe in one click</a>
+              </p>
+              <p style="margin: 0; font-size: 11px; color: #646f94;">{{company_address}}</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

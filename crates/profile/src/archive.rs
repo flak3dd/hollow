@@ -447,8 +447,10 @@ pub fn unpack_with(
     limits: &Limits,
 ) -> Result<Manifest, ArchiveError> {
     let mut manifest = inspected.manifest.clone();
+    let had_proxy = manifest.profile.proxy_id.is_some() || manifest.profile.proxy_required;
     manifest.profile.id = ProfileId::new();
     manifest.profile.proxy_id = None;
+    manifest.profile.proxy_required = had_proxy;
     manifest.profile.observed_egress_ip = None;
 
     let data_dest = dest.join(DATA_DIR);

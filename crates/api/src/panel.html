@@ -114,8 +114,20 @@ button:hover { filter: brightness(1.08); }
   <header>
     <h1>Hollow</h1>
     <span class="sub" id="endpoint"></span>
+    <span class="grow"></span>
+    <button type="button" class="ghost" id="lock-btn" style="display:none">Lock</button>
   </header>
 
+  <section id="auth-gate">
+    <h2>Authentication Required</h2>
+    <form class="inline" id="auth-form" style="padding: var(--pad)">
+      <input type="password" id="auth-token-input" placeholder="Paste bearer token from api.token" autocomplete="off" required>
+      <button type="submit">Unlock</button>
+    </form>
+    <p class="status" id="auth-status">Enter your local API bearer token (or open from HollowApp).</p>
+  </section>
+
+  <div id="app-body" style="display:none">
   <section>
     <h2>Profiles</h2>
     <div id="profiles"><p class="empty">Loading&hellip;</p></div>
@@ -127,13 +139,13 @@ button:hover { filter: brightness(1.08); }
       <div class="inline" style="align-items: center">
         <select name="ua_preset" id="new-profile-ua-preset" style="flex: 0 0 13rem">
           <option value="">Default engine user agent</option>
-          <option value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36">Chrome 131 (Windows)</option>
-          <option value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36">Chrome 134 (Windows)</option>
-          <option value="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36">Chrome 131 (macOS)</option>
-          <option value="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36">Chrome 134 (macOS)</option>
-          <option value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0">Edge 131 (Windows)</option>
-          <option value="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36">Chrome 131 (Linux)</option>
-          <option value="Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36">Chrome 131 (Pixel 9)</option>
+          <option value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36">Chrome 157 (Windows)</option>
+          <option value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36">Chrome 158 (Windows)</option>
+          <option value="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36">Chrome 157 (macOS)</option>
+          <option value="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36">Chrome 158 (macOS)</option>
+          <option value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0">Edge 157 (Windows)</option>
+          <option value="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36">Chrome 157 (Linux)</option>
+          <option value="Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36">Chrome 157 (Pixel 9)</option>
         </select>
         <input name="user_agent" id="new-profile-ua" placeholder="User agent string (or pick preset)" autocomplete="off" style="font-family: ui-monospace, monospace; font-size: .8rem">
       </div>
@@ -151,7 +163,6 @@ button:hover { filter: brightness(1.08); }
       <select name="kind" style="flex:0 0 7rem">
         <option value="http">http</option>
         <option value="socks5">socks5</option>
-        <option value="wire_guard">wire_guard</option>
       </select>
       <input name="username" placeholder="user (optional)" autocomplete="off"
              style="flex:0 0 9rem">
@@ -167,12 +178,12 @@ button:hover { filter: brightness(1.08); }
     <div class="skins" id="skins"></div>
     <p class="status" id="skin-status">Changes apply on save. The panel reloads so the whole page re-renders.</p>
   </section>
+  </div>
 </div>
 
 <script>
-// Replaced by `panel.rs`. Refused there if it is not lower-case hex, so that a
-// token can never terminate this string literal.
-const TOKEN = "__HOLLOW_TOKEN__";
+const STORAGE_KEY = "hollow_panel_token";
+let sessionToken = sessionStorage.getItem(STORAGE_KEY) || "";
 
 const SKIN_FIELDS = ["theme", "accent", "radius", "density"];
 const ACCENTS = ["indigo", "teal", "amber", "rose", "moss", "slate"];
@@ -183,13 +194,13 @@ const ACCENT_HEX = {
 
 const UA_PRESETS = [
   { name: "Default engine user agent", value: "" },
-  { name: "Chrome 131 (Windows)", value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" },
-  { name: "Chrome 134 (Windows)", value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36" },
-  { name: "Chrome 131 (macOS)", value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" },
-  { name: "Chrome 134 (macOS)", value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36" },
-  { name: "Edge 131 (Windows)", value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0" },
-  { name: "Chrome 131 (Linux)", value: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" },
-  { name: "Chrome 131 (Pixel 9)", value: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36" },
+  { name: "Chrome 157 (Windows)", value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36" },
+  { name: "Chrome 158 (Windows)", value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36" },
+  { name: "Chrome 157 (macOS)", value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36" },
+  { name: "Chrome 158 (macOS)", value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36" },
+  { name: "Edge 157 (Windows)", value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0" },
+  { name: "Chrome 157 (Linux)", value: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36" },
+  { name: "Chrome 157 (Pixel 9)", value: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36" },
 ];
 
 // The server rendered the saved skin into the stylesheet. Reading it back out
@@ -219,8 +230,18 @@ function el(tag, props, children) {
   return n;
 }
 
+function setUnlockedUI(unlocked) {
+  document.getElementById("auth-gate").style.display = unlocked ? "none" : "";
+  document.getElementById("app-body").style.display = unlocked ? "" : "none";
+  document.getElementById("lock-btn").style.display = unlocked ? "" : "none";
+}
+
 async function api(method, path, body) {
-  const opts = { method, headers: { Authorization: "Bearer " + TOKEN } };
+  if (!sessionToken) {
+    setUnlockedUI(false);
+    throw new Error("Panel is locked — paste api.token to unlock.");
+  }
+  const opts = { method, headers: { Authorization: "Bearer " + sessionToken } };
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
@@ -229,6 +250,13 @@ async function api(method, path, body) {
   const text = await res.text();
   let parsed = null;
   try { parsed = text ? JSON.parse(text) : null; } catch (_) { /* not json */ }
+  if (res.status === 401 || res.status === 403) {
+    sessionToken = "";
+    sessionStorage.removeItem(STORAGE_KEY);
+    setUnlockedUI(false);
+    say(document.getElementById("auth-status"), "Token rejected — enter a valid bearer token.", true);
+    throw new Error("Authentication failed.");
+  }
   if (!res.ok) {
     const msg = parsed && (parsed.message || parsed.error)
       ? (parsed.message || parsed.error)
@@ -498,9 +526,68 @@ document.getElementById("new-proxy").addEventListener("submit", async (e) => {
 
 document.getElementById("endpoint").textContent = location.origin;
 renderSkins();
-refresh().catch((e) => {
-  say(document.getElementById("profile-status"), e.message, true);
+
+document.getElementById("lock-btn").addEventListener("click", () => {
+  sessionToken = "";
+  sessionStorage.removeItem(STORAGE_KEY);
+  setUnlockedUI(false);
+  say(document.getElementById("auth-status"), "Locked.", false);
 });
+
+document.getElementById("auth-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = document.getElementById("auth-token-input");
+  const candidate = (input.value || "").trim();
+  if (!candidate) return;
+  sessionToken = candidate;
+  try {
+    await api("GET", "/healthz");
+    sessionStorage.setItem(STORAGE_KEY, sessionToken);
+    input.value = "";
+    setUnlockedUI(true);
+    await refresh();
+  } catch (err) {
+    say(document.getElementById("auth-status"), err.message, true);
+  }
+});
+
+(async function bootPanel() {
+  let nonce = "";
+  if (location.hash && location.hash.startsWith("#bootstrap=")) {
+    nonce = decodeURIComponent(location.hash.slice("#bootstrap=".length)).trim();
+  }
+  if (nonce) {
+    history.replaceState(null, "", "/");
+    try {
+      const res = await fetch("/panel/exchange", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Hollow-Bootstrap": "1",
+        },
+        body: JSON.stringify({ nonce }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.session_token) {
+          sessionToken = data.session_token;
+          sessionStorage.setItem(STORAGE_KEY, sessionToken);
+        }
+      }
+    } catch (_) { /* fall back to manual unlock */ }
+  }
+  if (!sessionToken) {
+    setUnlockedUI(false);
+    return;
+  }
+  try {
+    await api("GET", "/healthz");
+    setUnlockedUI(true);
+    await refresh();
+  } catch (e) {
+    setUnlockedUI(false);
+  }
+})();
 </script>
 </body>
 </html>

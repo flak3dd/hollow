@@ -10,12 +10,20 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use time::OffsetDateTime;
 
+mod automation;
 mod cookies;
 mod crypto;
 mod identity;
 mod keys;
 mod proxy;
 
+pub use automation::{
+    decode_totp_secret, generate_totp_at, normalize_strict_origin, now_rfc3339, sha256_bytes,
+    sha256_hex, totp_from_key_bytes, validate_vault_alias, BatchStore, PendingSelectorHeal,
+    PlaybookStore, ScopedTokenRecord, ScopedTokenStore, ScheduleStore, SealedVaultMaterial,
+    StoredBatchRow, StoredPlaybookRow, StoredScheduleRow, StoredStepRow, StoredTaskRow,
+    TaskJournalStore, TokenCapabilities, VaultSecretRecord, VaultStore,
+};
 pub use cookies::{CookieStagingStore, StagedCookieImport};
 pub use crypto::{CryptoError, MasterKey, SecretBox};
 pub use identity::IdentityStore;
@@ -50,6 +58,10 @@ pub enum StoreError {
     #[error(transparent)]
     Domain(#[from] hollow_core::DomainError),
 
+    /// Input validation failure on a store record (vault alias/origin, token spec, etc.).
+    #[error("{0}")]
+    Validation(String),
+
     #[error(transparent)]
     Crypto(#[from] CryptoError),
 
@@ -68,6 +80,17 @@ pub enum StoreError {
         id: String,
         count: usize,
     },
+
+    /// Database was created by a newer release than this binary understands.
+    #[error("database schema version {found} is newer than max supported version {max_supported}")]
+    UnsupportedSchemaVersion { found: i64, max_supported: i64 },
+
+    /// Supplied master key does not match the key that sealed this database.
+    #[error(
+        "master key mismatch: this database was sealed with a different master key; \
+         refusing to open or modify it so existing credentials and key proof remain intact"
+    )]
+    MasterKeyMismatch,
 }
 
 /// The Rust half of a migration: reads and rewrites rows that SQL cannot
@@ -135,6 +158,10 @@ pub fn open(path: &Path, secrets: &SecretBox) -> Result<Connection, StoreError> 
         })?;
     }
     let conn = Connection::open(path)?;
+    // Verify schema version and master key compatibility BEFORE enabling WAL or
+    // running migrations so an incompatible or wrong-key open never mutates a
+    // single byte of an existing database.
+    preflight_compatibility(&conn, secrets)?;
     // WAL keeps readers from blocking the supervisor's writes.
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -147,10 +174,50 @@ pub fn open(path: &Path, secrets: &SecretBox) -> Result<Connection, StoreError> 
 /// Opens an in-memory database. Used by tests.
 pub fn open_in_memory(secrets: &SecretBox) -> Result<Connection, StoreError> {
     let conn = Connection::open_in_memory()?;
+    preflight_compatibility(&conn, secrets)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     migrate::apply(&conn, secrets)?;
     prove_the_key(&conn, secrets)?;
     Ok(conn)
+}
+
+/// Highest schema version supported by this binary.
+pub fn latest_schema_version() -> i64 {
+    MIGRATIONS.last().map(|m| m.version).unwrap_or(0)
+}
+
+/// Read-only compatibility gate executed before any pragma write or migration.
+fn preflight_compatibility(conn: &Connection, secrets: &SecretBox) -> Result<(), StoreError> {
+    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let max_supported = latest_schema_version();
+    if current < 0 || current > max_supported {
+        return Err(StoreError::UnsupportedSchemaVersion {
+            found: current,
+            max_supported,
+        });
+    }
+    if current >= 5 {
+        if key_proof(conn, secrets)? == KeyProof::Changed {
+            return Err(StoreError::MasterKeyMismatch);
+        }
+    } else if current >= 2 {
+        let sample: Option<(String, String)> = conn
+            .query_row(
+                "SELECT id, credentials FROM proxies WHERE credentials IS NOT NULL LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((id, sealed)) = sample {
+            if matches!(
+                proxy::open_credentials(secrets, &id, &sealed),
+                Err(StoreError::Crypto(CryptoError::Open))
+            ) {
+                return Err(StoreError::MasterKeyMismatch);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The `store_meta` row that proves which key this database belongs to.
@@ -195,26 +262,131 @@ pub fn key_proof(conn: &Connection, secrets: &SecretBox) -> Result<KeyProof, Sto
     }
 }
 
-/// Records (or re-records) the proof row and warns once when it changed.
+/// Verifies (or initializes on first open) the master-key proof row.
 ///
-/// The row is rewritten on a change rather than left alone, so the warning
-/// fires once per key change instead of once per start. That is the event
-/// worth reporting: it says when the key moved, not that it is still moved.
+/// Fails closed with [`StoreError::MasterKeyMismatch`] if an existing proof row
+/// does not open under `secrets`, preserving the original proof untouched. To
+/// intentionally rebind after losing a key, call [`rebind_master_key`].
 fn prove_the_key(conn: &Connection, secrets: &SecretBox) -> Result<(), StoreError> {
     match key_proof(conn, secrets)? {
         KeyProof::Same => Ok(()),
         KeyProof::FirstOpen => write_key_proof(conn, secrets),
-        KeyProof::Changed => {
-            // The consequence is specific and worth stating, because the
-            // user-facing symptom is a proxy that "stopped working": a value
-            // sealed under the previous key cannot be opened under this one,
-            // and the row is not damaged.
-            tracing::warn!(
-                "the master key changed since this database was last opened; \
-                 proxy credentials and other sealed values written under the \
-                 previous key can no longer be opened and will need re-entry"
-            );
-            write_key_proof(conn, secrets)
+        KeyProof::Changed => Err(StoreError::MasterKeyMismatch),
+    }
+}
+
+/// Explicitly rebinds a database at `path` to `new_secrets` after creating a
+/// verified backup copy alongside it (`<filename>.bak-<unix_ts>`).
+///
+/// Unreadable proxy credential blobs sealed under the lost key are cleared to
+/// `NULL` inside a single transaction (preserving proxy host/port rows so
+/// profiles stay wired and prompt for password re-entry), and the proof row is
+/// updated to `new_secrets`. Returns `(backup_path, cleared_credentials_count)`.
+pub fn rebind_master_key(
+    path: &Path,
+    new_secrets: &SecretBox,
+) -> Result<(std::path::PathBuf, usize), StoreError> {
+    let conn_check = Connection::open(path)?;
+    let current: i64 = conn_check.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let max_supported = latest_schema_version();
+    if current < 0 || current > max_supported {
+        return Err(StoreError::UnsupportedSchemaVersion {
+            found: current,
+            max_supported,
+        });
+    }
+    // Checkpoint WAL if present so the single-file backup is self-consistent.
+    let _ = conn_check.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    drop(conn_check);
+
+    let stamp = OffsetDateTime::now_utc().unix_timestamp();
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("hollow.db");
+    let backup_path = path.with_file_name(format!("{file_name}.bak-{stamp}"));
+    std::fs::copy(path, &backup_path).map_err(|e| StoreError::Migration {
+        index: 0,
+        message: format!(
+            "failed to create pre-rekey backup {}: {e}",
+            backup_path.display()
+        ),
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&backup_path, std::fs::Permissions::from_mode(0o600));
+    }
+    let orig_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let bak_len = std::fs::metadata(&backup_path)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if bak_len != orig_len {
+        return Err(StoreError::Migration {
+            index: 0,
+            message: "pre-rekey backup size verification failed".into(),
+        });
+    }
+
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    migrate::apply(&conn, new_secrets)?;
+
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let rekey_res = (|| -> Result<usize, StoreError> {
+        let mut stmt =
+            conn.prepare("SELECT id, credentials FROM proxies WHERE credentials IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut unreadable_ids = Vec::new();
+        for row in rows {
+            let (id, sealed) = row?;
+            if proxy::open_credentials(new_secrets, &id, &sealed).is_err() {
+                unreadable_ids.push(id);
+            }
+        }
+        drop(stmt);
+        for id in &unreadable_ids {
+            conn.execute("UPDATE proxies SET credentials = NULL WHERE id = ?1", [id])?;
+        }
+        let mut cleared_total = unreadable_ids.len();
+
+        // Also clear vault_secrets rows whose sealed_payload cannot open under the new key.
+        let has_vault: bool = conn
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'vault_secrets'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if has_vault {
+            let mut vstmt = conn.prepare("SELECT id FROM vault_secrets")?;
+            let vault_ids: Vec<String> = vstmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<_, _>>()?;
+            drop(vstmt);
+            let vault_store = VaultStore::new(&conn, new_secrets);
+            for vid in vault_ids {
+                if vault_store.get_by_id(&vid).is_err() {
+                    conn.execute("DELETE FROM vault_secrets WHERE id = ?1", [&vid])?;
+                    cleared_total += 1;
+                }
+            }
+        }
+
+        write_key_proof(&conn, new_secrets)?;
+        Ok(cleared_total)
+    })();
+
+    match rekey_res {
+        Ok(cleared) => {
+            conn.execute_batch("COMMIT")?;
+            Ok((backup_path, cleared))
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
         }
     }
 }
@@ -377,6 +549,116 @@ ALTER TABLE profiles DROP COLUMN persona_id;
 DROP TABLE IF EXISTS personas;
 "#;
 
+/// v7 persists a non-secret `proxy_required` policy flag on profiles so a
+/// profile that was proxied (including across archive export/import where
+/// `proxy_id` is cleared) never silently launches direct without explicit
+/// user approval.
+const V7_PROXY_REQUIRED: &str = r#"
+ALTER TABLE profiles ADD COLUMN proxy_required INTEGER NOT NULL DEFAULT 0;
+UPDATE profiles SET proxy_required = 1 WHERE proxy_id IS NOT NULL;
+"#;
+
+/// v8 adds durable persistence for Hollow's expanded automation plane:
+/// - `vault_secrets`: `SecretBox`-sealed site credentials & RFC 6238 TOTP seeds
+///   with strict `scheme://host[:port]` origin pinning.
+/// - `scoped_tokens`: SHA-256 hashed revocable automation tokens with profile
+///   ACLs, capability flags, rate limits, and optional expiry.
+/// - `automation_tasks` + `automation_steps`: crash-honest task records and
+///   two-phase step journals (`intent_logged` -> `completed` | `failed`).
+/// - `automation_playbooks`: hybrid deterministic + `agent_step` workflows with
+///   quarantined selector self-healing (`pending_heals_json`).
+/// - `automation_batches`: multi-profile fleet batch runs with idempotency keys.
+const V8_AUTOMATION_EXPANSION: &str = r#"
+CREATE TABLE IF NOT EXISTS vault_secrets (
+    id                       TEXT PRIMARY KEY NOT NULL,
+    alias                    TEXT NOT NULL UNIQUE,
+    primary_origin           TEXT NOT NULL,
+    allowed_origins          TEXT NOT NULL DEFAULT '[]',
+    profile_id               TEXT,
+    allow_non_password_input INTEGER NOT NULL DEFAULT 0,
+    sealed_payload           TEXT NOT NULL,
+    created_at               TEXT NOT NULL,
+    updated_at               TEXT NOT NULL,
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_vault_secrets_profile ON vault_secrets(profile_id);
+
+CREATE TABLE IF NOT EXISTS scoped_tokens (
+    id                 TEXT PRIMARY KEY NOT NULL,
+    name               TEXT NOT NULL,
+    token_prefix       TEXT NOT NULL,
+    token_sha256       TEXT NOT NULL UNIQUE,
+    allowed_profiles   TEXT NOT NULL DEFAULT '[]',
+    capabilities       TEXT NOT NULL,
+    rate_limit_per_min INTEGER NOT NULL DEFAULT 120,
+    expires_at         TEXT,
+    created_at         TEXT NOT NULL,
+    last_used_at       TEXT
+);
+
+CREATE TABLE IF NOT EXISTS automation_tasks (
+    id                 TEXT PRIMARY KEY NOT NULL,
+    profile_id         TEXT NOT NULL,
+    batch_id           TEXT,
+    playbook_id        TEXT,
+    idempotency_key    TEXT UNIQUE,
+    state              TEXT NOT NULL,
+    task               TEXT NOT NULL,
+    spec_json          TEXT NOT NULL,
+    closure_tier       TEXT NOT NULL DEFAULT 'auto',
+    human_gate_json    TEXT,
+    proof_results_json TEXT NOT NULL DEFAULT '[]',
+    result             TEXT,
+    error              TEXT,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_automation_tasks_profile ON automation_tasks(profile_id);
+CREATE INDEX IF NOT EXISTS idx_automation_tasks_state ON automation_tasks(state);
+
+CREATE TABLE IF NOT EXISTS automation_steps (
+    task_id    TEXT NOT NULL,
+    step_index INTEGER NOT NULL,
+    phase      TEXT NOT NULL,
+    action_json TEXT NOT NULL,
+    outcome    TEXT NOT NULL DEFAULT '',
+    url_before TEXT,
+    url_after  TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (task_id, step_index),
+    FOREIGN KEY (task_id) REFERENCES automation_tasks(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS automation_playbooks (
+    id                 TEXT PRIMARY KEY NOT NULL,
+    name               TEXT NOT NULL,
+    description        TEXT NOT NULL DEFAULT '',
+    version            INTEGER NOT NULL DEFAULT 1,
+    parameters_json    TEXT NOT NULL DEFAULT '[]',
+    steps_json         TEXT NOT NULL,
+    proofs_json        TEXT NOT NULL DEFAULT '[]',
+    on_locator_miss    TEXT NOT NULL DEFAULT 'quarantine_heal',
+    pending_heals_json TEXT NOT NULL DEFAULT '[]',
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS automation_batches (
+    id              TEXT PRIMARY KEY NOT NULL,
+    name            TEXT NOT NULL,
+    idempotency_key TEXT UNIQUE,
+    state           TEXT NOT NULL,
+    spec_json       TEXT NOT NULL,
+    partitions_json TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+"#;
+
 const MIGRATIONS: &[Migration] = &[
     Migration::sql_only(1, "initial", SCHEMA),
     Migration::with_data(
@@ -390,7 +672,34 @@ const MIGRATIONS: &[Migration] = &[
     Migration::sql_only(4, "cookie_staging", V4_COOKIE_STAGING),
     Migration::sql_only(5, "store_meta", V5_STORE_META),
     Migration::sql_only(6, "drop_personas", V6_DROP_PERSONAS),
+    Migration::sql_only(7, "proxy_required", V7_PROXY_REQUIRED),
+    Migration::sql_only(8, "automation_expansion", V8_AUTOMATION_EXPANSION),
+    Migration::sql_only(9, "automation_schedules", V9_AUTOMATION_SCHEDULES),
 ];
+
+/// Recurring schedule rows. The full [`crate::automation::ScheduleSpec`] is
+/// kept as JSON in one column rather than flattened: a schedule is read and
+/// written whole by the scheduler, and nothing filters on the inner fields,
+/// so a column per knob would buy nothing. `active` is the one exception
+/// because activation is the only field a dedicated endpoint toggles.
+const V9_AUTOMATION_SCHEDULES: &str = r#"
+CREATE TABLE IF NOT EXISTS automation_schedules (
+    id                 TEXT PRIMARY KEY NOT NULL,
+    name               TEXT NOT NULL,
+    profile_id         TEXT NOT NULL,
+    active             INTEGER NOT NULL DEFAULT 0,
+    idempotency_key    TEXT UNIQUE,
+    spec_json          TEXT NOT NULL,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_automation_schedules_profile
+    ON automation_schedules(profile_id);
+CREATE INDEX IF NOT EXISTS idx_automation_schedules_active
+    ON automation_schedules(active);
+"#;
 
 /// Adds a JSON column rather than a column per setting: the set of knobs a
 /// browser grows over time, and a migration per knob would not scale. The cost
@@ -493,8 +802,8 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
         "INSERT INTO profiles (id, name, identity_id, proxy_id, color,
                                max_width, max_height, min_width, min_height,
                                observed_egress_ip, created_at, updated_at,
-                               browser_settings)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+                               browser_settings, proxy_required)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
          ON CONFLICT(id) DO UPDATE SET
              name=excluded.name, identity_id=excluded.identity_id,
              proxy_id=excluded.proxy_id,
@@ -503,6 +812,7 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
              min_height=excluded.min_height,
              observed_egress_ip=excluded.observed_egress_ip,
              browser_settings=excluded.browser_settings,
+             proxy_required=excluded.proxy_required,
              updated_at=excluded.updated_at",
         params![
             p.id.to_string(),
@@ -521,6 +831,7 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
             // validation and its own defaults, so storing it verbatim keeps one
             // definition of what a setting means.
             serde_json::to_string(&p.settings).unwrap_or_else(|_| "{}".to_string()),
+            i64::from(p.proxy_required),
         ],
     )?;
     Ok(())
@@ -540,7 +851,8 @@ pub fn get_profile(conn: &Connection, id: &ProfileId) -> Result<Profile, StoreEr
     let mut stmt = conn.prepare(
         "SELECT id, name, identity_id, proxy_id, color,
                 max_width, max_height, min_width, min_height,
-                observed_egress_ip, created_at, updated_at, browser_settings
+                observed_egress_ip, created_at, updated_at, browser_settings,
+                proxy_required
          FROM profiles WHERE id = ?1",
     )?;
     let row = stmt
@@ -567,7 +879,8 @@ pub fn list_profiles(conn: &Connection) -> Result<Vec<Profile>, StoreError> {
     let mut stmt = conn.prepare(
         "SELECT id, name, identity_id, proxy_id, color,
                 max_width, max_height, min_width, min_height,
-                observed_egress_ip, created_at, updated_at, browser_settings
+                observed_egress_ip, created_at, updated_at, browser_settings,
+                proxy_required
          FROM profiles ORDER BY name COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([], row_to_profile)?;
@@ -618,6 +931,7 @@ fn row_to_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
         name: row.get(1)?,
         identity_id: opt_id(2)?.map(hollow_core::IdentityId::from_uuid),
         proxy_id: opt_id(3)?.map(ProxyId::from_uuid),
+        proxy_required: row.get::<_, i64>(13)? != 0,
         color: WindowColor::parse(row.get::<_, String>(4)?),
         geometry: WindowGeometry {
             max_width: row.get(5)?,
@@ -905,14 +1219,14 @@ mod tests {
         assert_eq!(key_proof(&conn, &secrets).unwrap(), KeyProof::Same);
     }
 
-    /// The fault this exists for: a master key that moved. Every sealed value
-    /// written under the old key is now unopenable, and nothing else in the
-    /// process would notice until a proxy credential failed to unseal.
+    /// Opening with a wrong master key or an unsupported newer schema must fail
+    /// closed BEFORE modifying any schema version, proof row, or credentials,
+    /// while explicit [`rebind_master_key`] creates a verified restorable backup
+    /// and rebinds cleanly.
     #[test]
-    fn a_changed_key_is_reported_and_the_proof_rebound() {
-        let dir = std::env::temp_dir().join(format!("hollow-keyproof-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("hollow.db");
+    fn wrong_key_and_newer_schema_fail_closed_without_mutating_the_store() {
+        let dir = TempDir::new("keyproof-failclosed");
+        let path = dir.0.join("hollow.db");
 
         let old = SecretBox::new(&MasterKey::from_bytes([1u8; 32]));
         let id = {
@@ -928,25 +1242,75 @@ mod tests {
             proxy.id
         };
 
-        let new = SecretBox::new(&MasterKey::from_bytes([2u8; 32]));
-        let conn = open(&path, &new).unwrap();
-        assert_eq!(
-            key_proof(&conn, &new).unwrap(),
-            KeyProof::Same,
-            "the proof is rebound to the new key, so the warning fires once per change"
+        // 1. Opening with a wrong key fails closed and preserves original proof & data.
+        let wrong = SecretBox::new(&MasterKey::from_bytes([2u8; 32]));
+        let err = match open(&path, &wrong) {
+            Ok(_) => panic!("wrong key should have been refused"),
+            Err(e) => e,
+        };
+        assert!(matches!(err, StoreError::MasterKeyMismatch), "got {err:?}");
+
+        // Reopening with the original key still works and decrypts "hunter2".
+        {
+            let conn = open(&path, &old).unwrap();
+            assert_eq!(key_proof(&conn, &old).unwrap(), KeyProof::Same);
+            let stored = ProxyStore::new(&conn, &old)
+                .get_with_credentials(&id)
+                .unwrap();
+            assert_eq!(
+                stored.config.credentials.as_ref().unwrap().password,
+                "hunter2"
+            );
+        }
+
+        // 2. Unsupported newer schema version fails closed without touching user_version.
+        let future_path = dir.0.join("future.db");
+        std::fs::copy(&path, &future_path).unwrap();
+        {
+            let raw = Connection::open(&future_path).unwrap();
+            raw.execute_batch(&format!(
+                "PRAGMA user_version = {}",
+                latest_schema_version() + 5
+            ))
+            .unwrap();
+        }
+        let future_err = match open(&future_path, &old) {
+            Ok(_) => panic!("future schema should have been refused"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(future_err, StoreError::UnsupportedSchemaVersion { .. }),
+            "got {future_err:?}"
         );
+        {
+            let raw = Connection::open(&future_path).unwrap();
+            assert_eq!(schema_version(&raw).unwrap(), latest_schema_version() + 5);
+        }
 
-        // The left-behind credential is the user-visible symptom: it cannot be
-        // opened under the new key, and the row itself is intact.
-        let err = ProxyStore::new(&conn, &new)
-            .get_with_credentials(&id)
-            .unwrap_err();
-        assert!(matches!(err, StoreError::Crypto(CryptoError::Open)));
+        // 3. Explicit rebind_master_key writes a verified restorable backup and rebinds.
+        let (backup_path, cleared) = rebind_master_key(&path, &wrong).unwrap();
+        assert_eq!(cleared, 1);
+        assert!(backup_path.is_file());
 
-        // And the row is genuinely rebound: the old key now disagrees.
-        assert_eq!(key_proof(&conn, &old).unwrap(), KeyProof::Changed);
+        // Rebound DB opens under `wrong` with summary intact and unreadable secret cleared.
+        {
+            let conn = open(&path, &wrong).unwrap();
+            assert_eq!(key_proof(&conn, &wrong).unwrap(), KeyProof::Same);
+            let summary = ProxyStore::new(&conn, &wrong).get_summary(&id).unwrap();
+            assert_eq!(summary.name, "residential");
+        }
 
-        let _ = std::fs::remove_dir_all(&dir);
+        // Backup still opens under `old` with "hunter2" intact!
+        {
+            let bak_conn = open(&backup_path, &old).unwrap();
+            let stored = ProxyStore::new(&bak_conn, &old)
+                .get_with_credentials(&id)
+                .unwrap();
+            assert_eq!(
+                stored.config.credentials.as_ref().unwrap().password,
+                "hunter2"
+            );
+        }
     }
 
     /// Reading the proof must not create it: `key_proof` is the question,
@@ -1129,9 +1493,10 @@ mod tests {
 
         let secrets = test_secrets();
         let conn = open(&db, &secrets).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 6);
+        assert_eq!(schema_version(&conn).unwrap(), latest_schema_version());
         let profile = get_profile(&conn, &profile_id).unwrap();
         assert_eq!(profile.name, "v5-user");
+        assert!(!profile.proxy_required);
         assert!(
             conn.prepare("SELECT * FROM personas LIMIT 1").is_err(),
             "personas table must be dropped at v6"

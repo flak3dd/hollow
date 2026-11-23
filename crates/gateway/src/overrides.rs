@@ -82,6 +82,15 @@ pub fn has_hardware_footprint(overrides: &PostLaunchOverrides) -> bool {
         || overrides.media_devices_spoof
 }
 
+/// Whether the document-start JS footprint script should be injected.
+///
+/// Injects whenever a custom User-Agent or any hardware/WebGL/noise override is
+/// configured so keyboard layout, OS font allowlists, and Navigator property
+/// version alignment stay coherent with the profile's claimed OS and browser.
+fn needs_footprint_script(overrides: &PostLaunchOverrides) -> bool {
+    has_hardware_footprint(overrides) || overrides.user_agent.is_some()
+}
+
 /// Applies every override to the client's own target, reporting the first that
 /// fails.
 ///
@@ -1009,6 +1018,33 @@ fn is_mobile_user_agent(ua: &str) -> bool {
         || lower.contains("android")
 }
 
+/// Parses the major Chromium version token from a `Chrome/NNN...` user-agent string.
+fn parse_chrome_major(ua: &str) -> Option<u32> {
+    let pos = ua.find("Chrome/")?;
+    let rest = &ua[pos + 7..];
+    let major = rest.split(['.', ' ', ';', ')']).next()?;
+    major.parse::<u32>().ok()
+}
+
+/// Maps a user-agent string to a lowercase target OS family token for font and
+/// keyboard normalization (`"windows"`, `"macos"`, `"linux"`, `"android"`, `"ios"`).
+fn derive_target_os(ua: &str) -> Option<&'static str> {
+    let lower = ua.to_ascii_lowercase();
+    if lower.contains("iphone") || lower.contains("ipad") || lower.contains("ipod") {
+        Some("ios")
+    } else if lower.contains("android") {
+        Some("android")
+    } else if lower.contains("windows") || lower.contains("win32") || lower.contains("win64") {
+        Some("windows")
+    } else if lower.contains("macintosh") || lower.contains("mac os x") {
+        Some("macos")
+    } else if lower.contains("linux") || lower.contains("x11") {
+        Some("linux")
+    } else {
+        None
+    }
+}
+
 /// Shared JavaScript helpers for hardware footprint and native-function cloaking.
 fn footprint_config_json(overrides: &PostLaunchOverrides) -> serde_json::Value {
     let raw64 = overrides.noise_seed.unwrap_or(0x9E37_79B9);
@@ -1034,9 +1070,13 @@ fn footprint_config_json(overrides: &PostLaunchOverrides) -> serde_json::Value {
         .as_deref()
         .map(derive_platform)
         .filter(|p| !p.is_empty());
+    let target_os: Option<&'static str> = overrides.user_agent.as_deref().and_then(derive_target_os);
+    let chrome_major: Option<u32> = overrides.user_agent.as_deref().and_then(parse_chrome_major);
     json!({
         "userAgent": overrides.user_agent,
         "platform": platform,
+        "targetOs": target_os,
+        "chromeMajor": chrome_major,
         "cores": overrides.hardware_concurrency,
         "memory": overrides.device_memory,
         "touchPoints": touch_points,
@@ -1055,17 +1095,18 @@ fn footprint_config_json(overrides: &PostLaunchOverrides) -> serde_json::Value {
 
 /// Builds the document-start hardware footprint script for `Page.addScriptToEvaluateOnNewDocument`.
 ///
-/// Returns `None` when no hardware or WebGL footprint fields are enabled so an
-/// unconfigured profile injects nothing into pages.
+/// Returns `None` when no hardware, WebGL, noise, or User-Agent overrides are
+/// enabled so an unconfigured profile injects nothing into pages.
 ///
 /// Stores state inside the IIFE closure (and a non-enumerable symbol on
 /// `Function.prototype.toString` rather than any `window` global), uses
 /// concise object-method wrappers so `.prototype` is `undefined` and
-/// `.name`/`.length` match V8 built-ins, and clones canvases offscreen in
-/// `toDataURL`/`toBlob` so repeat readbacks remain consistent without mutating
-/// or un-XORing live canvas pixels.
+/// `.name`/`.length` match V8 built-ins, protects WebGL canvases from 2D canvas
+/// noise, normalizes `Keyboard.getLayoutMap` to standard 48-key US-QWERTY,
+/// normalizes JS font probes to the claimed OS's stock font set, and aligns
+/// `Navigator.prototype` properties with the claimed Chrome major version.
 pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String> {
-    if !has_hardware_footprint(overrides) {
+    if !needs_footprint_script(overrides) {
         return None;
     }
 
@@ -1112,6 +1153,83 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     }});
   }};
   const noisedAudio = new WeakMap();
+  const webglCanvases = new WeakSet();
+  const US_QWERTY_ENTRIES = [
+    ['Backquote', '`'], ['Digit1', '1'], ['Digit2', '2'], ['Digit3', '3'], ['Digit4', '4'],
+    ['Digit5', '5'], ['Digit6', '6'], ['Digit7', '7'], ['Digit8', '8'], ['Digit9', '9'],
+    ['Digit0', '0'], ['Minus', '-'], ['Equal', '='], ['KeyQ', 'q'], ['KeyW', 'w'],
+    ['KeyE', 'e'], ['KeyR', 'r'], ['KeyT', 't'], ['KeyY', 'y'], ['KeyU', 'u'],
+    ['KeyI', 'i'], ['KeyO', 'o'], ['KeyP', 'p'], ['BracketLeft', '['], ['BracketRight', ']'],
+    ['Backslash', '\\'], ['KeyA', 'a'], ['KeyS', 's'], ['KeyD', 'd'], ['KeyF', 'f'],
+    ['KeyG', 'g'], ['KeyH', 'h'], ['KeyJ', 'j'], ['KeyK', 'k'], ['KeyL', 'l'],
+    ['Semicolon', ';'], ['Quote', "'"], ['KeyZ', 'z'], ['KeyX', 'x'], ['KeyC', 'c'],
+    ['KeyV', 'v'], ['KeyB', 'b'], ['KeyN', 'n'], ['KeyM', 'm'], ['Comma', ','],
+    ['Period', '.'], ['Slash', '/']
+  ];
+  const OS_FONTS = {{
+    windows: new Set([
+      'arial', 'arial black', 'bahnschrift', 'calibri', 'cambria', 'cambria math',
+      'candara', 'comic sans ms', 'consolas', 'constantia', 'corbel', 'courier',
+      'courier new', 'ebrima', 'franklin gothic medium', 'gabriola', 'gadugi',
+      'georgia', 'helvetica', 'hololens mdl2 assets', 'impact', 'ink free',
+      'javanese text', 'leelawadee ui', 'lucida console', 'lucida sans unicode',
+      'malgun gothic', 'marlett', 'microsoft himalaya', 'microsoft jhenghei',
+      'microsoft new tai lue', 'microsoft phagspa', 'microsoft sans serif',
+      'microsoft tai le', 'microsoft yahei', 'microsoft yi baiti', 'mingliu-extb',
+      'mongolian baiti', 'ms gothic', 'mv boli', 'myanmar text', 'nirmala ui',
+      'palatino linotype', 'segoe mdl2 assets', 'segoe print', 'segoe script',
+      'segoe ui', 'segoe ui emoji', 'segoe ui historic', 'segoe ui symbol',
+      'simsun', 'sitka', 'sylfaen', 'symbol', 'tahoma', 'times', 'times new roman',
+      'trebuchet ms', 'verdana', 'webdings', 'wingdings', 'yu gothic'
+    ]),
+    macos: new Set([
+      'american typewriter', 'andale mono', 'apple braille', 'apple chancery',
+      'apple color emoji', 'apple sd gothic neo', 'apple symbols', 'applegothic',
+      'applemyungjo', 'arial', 'arial black', 'arial hebrew', 'arial narrow',
+      'arial rounded mt bold', 'arial unicode ms', 'avenir', 'avenir next',
+      'avenir next condensed', 'ayuthaya', 'baghdad', 'bangla mn', 'bangla sangam mn',
+      'baskerville', 'beirut', 'big caslon', 'bodoni 72', 'bodoni 72 oldstyle',
+      'bodoni 72 smallcaps', 'bradley hand', 'brush script mt', 'chalkboard',
+      'chalkboard se', 'chalkduster', 'charter', 'cochin', 'comic sans ms',
+      'copperplate', 'corsiva hebrew', 'courier', 'courier new', 'damascus',
+      'decotype naskh', 'devanagari mn', 'devanagari sangam mn', 'didot',
+      'din alternate', 'din condensed', 'euphemia ucas', 'farah', 'futura',
+      'galvji', 'geeza pro', 'geneva', 'georgia', 'gill sans', 'gujarati mn',
+      'gujarati sangam mn', 'gurmukhi mn', 'gurmukhi mt', 'gurmukhi sangam mn',
+      'heiti sc', 'heiti tc', 'helvetica', 'helvetica neue', 'herculanum',
+      'hiragino maru gothic pro', 'hiragino mincho pro', 'hiragino sans',
+      'hoefler text', 'impact', 'inai mathi', 'kailasa', 'kannada mn',
+      'kannada sangam mn', 'kefa', 'khmer mn', 'khmer sangam mn', 'kohinoor bangla',
+      'kohinoor devanagari', 'kohinoor gujarati', 'kohinoor telugu', 'kokonor',
+      'krungthep', 'kufistandardgk', 'lao mn', 'lao sangam mn', 'lucida grande',
+      'luminari', 'malayalam mn', 'malayalam sangam mn', 'marker felt', 'menlo',
+      'microsoft sans serif', 'mishafi', 'monaco', 'mshtakan', 'mukta mahee',
+      'muna', 'myanmar mn', 'myanmar sangam mn', 'nadeem', 'new peninim mt',
+      'noteworthy', 'noto nastaliq urdu', 'noto sans kannada', 'noto sans myanmar',
+      'noto sans oriya', 'optima', 'oriya mn', 'oriya sangam mn', 'palatino',
+      'papyrus', 'party let', 'phosphate', 'pingfang hk', 'pingfang sc',
+      'pingfang tc', 'plantagenet cherokee', 'pt mono', 'pt sans', 'pt serif',
+      'raanana', 'rockwell', 'sana', 'sathu', 'savoye let', 'sf mono', 'sf pro',
+      'shree devanagari 714', 'signpainter', 'silom', 'sinhala mn',
+      'sinhala sangam mn', 'skia', 'snell roundhand', 'songti sc', 'songti tc',
+      'stsong', 'sukhumvit set', 'symbol', 'tahoma', 'tamil mn', 'tamil sangam mn',
+      'telugu mn', 'telugu sangam mn', 'thonburi', 'times', 'times new roman',
+      'trattatello', 'trebuchet ms', 'verdana', 'webdings', 'wingdings',
+      'wingdings 2', 'wingdings 3', 'zapf dingbats', 'zapfino'
+    ])
+  }};
+  const GENERIC_FONTS = new Set([
+    'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
+    'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong'
+  ]);
+  const fontHash = (name) => {{
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < name.length; i++) {{
+      h ^= name.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }}
+    return h;
+  }};
   const state = {{
     cfg: nextCfg,
     webglPatched: false,
@@ -1119,6 +1237,8 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     audioPatched: false,
     rectsPatched: false,
     mediaPatched: false,
+    keyboardPatched: false,
+    fontsPatched: false,
     apply(cfg) {{
       this.cfg = cfg;
       if (typeof Navigator !== 'undefined' && Navigator.prototype) {{
@@ -1131,6 +1251,171 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
         if (cfg.cores != null) defineGetter(Navigator.prototype, 'hardwareConcurrency', cfg.cores);
         if (cfg.memory != null) defineGetter(Navigator.prototype, 'deviceMemory', cfg.memory);
         if (cfg.touchPoints != null) defineGetter(Navigator.prototype, 'maxTouchPoints', cfg.touchPoints);
+        if (cfg.chromeMajor != null && cfg.chromeMajor < 150) {{
+          try {{ delete Navigator.prototype.cpuPerformance; }} catch (_) {{}}
+        }}
+        if (cfg.chromeMajor != null && cfg.chromeMajor < 132) {{
+          try {{ delete Navigator.prototype.devicePosture; }} catch (_) {{}}
+        }}
+      }}
+      if (!this.keyboardPatched && typeof Keyboard !== 'undefined' && Keyboard.prototype && typeof Keyboard.prototype.getLayoutMap === 'function') {{
+        this.keyboardPatched = true;
+        const wrappedGetLayoutMap = markNative(({{
+          getLayoutMap() {{
+            const backing = new Map(US_QWERTY_ENTRIES);
+            const proto = (typeof KeyboardLayoutMap !== 'undefined' && KeyboardLayoutMap.prototype)
+              ? KeyboardLayoutMap.prototype
+              : Object.prototype;
+            const view = Object.create(proto);
+            Object.defineProperties(view, {{
+              size: {{
+                get: markNative(Object.getOwnPropertyDescriptor({{ get size() {{ return backing.size; }} }}, 'size').get, 'get size'),
+                enumerable: true,
+                configurable: true
+              }},
+              get: {{
+                value: markNative(({{ get(k) {{ return backing.get(k); }} }}).get, 'get'),
+                writable: true, enumerable: false, configurable: true
+              }},
+              has: {{
+                value: markNative(({{ has(k) {{ return backing.has(k); }} }}).has, 'has'),
+                writable: true, enumerable: false, configurable: true
+              }},
+              keys: {{
+                value: markNative(({{ keys() {{ return backing.keys(); }} }}).keys, 'keys'),
+                writable: true, enumerable: false, configurable: true
+              }},
+              values: {{
+                value: markNative(({{ values() {{ return backing.values(); }} }}).values, 'values'),
+                writable: true, enumerable: false, configurable: true
+              }},
+              entries: {{
+                value: markNative(({{ entries() {{ return backing.entries(); }} }}).entries, 'entries'),
+                writable: true, enumerable: false, configurable: true
+              }},
+              forEach: {{
+                value: markNative(({{
+                  forEach(cb, thisArg) {{
+                    backing.forEach((v, k) => cb.call(thisArg, v, k, view));
+                  }}
+                }}).forEach, 'forEach'),
+                writable: true, enumerable: false, configurable: true
+              }},
+              [Symbol.iterator]: {{
+                value: markNative(({{ [Symbol.iterator]() {{ return backing.entries(); }} }})[Symbol.iterator], 'entries'),
+                writable: true, enumerable: false, configurable: true
+              }}
+            }});
+            return Promise.resolve(view);
+          }}
+        }}).getLayoutMap, 'getLayoutMap');
+        Object.defineProperty(Keyboard.prototype, 'getLayoutMap', {{
+          value: wrappedGetLayoutMap,
+          writable: true,
+          configurable: true
+        }});
+      }}
+      if (!this.fontsPatched && (cfg.targetOs === 'windows' || cfg.targetOs === 'macos') && typeof HTMLElement !== 'undefined' && HTMLElement.prototype) {{
+        this.fontsPatched = true;
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+        if (wDesc && typeof wDesc.get === 'function' && hDesc && typeof hDesc.get === 'function') {{
+          const origW = wDesc.get;
+          const origH = hDesc.get;
+          let inMeasure = false;
+          const parseProbe = (el) => {{
+            if (!el || !el.style || el.childElementCount !== 0) return null;
+            const ff = el.style.fontFamily;
+            if (!ff || ff.indexOf(',') === -1) return null;
+            const parts = ff.split(',');
+            if (parts.length !== 2) return null;
+            const fallback = parts[1].trim().toLowerCase();
+            if (!GENERIC_FONTS.has(fallback)) return null;
+            const candidate = parts[0].trim().replace(/^['"]|['"]$/g, '').trim().toLowerCase();
+            if (!candidate || GENERIC_FONTS.has(candidate)) return null;
+            return {{ ff, candidate, fallback }};
+          }};
+          const isLoadedWebFont = (candidate) => {{
+            try {{
+              if (typeof document !== 'undefined' && document.fonts) {{
+                for (const face of document.fonts) {{
+                  if (face && face.status === 'loaded') {{
+                    const fam = String(face.family || '').replace(/^['"]|['"]$/g, '').trim().toLowerCase();
+                    if (fam === candidate) return true;
+                  }}
+                }}
+              }}
+            }} catch (_) {{}}
+            return false;
+          }};
+          const measureDim = (el, origGetter, isWidth) => {{
+            if (inMeasure) return origGetter.call(el);
+            const os = state.cfg.targetOs;
+            const allow = os && OS_FONTS[os];
+            if (!allow) return origGetter.call(el);
+            const probe = parseProbe(el);
+            if (!probe || isLoadedWebFont(probe.candidate)) return origGetter.call(el);
+            inMeasure = true;
+            try {{
+              const allowed = allow.has(probe.candidate);
+              if (!allowed) {{
+                el.style.fontFamily = probe.fallback;
+                const base = origGetter.call(el);
+                el.style.fontFamily = probe.ff;
+                return base;
+              }}
+              const actual = origGetter.call(el);
+              if (os === 'windows' && isWidth) {{
+                el.style.fontFamily = probe.fallback;
+                const baseW = origW.call(el);
+                const baseH = origH.call(el);
+                el.style.fontFamily = probe.ff;
+                const actualH = origH.call(el);
+                if (actual === baseW && actualH === baseH && actual > 0) {{
+                  return actual + 1 + (fontHash(probe.candidate) % 5);
+                }}
+              }}
+              return actual;
+            }} finally {{
+              inMeasure = false;
+            }}
+          }};
+          Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {{
+            get: markNative(Object.getOwnPropertyDescriptor({{
+              get offsetWidth() {{ return measureDim(this, origW, true); }}
+            }}, 'offsetWidth').get, 'get offsetWidth'),
+            enumerable: true,
+            configurable: true
+          }});
+          Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {{
+            get: markNative(Object.getOwnPropertyDescriptor({{
+              get offsetHeight() {{ return measureDim(this, origH, false); }}
+            }}, 'offsetHeight').get, 'get offsetHeight'),
+            enumerable: true,
+            configurable: true
+          }});
+        }}
+        if (typeof FontFaceSet !== 'undefined' && FontFaceSet.prototype && typeof FontFaceSet.prototype.check === 'function') {{
+          const origCheck = FontFaceSet.prototype.check;
+          Object.defineProperty(FontFaceSet.prototype, 'check', {{
+            value: markNative(({{
+              check(font, text) {{
+                const os = state.cfg.targetOs;
+                const allow = os && OS_FONTS[os];
+                if (allow && typeof font === 'string') {{
+                  const m = font.match(/(?:^|\s)(?:"([^"]+)"|'([^']+)'|([A-Za-z][A-Za-z0-9 -]+))$/);
+                  const fam = (m && (m[1] || m[2] || m[3]) || '').trim().toLowerCase();
+                  if (fam && !GENERIC_FONTS.has(fam)) {{
+                    return allow.has(fam);
+                  }}
+                }}
+                return origCheck.apply(this, arguments);
+              }}
+            }}).check, 'check'),
+            writable: true,
+            configurable: true
+          }});
+        }}
       }}
       if (typeof NetworkInformation !== 'undefined' && NetworkInformation.prototype) {{
         defineGetter(NetworkInformation.prototype, 'downlink', 10);
@@ -1179,6 +1464,22 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
       }}
       if (!this.canvasPatched && cfg.canvasNoise && typeof CanvasRenderingContext2D !== 'undefined') {{
         this.canvasPatched = true;
+        if (typeof HTMLCanvasElement !== 'undefined' && typeof HTMLCanvasElement.prototype.getContext === 'function') {{
+          const origGetContext = HTMLCanvasElement.prototype.getContext;
+          Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {{
+            value: markNative(({{
+              getContext(type) {{
+                const res = origGetContext.apply(this, arguments);
+                if (res && typeof type === 'string' && type.toLowerCase().indexOf('webgl') !== -1) {{
+                  webglCanvases.add(this);
+                }}
+                return res;
+              }}
+            }}).getContext, 'getContext'),
+            writable: true,
+            configurable: true
+          }});
+        }}
         const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
         const perturbImageData = (img) => {{
           const c = state.cfg;
@@ -1202,7 +1503,7 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
           configurable: true
         }});
         const cloneNoisedCanvas = (sourceCanvas) => {{
-          if (!sourceCanvas || sourceCanvas.width <= 0 || sourceCanvas.height <= 0 || typeof document === 'undefined') return null;
+          if (!sourceCanvas || webglCanvases.has(sourceCanvas) || sourceCanvas.width <= 0 || sourceCanvas.height <= 0 || typeof document === 'undefined') return null;
           try {{
             const clone = document.createElement('canvas');
             clone.width = sourceCanvas.width;
@@ -1224,7 +1525,7 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
           const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
           const wrappedToDataURL = markNative(({{
             toDataURL() {{
-              if (state.cfg.canvasNoise) {{
+              if (state.cfg.canvasNoise && !webglCanvases.has(this)) {{
                 const clone = cloneNoisedCanvas(this);
                 if (clone) return origToDataURL.apply(clone, arguments);
               }}
@@ -1240,7 +1541,7 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
             const origToBlob = HTMLCanvasElement.prototype.toBlob;
             const wrappedToBlob = markNative(({{
               toBlob(callback) {{
-                if (state.cfg.canvasNoise) {{
+                if (state.cfg.canvasNoise && !webglCanvases.has(this)) {{
                   const clone = cloneNoisedCanvas(this);
                   if (clone) return origToBlob.apply(clone, arguments);
                 }}
@@ -1419,7 +1720,7 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
 /// Builds a worker-safe footprint script (`WorkerNavigator` and `OffscreenCanvas`
 /// WebGL) evaluated in Dedicated, Shared, and Service Worker contexts.
 pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<String> {
-    if !has_hardware_footprint(overrides) {
+    if !needs_footprint_script(overrides) {
         return None;
     }
     let cfg = footprint_config_json(overrides);
@@ -1462,6 +1763,9 @@ pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<
     if (cfg.platform != null) defineGetter(WorkerNavigator.prototype, 'platform', cfg.platform);
     if (cfg.cores != null) defineGetter(WorkerNavigator.prototype, 'hardwareConcurrency', cfg.cores);
     if (cfg.memory != null) defineGetter(WorkerNavigator.prototype, 'deviceMemory', cfg.memory);
+    if (cfg.chromeMajor != null && cfg.chromeMajor < 150) {{
+      try {{ delete WorkerNavigator.prototype.cpuPerformance; }} catch (_) {{}}
+    }}
   }}
   if (cfg.webglVendor != null || cfg.webglRenderer != null) {{
     const patchGL = (proto) => {{
@@ -1779,5 +2083,29 @@ mod tests {
         assert!(worker_script.contains("WorkerNavigator"));
         assert!(worker_script.contains("WebGLRenderingContext"));
         assert!(build_worker_footprint_script(&PostLaunchOverrides::default()).is_none());
+    }
+
+    #[test]
+    fn footprint_script_normalizes_keyboard_fonts_navigator_and_protects_webgl_canvas() {
+        let o = PostLaunchOverrides {
+            user_agent: Some(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+                    .into(),
+            ),
+            canvas_noise: true,
+            ..Default::default()
+        };
+        let script = build_footprint_script(&o).expect("UA alone triggers footprint alignment");
+        assert!(script.contains("\"targetOs\":\"windows\""));
+        assert!(script.contains("\"chromeMajor\":134"));
+        assert!(script.contains("US_QWERTY_ENTRIES"));
+        assert!(script.contains("KeyboardLayoutMap"));
+        assert!(script.contains("delete Navigator.prototype.cpuPerformance"));
+        assert!(script.contains("webglCanvases"));
+        assert!(script.contains("OS_FONTS"));
+        assert!(script.contains("offsetWidth"));
+
+        let worker_script = build_worker_footprint_script(&o).expect("worker script");
+        assert!(worker_script.contains("delete WorkerNavigator.prototype.cpuPerformance"));
     }
 }

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="supported-color-schemes" content="dark light" />
+  <title>{{subject | default: "Inside Hollow's Custom Anti-Detect Config Engine"}}</title>
+  <style>
+    body, table, td, p, a { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+    body {
+      margin: 0 !important;
+      padding: 0 !important;
+      background-color: #060913;
+      color: #eef1ff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif;
+    }
+    .wrapper { width: 100%; background-color: #060913; padding: 36px 14px; }
+    .container {
+      width: 100%;
+      max-width: 580px;
+      margin: 0 auto;
+      background-color: #0d1325;
+      border: 1px solid #202c54;
+      border-radius: 16px;
+      overflow: hidden;
+    }
+    .tag {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: #8f9bff;
+    }
+    .h1 {
+      margin: 10px 0 12px 0;
+      font-size: 28px;
+      line-height: 1.18;
+      font-weight: 700;
+      color: #ffffff;
+    }
+    .section-block {
+      border-top: 1px solid #1c274a;
+      padding-top: 20px;
+      margin-top: 20px;
+    }
+    .section-title {
+      margin: 4px 0 8px 0;
+      font-size: 17px;
+      font-weight: 600;
+      color: #ffffff;
+    }
+    .section-copy {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.6;
+      color: #aeb8dc;
+    }
+    .text-cta {
+      display: inline-block;
+      margin-top: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #96a2ff !important;
+      text-decoration: none;
+    }
+    .footer {
+      padding: 22px 30px 28px 30px;
+      background-color: #080d1b;
+      border-top: 1px solid #1b2442;
+      font-size: 12px;
+      line-height: 1.6;
+      color: #7882a8;
+    }
+    .footer a { color: #9ba6ff; text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
+    {{preheader | default: "How Hollow customizes WebGL, Client Hints, 64-bit noise seeds, Workers, Geo Identities & Cookie Jars per profile."}}&#8199;&#65279;&#847;
+  </div>
+
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="wrapper">
+    <tr>
+      <td align="center">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="580" class="container">
+          <tr>
+            <td style="padding: 28px 30px 28px 30px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom: 18px;">
+                <tr>
+                  <td style="font-size: 18px; font-weight: 700; color: #ffffff;">hollow<span style="color:#5b6cff;">.</span></td>
+                  <td align="right" class="tag">ANTI-DETECT LAB / {{issue_number | default: "01"}}</td>
+                </tr>
+              </table>
+
+              <div class="tag">&#9679; CUSTOM CONFIG ARCHITECTURE</div>
+              <h1 class="h1">{{headline | default: "Anatomy of a unique Hollow anti-detect config."}}</h1>
+              <p class="section-copy">
+                Swapping a User-Agent string isn’t anti-detect—it’s a red flag if your GPU, Client Hints, Workers, and timezone still leak your host machine. Here is how Hollow lets you customize every layer of a browser identity:
+              </p>
+
+              <div class="section-block">
+                <div class="tag">01 / HARDWARE, WEBGL &amp; CLIENT HINTS</div>
+                <h2 class="section-title">Custom GPUs, CPU/RAM &amp; matched Sec-CH-UA metadata</h2>
+                <p class="section-copy">
+                  Pick from crowd-blending Windows, macOS, Linux, or Android blueprints—or type your own custom WebGL vendor/renderer, logical CPU cores, RAM, and screen dimensions. Hollow automatically aligns <code style="font-family: ui-monospace, Menlo, monospace; font-size: 0.92em; background: #182348; color: #dbe2ff; padding: 1px 5px; border-radius: 4px;">navigator.platform</code> and high-entropy Client Hints across every tab, iframe, and Web Worker.
+                </p>
+                <a href="{{cta_url}}#capabilities" class="text-cta">Explore Hardware &amp; WebGL configs &rarr;</a>
+              </div>
+
+              <div class="section-block">
+                <div class="tag">02 / PERSISTENT PER-PROFILE NOISE SEEDS</div>
+                <h2 class="section-title">Unique Canvas, Audio &amp; ClientRects signatures that stick</h2>
+                <p class="section-copy">
+                  Randomizing canvas hashes on every page reload screams "spoofed." Hollow assigns each profile its own customizable 64-bit entropy seed—perturbing Canvas 2D, Web Audio, and DOM ClientRects identically across sessions for that profile while keeping every profile unique, complete with native <code style="font-family: ui-monospace, Menlo, monospace; font-size: 0.92em; background: #182348; color: #dbe2ff; padding: 1px 5px; border-radius: 4px;">Function.prototype.toString</code> cloaking.
+                </p>
+                <a href="{{cta_url}}#inside" class="text-cta">See the Fingerprint Studio &rarr;</a>
+              </div>
+
+              <div class="section-block">
+                <div class="tag">03 / NETWORK, GEO &amp; STAGED COOKIE CONFIGS</div>
+                <h2 class="section-title">Locked SOCKS5h routes, GPS/Timezone Identities &amp; offline cookies</h2>
+                <p class="section-copy">
+                  Bind each config to its own HTTP CONNECT or SOCKS5h proxy with WebRTC UDP &amp; QUIC suppression, attach reusable city Geo Identities, and pre-stage encrypted Netscape or JSON cookies before Chrome even opens.
+                </p>
+                <a href="{{cta_url}}" class="text-cta">Download Hollow &amp; start configuring &rarr;</a>
+              </div>
+            </td>
+          </tr>
+
+          <tr>
+            <td class="footer">
+              <p style="margin: 0 0 6px 0;">
+                &copy; 2026 Hollow Anti-Detect Browser &middot; macOS &amp; Windows &middot;
+                <a href="{{site_url}}#questions">FAQ</a> &middot;
+                <a href="{{unsubscribe_url}}">Unsubscribe</a>
+              </p>
+              <p style="margin: 0; font-size: 11px; color: #646f94;">{{company_address}}</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

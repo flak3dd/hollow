@@ -115,9 +115,14 @@ impl Toolset {
         &self,
         Parameters(args): Parameters<ReplaceProxy>,
     ) -> Result<CallToolResult, McpError> {
+        let id = proxy_id(&args.id)?;
+        self.launcher
+            .ensure_proxy_mutable(&self.service, &id)
+            .await
+            .map_err(lookup)?;
         let view = self
             .service
-            .update_proxy(&proxy_id(&args.id)?, args.proxy)
+            .update_proxy(&id, args.proxy)
             .await
             .map_err(lookup)?;
         ok(serde_json::to_value(view).map_err(internal)?)
@@ -129,10 +134,12 @@ impl Toolset {
         &self,
         Parameters(args): Parameters<ByProxyId>,
     ) -> Result<CallToolResult, McpError> {
-        self.service
-            .delete_proxy(&proxy_id(&args.id)?)
+        let id = proxy_id(&args.id)?;
+        self.launcher
+            .ensure_proxy_mutable(&self.service, &id)
             .await
             .map_err(lookup)?;
+        self.service.delete_proxy(&id).await.map_err(lookup)?;
         ok(json!({ "deleted": true }))
     }
 
@@ -260,6 +267,11 @@ impl Toolset {
     ) -> Result<CallToolResult, McpError> {
         let UpdateProfile { id, spec } = input;
         let pid = profile_id(&id)?;
+        let existing = self.service.get_profile(&pid).await.map_err(lookup)?;
+        self.launcher
+            .ensure_profile_route_mutable(&existing, &spec)
+            .await
+            .map_err(invalid)?;
         let profile = self
             .service
             .update_profile(&pid, spec)
@@ -291,6 +303,7 @@ impl Toolset {
             .map_err(|e| internal(e.to_string()))?;
         self.service.delete_profile(&id).await.map_err(lookup)?;
         self.launcher.forget_branding(&id);
+        self.launcher.forget_profile_data(&id);
         ok(json!({ "deleted": true }))
     }
 
@@ -329,9 +342,13 @@ impl Toolset {
         {
             Ok(l) => {
                 // The browser is up: drain staged cookie imports (an import
-                // made while the profile was stopped) before answering, so
-                // the jar is ready when the model sees the launch result.
+                // made while the profile was stopped) before navigating to the
+                // homepage so overrides and cookies are active before the first
+                // network request.
                 crate::cookies::apply_staged(&self.service, &self.launcher, &id).await;
+                self.launcher
+                    .open_homepage(&id, profile.settings.homepage.as_deref())
+                    .await;
                 ok(json!(l))
             }
             // Surfaced as tool output rather than a protocol error: a missing
@@ -612,6 +629,389 @@ impl Toolset {
         let view = self.agents.set_config(input).await.map_err(agent_error)?;
         ok(json!(view))
     }
+
+    /// Resumes a task paused in `awaiting_human` after operator verification.
+    #[tool]
+    pub async fn resume_task(
+        &self,
+        Parameters(args): Parameters<ResumeTaskArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = task_id(&args.id)?;
+        let view = self
+            .agents
+            .resume(
+                &id,
+                crate::agent::ResumeTaskRequest {
+                    operator_note: args.operator_note,
+                },
+            )
+            .await
+            .map_err(agent_error)?;
+        ok(json!(view))
+    }
+
+    // ---- secret vault (handles & metadata only, never secret values) ----
+
+    /// Lists configured vault secrets and their `{{secret:alias.field}}` handles.
+    /// Secret values (passwords, TOTP seeds, tokens) are never returned.
+    #[tool]
+    pub async fn list_vault_secrets(&self) -> Result<CallToolResult, McpError> {
+        let list = self.service.list_vault_secrets().await.map_err(internal)?;
+        ok(json!(list))
+    }
+
+    /// Stores a new encrypted vault secret bound to strict HTTPS origins.
+    #[tool]
+    pub async fn create_vault_secret(
+        &self,
+        Parameters(input): Parameters<crate::vault::VaultSecretInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self
+            .service
+            .create_vault_secret(input)
+            .await
+            .map_err(invalid)?;
+        ok(json!(view))
+    }
+
+    /// Updates an encrypted vault secret by id. Omitted secret fields preserve existing material.
+    #[tool]
+    pub async fn update_vault_secret(
+        &self,
+        Parameters(args): Parameters<UpdateVaultSecretArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self
+            .service
+            .update_vault_secret(&args.id, args.secret)
+            .await
+            .map_err(lookup)?;
+        ok(json!(view))
+    }
+
+    /// Deletes a vault secret by id.
+    #[tool]
+    pub async fn delete_vault_secret(
+        &self,
+        Parameters(args): Parameters<ByStringId>,
+    ) -> Result<CallToolResult, McpError> {
+        self.service
+            .delete_vault_secret(&args.id)
+            .await
+            .map_err(lookup)?;
+        ok(json!({ "deleted": true }))
+    }
+
+    // ---- imperative browser sessions (Tier 1) ----
+
+    /// Opens a stateful, lease-governed automation session on a profile.
+    #[tool]
+    pub async fn open_session(
+        &self,
+        Parameters(args): Parameters<OpenSessionArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let pid = profile_id(&args.profile_id)?;
+        let view = self
+            .agents
+            .sessions()
+            .open(pid, args.spec.unwrap_or_default())
+            .await
+            .map_err(session_mcp_error)?;
+        ok(json!(view))
+    }
+
+    /// Lists active imperative browser sessions.
+    #[tool]
+    pub async fn list_sessions(&self) -> Result<CallToolResult, McpError> {
+        let list = self.agents.sessions().list().await;
+        ok(json!(list))
+    }
+
+    /// Reads one active browser session's status and remaining action budget.
+    #[tool]
+    pub async fn get_session(
+        &self,
+        Parameters(args): Parameters<BySessionId>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self
+            .agents
+            .sessions()
+            .get(&args.session_id)
+            .await
+            .map_err(session_mcp_error)?;
+        ok(json!(view))
+    }
+
+    /// Closes an imperative session (detaching or stopping the browser per policy).
+    #[tool]
+    pub async fn close_session(
+        &self,
+        Parameters(args): Parameters<CloseSessionArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.agents
+            .sessions()
+            .close(&args.session_id, args.stop_browser)
+            .await
+            .map_err(session_mcp_error)?;
+        ok(json!({ "closed": true }))
+    }
+
+    /// Observes the active tab in a session, minting an epoch-stamped `snapshot_id` and `Ref` handles.
+    #[tool]
+    pub async fn session_observe(
+        &self,
+        Parameters(args): Parameters<SessionObserveArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let obs = self
+            .agents
+            .sessions()
+            .observe(&args.session_id, args.options.unwrap_or_default())
+            .await
+            .map_err(session_mcp_error)?;
+        ok(json!(obs))
+    }
+
+    /// Executes one of the 14 typed browser verbs (`navigate`, `click`, `fill`, `press`, `select`, `toggle`, `hover`, `scroll`, `wait`, `switch_tab`, `new_tab`, `close_tab`, `upload_file`, `handle_dialog`, `extract`, `screenshot`) on a session.
+    #[tool]
+    pub async fn session_act(
+        &self,
+        Parameters(args): Parameters<SessionActArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let res = self
+            .agents
+            .sessions()
+            .act(&args.session_id, args.action)
+            .await
+            .map_err(session_mcp_error)?;
+        ok(json!(res))
+    }
+
+    /// Lists open page tabs in a session's browser.
+    #[tool]
+    pub async fn session_tabs(
+        &self,
+        Parameters(args): Parameters<BySessionId>,
+    ) -> Result<CallToolResult, McpError> {
+        let tabs = self
+            .agents
+            .sessions()
+            .tabs(&args.session_id)
+            .await
+            .map_err(session_mcp_error)?;
+        ok(json!(tabs))
+    }
+
+    /// Configures filtered JSON/HTTP response capture and optional URL blocking on a session.
+    #[tool]
+    pub async fn session_watch_network(
+        &self,
+        Parameters(args): Parameters<SessionWatchNetworkArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self
+            .agents
+            .sessions()
+            .configure_network(&args.session_id, args.config)
+            .await
+            .map_err(session_mcp_error)?;
+        ok(json!(view))
+    }
+
+    /// Reads captured (header-redacted) network entries from a session's tap.
+    #[tool]
+    pub async fn session_read_network(
+        &self,
+        Parameters(args): Parameters<SessionReadNetworkArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let entries = self
+            .agents
+            .sessions()
+            .read_network(&args.session_id, args.clear)
+            .await
+            .map_err(session_mcp_error)?;
+        ok(json!(entries))
+    }
+
+    /// Starts recording session actions into a reusable, secret-scrubbed Playbook.
+    #[tool]
+    pub async fn session_start_recording(
+        &self,
+        Parameters(args): Parameters<BySessionId>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self
+            .agents
+            .sessions()
+            .start_recording(&args.session_id)
+            .await
+            .map_err(session_mcp_error)?;
+        ok(json!(view))
+    }
+
+    /// Stops recording on a session and saves the captured steps as a Playbook.
+    #[tool]
+    pub async fn session_stop_recording(
+        &self,
+        Parameters(args): Parameters<SessionStopRecordingArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let pb = self
+            .agents
+            .sessions()
+            .stop_recording(&args.session_id, args.request)
+            .await
+            .map_err(session_mcp_error)?;
+        ok(json!(pb))
+    }
+
+    // ---- hybrid playbooks & quarantined selector heals (Tier 2) ----
+
+    /// Lists all saved Hybrid Playbooks.
+    #[tool]
+    pub async fn list_playbooks(&self) -> Result<CallToolResult, McpError> {
+        let list = self.service.list_playbooks().await.map_err(internal)?;
+        ok(json!(list))
+    }
+
+    /// Reads one Hybrid Playbook including any quarantined selector heals.
+    #[tool]
+    pub async fn get_playbook(
+        &self,
+        Parameters(args): Parameters<ByStringId>,
+    ) -> Result<CallToolResult, McpError> {
+        let pb = self.service.get_playbook(&args.id).await.map_err(lookup)?;
+        ok(json!(pb))
+    }
+
+    /// Saves a new Hybrid Playbook.
+    #[tool]
+    pub async fn create_playbook(
+        &self,
+        Parameters(input): Parameters<crate::playbooks::PlaybookInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let pb = self.service.create_playbook(input).await.map_err(invalid)?;
+        ok(json!(pb))
+    }
+
+    /// Replaces a Hybrid Playbook's definition while preserving pending heal history.
+    #[tool]
+    pub async fn update_playbook(
+        &self,
+        Parameters(args): Parameters<UpdatePlaybookArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let pb = self
+            .service
+            .update_playbook(&args.id, args.playbook)
+            .await
+            .map_err(lookup)?;
+        ok(json!(pb))
+    }
+
+    /// Deletes a Hybrid Playbook.
+    #[tool]
+    pub async fn delete_playbook(
+        &self,
+        Parameters(args): Parameters<ByStringId>,
+    ) -> Result<CallToolResult, McpError> {
+        self.service
+            .delete_playbook(&args.id)
+            .await
+            .map_err(lookup)?;
+        ok(json!({ "deleted": true }))
+    }
+
+    /// Runs a Hybrid Playbook against a profile with typed parameter bindings.
+    #[tool]
+    pub async fn run_playbook(
+        &self,
+        Parameters(args): Parameters<RunPlaybookArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let pid = profile_id(&args.profile_id)?;
+        let res = crate::playbooks::execute_playbook(
+            &self.service,
+            &self.launcher,
+            &self.agents,
+            pid,
+            &args.playbook_id,
+            args.request.unwrap_or_default(),
+        )
+        .await
+        .map_err(lookup)?;
+        ok(json!(res))
+    }
+
+    /// Promotes quarantined selector heals into a Playbook's saved steps.
+    #[tool]
+    pub async fn promote_playbook_heals(
+        &self,
+        Parameters(args): Parameters<PromotePlaybookHealsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let pb = self
+            .service
+            .promote_playbook_heals(&args.id, &args.heal_ids)
+            .await
+            .map_err(lookup)?;
+        ok(json!(pb))
+    }
+
+    /// Discards all quarantined selector heals on a Playbook without mutating steps.
+    #[tool]
+    pub async fn discard_playbook_heals(
+        &self,
+        Parameters(args): Parameters<ByStringId>,
+    ) -> Result<CallToolResult, McpError> {
+        let pb = self
+            .service
+            .discard_playbook_heals(&args.id)
+            .await
+            .map_err(lookup)?;
+        ok(json!(pb))
+    }
+
+    // ---- multi-profile fleet batches (Pillar 7) ----
+
+    /// Starts a multi-profile fleet batch run across disjoint profiles.
+    #[tool]
+    pub async fn start_batch(
+        &self,
+        Parameters(spec): Parameters<crate::batches::BatchSpec>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self
+            .agents
+            .batches()
+            .start(self.agents.clone(), spec)
+            .await
+            .map_err(invalid)?;
+        ok(json!(view))
+    }
+
+    /// Lists multi-profile fleet batches, newest first.
+    #[tool]
+    pub async fn list_batches(&self) -> Result<CallToolResult, McpError> {
+        let list = self.agents.batches().list().await.map_err(internal)?;
+        ok(json!(list))
+    }
+
+    /// Reads one fleet batch's partition states and outputs.
+    #[tool]
+    pub async fn get_batch(
+        &self,
+        Parameters(args): Parameters<ByStringId>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self.agents.batches().get(&args.id).await.map_err(lookup)?;
+        ok(json!(view))
+    }
+
+    /// Cancels a running fleet batch and any live partitions.
+    #[tool]
+    pub async fn cancel_batch(
+        &self,
+        Parameters(args): Parameters<ByStringId>,
+    ) -> Result<CallToolResult, McpError> {
+        let view = self
+            .agents
+            .batches()
+            .cancel(&args.id)
+            .await
+            .map_err(lookup)?;
+        ok(json!(view))
+    }
 }
 
 /// Follows a task until it stops making progress, bounded in wall time.
@@ -626,6 +1026,11 @@ async fn wait_for_task(
 ) -> crate::agent::TaskView {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60 * 30);
     while view.state.is_live() && std::time::Instant::now() < deadline {
+        // Return immediately if the task entered awaiting_human so the MCP caller
+        // can notify the user and call `resume_task` instead of hanging 30 minutes!
+        if view.state == crate::agent::TaskState::AwaitingHuman {
+            break;
+        }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         if let Ok(next) = agents.get(&view.id).await {
             view = next;
@@ -634,6 +1039,109 @@ async fn wait_for_task(
         }
     }
     view
+}
+
+fn session_mcp_error(e: crate::sessions::SessionError) -> McpError {
+    use crate::sessions::SessionError as E;
+    let msg = e.to_string();
+    match e {
+        E::Browser(_) => internal(msg),
+        _ => ErrorData::invalid_params(msg, None),
+    }
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ByStringId {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct BySessionId {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ResumeTaskArgs {
+    pub id: String,
+    #[serde(default)]
+    pub operator_note: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct UpdateVaultSecretArgs {
+    pub id: String,
+    #[serde(flatten)]
+    pub secret: crate::vault::VaultSecretInput,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct OpenSessionArgs {
+    pub profile_id: String,
+    #[serde(default)]
+    pub spec: Option<crate::sessions::SessionOpenSpec>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct CloseSessionArgs {
+    pub session_id: String,
+    #[serde(default)]
+    pub stop_browser: Option<bool>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct SessionObserveArgs {
+    pub session_id: String,
+    #[serde(default)]
+    pub options: Option<crate::sessions::SessionObserveRequest>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct SessionActArgs {
+    pub session_id: String,
+    pub action: crate::sessions::SessionAction,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct SessionWatchNetworkArgs {
+    pub session_id: String,
+    #[serde(flatten)]
+    pub config: crate::sessions::SessionNetworkConfigRequest,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct SessionReadNetworkArgs {
+    pub session_id: String,
+    #[serde(default)]
+    pub clear: bool,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct SessionStopRecordingArgs {
+    pub session_id: String,
+    #[serde(flatten)]
+    pub request: crate::sessions::StopRecordingRequest,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct UpdatePlaybookArgs {
+    pub id: String,
+    #[serde(flatten)]
+    pub playbook: crate::playbooks::PlaybookInput,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct RunPlaybookArgs {
+    pub profile_id: String,
+    pub playbook_id: String,
+    #[serde(default)]
+    pub request: Option<crate::playbooks::RunPlaybookRequest>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct PromotePlaybookHealsArgs {
+    pub id: String,
+    #[serde(default)]
+    pub heal_ids: Vec<String>,
 }
 
 /// Cookie file content to import into a profile.
@@ -812,9 +1320,12 @@ fn task_id(id: &str) -> Result<crate::agent::TaskId, McpError> {
 fn agent_error(e: crate::agent::AgentError) -> McpError {
     use crate::agent::AgentError as E;
     match e {
-        E::BadRequest(_) | E::NoSuchProfile | E::NoSuchTask | E::TaskAlreadyRunning(_) => {
-            ErrorData::invalid_params(e.to_string(), None)
-        }
+        E::BadRequest(_)
+        | E::NoSuchProfile
+        | E::NoSuchTask
+        | E::TaskAlreadyRunning(_)
+        | E::NotAwaitingHuman(_)
+        | E::Busy(_) => ErrorData::invalid_params(e.to_string(), None),
         E::ConfigStore(_) => internal(e),
     }
 }
@@ -923,6 +1434,7 @@ mod tests {
             socks_remote_dns: Some(true),
             expected_country: Some("PT".into()),
             expected_ip: None,
+            preserve_credentials: false,
         }
     }
 
@@ -1635,6 +2147,7 @@ mod launch_tool_tests {
                 socks_remote_dns: Some(true),
                 expected_country: None,
                 expected_ip: None,
+                preserve_credentials: false,
             })
             .await
             .unwrap();
@@ -1685,6 +2198,7 @@ mod launch_tool_tests {
                 url: None,
                 max_steps: Some(2),
                 credentials: vec![],
+                ..Default::default()
             },
             wait: Some(wait),
         }

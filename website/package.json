@@ -13,7 +13,10 @@
     "db:push": "drizzle-kit generate && drizzle-kit migrate",
     "db:migrate": "drizzle-kit migrate",
     "dev:static": "vite --host 0.0.0.0 --port ${PORT:-3000} --strictPort",
-    "build:static": "vite build"
+    "build:static": "vite build",
+    "cf:dev": "vite build && wrangler dev",
+    "cf:dry-run": "vite build && wrangler deploy --dry-run",
+    "cf:deploy": "vite build && wrangler deploy"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1164.0",

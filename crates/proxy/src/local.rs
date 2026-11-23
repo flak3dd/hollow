@@ -250,7 +250,18 @@ fn bridge(client: &mut TcpStream, upstream: &ProxyConfig) -> Result<(), ProxyErr
 
     // The upstream dial is where a failure is decided. No fallback branch
     // exists, and that is deliberate - see the module docs.
-    let remote = upstream::open_tunnel(upstream, &dest, upstream::CONNECT_TIMEOUT)?;
+    // Rotating residential gateways occasionally drop a single handshake slot;
+    // retry once after a brief pause for transient network/handshake errors
+    // (never for refused destinations or rejected credentials).
+    let remote = match upstream::open_tunnel(upstream, &dest, upstream::CONNECT_TIMEOUT) {
+        Ok(s) => s,
+        Err(first_err) if is_transient_upstream_error(&first_err) => {
+            tracing::debug!(error = %first_err, "retrying transient upstream proxy tunnel failure");
+            thread::sleep(Duration::from_millis(150));
+            upstream::open_tunnel(upstream, &dest, upstream::CONNECT_TIMEOUT)?
+        }
+        Err(e) => return Err(e),
+    };
 
     // A handshake deadline must not survive into the relay, or a long-lived
     // websocket would be torn down by the 30s handshake timeout.
@@ -270,6 +281,23 @@ fn bridge(client: &mut TcpStream, upstream: &ProxyConfig) -> Result<(), ProxyErr
     let owned_client = client.try_clone()?;
     relay(owned_client, remote);
     Ok(())
+}
+
+/// True when an upstream tunnel error may be a transient rotating-proxy hiccup
+/// worth one fast retry. Never retries credential failures or policy refusals.
+fn is_transient_upstream_error(e: &ProxyError) -> bool {
+    matches!(
+        e,
+        ProxyError::Io(_)
+            | ProxyError::Wire(socks5::WireError::Truncated)
+            | ProxyError::Wire(socks5::WireError::Io(_))
+            | ProxyError::Wire(socks5::WireError::Refused(
+                socks5::rep::GENERAL_FAILURE
+                    | socks5::rep::NETWORK_UNREACHABLE
+                    | socks5::rep::HOST_UNREACHABLE
+                    | socks5::rep::TTL_EXPIRED
+            ))
+    )
 }
 
 /// Maps a failure onto the most informative SOCKS reply code available.

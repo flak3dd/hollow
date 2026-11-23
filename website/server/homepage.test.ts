@@ -3,22 +3,55 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Router } from "wouter";
 import Home from "../client/src/pages/Home";
+import Terms from "../client/src/pages/Terms";
+import Privacy from "../client/src/pages/Privacy";
 
 describe("homepage release information", () => {
   const markup = renderToStaticMarkup(createElement(Router, { ssrPath: "/" }, createElement(Home)));
 
-  it("offers macOS and Windows while qualifying Windows availability", () => {
+  it("offers direct macOS and Windows download links alongside platform selection", () => {
     expect(markup).toContain('aria-label="Choose a platform"');
     expect(markup).toMatch(/aria-pressed="true">macOS<\/button>/);
     expect(markup).toMatch(/aria-pressed="false">Windows<\/button>/);
-    expect(markup).toContain("Windows feature availability has not yet been verified.");
-    expect(markup).toContain("macOS interface · captured offline");
+    expect(markup).toContain('href="/downloads/Hollow-macOS.zip"');
+    expect(markup).toContain('href="/downloads/Hollow-Windows-x64.zip"');
+    expect(markup).toContain("Download for macOS");
+    expect(markup).toContain("Download for Windows");
   });
 
-  it("shows intended subscription and access while keeping purchase unavailable", () => {
+  it("keeps planned subscription details visible", () => {
     expect(markup).toContain("Planned subscription");
     expect(markup).toContain("US$9.99 / month");
-    expect(markup).toContain("An access key is intended after purchase.");
-    expect(markup).toMatch(/<button[^>]*disabled=""[^>]*>Purchase unavailable/);
+    expect(markup).toContain("Access key");
+  });
+
+  it("includes browser-profile settings and automation showcases with screenshots", () => {
+    expect(markup).toContain('id="profile-settings"');
+    expect(markup).toContain('id="automation"');
+    expect(markup).toContain("/manus-storage/screen-workspace-light.webp");
+    expect(markup).toContain("/manus-storage/screen-profile-browser.webp");
+    expect(markup).toContain("/manus-storage/hollow-agent-demo.mp4");
+    expect(markup).toContain("Website Login &amp; 2FA");
+    expect(markup).toContain("65 Native MCP Tools");
+    expect(markup).toContain("Hardware &amp; WebGL Footprint Studio");
+  });
+
+  it("links to Terms of Service and Privacy Policy in the footer and renders both pages", () => {
+    expect(markup).toContain('href="/terms"');
+    expect(markup).toContain('href="/privacy"');
+
+    const termsMarkup = renderToStaticMarkup(
+      createElement(Router, { ssrPath: "/terms" }, createElement(Terms))
+    );
+    expect(termsMarkup).toContain("Terms of Service");
+    expect(termsMarkup).toContain("Acceptable Use");
+    expect(termsMarkup).toContain("support@hollowbrowser.com");
+
+    const privacyMarkup = renderToStaticMarkup(
+      createElement(Router, { ssrPath: "/privacy" }, createElement(Privacy))
+    );
+    expect(privacyMarkup).toContain("Privacy Policy");
+    expect(privacyMarkup).toContain("Zero cloud profile harvesting");
+    expect(privacyMarkup).toContain("privacy@hollowbrowser.com");
   });
 });

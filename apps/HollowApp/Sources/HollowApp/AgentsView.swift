@@ -326,7 +326,7 @@ struct AgentsView: View {
                     }
 
                     FieldRow(label: "Base URL") {
-                        TextField("http://100.67.13.78:9999/v1", text: $agentBaseUrlInput)
+                        TextField("https://api.openai.com/v1", text: $agentBaseUrlInput)
                             .textFieldStyle(.plain)
                             .font(Typo.mono)
                             .accessibilityLabel("Endpoint base URL")
@@ -522,6 +522,15 @@ struct AgentsView: View {
             .help(task.isLive
                   ? "Reattach to this running task on Profile → Agent"
                   : "Open profile Agent and fill this task description")
+
+            if task.isAwaitingHuman {
+                Button("Resume") {
+                    Task {
+                        await model.resumeAgentTask(id: task.id)
+                    }
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+            }
 
             if task.isLive {
                 Button("Cancel task") {
@@ -721,7 +730,7 @@ struct AgentsView: View {
                             .frame(maxWidth: 360)
                         }
 
-                        Text("Saving the Browser Use key stores it in a local configuration file. Keep the data directory private.")
+                        Text("Stored securely in macOS Keychain. Legacy keys saved in browser-use-config.json are migrated automatically.")
                             .font(Typo.small)
                             .foregroundStyle(Palette.textDim)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1045,8 +1054,8 @@ struct AgentsView: View {
     private func applyAgentConfigToForm() {
         guard let cfg = model.agentConfig else {
             agentEndpointNameInput = "Default"
-            agentModelInput = "UI-Venus"
-            agentBaseUrlInput = "http://100.67.13.78:9999/v1"
+            agentModelInput = ""
+            agentBaseUrlInput = ""
             agentApiKeyInput = ""
             editingEndpointId = "default"
             return
@@ -1286,13 +1295,25 @@ struct AgentsView: View {
         buPollingTask = nil
         isBuExecuting = false
         if let run = buCurrentRun {
+            let apiKey = buConfig.apiKey
+            let runId = run.id
+            buStatusText = "Sending cancellation request to Browser Use Cloud…"
             Task {
-                let client = BrowserUseClient(apiKey: buConfig.apiKey)
-                try? await client.cancelRun(id: run.id)
+                let client = BrowserUseClient(apiKey: apiKey)
+                do {
+                    try await client.cancelRun(id: runId)
+                    await MainActor.run {
+                        self.buStatusText = "Cancellation confirmed by Browser Use Cloud."
+                        self.buCurrentRun?.status = "cancelled"
+                    }
+                } catch {
+                    await MainActor.run {
+                        self.buStatusText = "Could not cancel run on Browser Use Cloud: \(error.localizedDescription). Check cloud.browser-use.com."
+                    }
+                }
             }
-            buStatusText = "Cancellation requested. The outcome is not verified and monitoring has stopped; check Browser Use Cloud for the run status."
         } else {
-            buStatusText = "Monitoring stopped before a run ID was available. No cancellation request could be sent; a hosted run may still have started. Check Browser Use Cloud."
+            buStatusText = "Monitoring stopped before a run ID was available. No cancellation request could be sent; check Browser Use Cloud."
         }
     }
 
@@ -1401,8 +1422,36 @@ struct AgentsView: View {
         ("list_tasks", "List all agent tasks"),
         ("get_task", "Read a task's steps and result"),
         ("cancel_task", "Cancel a running task"),
+        ("resume_task", "Resume a task paused awaiting human review"),
         ("get_agent_config", "Read the model provider settings"),
         ("set_agent_config", "Change the model provider"),
+        ("list_vault_secrets", "List origin-pinned vault handles"),
+        ("create_vault_secret", "Store an encrypted vault secret"),
+        ("update_vault_secret", "Update a vault secret"),
+        ("delete_vault_secret", "Remove a vault secret"),
+        ("open_session", "Open an imperative automation session"),
+        ("list_sessions", "List active automation sessions"),
+        ("get_session", "Read one session's status and budget"),
+        ("close_session", "Close an automation session"),
+        ("session_observe", "Observe DOM snapshot and refs"),
+        ("session_act", "Execute one of 14 typed browser verbs"),
+        ("session_tabs", "List tabs in a browser session"),
+        ("session_watch_network", "Capture filtered JSON/HTTP responses"),
+        ("session_read_network", "Read captured network entries"),
+        ("session_start_recording", "Record session steps into a playbook"),
+        ("session_stop_recording", "Save recorded steps as a playbook"),
+        ("list_playbooks", "List hybrid automation playbooks"),
+        ("get_playbook", "Inspect a playbook and quarantined heals"),
+        ("create_playbook", "Create a hybrid playbook"),
+        ("update_playbook", "Update a hybrid playbook"),
+        ("delete_playbook", "Delete a hybrid playbook"),
+        ("run_playbook", "Execute a playbook on a profile"),
+        ("promote_playbook_heals", "Promote quarantined selector heals"),
+        ("discard_playbook_heals", "Discard quarantined selector heals"),
+        ("start_batch", "Start a multi-profile fleet batch"),
+        ("list_batches", "List fleet batches"),
+        ("get_batch", "Read a fleet batch's partition status"),
+        ("cancel_batch", "Cancel a running fleet batch"),
     ]
 
     private var toolsList: some View {
@@ -1834,19 +1883,40 @@ struct AgentsView: View {
     }
 
     private func loadBuConfig() {
+        var loaded = BrowserUseConfig()
+        var migratedLegacyPlaintext = false
         if let data = try? Data(contentsOf: buConfigURL),
            let decoded = try? JSONDecoder().decode(BrowserUseConfig.self, from: data) {
-            buConfig = decoded
-            buApiKeyInput = decoded.apiKey
-        } else if let envKey = ProcessInfo.processInfo.environment["BROWSER_USE_API_KEY"], !envKey.isEmpty {
-            buConfig.apiKey = envKey
-            buApiKeyInput = envKey
+            loaded = decoded
+            if !decoded.apiKey.isEmpty {
+                // Migrate legacy plaintext key from JSON into macOS Keychain.
+                if BrowserUseKeychain.save(decoded.apiKey) {
+                    migratedLegacyPlaintext = true
+                }
+            }
+        }
+        if let keychainKey = BrowserUseKeychain.load(), !keychainKey.isEmpty {
+            loaded.apiKey = keychainKey
+        } else if loaded.apiKey.isEmpty,
+                  let envKey = ProcessInfo.processInfo.environment["BROWSER_USE_API_KEY"],
+                  !envKey.isEmpty {
+            loaded.apiKey = envKey
+        }
+        buConfig = loaded
+        buApiKeyInput = loaded.apiKey
+        if migratedLegacyPlaintext {
+            saveBuConfig()
         }
     }
 
     private func saveBuConfig() {
         ensureDataRoot()
-        guard let data = try? JSONEncoder().encode(buConfig) else { return }
+        let savedToKeychain = BrowserUseKeychain.save(buConfig.apiKey)
+        var diskConfig = buConfig
+        if savedToKeychain {
+            diskConfig.apiKey = ""
+        }
+        guard let data = try? JSONEncoder().encode(diskConfig) else { return }
         try? data.write(to: buConfigURL, options: .atomic)
         try? FileManager.default.setAttributes(
             [.posixPermissions: 0o600],

@@ -100,7 +100,7 @@ pub struct PageSnapshot {
 }
 
 /// How much of the page to return.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObserveOptions {
     pub element_limit: usize,
     pub text_limit: usize,
@@ -111,6 +111,12 @@ pub struct ObserveOptions {
     pub roles: Option<Vec<String>>,
     /// Skip these; the difference between "what can I click" and "what is there".
     pub include_hidden: bool,
+    /// Restrict returned interactive elements to those currently intersecting the viewport.
+    #[serde(default)]
+    pub viewport_only: bool,
+    /// Optional CSS selector scoping observation to a subtree (e.g. `"main"` or `"form#checkout"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_selector: Option<String>,
 }
 
 impl Default for ObserveOptions {
@@ -121,8 +127,31 @@ impl Default for ObserveOptions {
             include_text: true,
             roles: None,
             include_hidden: false,
+            viewport_only: false,
+            scope_selector: None,
         }
     }
+}
+
+/// Behavioral kinematics applied to pointer and keyboard dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum InputRealism {
+    /// Zero-latency synthetic center click and bulk `Input.insertText`.
+    #[default]
+    Instant,
+    /// Profile-seeded Bezier pointer approach, safe inner-quad jitter, and
+    /// natural per-keystroke digraph cadence.
+    NaturalSeeded { seed: u64 },
+}
+
+/// Verified frame-origin and input-field metadata inspected directly on a [`Ref`]
+/// right before secret interpolation (`Decision A2`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefInputMeta {
+    pub tag: String,
+    pub input_type: String,
+    pub frame_origin: String,
 }
 
 impl ObserveOptions {
@@ -238,6 +267,8 @@ const SNAPSHOT_SCRIPT: &str = r#"
   const INCLUDE_TEXT = __INCLUDE_TEXT__;
   const ROLE_FILTER = __ROLE_FILTER__;
   const INCLUDE_HIDDEN = __INCLUDE_HIDDEN__;
+  const VIEWPORT_ONLY = __VIEWPORT_ONLY__;
+  const SCOPE_SELECTOR = __SCOPE_SELECTOR__;
 
   // The accessible name is a short label, so truncating it costs nothing and
   // keeps one runaway aria-label from eating the whole budget.
@@ -381,6 +412,8 @@ const SNAPSHOT_SCRIPT: &str = r#"
       if (!actionable) continue;
       if (ROLE_FILTER && !ROLE_FILTER.includes(role)) continue;
       if (!INCLUDE_HIDDEN && !isVisible(n)) continue;
+      const inVp = inViewport(n);
+      if (VIEWPORT_ONLY && !inVp) continue;
 
       const name = cut(accName(n), NAME_LIMIT);
       // Two controls that present identically would be indistinguishable to the
@@ -399,14 +432,17 @@ const SNAPSHOT_SCRIPT: &str = r#"
         expanded: n.getAttribute && n.getAttribute('aria-expanded') !== null
           ? n.getAttribute('aria-expanded') === 'true' : null,
         selected: (typeof n.selected === 'boolean') ? n.selected : null,
-        inViewport: inViewport(n),
+        inViewport: inVp,
         fingerprint: fingerprint(n),
       });
       nodes.push(n);
     }
   };
 
-  try { visit(document); } catch (e) { /* a hostile DOM getter threw */ }
+  try {
+    const startRoot = SCOPE_SELECTOR ? document.querySelector(SCOPE_SELECTOR) : document;
+    if (startRoot) visit(startRoot);
+  } catch (e) { /* a hostile DOM getter or invalid selector threw */ }
 
   // The live nodes, same order as the descriptions, published for the handle
   // fetch. Leaving this on the window would be a reference the page could walk,
@@ -444,6 +480,15 @@ fn build_script(opts: &ObserveOptions) -> String {
         Some(r) => json!(r).to_string(),
         None => "null".to_string(),
     };
+    let scope = match opts
+        .scope_selector
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(s) => json!(s).to_string(),
+        None => "null".to_string(),
+    };
     SNAPSHOT_SCRIPT
         .replace("__LIMIT__", &opts.element_limit.to_string())
         .replace("__NAME_LIMIT__", &opts.name_limit().to_string())
@@ -451,25 +496,87 @@ fn build_script(opts: &ObserveOptions) -> String {
         .replace("__INCLUDE_TEXT__", &opts.include_text.to_string())
         .replace("__ROLE_FILTER__", &roles)
         .replace("__INCLUDE_HIDDEN__", &opts.include_hidden.to_string())
+        .replace("__VIEWPORT_ONLY__", &opts.viewport_only.to_string())
+        .replace("__SCOPE_SELECTOR__", &scope)
 }
 
 impl CdpClient {
-    /// Reads the page and returns a snapshot plus the refs that go with it.
-    ///
-    /// Returns the table as well as the snapshot because the two are only
-    /// meaningful together: a `Ref` in the snapshot is actionable through the
-    /// table, and a table without a snapshot has nothing to describe.
-    pub async fn observe(&self, opts: &ObserveOptions) -> CdpResult<(PageSnapshot, RefTable)> {
-        let out = self
+    /// Creates (or reuses) a dedicated isolated execution context on the main
+    /// frame so DOM observation and extraction do not pollute `MainWorld`
+    /// globals or trigger page-world `window` traps. Returns `None` when the
+    /// target does not implement `Page.getFrameTree` (e.g. lightweight unit mocks).
+    pub async fn resolve_isolated_context_id(&self) -> Option<i64> {
+        let tree = self.send("Page.getFrameTree", json!({})).await.ok()?;
+        let frame_id = tree
+            .get("frameTree")
+            .and_then(|ft| ft.get("frame"))
+            .and_then(|f| f.get("id"))
+            .and_then(Value::as_str)?;
+        let created = self
             .send(
-                "Runtime.evaluate",
+                "Page.createIsolatedWorld",
                 json!({
-                    "expression": build_script(opts),
-                    "returnByValue": true,
-                    "awaitPromise": true,
+                    "frameId": frame_id,
+                    "worldName": "hollow-observe",
+                    "grantUniveralAccess": false,
                 }),
             )
-            .await?;
+            .await
+            .ok()?;
+        created.get("executionContextId").and_then(Value::as_i64)
+    }
+
+    /// Evaluates a JavaScript expression inside the isolated observation world
+    /// (falling back to `Runtime.evaluate` only when isolated worlds are unsupported).
+    pub async fn evaluate_isolated(&self, expression: &str) -> CdpResult<crate::types::EvalResult> {
+        let mut params = json!({
+            "expression": expression,
+            "returnByValue": true,
+            "awaitPromise": true,
+        });
+        if let Some(ctx_id) = self.resolve_isolated_context_id().await {
+            params["contextId"] = json!(ctx_id);
+        }
+        let out = self.send("Runtime.evaluate", params).await?;
+        if let Some(details) = out.get("exceptionDetails") {
+            let text = details
+                .get("exception")
+                .and_then(|e| e.get("description"))
+                .and_then(Value::as_str)
+                .or_else(|| details.get("text").and_then(Value::as_str))
+                .unwrap_or("isolated evaluation threw")
+                .to_string();
+            return Err(CdpError::Protocol {
+                method: "Runtime.evaluate(isolated)".into(),
+                message: text,
+                code: crate::error::Code(None),
+                data: None,
+            });
+        }
+        let result = out.get("result").ok_or_else(|| CdpError::Protocol {
+            method: "Runtime.evaluate(isolated)".into(),
+            message: "no result in response".into(),
+            code: crate::error::Code(None),
+            data: None,
+        })?;
+        Ok(serde_json::from_value(result.clone())?)
+    }
+
+    /// Reads the page and returns a snapshot plus the refs that go with it.
+    ///
+    /// Executes in an isolated world when supported by the target so
+    /// `window.__hollowRefs` never touches the page's `MainWorld` global object.
+    pub async fn observe(&self, opts: &ObserveOptions) -> CdpResult<(PageSnapshot, RefTable)> {
+        let ctx_id = self.resolve_isolated_context_id().await;
+        let mut eval_params = json!({
+            "expression": build_script(opts),
+            "returnByValue": true,
+            "awaitPromise": true,
+        });
+        if let Some(id) = ctx_id {
+            eval_params["contextId"] = json!(id);
+        }
+        let out = self.send("Runtime.evaluate", eval_params).await?;
 
         if let Some(details) = out.get("exceptionDetails") {
             return Err(CdpError::Protocol {
@@ -503,7 +610,7 @@ impl CdpClient {
         })?;
 
         let count = parsed["elements"].as_array().map(|a| a.len()).unwrap_or(0);
-        let handles = self.fetch_handles(count).await?;
+        let handles = self.fetch_handles(count, ctx_id).await?;
 
         let mut elements = Vec::new();
         let mut table = RefTable {
@@ -556,17 +663,26 @@ impl CdpClient {
     }
 
     /// Pulls the object ids for the stashed node array.
-    ///
-    /// One round trip regardless of element count: the array is fetched as a
-    /// remote object and its indexed properties read in a single
-    /// `Runtime.getProperties`, rather than resolving each node separately.
-    async fn fetch_handles(&self, count: usize) -> CdpResult<HashMap<usize, String>> {
+    async fn fetch_handles(
+        &self,
+        count: usize,
+        ctx_id: Option<i64>,
+    ) -> CdpResult<HashMap<usize, String>> {
         let mut out = HashMap::new();
+        let with_ctx = |mut p: Value| {
+            if let Some(id) = ctx_id {
+                p["contextId"] = json!(id);
+            }
+            p
+        };
         if count == 0 {
             let _ = self
                 .send(
                     "Runtime.evaluate",
-                    json!({ "expression": "delete window.__hollowRefs;", "returnByValue": true }),
+                    with_ctx(json!({
+                        "expression": "delete window.__hollowRefs;",
+                        "returnByValue": true
+                    })),
                 )
                 .await;
             return Ok(out);
@@ -575,10 +691,10 @@ impl CdpClient {
         let arr = self
             .send(
                 "Runtime.evaluate",
-                json!({
+                with_ctx(json!({
                     "expression": "window.__hollowRefs",
                     "returnByValue": false,
-                }),
+                })),
             )
             .await?;
 
@@ -588,9 +704,6 @@ impl CdpClient {
             .and_then(|v| v.as_str())
             .map(str::to_string)
         else {
-            // The stash was cleared, or the page reloaded between the two
-            // calls. Metadata without handles is still worth showing, so this
-            // degrades rather than failing.
             tracing::debug!("no handle array; refs will not be actionable");
             return Ok(out);
         };
@@ -602,8 +715,6 @@ impl CdpClient {
             )
             .await?;
 
-        // `Runtime.getProperties` returns the descriptors directly under
-        // `result` as an array, alongside a separate `internalProperties` array.
         if let Some(list) = props.get("result").and_then(|r| r.as_array()) {
             for p in list {
                 let Some(idx) = p
@@ -623,16 +734,16 @@ impl CdpClient {
             }
         }
 
-        // The stash has served its purpose; leaving it on the window is a
-        // reference the page could walk. Release the remote handle AND delete
-        // the window property so page scripts cannot see it.
         let _ = self
             .send("Runtime.releaseObject", json!({ "objectId": array_id }))
             .await;
         let _ = self
             .send(
                 "Runtime.evaluate",
-                json!({ "expression": "delete window.__hollowRefs;", "returnByValue": true }),
+                with_ctx(json!({
+                    "expression": "delete window.__hollowRefs;",
+                    "returnByValue": true
+                })),
             )
             .await;
 
@@ -860,6 +971,377 @@ impl CdpClient {
 
         Ok(())
     }
+
+    /// Clicks an element by ref with optional profile-seeded Bezier pointer
+    /// kinematics and safe inner-quad landing jitter.
+    pub async fn click_ref_with_realism(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+        realism: InputRealism,
+        modifier: Option<&str>,
+    ) -> std::result::Result<Value, RefError> {
+        let handle = table.handles.get(ref_id).ok_or_else(|| RefError::Unknown {
+            ref_id: ref_id.to_string(),
+        })?;
+        if !self.verify_ref(handle).await {
+            return Err(RefError::Stale {
+                ref_id: ref_id.to_string(),
+            });
+        }
+
+        let box_info = self
+            .call_on_ref_raw(
+                &handle.object_id,
+                r#"function(){
+                     if (!this) return null;
+                     this.scrollIntoView({block:'center'});
+                     const r = this.getBoundingClientRect();
+                     return {x: r.left + r.width/2, y: r.top + r.height/2, w: r.width, h: r.height};
+                   }"#,
+                &[],
+            )
+            .await
+            .map_err(|_| RefError::Failed {
+                ref_id: ref_id.to_string(),
+            })?;
+
+        let w = box_info["w"].as_f64().unwrap_or(0.0);
+        let h = box_info["h"].as_f64().unwrap_or(0.0);
+        if w == 0.0 || h == 0.0 {
+            return Err(RefError::Failed {
+                ref_id: ref_id.to_string(),
+            });
+        }
+        let cx = box_info["x"].as_f64().unwrap_or(0.0);
+        let cy = box_info["y"].as_f64().unwrap_or(0.0);
+
+        let modifiers = match modifier {
+            Some("shift") => 8,
+            Some("alt") => 1,
+            Some("meta") => 4,
+            Some("control") | Some("ctrl") => 2,
+            _ => 0,
+        };
+
+        let (tx, ty) = match realism {
+            InputRealism::Instant => (cx, cy),
+            InputRealism::NaturalSeeded { seed } => {
+                let mut rng = seed ^ 0x9e37_79b9_7f4a_7c15;
+                let mut next_unit = || -> f64 {
+                    rng = rng
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    ((rng >> 32) as f64) / (u32::MAX as f64) - 0.5
+                };
+                let jx = next_unit() * (w * 0.36).min(18.0);
+                let jy = next_unit() * (h * 0.36).min(12.0);
+                let target_x = cx + jx;
+                let target_y = cy + jy;
+                let start_x = (target_x - 64.0 + next_unit() * 40.0).max(4.0);
+                let start_y = (target_y - 48.0 + next_unit() * 36.0).max(4.0);
+                let ctrl_x = (start_x + target_x) * 0.5 + next_unit() * 28.0;
+                let ctrl_y = (start_y + target_y) * 0.5 - 18.0;
+                for step in 1..=4 {
+                    let t = (step as f64) / 5.0;
+                    let omt = 1.0 - t;
+                    let mx = omt * omt * start_x + 2.0 * omt * t * ctrl_x + t * t * target_x;
+                    let my = omt * omt * start_y + 2.0 * omt * t * ctrl_y + t * t * target_y;
+                    let _ = self
+                        .send(
+                            "Input.dispatchMouseEvent",
+                            json!({ "type": "mouseMoved", "x": mx, "y": my, "button": "none", "modifiers": modifiers }),
+                        )
+                        .await;
+                    tokio::time::sleep(Duration::from_millis(9)).await;
+                }
+                (target_x, target_y)
+            }
+        };
+
+        for phase in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            self.send(
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": phase,
+                    "x": tx,
+                    "y": ty,
+                    "button": "left",
+                    "clickCount": 1,
+                    "modifiers": modifiers,
+                }),
+            )
+            .await
+            .map_err(|_| RefError::Failed {
+                ref_id: ref_id.to_string(),
+            })?;
+        }
+        Ok(json!({ "x": tx, "y": ty }))
+    }
+
+    /// Fills a ref with optional natural per-keystroke cadence.
+    pub async fn fill_ref_with_realism(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+        value: &str,
+        realism: InputRealism,
+    ) -> std::result::Result<(), RefError> {
+        match realism {
+            InputRealism::Instant => self.fill_ref(table, ref_id, value).await,
+            InputRealism::NaturalSeeded { seed } => {
+                self.call_on_ref(
+                    table,
+                    ref_id,
+                    r#"function(){
+                         if (!this) return false;
+                         this.focus();
+                         if (typeof this.select === 'function') this.select();
+                         return true;
+                       }"#,
+                    &[],
+                )
+                .await?;
+                if value.is_empty() {
+                    self.send("Input.insertText", json!({ "text": "" }))
+                        .await
+                        .map_err(|_| RefError::Failed {
+                            ref_id: ref_id.to_string(),
+                        })?;
+                } else {
+                    let mut rng = seed ^ 0x517c_c1b7_2722_0a95;
+                    for ch in value.chars() {
+                        let s = ch.to_string();
+                        self.send("Input.insertText", json!({ "text": s }))
+                            .await
+                            .map_err(|_| RefError::Failed {
+                                ref_id: ref_id.to_string(),
+                            })?;
+                        rng = rng
+                            .wrapping_mul(6364136223846793005)
+                            .wrapping_add(1442695040888963407);
+                        let delay_ms = 14 + ((rng >> 48) % 24);
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                }
+                let handle = table.handles.get(ref_id).expect("checked by call_on_ref");
+                self.call_on_ref_raw(
+                    &handle.object_id,
+                    r#"function(){
+                         this.dispatchEvent(new Event('input',  {bubbles: true}));
+                         this.dispatchEvent(new Event('change', {bubbles: true}));
+                         return true;
+                       }"#,
+                    &[],
+                )
+                .await
+                .map_err(|_| RefError::Failed {
+                    ref_id: ref_id.to_string(),
+                })?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Moves the pointer onto a ref's centre after scrolling it into view.
+    pub async fn hover_ref(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+    ) -> std::result::Result<Value, RefError> {
+        let box_info = self
+            .call_on_ref(
+                table,
+                ref_id,
+                r#"function(){
+                     if (!this) return null;
+                     this.scrollIntoView({block:'center'});
+                     const r = this.getBoundingClientRect();
+                     return {x: r.left + r.width/2, y: r.top + r.height/2, w: r.width, h: r.height};
+                   }"#,
+                &[],
+            )
+            .await?;
+        if box_info["w"].as_f64().unwrap_or(0.0) == 0.0
+            || box_info["h"].as_f64().unwrap_or(0.0) == 0.0
+        {
+            return Err(RefError::Failed {
+                ref_id: ref_id.to_string(),
+            });
+        }
+        let x = box_info["x"].as_f64().unwrap_or(0.0);
+        let y = box_info["y"].as_f64().unwrap_or(0.0);
+        self.send(
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mouseMoved", "x": x, "y": y, "button": "none", "clickCount": 0 }),
+        )
+        .await
+        .map_err(|_| RefError::Failed {
+            ref_id: ref_id.to_string(),
+        })?;
+        Ok(json!({ "x": x, "y": y }))
+    }
+
+    /// Selects an `<option>` inside a `<select>` ref by visible text, label, or value.
+    pub async fn select_ref(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+        option: &str,
+    ) -> std::result::Result<bool, RefError> {
+        let out = self
+            .call_on_ref(
+                table,
+                ref_id,
+                r#"function(want){
+                     if (!this) return false;
+                     const opts = Array.from(this.options || []);
+                     const hit = opts.find(o => (o.textContent || '').trim() === want
+                                           || o.label === want
+                                           || String(o.value) === want);
+                     if (!hit) return false;
+                     this.value = hit.value;
+                     this.dispatchEvent(new Event('input',  {bubbles: true}));
+                     this.dispatchEvent(new Event('change', {bubbles: true}));
+                     return true;
+                   }"#,
+                &[json!({ "value": option })],
+            )
+            .await?;
+        Ok(out.as_bool().unwrap_or(false))
+    }
+
+    /// Toggles a checkbox, switch, or radio ref.
+    pub async fn toggle_ref(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+    ) -> std::result::Result<bool, RefError> {
+        let out = self
+            .call_on_ref(
+                table,
+                ref_id,
+                r#"function(){
+                     if (!this) return false;
+                     this.click();
+                     return typeof this.checked === 'boolean' ? this.checked : true;
+                   }"#,
+                &[],
+            )
+            .await?;
+        Ok(out.as_bool().unwrap_or(true))
+    }
+
+    /// Focuses `ref_id` and dispatches a real `keyDown`/`keyUp` sequence.
+    pub async fn press_ref(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+        key: &crate::input::Key,
+        mods: crate::input::Modifiers,
+    ) -> std::result::Result<(), RefError> {
+        self.call_on_ref(
+            table,
+            ref_id,
+            r#"function(){ if (!this) return false; this.focus(); return true; }"#,
+            &[],
+        )
+        .await?;
+        self.press(key, mods).await.map_err(|_| RefError::Failed {
+            ref_id: ref_id.to_string(),
+        })
+    }
+
+    /// Scrolls a specific scrollable element ref by `(dx, dy)`.
+    pub async fn scroll_ref(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+        dx: f64,
+        dy: f64,
+    ) -> std::result::Result<(), RefError> {
+        self.call_on_ref(
+            table,
+            ref_id,
+            r#"function(dx, dy){
+                 if (!this) return false;
+                 this.scrollBy(dx, dy);
+                 return true;
+               }"#,
+            &[json!({ "value": dx }), json!({ "value": dy })],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Attaches local file paths to an `<input type="file">` ref via `DOM.setFileInputFiles`.
+    pub async fn upload_file_ref(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+        files: &[String],
+    ) -> std::result::Result<(), RefError> {
+        let handle = table.handles.get(ref_id).ok_or_else(|| RefError::Unknown {
+            ref_id: ref_id.to_string(),
+        })?;
+        if !self.verify_ref(handle).await {
+            return Err(RefError::Stale {
+                ref_id: ref_id.to_string(),
+            });
+        }
+        self.send("DOM.enable", json!({}))
+            .await
+            .map_err(|_| RefError::Failed {
+                ref_id: ref_id.to_string(),
+            })?;
+        self.send(
+            "DOM.setFileInputFiles",
+            json!({
+                "objectId": handle.object_id,
+                "files": files,
+            }),
+        )
+        .await
+        .map_err(|_| RefError::Failed {
+            ref_id: ref_id.to_string(),
+        })?;
+        Ok(())
+    }
+
+    /// Reads the element's owning frame origin (`ownerDocument.location.origin`),
+    /// tag, and `input` type right before late-binding a vault secret (`Decision A2`).
+    pub async fn ref_input_metadata(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+    ) -> std::result::Result<RefInputMeta, RefError> {
+        let out = self
+            .call_on_ref(
+                table,
+                ref_id,
+                r#"function(){
+                     if (!this) return null;
+                     const doc = this.ownerDocument || document;
+                     const loc = (doc.defaultView && doc.defaultView.location) || location;
+                     const tag = (this.tagName || '').toLowerCase();
+                     const inputType = tag === 'input'
+                       ? ((this.getAttribute && this.getAttribute('type')) || this.type || 'text').toLowerCase()
+                       : tag;
+                     return {
+                       tag,
+                       inputType,
+                       frameOrigin: (loc && loc.origin) ? String(loc.origin) : ''
+                     };
+                   }"#,
+                &[],
+            )
+            .await?;
+        Ok(RefInputMeta {
+            tag: out["tag"].as_str().unwrap_or_default().to_string(),
+            input_type: out["inputType"].as_str().unwrap_or_default().to_string(),
+            frame_origin: out["frameOrigin"].as_str().unwrap_or_default().to_string(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -877,6 +1359,8 @@ mod tests {
         assert!(o.text_limit <= DEFAULT_TEXT_LIMIT);
         assert!(o.include_text, "text is on by default");
         assert!(!o.include_hidden, "hidden elements are excluded by default");
+        assert!(!o.viewport_only);
+        assert!(o.scope_selector.is_none());
     }
 
     #[test]
@@ -941,6 +1425,8 @@ mod tests {
             "__INCLUDE_TEXT__",
             "__ROLE_FILTER__",
             "__INCLUDE_HIDDEN__",
+            "__VIEWPORT_ONLY__",
+            "__SCOPE_SELECTOR__",
         ] {
             assert!(!script.contains(placeholder), "{placeholder} was left in");
         }

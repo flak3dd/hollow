@@ -180,13 +180,16 @@ The listener is loopback-only and the bind address is not caller-configurable.
 
 | Method | Path | Auth | |
 |---|---|---|---|
-| `GET` | `/` | host only | the control panel |
+| `GET` | `/` | host only | the control panel shell (never embeds `api.token`) |
+| `POST` | `/panel/bootstrap` | bearer | mint a 30s single-use nonce for `HollowApp` panel unlock |
+| `POST` | `/panel/exchange` | host + origin + nonce | exchange a bootstrap nonce for an ephemeral panel session |
 | `GET` | `/healthz` | bearer | liveness |
 | `GET` `POST` | `/proxies` | bearer | list, create |
 | `GET` `PUT` `DELETE` | `/proxies/{id}` | bearer | read, replace, delete |
 | `GET` `POST` | `/profiles` | bearer | list, create |
 | `GET` `DELETE` | `/profiles/{id}` | bearer | read, delete |
-| `PATCH` | `/profiles/{id}` | bearer | replace settings (partial profile update) |
+| `PATCH` | `/profiles/{id}` | bearer | replace settings (partial profile update; proxy route locked while running) |
+| `GET` | `/profiles/{id}/route` | bearer | inspect live vs configured proxy route and `proxy_required` state |
 | `POST` | `/profiles/{id}/launch` | bearer | start a browser for it |
 | `POST` | `/profiles/{id}/stop` | bearer | stop that browser |
 | `POST` | `/profiles/{id}/fingerprint` | bearer | probe a running browser |
@@ -228,10 +231,11 @@ stop-then-delete on their own, but a crash in between left the orphan, and a
 bare `curl` never did it at all — so the ordering lives on the server, where
 every caller gets it.
 
-Every request needs `Authorization: Bearer <token>`, where the token is a random
-64 hex characters in `<data_root>/api.token`, mode `0600`. `GET /` is the one
-exception and is covered by [The panel is unauthenticated on
-purpose](#the-panel-is-unauthenticated-on-purpose).
+Every API request needs `Authorization: Bearer <token>`, where the token is a
+random 64 hex characters in `<data_root>/api.token`, mode `0600` (or an
+ephemeral in-memory panel session minted via `/panel/bootstrap` →
+`/panel/exchange`). `GET /` serves only the unauthenticated HTML shell and
+never embeds `api.token`; see [Control panel authentication](#control-panel-authentication).
 
 ### Control panel
 
@@ -449,29 +453,11 @@ hollow-mcp
 The Profile → Agent view speaks the same routes: pick a profile, type a task,
 and watch the model's decisions appear step by step.
 
-**In the browser itself.** Every page a Hollow-launched profile shows has a
-small Hollow bar in the bottom-right corner: one text field and a **Run**
-button. What you type there becomes a task on *that* profile, starting from the
-page you were looking at, and the answer - started, or the reason it was
-refused - appears in the bar. Collapse it with the `–` button when it is in the
-way.
-
-It is injected by the same browser-level watcher that applies a profile's
-overrides, so it is on every tab, including ones opened later, and it is
-registered before a new page's first script runs (see
-`crates/gateway/src/overlay.js`). Two consequences worth knowing:
-
-- The page never talks to the API. The bar calls a CDP **binding** that the
-  browser put on `window`, and the watcher forwards the text to the task
-  registry in-process. No bearer token is in a page's JavaScript for a hostile
-  site to read, and there is no CORS surface to leave open.
-- A page can call that binding itself. The task text is capped, a second live
-  task on one profile is refused, and the registry's answer is drawn with
-  `textContent` - so the worst a page gets is a task it asked for.
-
-Browsers launched by `hollow-mcp` have no bar: that process has no task
-registry of its own to hand a task to, and the launcher says so rather than
-installing a Run button that goes nowhere.
+**No page-world agent bridge.** Untrusted pages and iframes never receive a
+page-world CDP binding (`__hollowRun`) or injected agent prompt DOM: agent tasks
+can only be started from authenticated callers (`HollowApp`, HTTP `POST /profiles/{id}/task`,
+or MCP `run_task`), preventing visited sites from triggering browser tasks or
+reading prompts from the page DOM.
 
 **Task lifetime:** agent runs are owned by the `hollow-api` process (in-memory
 registry + background `tokio` task). They continue until the user Cancels/Stops,
@@ -564,37 +550,23 @@ token file. Nothing here stops that, and claiming otherwise would be worse than
 saying it. The token defends against other local processes and against the
 browser, not against code that already has the user's privileges.
 
-### The panel is unauthenticated on purpose
+### Control panel authentication
 
-`GET /` is the one route that runs on the `Host` check alone, and it serves a
-document containing the token. That sounds like handing the credential to
-`evil.com` and deserves the reasoning.
+`GET /` serves only the static panel shell behind the loopback `Host` check and
+never embeds `api.token` in any HTTP response:
 
-It does not, because the `Host` check is not a formality and the response is not
-readable cross-origin. A page on another origin can *send* a request here, but
-it cannot read the response: there are no CORS headers, so the browser will not
-hand a cross-origin document the body. DNS rebinding is what the `Host` check
-stops, and a rebound request arrives carrying `Host: evil.com` and is rejected
-before the document is rendered. The remaining reader is a user at the keyboard
-on their own machine, which is the case this is for.
-
-The costs are accepted deliberately, and the tests hold the line:
-
-- The token appears in **exactly one** response. If a second one ever carried
-  it, the single-origin argument stops being single-origin.
-- The panel answers `GET` only, and only `/`. There is no fallback route, so
-  `/index.html` and friends are 404s that do not serve the document.
-- The document is a **byte-for-byte constant** given the skin. A stored value —
-  a profile name, a proxy host — never reaches it. Stored text is only ever
-  written with `textContent`; the document is rejected at startup if it
-  contains an HTML sink.
-- It is served `no-store`, `nosniff`, `DENY`, and `no-referrer`, so it is not
-  cached, sniffed into another type, framed, or leaking the URL anywhere.
-
-Rendering fails closed. The token is interpolated into a JS string literal, and
-the handler refuses to render rather than serve a document that terminates the
-literal early — a broken page served as `200` is a page someone will sit and
-stare at.
+- **Manual unlock**: paste `<data_root>/api.token` into the unlock form on
+  `http://127.0.0.1:8787/`, storing it in tab-scoped `sessionStorage`.
+- **Native unlock (`HollowApp`)**: `HollowApp` calls `POST /panel/bootstrap`
+  (authenticated with `api.token`) to mint a 30-second single-use nonce and
+  opens `http://127.0.0.1:<port>/#bootstrap=<nonce>`. The URL fragment is not
+  sent over HTTP on `GET /`, is cleared immediately with `history.replaceState`,
+  and is exchanged once via `POST /panel/exchange` (requiring loopback `Host`,
+  same-origin `Origin`, and `X-Hollow-Bootstrap: 1`) for an ephemeral in-memory
+  session token distinct from `api.token`.
+- The panel shell is served with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a strict
+  `Content-Security-Policy` (`connect-src 'self'`, `frame-ancestors 'none'`).
 
 ### Credentials cannot cross the API boundary
 

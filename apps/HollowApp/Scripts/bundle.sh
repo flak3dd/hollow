@@ -21,12 +21,16 @@ OUT="$APP_DIR/build/Hollow.app"
 cd "$ROOT"
 
 echo "==> Building hollow-api & hollow-mcp ($CONFIG)"
+CARGO_OFFLINE=()
+if [[ -d "$ROOT/vendor" ]]; then
+	CARGO_OFFLINE=(--offline)
+fi
 if [[ "$CONFIG" == "release" ]]; then
-	cargo build -p hollow-api --bin hollow-api --bin hollow-mcp --release
+	cargo build "${CARGO_OFFLINE[@]}" -p hollow-api --bin hollow-api --bin hollow-mcp --release
 	API_BIN="$ROOT/target/release/hollow-api"
 	MCP_BIN="$ROOT/target/release/hollow-mcp"
 else
-	cargo build -p hollow-api --bin hollow-api --bin hollow-mcp
+	cargo build "${CARGO_OFFLINE[@]}" -p hollow-api --bin hollow-api --bin hollow-mcp
 	API_BIN="$ROOT/target/debug/hollow-api"
 	MCP_BIN="$ROOT/target/debug/hollow-mcp"
 fi
@@ -61,47 +65,60 @@ printf 'APPL????' > "$OUT/Contents/PkgInfo"
 # bundle seal at all.
 ENT_SRC="$APP_DIR/Resources/HollowApp.entitlements"
 
-# Ad-hoc signature with a stable identifier (dev.hollow.app). Not Developer
-# ID — each rebuild still gets a new CDHash, so Automation may re-prompt after
-# you rebuild. Prefer `just install-app` and open /Applications/Hollow.app for
-# day-to-day use so grants attach to a stable path.
-echo "==> Signing (ad-hoc, identifier=dev.hollow.app)"
+# Signing identity defaults to ad-hoc (`-`). Pass HOLLOW_CODESIGN_IDENTITY
+# (e.g. "Developer ID Application: ...") for hardened runtime distribution signing.
+SIGN_IDENTITY="${HOLLOW_CODESIGN_IDENTITY:--}"
+echo "==> Signing (identity=${SIGN_IDENTITY}, identifier=dev.hollow.app)"
 SIGN_ERR="$(mktemp -t hollow-sign)"
 trap 'rm -f "$SIGN_ERR"' EXIT
 
-# Launcher and bundle share the app entitlements; the helper gets a plain
-# ad-hoc signature. Entitlements are applied by a branch rather than an empty
-# array expansion: macOS ships bash 3.2, where `"${ARR[@]}"` on an empty array
-# under `set -u` is itself an error.
-sign_launcher() {
-	if [[ -f "$ENT_SRC" ]]; then
-		codesign --force --sign - --identifier "dev.hollow.app" \
-			--entitlements "$ENT_SRC" --timestamp=none "$1"
+sign_helper() {
+	local id="$1"
+	local target="$2"
+	if [[ "$SIGN_IDENTITY" == "-" ]]; then
+		codesign --force --sign - --identifier "$id" --timestamp=none "$target"
 	else
-		codesign --force --sign - --identifier "dev.hollow.app" \
-			--timestamp=none "$1"
+		codesign --force --sign "$SIGN_IDENTITY" --identifier "$id" --options runtime --timestamp "$target"
 	fi
 }
 
-if codesign --force --sign - --identifier "dev.hollow.app.api" --timestamp=none \
-	"$OUT/Contents/Resources/hollow-api" 2>>"$SIGN_ERR" \
-	&& codesign --force --sign - --identifier "dev.hollow.app.mcp" --timestamp=none \
-	"$OUT/Contents/Resources/hollow-mcp" 2>>"$SIGN_ERR" \
-	&& sign_launcher "$OUT/Contents/MacOS/Hollow" 2>>"$SIGN_ERR" \
-	&& sign_launcher "$OUT" 2>>"$SIGN_ERR"; then
-	# The bundle seal (Contents/_CodeSignature/CodeResources) is what Finder,
-	# Gatekeeper and TCC read. Verify it rather than trusting the exit codes:
-	# a bundle signed before its resources were in place is silently incomplete.
-	if codesign --verify --strict "$OUT" 2>>"$SIGN_ERR"; then
-		echo "    sealed (Contents/_CodeSignature/CodeResources)"
+sign_launcher() {
+	if [[ "$SIGN_IDENTITY" == "-" ]]; then
+		if [[ -f "$ENT_SRC" ]]; then
+			codesign --force --sign - --identifier "dev.hollow.app" \
+				--entitlements "$ENT_SRC" --timestamp=none "$1"
+		else
+			codesign --force --sign - --identifier "dev.hollow.app" \
+				--timestamp=none "$1"
+		fi
 	else
-		echo "    warning: the bundle seal did not verify:" >&2
-		sed 's/^/      /' "$SIGN_ERR" >&2
+		if [[ -f "$ENT_SRC" ]]; then
+			codesign --force --sign "$SIGN_IDENTITY" --identifier "dev.hollow.app" \
+				--entitlements "$ENT_SRC" --options runtime --timestamp "$1"
+		else
+			codesign --force --sign "$SIGN_IDENTITY" --identifier "dev.hollow.app" \
+				--options runtime --timestamp "$1"
+		fi
 	fi
-else
-	echo "    warning: codesign failed; the app will still run locally:" >&2
-	sed 's/^/      /' "$SIGN_ERR" >&2
+}
+
+if ! (sign_helper "dev.hollow.app.api" "$OUT/Contents/Resources/hollow-api" 2>>"$SIGN_ERR" \
+	&& sign_helper "dev.hollow.app.mcp" "$OUT/Contents/Resources/hollow-mcp" 2>>"$SIGN_ERR" \
+	&& sign_launcher "$OUT/Contents/MacOS/Hollow" 2>>"$SIGN_ERR" \
+	&& sign_launcher "$OUT" 2>>"$SIGN_ERR"); then
+	echo "error: codesign failed for identity '${SIGN_IDENTITY}':" >&2
+	sed 's/^/  /' "$SIGN_ERR" >&2
+	exit 1
 fi
+
+# The bundle seal (Contents/_CodeSignature/CodeResources) is what Finder,
+# Gatekeeper and TCC read. Fail closed if verification does not pass.
+if ! codesign --verify --deep --strict "$OUT" 2>>"$SIGN_ERR"; then
+	echo "error: bundle signature verification failed:" >&2
+	sed 's/^/  /' "$SIGN_ERR" >&2
+	exit 1
+fi
+echo "    sealed and verified (Contents/_CodeSignature/CodeResources)"
 
 echo
 echo "Built $OUT"

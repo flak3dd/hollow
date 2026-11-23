@@ -22,6 +22,10 @@ impl ProfileId {
         Self(u)
     }
 
+    pub fn parse(s: &str) -> Result<Self, uuid::Error> {
+        Ok(Self(Uuid::parse_str(s)?))
+    }
+
     pub fn as_uuid(&self) -> &Uuid {
         &self.0
     }
@@ -136,6 +140,12 @@ pub struct Profile {
     pub identity_id: Option<IdentityId>,
     #[serde(default)]
     pub proxy_id: Option<ProxyId>,
+    /// Non-secret routing policy: when `true` and `proxy_id` is `None` (for
+    /// example after importing an archive exported from a proxied profile),
+    /// launching is refused until a proxy is attached or direct access is
+    /// explicitly approved (`proxy_required = false`).
+    #[serde(default)]
+    pub proxy_required: bool,
     pub color: WindowColor,
     pub geometry: WindowGeometry,
     /// How this profile's browser launches. Defaults to what the browser did
@@ -173,6 +183,7 @@ impl Profile {
             name,
             identity_id: None,
             proxy_id: None,
+            proxy_required: false,
             geometry: WindowGeometry::default(),
             settings: BrowserSettings::default(),
             observed_egress_ip: None,

@@ -126,6 +126,22 @@ struct APIClient: Sendable {
         _ = try await raw(path: "/healthz", method: "GET", body: nil)
     }
 
+    private struct PanelBootstrapResponse: Decodable, Sendable {
+        let nonce: String
+    }
+
+    /// Mints a single-use, short-lived bootstrap nonce (`POST /panel/bootstrap`)
+    /// so `openPanel()` unlocks the web panel without placing `api.token` into
+    /// any HTTP response or URL history.
+    func bootstrapPanel() async throws -> String {
+        let res: PanelBootstrapResponse = try await send(
+            path: "/panel/bootstrap",
+            method: "POST",
+            body: Optional<Data>.none
+        )
+        return res.nonce
+    }
+
     // MARK: - Profiles
 
     func listProfiles() async throws -> [Profile] {
@@ -178,6 +194,25 @@ struct APIClient: Sendable {
     func fingerprint(profileId: String) async throws -> FingerprintReport {
         try await send(
             path: "/profiles/\(profileId)/fingerprint",
+            method: "POST",
+            body: Optional<Data>.none
+        )
+    }
+
+    /// Runs the 4-Pillar, 7-Gate Multiplicative Coherence & Hygiene Audit (works offline & live).
+    func coherenceAudit(profileId: String) async throws -> CoherenceReport {
+        try await send(
+            path: "/profiles/\(profileId)/coherence",
+            method: "GET",
+            body: Optional<Data>.none
+        )
+    }
+
+    /// Selectively purges WAF clearance cookies (`cf_clearance`, `_abck`, `datadome`, `_px3`,
+    /// `reese84`, `aws-waf-token`) without touching authenticated login cookies.
+    func purgeWafTokens(profileId: String) async throws -> WafPurgeResult {
+        try await send(
+            path: "/profiles/\(profileId)/cookies/purge-waf",
             method: "POST",
             body: Optional<Data>.none
         )
@@ -338,6 +373,14 @@ struct APIClient: Sendable {
 
     func cancelTask(id: String) async throws -> AgentTaskView {
         try await send(path: "/tasks/\(id)/cancel", method: "POST", body: Optional<Data>.none)
+    }
+
+    func resumeTask(id: String, operatorNote: String? = nil) async throws -> AgentTaskView {
+        try await send(
+            path: "/tasks/\(id)/resume",
+            method: "POST",
+            body: try encoder.encode(ResumeTaskBody(operatorNote: operatorNote))
+        )
     }
 
     func getAgentConfig() async throws -> AgentConfigView {

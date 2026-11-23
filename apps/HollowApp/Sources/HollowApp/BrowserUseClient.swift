@@ -11,6 +11,64 @@
 //
 
 import Foundation
+import Security
+
+/// Stores the Browser Use Cloud API key in the user's macOS Keychain instead of
+/// plaintext JSON on disk.
+enum BrowserUseKeychain {
+    private static let service = "dev.hollow.app.browser-use"
+    private static let account = "api-key"
+
+    static func load() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    @discardableResult
+    static func save(_ key: String) -> Bool {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            delete()
+            return true
+        }
+        guard let data = trimmed.data(using: .utf8) else { return false }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return true
+        }
+        var addQuery = query
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func delete() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}
 
 /// Supported model tiers on Browser Use Cloud API V4.
 enum BrowserUseModelTier: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -314,14 +372,21 @@ struct BrowserUseClient: Sendable {
         }
     }
 
-    /// Cancels an in-flight run.
+    /// Cancels an in-flight run and verifies the HTTP status returned by the API.
     func cancelRun(id: String) async throws {
         let url = baseURL.appendingPathComponent("runs").appendingPathComponent(id).appendingPathComponent("cancel")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue(apiKey, forHTTPHeaderField: "X-Browser-Use-API-Key")
 
-        _ = try? await session.data(for: request)
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw NSError(domain: "BrowserUse", code: 0, userInfo: [NSLocalizedDescriptionKey: "Invalid network response while cancelling run."])
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let msg = Self.parseErrorMessage(data: data, statusCode: http.statusCode)
+            throw NSError(domain: "BrowserUse", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
     }
 
     /// Extracts clean, readable error messages from Browser Use Cloud responses.

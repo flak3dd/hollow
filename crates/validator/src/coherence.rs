@@ -1,0 +1,1001 @@
+//! 4-Pillar, 7-Gate Multiplicative Profile Coherence Engine & Offline Storage Forensics.
+//!
+//! # Architecture
+//!
+//! Flat additive averages mask fatal cross-layer contradictions (for example, a
+//! profile with clean static settings sharing a dedicated static exit IP with
+//! three other profiles, or replaying a stale `cf_clearance` token after a
+//! proxy change). This module computes four normalized 0–100 pillars:
+//!
+//! - `L1` (`ip_network`, weight `0.30`): proxy configuration, leak lock, IP isolation
+//! - `L2` (`transport_wire`, weight `0.20`): OS/TLS/proxy transport alignment
+//! - `L3` (`browser_hardware`, weight `0.25`): static & live browser/GPU/UA coherence
+//! - `L4` (`storage_maturity`, weight `0.25`): cookie age dispersion, DOM storage parity, WAF hygiene
+//!
+//! and multiplies their weighted sum by seven deterministic coherence gates
+//! (`G1`–`G7`, each bounded to `0.15..=1.00`):
+//!
+//! ```text
+//! score = (0.30*L1 + 0.20*L2 + 0.25*L3 + 0.25*L4) * (G1 * G2 * G3 * G4 * G5 * G6 * G7)
+//! ```
+//!
+//! Results are presented in three honest operational bands:
+//! - `ready` (`>= 75.0`): coherent configuration, no blocking contradictions
+//! - `caution` (`50.0..75.0`): fixable drift or cold-profile warning
+//! - `veto` (`< 50.0`): high friction risk; remediate before launch
+//!
+//! This is a diagnostic hygiene auditor—never a stealth certification or ban-proof guarantee.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OpenFlags};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{Report, Severity};
+
+/// Honest operational readiness band derived from the multiplicative score.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoherenceBand {
+    /// Score >= 75.0 — coherent across checked layers.
+    Ready,
+    /// Score 50.0..75.0 — fixable drift or advisory caution.
+    Caution,
+    /// Score < 50.0 — high friction risk; fix contradictions before launch.
+    Veto,
+}
+
+impl CoherenceBand {
+    pub fn from_score(score: f64) -> Self {
+        if score >= 75.0 {
+            Self::Ready
+        } else if score >= 50.0 {
+            Self::Caution
+        } else {
+            Self::Veto
+        }
+    }
+}
+
+/// Pass/caution/veto status for an individual coherence gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateStatus {
+    Pass,
+    Caution,
+    Veto,
+}
+
+/// One of the seven deterministic cross-layer coherence gates (`G1`–`G7`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CoherenceGate {
+    /// Stable gate identifier (`G1`..`G7`).
+    pub id: String,
+    /// Human-readable gate title.
+    pub name: String,
+    /// Multiplicative factor in `0.15..=1.00`.
+    pub multiplier: f64,
+    pub status: GateStatus,
+    /// Machine-readable remediation code (e.g. `ok`, `workspace_ip_collision`, `stale_waf_tokens`).
+    pub remediation_code: String,
+    /// Short explanation of what the gate observed.
+    pub summary: String,
+    /// Concrete operator fix when `status != Pass`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remedy: Option<String>,
+}
+
+/// Normalized 0–100 scores for the four diagnostic pillars plus their weighted baseline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PillarScores {
+    pub ip_network: f64,
+    pub transport_wire: f64,
+    pub browser_hardware: f64,
+    pub storage_maturity: f64,
+    pub additive_baseline: f64,
+}
+
+/// One WAF clearance or bot-management cookie detected on disk or in a live jar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WafTokenFinding {
+    pub name: String,
+    pub host_key: String,
+    pub vendor: String,
+    /// True when the profile's current egress IP differs from its previous launch IP
+    /// (or a proxy route change makes an IP/TLS-bound clearance token likely stale).
+    pub stale_cross_ip: bool,
+}
+
+/// Read-only on-disk storage maturity & WAF cookie forensics for a profile's `user_data_dir`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StorageForensics {
+    /// Whether a Chromium `Cookies` SQLite database was found and inspected.
+    pub cookies_db_found: bool,
+    pub total_cookies: usize,
+    pub distinct_hosts: usize,
+    /// Hours between the oldest and newest `creation_utc` cookie timestamps.
+    pub cookie_age_span_hours: f64,
+    /// Cookies whose `last_update_utc > creation_utc` (schema v18+), indicating organic revisits.
+    pub updated_cookie_count: usize,
+    /// CHIPS partitioned cookies (`top_frame_site_key != ''`).
+    pub partitioned_cookie_count: usize,
+    /// Cookies encrypted with Windows App-Bound Encryption (`v20` prefix) that cannot be
+    /// decrypted across machines or non-elevated binaries.
+    pub v20_abe_cookie_count: usize,
+    /// True when >= 25 cookies across >= 10 hosts were created within 30 minutes with
+    /// minimal revisit updates (synthetic Cookie Robot burst pattern).
+    pub cookie_robot_burst_detected: bool,
+    pub local_storage_present: bool,
+    pub indexed_db_present: bool,
+    /// True when a large cookie jar (>= 20 cookies) exists alongside empty Local Storage
+    /// and empty IndexedDB (classic offline JSON cookie import decoupling).
+    pub storage_decoupled: bool,
+    /// Detected WAF clearance / bot-management tokens.
+    pub waf_tokens: Vec<WafTokenFinding>,
+    /// True when no cookies or storage exist yet (Day-0 cold profile).
+    pub is_day_zero_cold: bool,
+}
+
+impl StorageForensics {
+    pub fn stale_waf_token_count(&self) -> usize {
+        self.waf_tokens.iter().filter(|t| t.stale_cross_ip).count()
+    }
+}
+
+/// Workspace-level IP collision details for Gate G6.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceIpCollision {
+    /// Observed exit IP or shared proxy endpoint that collides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_endpoint: Option<String>,
+    /// Names of other profiles in the same workspace sharing that exit IP / proxy endpoint.
+    pub colliding_profiles: Vec<String>,
+    /// True when the shared IP is known CGNAT/mobile where sharing is expected.
+    pub is_cgnat: bool,
+}
+
+impl WorkspaceIpCollision {
+    pub fn has_collision(&self) -> bool {
+        !self.is_cgnat && !self.colliding_profiles.is_empty()
+    }
+}
+
+/// Transport-layer alignment state for Gate G1 (populated when wire/echo data is known).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportAlignment {
+    #[default]
+    AlignedOrUnprobed,
+    TcpOsMismatch,
+    TlsOrPqSpoofFail,
+}
+
+/// IP reputation / anonymizer classification for Gate G2 (populated when IP intel is known).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnonymizerStatus {
+    #[default]
+    CleanOrUnprobed,
+    LowConfidenceCgnat,
+    HighRiskProxyOrDatacenter,
+}
+
+/// Geo / locale / WebRTC alignment state for Gate G3.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GeoLocaleAlignment {
+    #[default]
+    Aligned,
+    MinorDrift,
+    MismatchOrLeak,
+}
+
+/// Complete input to the pure [`evaluate_coherence`] scorer.
+#[derive(Debug, Clone, Default)]
+pub struct CoherenceInput {
+    pub has_proxy: bool,
+    pub proxy_required: bool,
+    pub observed_egress_ip: Option<String>,
+    pub transport_alignment: TransportAlignment,
+    pub anonymizer_status: AnonymizerStatus,
+    pub geo_locale_alignment: GeoLocaleAlignment,
+    /// Optional live CDP validator report (when the profile is running).
+    pub live_report: Option<Report>,
+    /// Static configuration fatal/warning counts when running offline pre-launch.
+    pub static_fatal_count: usize,
+    pub static_warning_count: usize,
+    pub storage: StorageForensics,
+    pub workspace_collision: WorkspaceIpCollision,
+    /// True when a DBSC hardware-bound session is launched on a different host.
+    pub dbsc_cross_host_warning: bool,
+}
+
+/// Complete output of the 4-Pillar, 7-Gate Multiplicative Coherence Engine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CoherenceReport {
+    /// Final multiplicative coherence score in `0.0..=100.0` (rounded to 2 decimals).
+    pub score: f64,
+    pub band: CoherenceBand,
+    pub pillars: PillarScores,
+    /// Product of all seven gate multipliers.
+    pub gate_product: f64,
+    pub gates: Vec<CoherenceGate>,
+    pub storage: StorageForensics,
+    pub workspace_collision: WorkspaceIpCollision,
+    /// True when live CDP browser signals were included alongside offline checks.
+    pub live_cdp_included: bool,
+    /// Explicit honest framing reminder for UIs and API consumers.
+    pub disclaimer: String,
+}
+
+/// Identifies whether a cookie name belongs to a known WAF / bot-management clearance system.
+///
+/// Returns `Some(vendor)` for WAF clearance tokens that are safe to selectively purge without
+/// wiping authenticated application login sessions.
+pub fn waf_clearance_vendor(cookie_name: &str) -> Option<&'static str> {
+    let lower = cookie_name.to_ascii_lowercase();
+    match lower.as_str() {
+        "cf_clearance" | "__cf_bm" | "_cfuvid" => Some("Cloudflare"),
+        "_abck" | "bm_sz" | "ak_bmsc" | "bm_sv" | "sec_cpt" => Some("Akamai"),
+        "datadome" | "datadome-_zldp" | "datadome-_zldt" => Some("DataDome"),
+        "_px3" | "_pxvid" | "_pxhd" | "_pxde" => Some("HUMAN / PerimeterX"),
+        "reese84" | "___utmvc" => Some("Imperva / Incapsula"),
+        "aws-waf-token" => Some("AWS WAF"),
+        _ if lower.starts_with("cf_chl_rc_") || lower.starts_with("__cfseq") => Some("Cloudflare"),
+        _ if lower.starts_with("incap_ses_") || lower.starts_with("visid_incap_") => {
+            Some("Imperva / Incapsula")
+        }
+        _ => None,
+    }
+}
+
+/// Evaluates the 4-pillar, 7-gate multiplicative coherence score.
+///
+/// Pure and deterministic: performs no network or filesystem I/O.
+pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
+    // --- Pillar L1: IP & Network Hygiene (0..100) ---
+    let mut l1 = 92.0_f64;
+    if !input.has_proxy {
+        l1 -= 12.0;
+    } else if !input.proxy_required {
+        l1 -= 4.0;
+    }
+    if input.has_proxy && input.observed_egress_ip.is_none() {
+        l1 -= 6.0;
+    }
+    match input.anonymizer_status {
+        AnonymizerStatus::CleanOrUnprobed => {}
+        AnonymizerStatus::LowConfidenceCgnat => l1 -= 6.0,
+        AnonymizerStatus::HighRiskProxyOrDatacenter => l1 -= 35.0,
+    }
+    if input.workspace_collision.has_collision() {
+        l1 -= 10.0;
+    }
+    l1 = l1.clamp(0.0, 100.0);
+
+    // --- Pillar L2: Transport & Wire Physics (0..100) ---
+    let l2 = match input.transport_alignment {
+        TransportAlignment::AlignedOrUnprobed => 88.0,
+        TransportAlignment::TcpOsMismatch => 52.0,
+        TransportAlignment::TlsOrPqSpoofFail => 25.0,
+    };
+
+    // --- Pillar L3: Browser & Hardware Integrity (0..100) ---
+    let (fatal_count, warning_count, info_count) = match &input.live_report {
+        Some(rep) => (
+            rep.count_at(Severity::Fatal) + input.static_fatal_count,
+            rep.count_at(Severity::Warning) + input.static_warning_count,
+            rep.count_at(Severity::Info),
+        ),
+        None => (input.static_fatal_count, input.static_warning_count, 0),
+    };
+    let l3 = (96.0
+        - (fatal_count as f64) * 35.0
+        - (warning_count as f64) * 12.0
+        - (info_count as f64) * 3.0)
+        .clamp(0.0, 100.0);
+
+    // --- Pillar L4: Storage & Cookie Maturity (0..100) ---
+    let mut l4: f64 = if input.storage.is_day_zero_cold {
+        78.0
+    } else {
+        86.0
+    };
+    if input.storage.cookie_age_span_hours >= 24.0 && input.storage.updated_cookie_count > 0 {
+        l4 += 10.0;
+    }
+    if input.storage.local_storage_present || input.storage.indexed_db_present {
+        l4 += 4.0;
+    }
+    if input.storage.cookie_robot_burst_detected {
+        l4 -= 24.0;
+    }
+    if input.storage.storage_decoupled {
+        l4 -= 20.0;
+    }
+    if input.storage.v20_abe_cookie_count > 0 {
+        l4 -= 15.0;
+    }
+    if input.storage.stale_waf_token_count() > 0 {
+        l4 -= 28.0;
+    }
+    l4 = l4.clamp(0.0, 100.0);
+
+    let additive_baseline = round2(0.30 * l1 + 0.20 * l2 + 0.25 * l3 + 0.25 * l4);
+
+    // --- 7 Deterministic Coherence Gates (G1..G7) ---
+    let g1 = match input.transport_alignment {
+        TransportAlignment::AlignedOrUnprobed => CoherenceGate {
+            id: "G1".into(),
+            name: "Transport ↔ OS/TLS".into(),
+            multiplier: 1.00,
+            status: GateStatus::Pass,
+            remediation_code: "ok".into(),
+            summary: "No transport-vs-OS contradictions detected.".into(),
+            remedy: None,
+        },
+        TransportAlignment::TcpOsMismatch => CoherenceGate {
+            id: "G1".into(),
+            name: "Transport ↔ OS/TLS".into(),
+            multiplier: 0.55,
+            status: GateStatus::Veto,
+            remediation_code: "tcp_os_mismatch".into(),
+            summary: "Proxy TCP/SYN stack disagrees with the claimed browser OS.".into(),
+            remedy: Some(
+                "Align the profile OS blueprint with the proxy stack or use an OS-aligned ISP proxy."
+                    .into(),
+            ),
+        },
+        TransportAlignment::TlsOrPqSpoofFail => CoherenceGate {
+            id: "G1".into(),
+            name: "Transport ↔ OS/TLS".into(),
+            multiplier: 0.15,
+            status: GateStatus::Veto,
+            remediation_code: "tls_pq_mismatch".into(),
+            summary: "TLS JA4 or post-quantum X25519MLKEM768 handshake contradicts claimed browser."
+                .into(),
+            remedy: Some("Verify browser kernel build and proxy TLS/QUIC passthrough.".into()),
+        },
+    };
+
+    let g2 = match input.anonymizer_status {
+        AnonymizerStatus::CleanOrUnprobed => CoherenceGate {
+            id: "G2".into(),
+            name: "Anonymizer & CGNAT".into(),
+            multiplier: 1.00,
+            status: GateStatus::Pass,
+            remediation_code: "ok".into(),
+            summary: "No high-confidence datacenter, Tor, or burned proxy flags.".into(),
+            remedy: None,
+        },
+        AnonymizerStatus::LowConfidenceCgnat => CoherenceGate {
+            id: "G2".into(),
+            name: "Anonymizer & CGNAT".into(),
+            multiplier: 0.95,
+            status: GateStatus::Pass,
+            remediation_code: "cgnat_attenuated".into(),
+            summary: "Shared carrier CGNAT exit detected (attenuated to avoid false veto).".into(),
+            remedy: None,
+        },
+        AnonymizerStatus::HighRiskProxyOrDatacenter => CoherenceGate {
+            id: "G2".into(),
+            name: "Anonymizer & CGNAT".into(),
+            multiplier: 0.35,
+            status: GateStatus::Veto,
+            remediation_code: "high_risk_exit_ip".into(),
+            summary: "Exit IP flagged as datacenter, Tor, or high-confidence abused proxy.".into(),
+            remedy: Some("Rotate to a clean residential or ISP proxy exit before launch.".into()),
+        },
+    };
+
+    let g3 = match input.geo_locale_alignment {
+        GeoLocaleAlignment::Aligned => CoherenceGate {
+            id: "G3".into(),
+            name: "Geo / Locale / WebRTC".into(),
+            multiplier: 1.00,
+            status: GateStatus::Pass,
+            remediation_code: "ok".into(),
+            summary: "Timezone, Accept-Language, and proxy geo settings are aligned.".into(),
+            remedy: None,
+        },
+        GeoLocaleAlignment::MinorDrift => CoherenceGate {
+            id: "G3".into(),
+            name: "Geo / Locale / WebRTC".into(),
+            multiplier: 0.85,
+            status: GateStatus::Caution,
+            remediation_code: "locale_minor_drift".into(),
+            summary: "Proxy country or IANA timezone is unset or only partially matched.".into(),
+            remedy: Some(
+                "Attach a Geo Identity or enable 'Match language & timezone to proxy country'."
+                    .into(),
+            ),
+        },
+        GeoLocaleAlignment::MismatchOrLeak => CoherenceGate {
+            id: "G3".into(),
+            name: "Geo / Locale / WebRTC".into(),
+            multiplier: 0.60,
+            status: GateStatus::Veto,
+            remediation_code: "geo_timezone_mismatch".into(),
+            summary: "Profile timezone or locale contradicts the attached proxy country/identity."
+                .into(),
+            remedy: Some(
+                "Align named IANA timezone and Accept-Language with the observed proxy exit country."
+                    .into(),
+            ),
+        },
+    };
+
+    let g4 = if fatal_count > 0 {
+        CoherenceGate {
+            id: "G4".into(),
+            name: "Tamper & Hardware Parity".into(),
+            multiplier: 0.20,
+            status: GateStatus::Veto,
+            remediation_code: "fatal_browser_contradiction".into(),
+            summary: format!(
+                "{fatal_count} fatal browser/hardware contradiction(s) detected (UA/platform/GPU/automation)."
+            ),
+            remedy: Some(
+                "Resolve all fatal findings on the Browser and Fingerprint tabs before launch."
+                    .into(),
+            ),
+        }
+    } else if warning_count > 0 {
+        CoherenceGate {
+            id: "G4".into(),
+            name: "Tamper & Hardware Parity".into(),
+            multiplier: 0.70,
+            status: GateStatus::Caution,
+            remediation_code: "browser_warning_drift".into(),
+            summary: format!(
+                "{warning_count} browser/hardware warning(s) reported by consistency checks."
+            ),
+            remedy: Some(
+                "Review the warnings below and apply a coherent Hardware & WebGL Blueprint.".into(),
+            ),
+        }
+    } else {
+        CoherenceGate {
+            id: "G4".into(),
+            name: "Tamper & Hardware Parity".into(),
+            multiplier: 1.00,
+            status: GateStatus::Pass,
+            remediation_code: "ok".into(),
+            summary: "Browser UA, Client Hints, platform, and WebGL renderer agree.".into(),
+            remedy: None,
+        }
+    };
+
+    let stale_waf = input.storage.stale_waf_token_count();
+    let g5 = if stale_waf > 0 {
+        CoherenceGate {
+            id: "G5".into(),
+            name: "Storage & WAF Token Parity".into(),
+            multiplier: 0.30,
+            status: GateStatus::Veto,
+            remediation_code: "stale_waf_tokens".into(),
+            summary: format!(
+                "{stale_waf} WAF clearance token(s) appear bound to a prior IP route and risk replay detection."
+            ),
+            remedy: Some(
+                "Run 'Purge Stale WAF Tokens' to clear cf_clearance/_abck/datadome/_px3 without touching login cookies."
+                    .into(),
+            ),
+        }
+    } else if input.storage.cookie_robot_burst_detected || input.storage.storage_decoupled {
+        let reason = if input.storage.cookie_robot_burst_detected {
+            "Cookie creation timestamps cluster in a <30 min burst (Cookie Robot pattern)."
+        } else {
+            "Large cookie jar present with empty Local Storage and IndexedDB (import decoupling)."
+        };
+        CoherenceGate {
+            id: "G5".into(),
+            name: "Storage & WAF Token Parity".into(),
+            multiplier: 0.70,
+            status: GateStatus::Caution,
+            remediation_code: "synthetic_storage_pattern".into(),
+            summary: reason.into(),
+            remedy: Some(
+                "Warm the profile organically over multiple sessions so DOM storage and update timestamps mature naturally."
+                    .into(),
+            ),
+        }
+    } else if input.storage.v20_abe_cookie_count > 0 {
+        CoherenceGate {
+            id: "G5".into(),
+            name: "Storage & WAF Token Parity".into(),
+            multiplier: 0.75,
+            status: GateStatus::Caution,
+            remediation_code: "windows_abe_v20_cookies".into(),
+            summary: format!(
+                "{} Windows App-Bound Encryption (v20) cookie(s) detected; cross-host decryption may fail.",
+                input.storage.v20_abe_cookie_count
+            ),
+            remedy: Some(
+                "Re-export cookies via CDP JSON/Netscape format rather than copying raw Windows v20 SQLite files."
+                    .into(),
+            ),
+        }
+    } else if input.storage.is_day_zero_cold {
+        CoherenceGate {
+            id: "G5".into(),
+            name: "Storage & WAF Token Parity".into(),
+            multiplier: 0.90,
+            status: GateStatus::Pass,
+            remediation_code: "day_zero_cold".into(),
+            summary: "Day-0 cold profile (no cookies or DOM storage yet).".into(),
+            remedy: None,
+        }
+    } else {
+        CoherenceGate {
+            id: "G5".into(),
+            name: "Storage & WAF Token Parity".into(),
+            multiplier: 1.00,
+            status: GateStatus::Pass,
+            remediation_code: "ok".into(),
+            summary: format!(
+                "Storage healthy ({} cookies across {} hosts, {:.1}h age span).",
+                input.storage.total_cookies,
+                input.storage.distinct_hosts,
+                input.storage.cookie_age_span_hours
+            ),
+            remedy: None,
+        }
+    };
+
+    let g6 = if input.workspace_collision.has_collision() {
+        let ep = input
+            .workspace_collision
+            .shared_endpoint
+            .as_deref()
+            .unwrap_or("shared exit");
+        let others = input.workspace_collision.colliding_profiles.join(", ");
+        CoherenceGate {
+            id: "G6".into(),
+            name: "Workspace IP Collision".into(),
+            multiplier: 0.40,
+            status: GateStatus::Veto,
+            remediation_code: "workspace_ip_collision".into(),
+            summary: format!(
+                "Dedicated exit ({ep}) is shared with {} other profile(s): {others}.",
+                input.workspace_collision.colliding_profiles.len()
+            ),
+            remedy: Some(
+                "Assign a dedicated 1:1 proxy/exit IP to this profile so isolated accounts are not linked."
+                    .into(),
+            ),
+        }
+    } else {
+        CoherenceGate {
+            id: "G6".into(),
+            name: "Workspace IP Collision".into(),
+            multiplier: 1.00,
+            status: GateStatus::Pass,
+            remediation_code: "ok".into(),
+            summary: "No dedicated exit IP collisions across workspace profiles.".into(),
+            remedy: None,
+        }
+    };
+
+    let g7 = if input.dbsc_cross_host_warning {
+        CoherenceGate {
+            id: "G7".into(),
+            name: "DBSC Hardware Portability".into(),
+            multiplier: 0.85,
+            status: GateStatus::Caution,
+            remediation_code: "dbsc_non_portable".into(),
+            summary: "DBSC hardware-bound session detected; TPM/Secure Enclave keys do not roam across machines."
+                .into(),
+            remedy: Some(
+                "Expect re-authentication on DBSC-enforced sites (~10 min refresh) if launching on a different host."
+                    .into(),
+            ),
+        }
+    } else {
+        CoherenceGate {
+            id: "G7".into(),
+            name: "DBSC Hardware Portability".into(),
+            multiplier: 1.00,
+            status: GateStatus::Pass,
+            remediation_code: "ok".into(),
+            summary: "No cross-host DBSC hardware-key portability conflicts detected.".into(),
+            remedy: None,
+        }
+    };
+
+    let gates = vec![g1, g2, g3, g4, g5, g6, g7];
+    let gate_product = round4(gates.iter().map(|g| g.multiplier).product::<f64>());
+    let score = round2((additive_baseline * gate_product).clamp(0.0, 100.0));
+    let band = CoherenceBand::from_score(score);
+
+    CoherenceReport {
+        score,
+        band,
+        pillars: PillarScores {
+            ip_network: round2(l1),
+            transport_wire: round2(l2),
+            browser_hardware: round2(l3),
+            storage_maturity: round2(l4),
+            additive_baseline,
+        },
+        gate_product,
+        gates,
+        storage: input.storage.clone(),
+        workspace_collision: input.workspace_collision.clone(),
+        live_cdp_included: input.live_report.is_some(),
+        disclaimer: "Diagnostic coherence and hygiene score only—not a guarantee of anonymity or evasion."
+            .into(),
+    }
+}
+
+/// Locates Chromium's `Cookies` SQLite database inside a profile's `user_data_dir`.
+///
+/// Modern Chromium (especially on Windows) stores cookies at `Default/Network/Cookies`,
+/// while macOS/Linux builds commonly use `Default/Cookies`.
+pub fn find_cookies_db(user_data_dir: &Path) -> Option<PathBuf> {
+    let candidates = [
+        user_data_dir.join("Default").join("Network").join("Cookies"),
+        user_data_dir.join("Default").join("Cookies"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Performs read-only offline forensics on a profile's Chromium `user_data_dir`.
+///
+/// Never modifies or locks the browser's live SQLite databases. If the live file is busy,
+/// opens in read-only mode (with SQLite `immutable=1` fallback on a read-only open).
+pub fn inspect_storage(
+    user_data_dir: &Path,
+    current_egress_ip: Option<&str>,
+    last_egress_ip: Option<&str>,
+) -> StorageForensics {
+    let mut out = StorageForensics::default();
+
+    let ls_dir = user_data_dir
+        .join("Default")
+        .join("Local Storage")
+        .join("leveldb");
+    out.local_storage_present = dir_has_data_files(&ls_dir, &["ldb", "log"]);
+
+    let idb_dir = user_data_dir.join("Default").join("IndexedDB");
+    out.indexed_db_present = dir_has_entries(&idb_dir);
+
+    let Some(db_path) = find_cookies_db(user_data_dir) else {
+        out.is_day_zero_cold = !out.local_storage_present && !out.indexed_db_present;
+        return out;
+    };
+
+    let conn = match Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) {
+        Ok(c) => c,
+        Err(_) => {
+            out.is_day_zero_cold = !out.local_storage_present && !out.indexed_db_present;
+            return out;
+        }
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(250));
+    out.cookies_db_found = true;
+
+    let columns = table_columns(&conn, "cookies");
+    if !columns.contains("name") || !columns.contains("host_key") {
+        out.is_day_zero_cold = !out.local_storage_present && !out.indexed_db_present;
+        return out;
+    }
+
+    let has_creation = columns.contains("creation_utc");
+    let has_last_update = columns.contains("last_update_utc");
+    let has_top_frame = columns.contains("top_frame_site_key");
+    let has_encrypted = columns.contains("encrypted_value");
+
+    let sql = format!(
+        "SELECT name, host_key, {}, {}, {}, {} FROM cookies",
+        if has_creation { "creation_utc" } else { "0" },
+        if has_last_update { "last_update_utc" } else { "0" },
+        if has_top_frame { "top_frame_site_key" } else { "''" },
+        if has_encrypted { "encrypted_value" } else { "X''" },
+    );
+
+    let ip_changed = match (current_egress_ip, last_egress_ip) {
+        (Some(cur), Some(prev)) => !cur.trim().is_empty() && !prev.trim().is_empty() && cur != prev,
+        _ => false,
+    };
+
+    let mut hosts = HashSet::<String>::new();
+    let mut min_creation: Option<i64> = None;
+    let mut max_creation: Option<i64> = None;
+
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map([], |row| {
+            let name: String = row.get(0)?;
+            let host_key: String = row.get(1)?;
+            let creation_utc: i64 = row.get(2).unwrap_or(0);
+            let last_update_utc: i64 = row.get(3).unwrap_or(0);
+            let top_frame: String = row.get(4).unwrap_or_default();
+            let encrypted: Vec<u8> = row.get(5).unwrap_or_default();
+            Ok((name, host_key, creation_utc, last_update_utc, top_frame, encrypted))
+        }) {
+            for row in rows.flatten() {
+                let (name, host_key, creation_utc, last_update_utc, top_frame, encrypted) = row;
+                out.total_cookies += 1;
+                hosts.insert(host_key.trim_start_matches('.').to_ascii_lowercase());
+
+                if creation_utc > 0 {
+                    min_creation = Some(min_creation.map_or(creation_utc, |m| m.min(creation_utc)));
+                    max_creation = Some(max_creation.map_or(creation_utc, |m| m.max(creation_utc)));
+                    if last_update_utc > creation_utc {
+                        out.updated_cookie_count += 1;
+                    }
+                }
+                if !top_frame.is_empty() {
+                    out.partitioned_cookie_count += 1;
+                }
+                if encrypted.starts_with(b"v20") {
+                    out.v20_abe_cookie_count += 1;
+                }
+                if let Some(vendor) = waf_clearance_vendor(&name) {
+                    out.waf_tokens.push(WafTokenFinding {
+                        name,
+                        host_key,
+                        vendor: vendor.into(),
+                        stale_cross_ip: ip_changed,
+                    });
+                }
+            }
+        }
+    }
+
+    out.distinct_hosts = hosts.len();
+    if let (Some(min_c), Some(max_c)) = (min_creation, max_creation) {
+        // Chromium timestamps are microseconds since 1601-01-01 UTC.
+        let span_micros = (max_c - min_c).max(0) as f64;
+        out.cookie_age_span_hours = round2(span_micros / 3_600_000_000.0);
+    }
+
+    out.cookie_robot_burst_detected = out.total_cookies >= 25
+        && out.distinct_hosts >= 10
+        && out.cookie_age_span_hours < 0.5
+        && out.updated_cookie_count <= 2;
+
+    out.storage_decoupled =
+        out.total_cookies >= 20 && !out.local_storage_present && !out.indexed_db_present;
+
+    out.is_day_zero_cold =
+        out.total_cookies == 0 && !out.local_storage_present && !out.indexed_db_present;
+
+    out
+}
+
+fn table_columns(conn: &Connection, table: &str) -> HashSet<String> {
+    let mut cols = HashSet::new();
+    let sql = format!("PRAGMA table_info({table})");
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) {
+            for col in rows.flatten() {
+                cols.insert(col);
+            }
+        }
+    }
+    cols
+}
+
+fn dir_has_data_files(dir: &Path, extensions: &[&str]) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext_ok = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| extensions.iter().any(|want| want.eq_ignore_ascii_case(e)))
+            .unwrap_or(false);
+        if ext_ok && entry.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
+fn dir_has_entries(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .ok()
+        .and_then(|mut it| it.next())
+        .is_some()
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+fn round4(v: f64) -> f64 {
+    (v * 10_000.0).round() / 10_000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn aged_storage() -> StorageForensics {
+        StorageForensics {
+            cookies_db_found: true,
+            total_cookies: 48,
+            distinct_hosts: 14,
+            cookie_age_span_hours: 96.0,
+            updated_cookie_count: 18,
+            partitioned_cookie_count: 4,
+            v20_abe_cookie_count: 0,
+            cookie_robot_burst_detected: false,
+            local_storage_present: true,
+            indexed_db_present: true,
+            storage_decoupled: false,
+            waf_tokens: vec![],
+            is_day_zero_cold: false,
+        }
+    }
+
+    #[test]
+    fn clean_aged_profile_scores_ready() {
+        let report = evaluate_coherence(&CoherenceInput {
+            has_proxy: true,
+            proxy_required: true,
+            observed_egress_ip: Some("185.220.101.42".into()),
+            storage: aged_storage(),
+            ..Default::default()
+        });
+        assert_eq!(report.band, CoherenceBand::Ready);
+        assert!(report.score >= 90.0, "got {}", report.score);
+        assert_eq!(report.gate_product, 1.0);
+        assert_eq!(report.gates.len(), 7);
+    }
+
+    #[test]
+    fn workspace_ip_collision_vetoes_otherwise_clean_profile() {
+        let report = evaluate_coherence(&CoherenceInput {
+            has_proxy: true,
+            proxy_required: true,
+            observed_egress_ip: Some("185.220.101.42".into()),
+            storage: aged_storage(),
+            workspace_collision: WorkspaceIpCollision {
+                shared_endpoint: Some("185.220.101.42".into()),
+                colliding_profiles: vec!["Profile B".into(), "Profile C".into()],
+                is_cgnat: false,
+            },
+            ..Default::default()
+        });
+        assert!(report.pillars.additive_baseline >= 85.0);
+        assert_eq!(report.band, CoherenceBand::Veto);
+        assert!(report.score < 45.0, "expected veto score, got {}", report.score);
+        let g6 = report.gates.iter().find(|g| g.id == "G6").unwrap();
+        assert_eq!(g6.multiplier, 0.40);
+        assert_eq!(g6.remediation_code, "workspace_ip_collision");
+    }
+
+    #[test]
+    fn stale_waf_token_replay_triggers_g5_veto() {
+        let mut storage = aged_storage();
+        storage.waf_tokens.push(WafTokenFinding {
+            name: "cf_clearance".into(),
+            host_key: ".example.com".into(),
+            vendor: "Cloudflare".into(),
+            stale_cross_ip: true,
+        });
+        let report = evaluate_coherence(&CoherenceInput {
+            has_proxy: true,
+            proxy_required: true,
+            observed_egress_ip: Some("203.0.113.88".into()),
+            storage,
+            ..Default::default()
+        });
+        assert_eq!(report.band, CoherenceBand::Veto);
+        let g5 = report.gates.iter().find(|g| g.id == "G5").unwrap();
+        assert_eq!(g5.multiplier, 0.30);
+        assert_eq!(g5.remediation_code, "stale_waf_tokens");
+    }
+
+    #[test]
+    fn cgnat_attenuation_stays_ready() {
+        let report = evaluate_coherence(&CoherenceInput {
+            has_proxy: true,
+            proxy_required: true,
+            observed_egress_ip: Some("100.64.12.8".into()),
+            anonymizer_status: AnonymizerStatus::LowConfidenceCgnat,
+            storage: aged_storage(),
+            ..Default::default()
+        });
+        assert_eq!(report.band, CoherenceBand::Ready);
+        assert!(report.score >= 80.0, "got {}", report.score);
+    }
+
+    #[test]
+    fn dbsc_cross_host_fires_g7_advisory() {
+        let report = evaluate_coherence(&CoherenceInput {
+            has_proxy: true,
+            proxy_required: true,
+            observed_egress_ip: Some("185.220.101.42".into()),
+            storage: aged_storage(),
+            dbsc_cross_host_warning: true,
+            ..Default::default()
+        });
+        let g7 = report.gates.iter().find(|g| g.id == "G7").unwrap();
+        assert_eq!(g7.multiplier, 0.85);
+        assert_eq!(g7.status, GateStatus::Caution);
+    }
+
+    #[test]
+    fn inspect_storage_detects_cookie_robot_burst_v20_and_stale_waf_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let cookies_dir = dir.path().join("Default").join("Network");
+        std::fs::create_dir_all(&cookies_dir).unwrap();
+        let db_path = cookies_dir.join("Cookies");
+
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cookies (
+                creation_utc INTEGER NOT NULL,
+                host_key TEXT NOT NULL,
+                top_frame_site_key TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL,
+                value TEXT NOT NULL DEFAULT '',
+                encrypted_value BLOB NOT NULL DEFAULT X'',
+                last_update_utc INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .unwrap();
+
+        let base_ts: i64 = 13_380_000_000_000_000;
+        for i in 0..28 {
+            let name = if i == 0 {
+                "cf_clearance".to_string()
+            } else if i == 1 {
+                "_abck".to_string()
+            } else {
+                format!("sess_{i}")
+            };
+            let enc: &[u8] = if i == 2 { b"v20encrypted" } else { b"v10encrypted" };
+            conn.execute(
+                "INSERT INTO cookies (creation_utc, host_key, top_frame_site_key, name, encrypted_value, last_update_utc)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    base_ts + i * 1_000_000,
+                    format!(".site{}.example", i % 14),
+                    if i % 5 == 0 { "https://example.com" } else { "" },
+                    name,
+                    enc,
+                    base_ts + i * 1_000_000,
+                ],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let f = inspect_storage(dir.path(), Some("203.0.113.88"), Some("185.220.101.42"));
+        assert!(f.cookies_db_found);
+        assert_eq!(f.total_cookies, 28);
+        assert_eq!(f.distinct_hosts, 14);
+        assert!(f.cookie_robot_burst_detected);
+        assert!(f.storage_decoupled);
+        assert_eq!(f.v20_abe_cookie_count, 1);
+        assert_eq!(f.waf_tokens.len(), 2);
+        assert_eq!(f.stale_waf_token_count(), 2);
+    }
+
+    #[test]
+    fn waf_clearance_vendor_matches_major_wafs_and_preserves_login_cookies() {
+        assert_eq!(waf_clearance_vendor("cf_clearance"), Some("Cloudflare"));
+        assert_eq!(waf_clearance_vendor("_abck"), Some("Akamai"));
+        assert_eq!(waf_clearance_vendor("datadome"), Some("DataDome"));
+        assert_eq!(waf_clearance_vendor("_px3"), Some("HUMAN / PerimeterX"));
+        assert_eq!(waf_clearance_vendor("reese84"), Some("Imperva / Incapsula"));
+        assert_eq!(waf_clearance_vendor("aws-waf-token"), Some("AWS WAF"));
+        assert_eq!(waf_clearance_vendor("incap_ses_123_456"), Some("Imperva / Incapsula"));
+        assert_eq!(waf_clearance_vendor("session_id"), None);
+        assert_eq!(waf_clearance_vendor("auth_token"), None);
+    }
+}

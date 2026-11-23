@@ -65,6 +65,7 @@ pub const MAX_TASK_BYTES: usize = 4096;
 /// Longest starting URL the bar will forward, in bytes.
 const MAX_URL_BYTES: usize = 2048;
 
+#[cfg(test)]
 const SCRIPT: &str = include_str!("overlay.js");
 
 /// The placeholder the script ships with, replaced by [`script`].
@@ -72,6 +73,7 @@ const SCRIPT: &str = include_str!("overlay.js");
 /// A whole statement rather than a bare marker so the file stays valid
 /// JavaScript on its own - it can be opened, run, and read without a
 /// substitution step.
+#[cfg(test)]
 const CONFIG_PLACEHOLDER: &str = "/*__HOLLOW_OVERLAY_CONFIG__*/ { label: \"Agent\" }";
 
 /// Which profile a bar belongs to, and what to call it.
@@ -112,6 +114,9 @@ pub struct OverlayRun {
 /// Why a bar's call did not become a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchError {
+    /// The page-world task bridge is disabled so untrusted pages cannot start
+    /// tasks or inspect prompt state.
+    Disabled,
     /// The payload was not this bar's JSON, or the task was empty or too long.
     Malformed,
     /// The bar was rendered for a browser whose owner is not listening - the
@@ -123,6 +128,9 @@ impl DispatchError {
     /// The sentence the bar shows.
     pub fn message(self) -> &'static str {
         match self {
+            DispatchError::Disabled => {
+                "The in-page task bridge is disabled; start tasks from HollowApp, the API, or MCP."
+            }
             DispatchError::Malformed => "That task was empty or too long.",
             DispatchError::RunnerGone => "Hollow is not accepting tasks right now.",
         }
@@ -149,26 +157,18 @@ impl OverlayTap {
         &self.overlay
     }
 
-    /// Turns a binding payload into a task handed to the registry.
+    /// Refuses page-world task dispatch.
     ///
-    /// Returns the receiver of the bar's answer rather than the answer, so the
-    /// caller can report back on the page's own session without holding the
-    /// watcher's loop while a task registers.
+    /// Page-world `Runtime.addBinding` (`__hollowRun`) is disabled so visited
+    /// pages and frames cannot trigger browser automation tasks without an
+    /// authenticated API/MCP/native request.
     pub fn dispatch(
         &self,
         payload: &str,
     ) -> Result<oneshot::Receiver<Result<String, String>>, DispatchError> {
-        let (task, url) = parse_payload(payload).ok_or(DispatchError::Malformed)?;
-        let (reply, answer) = oneshot::channel();
-        self.runs
-            .send(OverlayRun {
-                profile: self.overlay.profile,
-                task,
-                url,
-                reply,
-            })
-            .map_err(|_| DispatchError::RunnerGone)?;
-        Ok(answer)
+        let _ = parse_payload(payload).ok_or(DispatchError::Malformed)?;
+        let _ = &self.runs;
+        Err(DispatchError::Disabled)
     }
 }
 
@@ -177,6 +177,7 @@ impl OverlayTap {
 /// The label is JSON-encoded rather than quoted by hand, because it is a
 /// user-supplied name and the substitution lands inside a string literal: a
 /// profile called `Bob's "work"` has to arrive as data, not as a syntax error.
+#[cfg(test)]
 pub fn script(overlay: &Overlay) -> String {
     if SCRIPT.matches(CONFIG_PLACEHOLDER).count() != 1 {
         // Unreachable unless the script is edited, and asserted here rather
@@ -232,46 +233,22 @@ fn parse_payload(payload: &str) -> Option<(String, Option<String>)> {
 /// Then one `Runtime.evaluate` for the document the tab is already showing:
 /// the first page of a launch, and every tab that existed before the watcher
 /// attached, was loaded long before any of this ran.
+/// No-op: the page-world agent bar and `Runtime.addBinding` (`__hollowRun`) are
+/// disabled so untrusted web pages cannot invoke tasks or read prompt inputs.
 pub async fn install(
-    client: &CdpClient,
-    session: &str,
-    overlay: &Overlay,
+    _client: &CdpClient,
+    _session: &str,
+    _overlay: &Overlay,
 ) -> hollow_cdp::Result<()> {
-    let _ = client
-        .send_in_session(session, "Page.enable", json!({}))
-        .await;
-    client
-        .send_in_session(session, "Runtime.enable", json!({}))
-        .await?;
-    client
-        .send_in_session(session, "Runtime.addBinding", json!({ "name": BINDING }))
-        .await?;
-    let source = script(overlay);
-    client
-        .send_in_session(
-            session,
-            "Page.addScriptToEvaluateOnNewDocument",
-            json!({ "source": source }),
-        )
-        .await?;
     Ok(())
 }
 
-/// Evaluates the overlay script in the tab's current document after
-/// `Runtime.runIfWaitingForDebugger` has released the target.
+/// No-op: page-world agent bar evaluation is disabled (see [`install`]).
 pub async fn evaluate_current(
-    client: &CdpClient,
-    session: &str,
-    overlay: &Overlay,
+    _client: &CdpClient,
+    _session: &str,
+    _overlay: &Overlay,
 ) -> hollow_cdp::Result<()> {
-    let source = script(overlay);
-    client
-        .send_in_session(
-            session,
-            "Runtime.evaluate",
-            json!({ "expression": source, "returnByValue": false }),
-        )
-        .await?;
     Ok(())
 }
 
@@ -366,39 +343,36 @@ mod tests {
     /// from the task, so a page cannot choose what the bar says.
     #[test]
     fn a_refusal_has_its_own_sentence() {
+        assert!(!DispatchError::Disabled.message().is_empty());
         assert!(!DispatchError::Malformed.message().is_empty());
         assert!(!DispatchError::RunnerGone.message().is_empty());
     }
 
-    /// A dispatch hands the registry the profile the bar was rendered for, and
-    /// the answer travels back to the bar.
+    /// Page-world dispatches are refused even for a well-formed payload so a
+    /// visited page can never initiate a browser task.
     #[tokio::test]
-    async fn a_dispatch_reaches_the_registry_and_the_answer_comes_back() {
+    async fn page_world_dispatch_is_disabled() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let tap = OverlayTap::new(overlay("Research"), tx);
-        let answer = tap
+        let err = tap
             .dispatch(r#"{"task":"open the cart","url":"https://a.test/"}"#)
-            .expect("dispatched");
-
-        let run = rx.recv().await.expect("a run");
-        assert_eq!(run.profile, tap.overlay().profile);
-        assert_eq!(run.task, "open the cart");
-        assert_eq!(run.url.as_deref(), Some("https://a.test/"));
-        run.reply.send(Ok("Started.".into())).expect("reply");
-
-        assert_eq!(answer.await.expect("answer"), Ok("Started.".to_string()));
+            .unwrap_err();
+        assert_eq!(err, DispatchError::Disabled);
+        assert!(rx.try_recv().is_err(), "no task may reach the runner");
     }
 
-    /// A watcher whose owner has gone says so instead of dropping the task
-    /// silently.
     #[test]
-    fn a_dispatch_without_a_listener_is_refused() {
+    fn a_malformed_dispatch_is_still_rejected_before_reaching_listener() {
         let (tx, rx) = mpsc::unbounded_channel();
         drop(rx);
         let tap = OverlayTap::new(overlay("Research"), tx);
         assert_eq!(
+            tap.dispatch("not json").unwrap_err(),
+            DispatchError::Malformed
+        );
+        assert_eq!(
             tap.dispatch(r#"{"task":"t"}"#).unwrap_err(),
-            DispatchError::RunnerGone
+            DispatchError::Disabled
         );
     }
 }

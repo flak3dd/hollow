@@ -36,9 +36,14 @@
 //! so it is safe to run against a page the user is in the middle of using.
 
 use hollow_core::ProfileId;
+use hollow_validator::coherence::{
+    evaluate_coherence, inspect_storage, waf_clearance_vendor, AnonymizerStatus, CoherenceInput,
+    CoherenceReport, GeoLocaleAlignment, TransportAlignment, WafTokenFinding, WorkspaceIpCollision,
+};
 use hollow_validator::{collect::collect, Expectation, Report, Severity};
 
 use crate::launch::Launcher;
+use crate::service::{ApiError, Service};
 
 /// Why a fingerprint report could not be produced.
 ///
@@ -139,4 +144,185 @@ pub async fn inspect(
         verified: true,
         report,
     })
+}
+
+/// Runs the 4-Pillar, 7-Gate Multiplicative Coherence & Hygiene Audit for a profile.
+///
+/// Works offline (pre-launch) without requiring the browser to be running, and
+/// automatically folds in live CDP validator findings and live jar WAF cookies
+/// when the profile is currently running.
+pub async fn audit_coherence(
+    service: &Service,
+    launcher: &Launcher,
+    id: &ProfileId,
+) -> Result<CoherenceReport, ApiError> {
+    let profile = service.get_profile(id).await?;
+    let all_profiles = service.list_profiles().await?;
+    let proxy = match profile.proxy_id {
+        Some(pid) => service.get_proxy(&pid).await.ok(),
+        None => None,
+    };
+    let identity = match profile.identity_id {
+        Some(iid) => service.get_identity(&iid).await.ok(),
+        None => None,
+    };
+
+    // --- Gate G6: Workspace IP & Dedicated Proxy Collision ---
+    let mut colliding = Vec::new();
+    let mut shared_endpoint = None;
+    for other in &all_profiles {
+        if other.id == profile.id {
+            continue;
+        }
+        if let (Some(ip_a), Some(ip_b)) = (
+            profile.observed_egress_ip.as_deref(),
+            other.observed_egress_ip.as_deref(),
+        ) {
+            if !ip_a.trim().is_empty() && ip_a == ip_b {
+                colliding.push(other.name.clone());
+                shared_endpoint = Some(ip_a.to_string());
+                continue;
+            }
+        }
+        if let (Some(pa), Some(pb)) = (profile.proxy_id, other.proxy_id) {
+            if pa == pb {
+                colliding.push(other.name.clone());
+                if shared_endpoint.is_none() {
+                    shared_endpoint = proxy
+                        .as_ref()
+                        .map(|p| format!("{}:{}", p.host, p.port))
+                        .or_else(|| Some(pa.to_string()));
+                }
+            }
+        }
+    }
+    let workspace_collision = WorkspaceIpCollision {
+        shared_endpoint,
+        colliding_profiles: colliding,
+        is_cgnat: false,
+    };
+
+    // --- Gate G3: Geo / Timezone / Locale Alignment ---
+    let geo_locale_alignment = evaluate_geo_alignment(&profile, proxy.as_ref(), identity.as_ref());
+
+    // --- Static Browser/GPU/UA Coherence (pre-launch) ---
+    let (static_fatal_count, static_warning_count) = evaluate_static_browser(&profile);
+
+    // --- Gate G5: Read-Only Offline SQLite/LevelDB & WAF Token Forensics ---
+    let user_data_dir = launcher
+        .data_root()
+        .join("profiles")
+        .join(id.to_string())
+        .join("data");
+    let expected_ip = proxy.as_ref().and_then(|p| p.expected_ip.as_deref());
+    let observed_ip = profile.observed_egress_ip.as_deref();
+    let mut storage = inspect_storage(&user_data_dir, expected_ip, observed_ip);
+
+    // If the profile is running, incorporate live CDP validator findings and live WAF cookies.
+    let mut live_report = None;
+    if launcher.debug_port(id).await.is_some() {
+        if let Ok(fp) = inspect(launcher, id).await {
+            live_report = Some(fp.report);
+        }
+        if let Ok(live_cookies) = crate::cookies::list(launcher, id).await {
+            let ip_changed = match (expected_ip, observed_ip) {
+                (Some(a), Some(b)) => !a.is_empty() && !b.is_empty() && a != b,
+                _ => false,
+            };
+            let mut seen: std::collections::HashSet<(String, String)> = storage
+                .waf_tokens
+                .iter()
+                .map(|w| (w.name.clone(), w.host_key.clone()))
+                .collect();
+            for c in &live_cookies {
+                if let Some(vendor) = waf_clearance_vendor(&c.name) {
+                    let key = (c.name.clone(), c.domain.clone());
+                    if seen.insert(key) {
+                        storage.waf_tokens.push(WafTokenFinding {
+                            name: c.name.clone(),
+                            host_key: c.domain.clone(),
+                            vendor: vendor.into(),
+                            stale_cross_ip: ip_changed,
+                        });
+                    }
+                }
+            }
+            if storage.total_cookies == 0 && !live_cookies.is_empty() {
+                storage.total_cookies = live_cookies.len();
+                storage.is_day_zero_cold = false;
+            }
+        }
+    }
+
+    let input = CoherenceInput {
+        has_proxy: profile.proxy_id.is_some(),
+        proxy_required: profile.proxy_required,
+        observed_egress_ip: profile.observed_egress_ip.clone(),
+        transport_alignment: TransportAlignment::AlignedOrUnprobed,
+        anonymizer_status: AnonymizerStatus::CleanOrUnprobed,
+        geo_locale_alignment,
+        live_report,
+        static_fatal_count,
+        static_warning_count,
+        storage,
+        workspace_collision,
+        dbsc_cross_host_warning: false,
+    };
+
+    Ok(evaluate_coherence(&input))
+}
+
+fn evaluate_geo_alignment(
+    profile: &hollow_core::Profile,
+    proxy: Option<&crate::service::ProxyView>,
+    identity: Option<&hollow_core::GeoIdentity>,
+) -> GeoLocaleAlignment {
+    let tz = profile
+        .settings
+        .timezone
+        .as_deref()
+        .or_else(|| identity.map(|i| i.timezone.as_str()));
+    if let (Some(ident), Some(prof_tz)) = (identity, profile.settings.timezone.as_deref()) {
+        if !prof_tz.trim().is_empty() && prof_tz != ident.timezone {
+            return GeoLocaleAlignment::MismatchOrLeak;
+        }
+    }
+    if proxy.is_some() && tz.is_none() && !profile.settings.auto_adjust_from_proxy_geo {
+        return GeoLocaleAlignment::MinorDrift;
+    }
+    GeoLocaleAlignment::Aligned
+}
+
+fn evaluate_static_browser(profile: &hollow_core::Profile) -> (usize, usize) {
+    let mut fatal = 0usize;
+    let mut warning = 0usize;
+    let ua = profile
+        .settings
+        .user_agent
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let renderer = profile
+        .settings
+        .webgl_renderer
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    if !ua.is_empty() && !renderer.is_empty() {
+        let ua_win = ua.contains("windows");
+        let ua_mac = ua.contains("mac os x") || ua.contains("macintosh");
+        let gpu_apple = renderer.contains("apple") || renderer.contains("metal");
+        let gpu_d3d = renderer.contains("direct3d") || renderer.contains("d3d11");
+        if (ua_win && gpu_apple) || (ua_mac && gpu_d3d) {
+            fatal += 1;
+        }
+    }
+    if ua.contains("headless") && !profile.settings.headless {
+        fatal += 1;
+    }
+    if profile.settings.hardware_concurrency == Some(0) {
+        warning += 1;
+    }
+    (fatal, warning)
 }

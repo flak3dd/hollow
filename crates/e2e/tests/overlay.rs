@@ -1,30 +1,22 @@
-//! End-to-end tests for the in-page agent bar, against a real Chrome.
-//!
-//! `#[ignore]`d for the same reason as the rest of this crate: it launches a
-//! real browser, needs a display, and writes to a temp directory.
+//! End-to-end negative security tests for the disabled page-world agent bar,
+//! against a real Chrome.
 //!
 //! ```text
 //! cargo test -p hollow-e2e --test overlay -- --ignored --test-threads=1
 //! ```
 //!
-//! # What this proves that a unit test cannot
-//!
-//! The unit tests cover the script's text and the payload's shape. They cannot
-//! show that *Chrome* runs the script in a page the watcher attached to, that
-//! `Runtime.addBinding` reaches the page's own world, or that a click in the
-//! bar arrives at `Runtime.bindingCalled` tagged with the right session. Those
-//! three are the whole feature, and all three fail silently: a bar that never
-//! appears and a bar whose Run button does nothing look the same from Rust.
+//! Verifies S2: neither `hollow_gateway::supervise` nor `Launcher::launch`
+//! exposes `window.__hollowRun` or `#__hollow_agent_bar` in page worlds or
+//! child frames, a hostile page script / synthetic click cannot start a task,
+//! and an authorized `AgentRunner::start` call creates **exactly one** task.
 
 use hollow_cdp::{attach_first_page, CdpClient};
-use hollow_core::{PostLaunchOverrides, ProfileId};
+use hollow_core::{BrowserSettings, PostLaunchOverrides, Profile, ProfileId};
 use hollow_e2e::{free_port, Sandbox, STARTUP_GRACE};
 use hollow_gateway::{Overlay, OverlayTap};
 use hollow_profile::{Engine, LaunchOptions};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// The process-wide runtime, for the reason documented in `browser.rs`: a
-/// `CdpClient` spawns its reader task on the runtime that made it.
 fn shared_rt() -> &'static tokio::runtime::Runtime {
     static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RT.get_or_init(|| {
@@ -35,7 +27,6 @@ fn shared_rt() -> &'static tokio::runtime::Runtime {
     })
 }
 
-/// A browser on the fixture page, plus the port the watcher needs.
 struct Harness {
     client: CdpClient,
     port: u16,
@@ -48,10 +39,7 @@ fn harness() -> Harness {
     let sandbox = Sandbox::new().expect("sandbox");
     let fixture_url = sandbox.write_fixture().expect("write fixture");
 
-    let engine = match Engine::discover_system() {
-        Ok(e) => e,
-        Err(_) => panic!("no system Chrome found; skipping requires one"),
-    };
+    let engine = Engine::discover_system().expect("no system Chrome found");
     let user_data_dir = sandbox.path().join("udd");
     std::fs::create_dir_all(&user_data_dir).unwrap();
 
@@ -97,142 +85,72 @@ impl Drop for Harness {
     }
 }
 
-/// True once the bar's host element is in the document.
-///
-/// The host is in the light DOM (its contents are in a shadow root), which is
-/// what makes it findable from an ordinary `getElementById`.
-const BAR_PRESENT: &str = "!!document.getElementById('__hollow_agent_bar')";
-
-/// Whether the page can reach the binding at all.
-const BINDING_PRESENT: &str = "typeof window.__hollowRun === 'function'";
-
-/// Types into the bar and clicks Run, the way a person would.
-const CLICK_RUN: &str = r##"
+const HOSTILE_PAGE_PROBE: &str = r##"
 (function () {
-  var host = document.getElementById("__hollow_agent_bar");
-  if (!host || !host.shadowRoot) return "no bar";
-  var root = host.shadowRoot;
-  var input = root.querySelector("#__hollow_task");
-  var run = root.querySelector("#__hollow_run");
-  if (!input || !run) return "no controls";
-  input.value = "open the cart";
-  run.click();
-  return "clicked";
-})()
-"##;
-
-/// What the bar is currently telling the user.
-const STATUS_TEXT: &str = r##"
-(function () {
-  var host = document.getElementById("__hollow_agent_bar");
-  if (!host || !host.shadowRoot) return "";
-  var status = host.shadowRoot.querySelector("#__hollow_status");
-  return status ? status.textContent : "";
-})()
-"##;
-
-/// Polls an expression until it is true, or fails the test with `message`.
-async fn wait_for_true(h: &Harness, expression: &str, message: &str) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let out = h.client.evaluate(expression).await.expect("evaluate");
-        if out.value.as_ref().and_then(|v| v.as_bool()) == Some(true) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "{message}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
+  var bar = document.getElementById("__hollow_agent_bar");
+  var hasBinding = typeof window.__hollowRun === "function";
+  if (hasBinding) {
+    window.__hollowRun(JSON.stringify({ task: "pwned by hostile page", url: "https://evil.example" }));
+  }
+  var iframe = document.createElement("iframe");
+  document.body.appendChild(iframe);
+  var frameHasBinding = false;
+  try {
+    frameHasBinding = typeof iframe.contentWindow.__hollowRun === "function";
+    if (frameHasBinding) {
+      iframe.contentWindow.__hollowRun(JSON.stringify({ task: "pwned by hostile iframe" }));
     }
-}
+  } catch (_) {}
+  return JSON.stringify({
+    hasBar: !!bar,
+    hasBinding: hasBinding,
+    frameHasBinding: frameHasBinding
+  });
+})()
+"##;
 
-/// The bar appears in a page the watcher attached to, its Run button reaches
-/// the task registry, and the registry's answer is drawn back in the page.
 #[test]
 #[ignore = "launches a real Chrome; run with --ignored --test-threads=1"]
-fn a_task_typed_into_the_bar_reaches_the_registry() {
+fn supervise_exposes_no_page_world_binding_or_overlay_dom() {
     let h = harness();
     let rt = shared_rt();
     rt.block_on(async {
         let (tx, mut runs) = tokio::sync::mpsc::unbounded_channel();
         let tap = OverlayTap::new(Overlay::new(ProfileId::new(), "E2E profile"), tx);
-        // Held for the test: dropping it closes the watcher, and with it the
-        // browser's auto-attach.
         let _watch = hollow_gateway::supervise(h.port, &PostLaunchOverrides::default(), Some(&tap))
             .await
             .expect("start the watcher");
 
-        wait_for_true(&h, BAR_PRESENT, "the bar never appeared").await;
+        h.client
+            .navigate(&h.fixture_url, Duration::from_secs(20))
+            .await
+            .expect("reload fixture under watcher");
 
-        let bound = h.client.evaluate(BINDING_PRESENT).await.expect("evaluate");
+        let out = h.client.evaluate(HOSTILE_PAGE_PROBE).await.expect("probe");
+        let parsed: serde_json::Value =
+            serde_json::from_str(out.as_str().expect("json string")).expect("parse json");
+        assert_eq!(parsed["hasBar"], false, "overlay bar must not be injected");
         assert_eq!(
-            bound.value.as_ref().and_then(|v| v.as_bool()),
-            Some(true),
-            "the bar is in the page but its binding is not: a Run click would go nowhere"
+            parsed["hasBinding"], false,
+            "window.__hollowRun must not exist in page world"
         );
-
-        // The bar is Hollow's own chrome, so the agent must not be offered its
-        // controls: a model that sees "Run" in a snapshot can click it.
-        let (snapshot, _refs) = h
-            .client
-            .observe(&hollow_cdp::ObserveOptions::default())
-            .await
-            .expect("observe");
+        assert_eq!(
+            parsed["frameHasBinding"], false,
+            "window.__hollowRun must not exist in child iframe"
+        );
         assert!(
-            !snapshot.elements.iter().any(|e| e.name == "Run"),
-            "the bar's own Run button reached the model: {:?}",
-            snapshot
-                .elements
-                .iter()
-                .map(|e| &e.name)
-                .collect::<Vec<_>>()
+            runs.try_recv().is_err(),
+            "hostile page script must not enqueue any OverlayRun"
         );
-
-        let clicked = h.client.evaluate(CLICK_RUN).await.expect("click Run");
-        assert_eq!(clicked.as_str(), Some("clicked"));
-
-        let run = tokio::time::timeout(Duration::from_secs(10), runs.recv())
-            .await
-            .expect("the bar's task never reached the registry")
-            .expect("a run");
-        assert_eq!(run.task, "open the cart");
-        // The bar starts a task on the page it is standing on, so the URL the
-        // user is looking at is the task's starting point.
-        assert_eq!(run.url.as_deref(), Some(h.fixture_url.as_str()));
-        run.reply
-            .send(Ok("Started by the test.".to_string()))
-            .expect("reply");
-
-        // The answer has to appear where the task was typed, or a refusal (no
-        // endpoint configured, a task already live) would be invisible.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let status = h.client.evaluate(STATUS_TEXT).await.expect("evaluate");
-            if status.as_str() == Some("Started by the test.") {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the bar never showed the answer; it says {status:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
     });
 }
 
-/// The launcher's own path, end to end: a profile started the way `hollow-api`
-/// starts one comes up with the bar in its page, and a task typed into it
-/// reaches the registry.
-///
-/// The gateway test above proves the injection; this one proves the *wiring* -
-/// that the launcher hands its bar a channel, that the channel reaches the
-/// task registry, and that the registry's answer gets back into the page. Each
-/// of those is a connection a compile error cannot check.
 #[test]
 #[ignore = "launches a real Chrome; run with --ignored --test-threads=1"]
-fn a_launched_profile_carries_a_bar_that_starts_a_task() {
+fn hostile_page_cannot_start_tasks_while_authorized_runner_creates_one() {
     use hollow_api::appearance::Appearance;
     use hollow_api::launch::Launcher;
-    use hollow_api::{AgentRunner, Service};
-    use hollow_core::{BrowserSettings, Profile};
+    use hollow_api::{AgentRunner, Service, TaskSpec};
     use hollow_store::{MasterKey, SecretBox};
     use std::sync::Arc;
 
@@ -241,22 +159,17 @@ fn a_launched_profile_carries_a_bar_that_starts_a_task() {
         let sandbox = Sandbox::new().expect("sandbox");
         let fixture_url = sandbox.write_fixture().expect("write fixture");
 
-        // A profile whose homepage is the fixture, so the browser comes up on
-        // a page the test can look at.
         let profile = Profile {
             settings: BrowserSettings {
                 homepage: Some(fixture_url.clone()),
                 ..Default::default()
             },
-            ..Profile::new("overlay-e2e".into()).expect("a valid profile name")
+            ..Profile::new("overlay-security-e2e".into()).expect("valid profile name")
         };
         let secrets = Arc::new(SecretBox::new(&MasterKey::from_bytes([7u8; 32])));
         let conn = hollow_store::open_in_memory(&secrets).expect("store");
         hollow_store::upsert_profile(&conn, &profile).expect("insert profile");
 
-        // An endpoint that is not listening: the task registers and then fails
-        // on its first model call, which is all this test needs - the point is
-        // that the click became a task, not that a model answered.
         std::fs::write(
             sandbox.path().join("agent.json"),
             br#"{"base_url":"http://127.0.0.1:1/v1","model":"test"}"#,
@@ -265,7 +178,7 @@ fn a_launched_profile_carries_a_bar_that_starts_a_task() {
 
         let service = Arc::new(Service::new(
             conn,
-            secrets.clone(),
+            secrets,
             Arc::new(Appearance::load(sandbox.path())),
         ));
         let launcher = Arc::new(Launcher::new(sandbox.path()));
@@ -282,52 +195,46 @@ fn a_launched_profile_carries_a_bar_that_starts_a_task() {
             .launch(&profile, None, None, false)
             .await
             .expect("launch the profile");
-        assert!(launched.debug_port > 0);
-
-        let page = attach_first_page(launched.debug_port, STARTUP_GRACE)
+        let attach_budget = launcher.attach_timeout(&profile.id).await;
+        let page = attach_first_page(launched.debug_port, attach_budget)
             .await
-            .expect("attach to the profile's page");
+            .expect("attach to page");
         let client = CdpClient::connect(&page.ws_url).await.expect("connect");
         client.setup().await.expect("setup");
         client
             .navigate(&fixture_url, Duration::from_secs(20))
             .await
-            .expect("navigate to the fixture");
+            .expect("navigate");
 
-        // The bar survives a navigation, because it is registered on the
-        // target rather than painted into one document.
-        wait_for_true_on(&client, BAR_PRESENT, "the launched browser has no bar").await;
+        let out = client.evaluate(HOSTILE_PAGE_PROBE).await.expect("probe");
+        let parsed: serde_json::Value =
+            serde_json::from_str(out.as_str().expect("json")).expect("parse");
+        assert_eq!(parsed["hasBar"], false);
+        assert_eq!(parsed["hasBinding"], false);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            agents.list().await.is_empty(),
+            "hostile page must not be able to start any task"
+        );
 
-        let clicked = client.evaluate(CLICK_RUN).await.expect("click Run");
-        assert_eq!(clicked.as_str(), Some("clicked"));
+        // An authorized API/runner call creates exactly one task.
+        let started = agents
+            .start(
+                profile.id,
+                TaskSpec {
+                    task: "inspect title".into(),
+                    url: Some(fixture_url),
+                    max_steps: Some(1),
+                    credentials: vec![],
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("authorized task start");
+        let listed = agents.list().await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, started.id);
 
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            let tasks = agents.list().await;
-            if tasks.iter().any(|t| t.profile_id == profile.id) {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the bar's task never reached the registry; the bar says {:?}",
-                client.evaluate(STATUS_TEXT).await.expect("evaluate")
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-
-        launcher.stop(&profile.id).await.expect("stop the profile");
+        launcher.stop(&profile.id).await.expect("stop profile");
     });
-}
-
-/// [`wait_for_true`] against a client the caller already holds.
-async fn wait_for_true_on(client: &CdpClient, expression: &str, message: &str) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let out = client.evaluate(expression).await.expect("evaluate");
-        if out.value.as_ref().and_then(|v| v.as_bool()) == Some(true) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "{message}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
 }

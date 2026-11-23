@@ -207,7 +207,7 @@ struct ServerView: View {
                     if case let .running(port) = model.serverState {
                         endpoint("API", "http://127.0.0.1:\(port)")
                         endpoint("Web panel", "http://127.0.0.1:\(port)/")
-                        Text("The API listens on loopback. Protected API calls need the bearer token in api.token under the data root; keep it private. The web panel receives its token from the server, not the URL.")
+                        Text("The API listens on loopback. Protected API calls need the bearer token in api.token under the data root; keep it private. Open web panel uses a single-use bootstrap session rather than embedding api.token in HTML.")
                             .font(Typo.small)
                             .foregroundStyle(Palette.textDim)
                             .fixedSize(horizontal: false, vertical: true)

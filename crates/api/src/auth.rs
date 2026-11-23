@@ -67,7 +67,18 @@ pub struct Auth {
     token: String,
     /// The `Host` values this server answers to, e.g. `127.0.0.1:8787`.
     allowed_hosts: Vec<String>,
+    /// Single-use, short-lived bootstrap nonces minted by authenticated
+    /// native clients (`POST /panel/bootstrap`) to unlock the web panel without
+    /// embedding `api.token` in any HTTP response or URL history.
+    bootstrap_nonces: std::sync::Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
+    /// Ephemeral in-memory panel session tokens returned by `POST /panel/exchange`.
+    panel_sessions: std::sync::Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
 }
+
+const BOOTSTRAP_NONCE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+const PANEL_SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
+const MAX_BOOTSTRAP_NONCES: usize = 16;
+const MAX_PANEL_SESSIONS: usize = 32;
 
 impl Auth {
     /// Builds an auth from a token and the port the server bound to.
@@ -78,7 +89,90 @@ impl Auth {
             // reached by. A rebinding attack can set any Host it likes, so this
             // list is deliberately not a pattern.
             allowed_hosts: vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")],
+            bootstrap_nonces: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            panel_sessions: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         }
+    }
+
+    /// Mints a single-use, 30-second nonce for unlocking the web panel.
+    pub fn issue_bootstrap_nonce(&self) -> String {
+        let mut nonces = self
+            .bootstrap_nonces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        nonces.retain(|(_, t)| t.elapsed() <= BOOTSTRAP_NONCE_TTL);
+        if nonces.len() >= MAX_BOOTSTRAP_NONCES {
+            nonces.remove(0);
+        }
+        let nonce = generate_token();
+        nonces.push((nonce.clone(), std::time::Instant::now()));
+        nonce
+    }
+
+    /// Validates `Host`, `X-Hollow-Bootstrap: 1`, and same-origin `Origin` on
+    /// `POST /panel/exchange` so cross-origin pages cannot submit nonces.
+    pub fn authorize_panel_exchange_headers(
+        &self,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<(), AuthError> {
+        self.authorize_host_headers(headers)?;
+        let marker = headers
+            .get("x-hollow-bootstrap")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if marker != "1" {
+            return Err(AuthError::Missing);
+        }
+        if let Some(origin_val) = headers.get(axum::http::header::ORIGIN) {
+            let origin = origin_val
+                .to_str()
+                .map_err(|_| AuthError::BadHost("<non-ascii-origin>".into()))?;
+            let allowed = self
+                .allowed_hosts
+                .iter()
+                .any(|h| origin.eq_ignore_ascii_case(&format!("http://{h}")));
+            if !allowed {
+                return Err(AuthError::BadHost(origin.to_string()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Consumes a single-use bootstrap nonce and mints an ephemeral in-memory
+    /// panel session token (never equal to `api.token`).
+    pub fn exchange_bootstrap_nonce(&self, nonce: &str) -> Result<String, AuthError> {
+        let candidate = nonce.trim();
+        if candidate.is_empty() {
+            return Err(AuthError::Invalid);
+        }
+        {
+            let mut nonces = self
+                .bootstrap_nonces
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            nonces.retain(|(_, t)| t.elapsed() <= BOOTSTRAP_NONCE_TTL);
+            let matched_idx = nonces
+                .iter()
+                .position(|(n, _)| constant_time_eq(n.as_bytes(), candidate.as_bytes()));
+            let Some(idx) = matched_idx else {
+                return Err(AuthError::Invalid);
+            };
+            nonces.remove(idx);
+        }
+        let mut sessions = self
+            .panel_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        sessions.retain(|(_, t)| t.elapsed() <= PANEL_SESSION_TTL);
+        if sessions.len() >= MAX_PANEL_SESSIONS {
+            sessions.remove(0);
+        }
+        let mut session_token = generate_token();
+        while constant_time_eq(session_token.as_bytes(), self.token.as_bytes()) {
+            session_token = generate_token();
+        }
+        sessions.push((session_token.clone(), std::time::Instant::now()));
+        Ok(session_token)
     }
 
     pub fn token(&self) -> &str {
@@ -117,6 +211,30 @@ impl Auth {
         self.authorize_host(host)
     }
 
+    /// Validates `Host` and extracts a `hlw_tok_...` scoped automation bearer
+    /// token when present so `http::admit` can enforce SQLite token scopes and
+    /// per-minute rate limits.
+    pub fn presented_scoped_bearer<'h>(
+        &self,
+        headers: &'h axum::http::HeaderMap,
+    ) -> Result<Option<&'h str>, AuthError> {
+        let (host, authorization) = sole_headers(headers)?;
+        self.authorize_host(host)?;
+        let Some(raw) = authorization else {
+            return Ok(None);
+        };
+        let presented = raw
+            .strip_prefix("Bearer ")
+            .or_else(|| raw.strip_prefix("bearer "))
+            .ok_or(AuthError::Missing)?
+            .trim();
+        if presented.starts_with("hlw_tok_") {
+            Ok(Some(presented))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Checks a request's `Host` and `Authorization`.
     ///
     /// `host` is checked first. A request that fails both checks should be
@@ -143,15 +261,28 @@ impl Auth {
         Ok(())
     }
 
-    /// The bearer token check on its own.
+    /// The bearer token check on its own (accepts `api.token` or a live
+    /// ephemeral panel session token).
     fn authorize_token(&self, authorization: Option<&str>) -> Result<(), AuthError> {
         let raw = authorization.ok_or(AuthError::Missing)?;
         // "Bearer <token>", compared in constant time.
         let presented = raw
             .strip_prefix("Bearer ")
             .or_else(|| raw.strip_prefix("bearer "))
-            .ok_or(AuthError::Missing)?;
-        if constant_time_eq(presented.trim().as_bytes(), self.token.as_bytes()) {
+            .ok_or(AuthError::Missing)?
+            .trim();
+        if constant_time_eq(presented.as_bytes(), self.token.as_bytes()) {
+            return Ok(());
+        }
+        let mut sessions = self
+            .panel_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        sessions.retain(|(_, t)| t.elapsed() <= PANEL_SESSION_TTL);
+        if sessions
+            .iter()
+            .any(|(s, _)| constant_time_eq(s.as_bytes(), presented.as_bytes()))
+        {
             Ok(())
         } else {
             Err(AuthError::Invalid)

@@ -16,11 +16,13 @@
 //!   oldest, so "import while stopped" cannot quietly become a table of
 //!   megabytes for profiles that never launch again.
 
-use crate::{parse_ts, ts, StoreError};
+use crate::{parse_ts, ts, SecretBox, StoreError};
 use hollow_core::cookie::{Cookie, SkippedCookie};
 use hollow_core::ProfileId;
 use rusqlite::{params, Connection};
 use time::OffsetDateTime;
+
+const SEALED_COOKIE_PREFIX: &str = "sealed:v1:";
 
 /// One parked import: the cookies that survived validation, the lines or
 /// entries that did not, and when it was accepted.
@@ -47,11 +49,53 @@ pub const MAX_STAGED_IMPORTS_PER_PROFILE: usize = 5;
 /// Reads and writes the `cookie_staging` table.
 pub struct CookieStagingStore<'a> {
     conn: &'a Connection,
+    secrets: Option<&'a SecretBox>,
 }
 
 impl<'a> CookieStagingStore<'a> {
     pub fn new(conn: &'a Connection) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            secrets: None,
+        }
+    }
+
+    /// Creates a store that seals cookie payloads at rest with `secrets`
+    /// (XChaCha20-Poly1305) while still reading legacy plaintext rows.
+    pub fn with_secrets(conn: &'a Connection, secrets: &'a SecretBox) -> Self {
+        Self {
+            conn,
+            secrets: Some(secrets),
+        }
+    }
+
+    fn cookie_aad(pid: &str) -> String {
+        format!("cookie_staging:{pid}")
+    }
+
+    fn encode_cookies(&self, pid: &str, raw_json: &str) -> Result<String, StoreError> {
+        if let Some(secrets) = self.secrets {
+            let sealed = secrets.seal(&Self::cookie_aad(pid), raw_json)?;
+            Ok(format!("{SEALED_COOKIE_PREFIX}{sealed}"))
+        } else {
+            Ok(raw_json.to_string())
+        }
+    }
+
+    fn decode_cookies(&self, pid: &str, stored: &str) -> Result<Vec<Cookie>, StoreError> {
+        let json = if let Some(cipher) = stored.strip_prefix(SEALED_COOKIE_PREFIX) {
+            let secrets = self.secrets.ok_or_else(|| StoreError::CorruptRow {
+                id: pid.to_string(),
+                message: "staged cookies are sealed and require a master key".into(),
+            })?;
+            secrets.open(&Self::cookie_aad(pid), cipher)?
+        } else {
+            stored.to_string()
+        };
+        serde_json::from_str(&json).map_err(|e| StoreError::CorruptRow {
+            id: pid.to_string(),
+            message: format!("staged cookies is not decodable: {e}"),
+        })
     }
 
     /// Parks one parsed import for a profile, returning its new row id.
@@ -67,7 +111,8 @@ impl<'a> CookieStagingStore<'a> {
         skipped: Vec<SkippedCookie>,
     ) -> Result<u64, StoreError> {
         let pid = profile_id.to_string();
-        let cookies = serde_json::to_string(&cookies).expect("Cookie is always serialisable");
+        let cookies_json = serde_json::to_string(&cookies).expect("Cookie is always serialisable");
+        let cookies = self.encode_cookies(&pid, &cookies_json)?;
         let skipped =
             serde_json::to_string(&skipped).expect("SkippedCookie is always serialisable");
         let staged_at = ts(OffsetDateTime::now_utc());
@@ -122,14 +167,76 @@ impl<'a> CookieStagingStore<'a> {
         Ok(id as u64)
     }
 
+    /// Reads every staged import alongside its row id without deleting it,
+    /// allowing callers to acknowledge rows only after CDP injection succeeds.
+    pub fn peek_with_ids(
+        &self,
+        profile_id: &ProfileId,
+    ) -> Result<Vec<(i64, StagedCookieImport)>, StoreError> {
+        let pid = profile_id.to_string();
+        let mut stmt = self.conn.prepare(
+            "SELECT id, cookies, skipped, staged_at
+             FROM cookie_staging WHERE profile_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([&pid], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut staged = Vec::new();
+        for row in rows {
+            let (id, cookies, skipped, staged_at) = row?;
+            let decoded_cookies = self.decode_cookies(&pid, &cookies)?;
+            let decoded_skipped =
+                serde_json::from_str(&skipped).map_err(|e| StoreError::CorruptRow {
+                    id: pid.clone(),
+                    message: format!("staged skips is not decodable: {e}"),
+                })?;
+            staged.push((
+                id,
+                StagedCookieImport {
+                    cookies: decoded_cookies,
+                    skipped: decoded_skipped,
+                    staged_at: parse_ts(&staged_at),
+                },
+            ));
+        }
+        Ok(staged)
+    }
+
+    /// Deletes acknowledged staged import row ids for `profile_id`.
+    pub fn delete_ids(&self, profile_id: &ProfileId, ids: &[i64]) -> Result<(), StoreError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let pid = profile_id.to_string();
+        self.conn.execute_batch("BEGIN")?;
+        let res = (|| -> Result<(), StoreError> {
+            for id in ids {
+                self.conn.execute(
+                    "DELETE FROM cookie_staging WHERE profile_id = ?1 AND id = ?2",
+                    params![&pid, id],
+                )?;
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT")?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
     /// Drains every staged import for a profile, oldest first, and forgets
     /// them.
-    ///
-    /// Taking is the hand-off to the launch hook: once read, the rows are
-    /// gone, and the hook — not this table — owns what happens to cookies the
-    /// browser then refuses. A crash after the take would lose them, which is
-    /// why the hook re-stages whatever it could not apply rather than dropping
-    /// it on the floor.
     pub fn take(&self, profile_id: &ProfileId) -> Result<Vec<StagedCookieImport>, StoreError> {
         let pid = profile_id.to_string();
         self.conn.execute_batch("BEGIN")?;
@@ -174,13 +281,15 @@ impl<'a> CookieStagingStore<'a> {
         let mut staged = Vec::new();
         for row in rows {
             let (cookies, skipped, staged_at) = row?;
-            let corrupt = |what: &str, e: serde_json::Error| StoreError::CorruptRow {
-                id: pid.to_string(),
-                message: format!("staged {what} is not decodable: {e}"),
-            };
+            let decoded_cookies = self.decode_cookies(pid, &cookies)?;
+            let decoded_skipped =
+                serde_json::from_str(&skipped).map_err(|e| StoreError::CorruptRow {
+                    id: pid.to_string(),
+                    message: format!("staged skips is not decodable: {e}"),
+                })?;
             staged.push(StagedCookieImport {
-                cookies: serde_json::from_str(&cookies).map_err(|e| corrupt("cookies", e))?,
-                skipped: serde_json::from_str(&skipped).map_err(|e| corrupt("skips", e))?,
+                cookies: decoded_cookies,
+                skipped: decoded_skipped,
                 staged_at: parse_ts(&staged_at),
             });
         }

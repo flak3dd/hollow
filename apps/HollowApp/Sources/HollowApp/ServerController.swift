@@ -134,6 +134,12 @@ final class ServerController {
         self.binaryOverride = binaryOverride
     }
 
+    #if DEBUG
+    func seedRunningForPreview(port: Int = 8787) {
+        self.state = .running(port: port)
+    }
+    #endif
+
     nonisolated static func defaultDataRoot() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(filePath: NSHomeDirectory()).appending(path: "Library/Application Support")
@@ -414,12 +420,22 @@ final class ServerController {
         browserPorts.remove(port)
     }
 
-    /// Opens the HTML panel in the default browser. The panel reads its token
-    /// from the server, so the plain URL is enough and no secret goes into the
-    /// address bar or the browser's history.
+    /// Opens the HTML panel in the default browser using a single-use bootstrap
+    /// nonce (`#bootstrap=<nonce>`). The fragment is not sent on `GET /`, is
+    /// immediately cleared via `history.replaceState`, and exchanges once for an
+    /// ephemeral session token.
     func openPanel() {
         guard case let .running(port) = state else { return }
-        NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(port)/")!)
+        let apiClient = client
+        Task { @MainActor in
+            if let nonce = try? await apiClient?.bootstrapPanel(),
+               !nonce.isEmpty,
+               let url = URL(string: "http://127.0.0.1:\(port)/#bootstrap=\(nonce)") {
+                NSWorkspace.shared.open(url)
+            } else if let fallback = URL(string: "http://127.0.0.1:\(port)/") {
+                NSWorkspace.shared.open(fallback)
+            }
+        }
     }
 
     func revealDataRoot() {

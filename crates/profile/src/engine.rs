@@ -46,6 +46,7 @@ pub enum EngineKind {
 
 impl Engine {
     /// Where a system browser is found on macOS, in preference order.
+    #[cfg(target_os = "macos")]
     const SYSTEM_CANDIDATES: &'static [(&'static str, &'static str)] = &[
         (
             "Google Chrome",
@@ -65,11 +66,23 @@ impl Engine {
         ),
     ];
 
+    /// Where a system browser is found on Linux/other Unix hosts.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    const SYSTEM_CANDIDATES: &'static [(&'static str, &'static str)] = &[
+        ("Google Chrome", "/usr/bin/google-chrome"),
+        ("Google Chrome", "/usr/bin/google-chrome-stable"),
+        ("Chromium", "/usr/bin/chromium"),
+        ("Chromium", "/usr/bin/chromium-browser"),
+        ("Brave Browser", "/usr/bin/brave-browser"),
+        ("Microsoft Edge", "/usr/bin/microsoft-edge"),
+    ];
+
     /// Finds an installed browser.
     ///
     /// Returns the first candidate that exists and is executable. Searched
     /// paths are reported in the error so a user on an unusual setup can see
     /// what was tried.
+    #[cfg(unix)]
     pub fn discover_system() -> Result<Self, EngineError> {
         let mut searched = Vec::new();
         for (name, path) in Self::SYSTEM_CANDIDATES {
@@ -85,6 +98,44 @@ impl Engine {
                 return Err(EngineError::NotExecutable { path: p });
             }
             searched.push(p);
+        }
+        Err(EngineError::NotFound { searched })
+    }
+
+    /// Finds an installed Chromium-based browser on Windows.
+    #[cfg(windows)]
+    pub fn discover_system() -> Result<Self, EngineError> {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        for key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Some(val) = std::env::var_os(key) {
+                let p = PathBuf::from(val);
+                if !p.as_os_str().is_empty() && !roots.contains(&p) {
+                    roots.push(p);
+                }
+            }
+        }
+        let rel_candidates: &[(&str, &str)] = &[
+            ("Google Chrome", r"Google\Chrome\Application\chrome.exe"),
+            ("Microsoft Edge", r"Microsoft\Edge\Application\msedge.exe"),
+            (
+                "Brave Browser",
+                r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            ),
+            ("Chromium", r"Chromium\Application\chrome.exe"),
+        ];
+        let mut searched = Vec::new();
+        for (name, rel) in rel_candidates {
+            for root in &roots {
+                let p = root.join(rel);
+                if p.is_file() {
+                    return Ok(Self {
+                        kind: EngineKind::System,
+                        name: (*name).to_string(),
+                        binary: p,
+                    });
+                }
+                searched.push(p);
+            }
         }
         Err(EngineError::NotFound { searched })
     }
@@ -370,6 +421,7 @@ pub struct Engine {
     pub binary: PathBuf,
 }
 
+#[cfg(unix)]
 fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p)
@@ -377,18 +429,34 @@ fn is_executable(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(windows)]
+fn is_executable(p: &Path) -> bool {
+    p.is_file()
+        && p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"))
+}
+
 /// The browser binary inside one entry of a vendored engine directory, if that
 /// entry is one.
 ///
-/// Two shapes are recognised, and only these two. An unrestricted search would
-/// be simpler, but Chrome bundles contain helper executables and dylibs several
-/// directories deep, and picking one of those by accident would produce an
-/// engine that launches and then immediately exits - which reads exactly like
-/// a broken theme.
+/// Recognises bare executables, Windows `chrome.exe` inside a top-level folder
+/// (e.g. `chrome-win64/chrome.exe`), and macOS `.app` bundles. An unrestricted
+/// recursive search would pick helper executables inside Chrome bundles.
 fn vendored_binary(entry: &Path) -> Option<PathBuf> {
     // A bare executable, the layout a single-file Chromium build uses.
     if entry.is_file() && is_executable(entry) {
         return Some(entry.to_path_buf());
+    }
+
+    // A Windows Chrome-for-Testing folder: `chrome-win64/chrome.exe` or `<dir>/chrome.exe`.
+    if entry.is_dir() {
+        for exe in ["chrome.exe", "msedge.exe", "brave.exe"] {
+            let candidate = entry.join(exe);
+            if candidate.is_file() && is_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
     }
 
     // A macOS bundle: Foo.app/Contents/MacOS/Foo, where the inner name is the

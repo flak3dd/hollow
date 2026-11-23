@@ -40,12 +40,25 @@ enum ProfileDetailTab: String, Hashable, CaseIterable {
 struct ProfileDetailView: View {
     @Bindable var model: AppModel
     let profileId: String
+    private let initialTab: ProfileDetailTab
 
     @State private var draft: ProfileDraft?
     @State private var showingDeleteConfirm = false
     @State private var showingDiscardConfirm = false
     @State private var showIdentifiers = false
-    @State private var tab: ProfileDetailTab = .overview
+    @State private var tab: ProfileDetailTab
+
+    init(model: AppModel, profileId: String, initialTab: ProfileDetailTab = .overview) {
+        self.model = model
+        self.profileId = profileId
+        self.initialTab = initialTab
+        _tab = State(initialValue: initialTab)
+        if let existing = model.profiles.first(where: { $0.id == profileId }) {
+            _draft = State(initialValue: ProfileDraft(profile: existing))
+        } else {
+            _draft = State(initialValue: nil)
+        }
+    }
 
     private var profile: Profile? { model.profiles.first { $0.id == profileId } }
     private var isRunning: Bool { model.running[profileId] != nil }
@@ -58,7 +71,7 @@ struct ProfileDetailView: View {
     var body: some View {
         Group {
             if let draft, let profile, draft.id == profile.id {
-                content(draft: Binding(get: { draft }, set: { self.draft = $0 }), profile: profile)
+                content(draft: Binding(get: { self.draft ?? draft }, set: { self.draft = $0 }), profile: profile)
             } else if profile != nil {
                 VStack(spacing: 10) {
                     ProgressView().controlSize(.small)
@@ -77,7 +90,7 @@ struct ProfileDetailView: View {
                 tab = .agent
                 model.pendingOpenProfileAgent = nil
             } else {
-                tab = .overview
+                tab = initialTab
             }
             await model.syncRunningFromServer()
             if isRunning && CookiesBackend.ready && model.cookies[profileId] == nil {
@@ -100,7 +113,19 @@ struct ProfileDetailView: View {
             if !isDirty { reload() }
         }
         .onChange(of: isDirty) { _, dirty in
-            model.noteProfileDraftDirty(profileId: profileId, dirty: dirty)
+            model.noteProfileDraftDirty(
+                profileId: profileId,
+                dirty: dirty,
+                spec: (dirty && draft?.isValid == true) ? draft?.spec : nil
+            )
+        }
+        .onChange(of: draft) { _, nextDraft in
+            let dirty = nextDraft != nil && profile != nil && nextDraft != ProfileDraft(profile: profile!)
+            model.noteProfileDraftDirty(
+                profileId: profileId,
+                dirty: dirty,
+                spec: (dirty && nextDraft?.isValid == true) ? nextDraft?.spec : nil
+            )
         }
         .onChange(of: profileId) { oldId, _ in
             model.noteProfileDraftDirty(profileId: oldId, dirty: false)
@@ -355,7 +380,12 @@ struct ProfileDetailView: View {
                             isChecking: model.checkingFingerprint.contains(profileId),
                             report: model.fingerprints[profileId],
                             onCheck: { Task { await model.inspectFingerprint(profileId: profileId) } },
-                            onOpenBrowserSettings: { tab = .browser }
+                            onOpenBrowserSettings: { tab = .browser },
+                            coherence: model.coherenceReports[profileId],
+                            isCheckingCoherence: model.checkingCoherence.contains(profileId),
+                            isPurgingWaf: model.purgingWafTokens.contains(profileId),
+                            onAuditCoherence: { Task { await model.auditCoherence(profileId: profileId) } },
+                            onPurgeWafTokens: { Task { await model.purgeWafTokens(profileId: profileId) } }
                         )
                     }
                 }
@@ -564,12 +594,28 @@ struct ProfileDetailView: View {
 
     private func attachmentsAndNetworkCard(draft: Binding<ProfileDraft>) -> some View {
         let hasIdentity = draft.wrappedValue.identityId != nil
+        let proxySelection = Binding<String?>(
+            get: { draft.wrappedValue.proxyId },
+            set: { next in
+                var updated = draft.wrappedValue
+                updated.selectProxy(next)
+                draft.wrappedValue = updated
+            }
+        )
         return VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Attachments, Network & Locale")
+            HStack(alignment: .center) {
+                SectionLabel(text: "Attachments, Network & Locale")
+                Spacer()
+                if isRunning {
+                    PillBadge(text: "ROUTE LOCKED WHILE RUNNING", tint: Palette.starting)
+                } else if draft.wrappedValue.proxyRequired && draft.wrappedValue.proxyId == nil {
+                    PillBadge(text: "PROXY REQUIRED (BLOCKED)", tint: Palette.starting)
+                }
+            }
             Card {
                 VStack(alignment: .leading, spacing: 11) {
                     FieldRow(label: "Proxy") {
-                        Picker("Proxy", selection: draft.proxyId) {
+                        Picker("Proxy", selection: proxySelection) {
                             Text("None — connect directly").tag(String?.none)
                             if let selectedId = draft.wrappedValue.proxyId,
                                !model.proxies.contains(where: { $0.id == selectedId }) {
@@ -586,6 +632,7 @@ struct ProfileDetailView: View {
                         .labelsHidden()
                         .tint(Palette.accent)
                         .frame(maxWidth: 320)
+                        .disabled(isRunning)
                     }
                     FieldRow(label: "Identity") {
                         Picker("Identity", selection: draft.identityId) {
@@ -602,10 +649,47 @@ struct ProfileDetailView: View {
                         .tint(Palette.accent)
                         .frame(maxWidth: 320)
                     }
-                    Text("The proxy above is a configuration, not a connection test. A running browser may not reflect unsaved changes.")
-                        .font(Typo.small)
+                    if isRunning {
+                        Text("Proxy routing is bound at browser launch. Stop the profile before switching, detaching, or requiring a proxy so live traffic never continues on a stale route.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.starting)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Proxy routing is bound at launch and verified before Chrome starts when an expected country or IP is configured.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Toggle("Require proxy (block direct launch when detached)", isOn: draft.proxyRequired)
+                        .toggleStyle(.switch)
+                        .font(Typo.body)
                         .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .disabled(isRunning && draft.wrappedValue.proxyId == nil)
+                        .help("Prevents accidental direct IP exposure if a proxy is detached or an archive is imported without its proxy.")
+
+                    if draft.wrappedValue.proxyRequired && draft.wrappedValue.proxyId == nil {
+                        HStack(alignment: .center, spacing: 8) {
+                            Image(systemName: "exclamationmark.shield.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Palette.starting)
+                            Text("Direct launch is blocked because this profile requires a proxy. Attach a proxy above or explicitly allow direct access.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button("Allow Direct") {
+                                draft.wrappedValue.proxyRequired = false
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: true))
+                        }
+                        .padding(8)
+                        .background(Palette.starting.opacity(0.10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(Palette.starting.opacity(0.4), lineWidth: 1)
+                        )
+                    }
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
@@ -724,7 +808,7 @@ struct ProfileDetailView: View {
                                     avoidingRenderer: draft.wrappedValue.settings.webglRenderer
                                 )
                                 var updated = draft.wrappedValue
-                                common.apply(to: &updated.settings, geometry: &updated.geometry, enableNoise: true)
+                                common.apply(to: &updated.settings, geometry: &updated.geometry, enableNoise: false)
                                 draft.wrappedValue = updated
                             }
                             .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: true))
@@ -746,7 +830,7 @@ struct ProfileDetailView: View {
                             footprint.apply(
                                 to: &updated.settings,
                                 geometry: &updated.geometry,
-                                enableNoise: true
+                                enableNoise: false
                             )
                             draft.wrappedValue = updated
                         },
@@ -985,24 +1069,24 @@ struct ProfileDetailView: View {
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
                     VStack(alignment: .leading, spacing: 9) {
-                        let syncNoiseSeed: () -> Void = {
-                            let st = draft.wrappedValue.settings
+                        let setNoise: (WritableKeyPath<BrowserSettings, Bool>, Bool) -> Void = { keyPath, on in
+                            var updated = draft.wrappedValue
+                            updated.settings[keyPath: keyPath] = on
+                            let st = updated.settings
                             let anyNoise = st.canvasNoise || st.audioNoise || st.clientRectsNoise || st.mediaDevicesSpoof
                             if anyNoise {
-                                if draft.wrappedValue.settings.noiseSeed == nil {
-                                    draft.wrappedValue.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
+                                if updated.settings.noiseSeed == nil {
+                                    updated.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
                                 }
                             } else {
-                                draft.wrappedValue.settings.noiseSeed = profile?.settings.noiseSeed
+                                updated.settings.noiseSeed = profile?.settings.noiseSeed
                             }
+                            draft.wrappedValue = updated
                         }
                         HStack(spacing: 18) {
                             Toggle("Canvas 2D noise", isOn: Binding(
                                 get: { draft.wrappedValue.settings.canvasNoise },
-                                set: { on in
-                                    draft.wrappedValue.settings.canvasNoise = on
-                                    syncNoiseSeed()
-                                }
+                                set: { setNoise(\.canvasNoise, $0) }
                             ))
                             .toggleStyle(.switch)
                             .font(Typo.body)
@@ -1010,10 +1094,7 @@ struct ProfileDetailView: View {
 
                             Toggle("AudioContext noise", isOn: Binding(
                                 get: { draft.wrappedValue.settings.audioNoise },
-                                set: { on in
-                                    draft.wrappedValue.settings.audioNoise = on
-                                    syncNoiseSeed()
-                                }
+                                set: { setNoise(\.audioNoise, $0) }
                             ))
                             .toggleStyle(.switch)
                             .font(Typo.body)
@@ -1025,10 +1106,7 @@ struct ProfileDetailView: View {
                         HStack(spacing: 18) {
                             Toggle("ClientRects sub-pixel noise", isOn: Binding(
                                 get: { draft.wrappedValue.settings.clientRectsNoise },
-                                set: { on in
-                                    draft.wrappedValue.settings.clientRectsNoise = on
-                                    syncNoiseSeed()
-                                }
+                                set: { setNoise(\.clientRectsNoise, $0) }
                             ))
                             .toggleStyle(.switch)
                             .font(Typo.body)
@@ -1036,10 +1114,7 @@ struct ProfileDetailView: View {
 
                             Toggle("MediaDevices ID spoofing", isOn: Binding(
                                 get: { draft.wrappedValue.settings.mediaDevicesSpoof },
-                                set: { on in
-                                    draft.wrappedValue.settings.mediaDevicesSpoof = on
-                                    syncNoiseSeed()
-                                }
+                                set: { setNoise(\.mediaDevicesSpoof, $0) }
                             ))
                             .toggleStyle(.switch)
                             .font(Typo.body)
@@ -1082,7 +1157,7 @@ struct ProfileDetailView: View {
         chosen.apply(
             to: &updated.settings,
             geometry: &updated.geometry,
-            enableNoise: true
+            enableNoise: false
         )
         draft.wrappedValue = updated
     }
@@ -1162,12 +1237,14 @@ struct ProfileDetailView: View {
                             let isSelected = draft.wrappedValue.geometry.maxWidth == preset.width
                                 && draft.wrappedValue.geometry.maxHeight == preset.height
                             Button(preset.label) {
-                                draft.wrappedValue.geometry.maxWidth = preset.width
-                                draft.wrappedValue.geometry.maxHeight = preset.height
+                                var updated = draft.wrappedValue
+                                updated.geometry.maxWidth = preset.width
+                                updated.geometry.maxHeight = preset.height
                                 if preset.width == nil {
-                                    draft.wrappedValue.geometry.minWidth = nil
-                                    draft.wrappedValue.geometry.minHeight = nil
+                                    updated.geometry.minWidth = nil
+                                    updated.geometry.minHeight = nil
                                 }
+                                draft.wrappedValue = updated
                             }
                             .buttonStyle(SlabButtonStyle(
                                 tint: isSelected ? Palette.accent : Palette.textDim,
@@ -1455,6 +1532,9 @@ private struct ProfileHeader: View {
     private var networkLabel: String {
         guard proxyId != nil else { return "Network: direct (configured)" }
         guard let proxyName else { return "Configured proxy unavailable" }
+        if isRunning, let ip = profile.observedEgressIp, !ip.isEmpty {
+            return "Proxy: \(proxyName) · \(ip)"
+        }
         return "Proxy: \(proxyName) (configured)"
     }
 
@@ -1726,56 +1806,56 @@ struct UserAgentPreset: Identifiable, Hashable, Sendable {
     static let all: [UserAgentPreset] = [
         UserAgentPreset(
             id: "win-chrome",
-            name: "Chrome 131 (Windows 11)",
+            name: "Chrome 157 (Windows 11)",
             platform: "Windows",
             icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
             footprint: HardwareFootprintPreset(
                 id: "win-chrome",
-                name: "Chrome 131 · Intel UHD Graphics",
+                name: "Chrome 157 · Intel UHD Graphics",
                 platform: "Windows",
                 icon: "desktopcomputer",
-                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (Intel)",
-                webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
                 windowWidth: 1920,
                 windowHeight: 1080
             )
         ),
         UserAgentPreset(
-            id: "win-chrome-134",
-            name: "Chrome 134 (Windows 11)",
+            id: "win-chrome-158",
+            name: "Chrome 158 (Windows 11)",
             platform: "Windows",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
             footprint: HardwareFootprintPreset(
-                id: "win-chrome-134",
-                name: "Chrome 134 · Intel Iris Xe",
+                id: "win-chrome-158",
+                name: "Chrome 158 · Intel Iris Xe",
                 platform: "Windows",
                 icon: "laptopcomputer",
-                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (Intel)",
-                webglRenderer: "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                webglRenderer: "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)",
                 windowWidth: 1920,
                 windowHeight: 1080
             )
         ),
         UserAgentPreset(
             id: "macos-chrome",
-            name: "Chrome 131 (macOS)",
+            name: "Chrome 157 (macOS)",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
             footprint: HardwareFootprintPreset(
                 id: "macos-chrome",
-                name: "Chrome 131 · Apple M1",
+                name: "Chrome 157 · Apple M1",
                 platform: "macOS",
                 icon: "laptopcomputer",
-                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (Apple)",
@@ -1785,57 +1865,57 @@ struct UserAgentPreset: Identifiable, Hashable, Sendable {
             )
         ),
         UserAgentPreset(
-            id: "macos-chrome-134",
-            name: "Chrome 134 (macOS)",
+            id: "macos-chrome-158",
+            name: "Chrome 158 (macOS)",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
             footprint: HardwareFootprintPreset(
-                id: "macos-chrome-134",
-                name: "Chrome 134 · Apple M1",
+                id: "macos-chrome-158",
+                name: "Chrome 158 · Apple M2",
                 platform: "macOS",
                 icon: "laptopcomputer",
-                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (Apple)",
-                webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
+                webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
                 windowWidth: 1440,
                 windowHeight: 900
             )
         ),
         UserAgentPreset(
             id: "win-edge",
-            name: "Edge 131 (Windows 11)",
+            name: "Edge 157 (Windows 11)",
             platform: "Windows",
             icon: "window.shade.closed",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
             footprint: HardwareFootprintPreset(
                 id: "win-edge",
-                name: "Edge 131 · Intel UHD Graphics",
+                name: "Edge 157 · Intel UHD Graphics",
                 platform: "Windows",
                 icon: "window.shade.closed",
-                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (Intel)",
-                webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
                 windowWidth: 1920,
                 windowHeight: 1080
             )
         ),
         UserAgentPreset(
             id: "linux-chrome",
-            name: "Chrome 131 (Linux)",
+            name: "Chrome 157 (Linux)",
             platform: "Linux",
             icon: "terminal",
-            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
             footprint: HardwareFootprintPreset(
                 id: "linux-chrome",
-                name: "Chrome 131 · Mesa Intel UHD 620",
+                name: "Chrome 157 · Mesa Intel UHD 620",
                 platform: "Linux",
                 icon: "terminal",
-                userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (Intel)",
@@ -1846,16 +1926,16 @@ struct UserAgentPreset: Identifiable, Hashable, Sendable {
         ),
         UserAgentPreset(
             id: "android-chrome",
-            name: "Chrome 131 (Pixel 9)",
+            name: "Chrome 157 (Pixel 9)",
             platform: "Android",
             icon: "phone",
-            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
             footprint: HardwareFootprintPreset(
                 id: "android-chrome",
                 name: "Pixel 9 Mobile",
                 platform: "Android",
                 icon: "phone",
-                userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+                userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (ARM)",

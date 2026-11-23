@@ -273,7 +273,7 @@ struct ProxiesView: View {
     @ViewBuilder
     private var editor: some View {
         if let draft {
-            form(Binding(get: { draft }, set: { self.draft = $0 }))
+            form(Binding(get: { self.draft ?? draft }, set: { self.draft = $0 }))
         } else {
             placeholder
         }
@@ -407,7 +407,7 @@ struct ProxiesView: View {
 
                     FieldRow(label: "Kind") {
                         Picker("Kind", selection: draft.kind) {
-                            ForEach([ProxyKind.http, .socks5, .wireGuard], id: \.self) { kind in
+                            ForEach([ProxyKind.http, .socks5], id: \.self) { kind in
                                 Text(kind.label).tag(kind)
                             }
                         }

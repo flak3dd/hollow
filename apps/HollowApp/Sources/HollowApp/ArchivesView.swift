@@ -170,6 +170,7 @@ struct ArchivesView: View {
                                     meta("SOURCE ID", inspectResult.sourceProfileId)
                                     meta("VERSION", "\(inspectResult.manifestVersion)")
                                     meta("FILES", "\(inspectResult.fileCount)")
+                                    meta("PROXY", inspectResult.proxyRequired ? "Proxy required on import (direct launch blocked)" : "Direct connection allowed")
                                     meta("IDENTITY", inspectResult.hasIdentity ? "Present in archive; attachment cleared on import" : "None in archive")
                                 }
                             }

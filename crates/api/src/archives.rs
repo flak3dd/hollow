@@ -110,6 +110,11 @@ pub struct ArchiveInspectView {
     pub file_count: usize,
     /// True when the archive carries an embedded identity section.
     pub has_identity: bool,
+    /// True when the archived profile had a proxy attached or required a proxy,
+    /// meaning an imported copy will block direct launches until a proxy is
+    /// attached or direct access is explicitly approved.
+    #[serde(default)]
+    pub proxy_required: bool,
 }
 
 impl ArchiveInspectView {
@@ -120,6 +125,8 @@ impl ArchiveInspectView {
             source_profile_id: inspected.manifest.profile.id,
             file_count: inspected.file_count,
             has_identity: inspected.manifest.identity.is_some(),
+            proxy_required: inspected.manifest.profile.proxy_id.is_some()
+                || inspected.manifest.profile.proxy_required,
         }
     }
 }
@@ -130,6 +137,40 @@ impl ArchiveInspectView {
 pub struct ArchivePathBody {
     /// Relative to the data root, or an absolute path to an existing regular file.
     pub path: String,
+}
+
+fn is_windows_reserved_device_name(component: &str) -> bool {
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches([' ', '.'])
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 fn validate_user_path(user_path: &str) -> Result<&str, ArchiveOpError> {
@@ -145,26 +186,47 @@ fn validate_user_path(user_path: &str) -> Result<&str, ArchiveOpError> {
         ));
     }
     let path = Path::new(raw);
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(ArchiveOpError::BadRequest(
-            "archive path must not contain '..'".into(),
-        ));
+    for comp in path.components() {
+        match comp {
+            Component::ParentDir => {
+                return Err(ArchiveOpError::BadRequest(
+                    "archive path must not contain '..'".into(),
+                ));
+            }
+            Component::Normal(seg) => {
+                if let Some(s) = seg.to_str() {
+                    if s.contains(':') {
+                        return Err(ArchiveOpError::BadRequest(
+                            "archive path segment must not contain ':'".into(),
+                        ));
+                    }
+                    if is_windows_reserved_device_name(s) {
+                        return Err(ArchiveOpError::BadRequest(format!(
+                            "archive path segment {s:?} is a reserved Windows device name"
+                        )));
+                    }
+                }
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
     }
     Ok(raw)
 }
 
-fn join_under_root(root: &Path, relative: &Path) -> PathBuf {
+fn join_under_root(root: &Path, relative: &Path) -> Result<PathBuf, ArchiveOpError> {
     let mut out = root.to_path_buf();
     for comp in relative.components() {
         match comp {
             Component::Normal(c) => out.push(c),
             Component::CurDir => {}
             Component::RootDir | Component::Prefix(_) | Component::ParentDir => {
-                unreachable!("absolute/parent rejected or relative-only join")
+                return Err(ArchiveOpError::BadRequest(
+                    "relative archive path must not contain a root, drive prefix, or '..'".into(),
+                ));
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Canonicalises the deepest ancestor of `path` that exists.
@@ -204,7 +266,7 @@ pub fn resolve_under_root(data_root: &Path, user_path: &str) -> Result<PathBuf, 
     let candidate = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        join_under_root(&root, path)
+        join_under_root(&root, path)?
     };
 
     let resolved = if candidate.exists() {

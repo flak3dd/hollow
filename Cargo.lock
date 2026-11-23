@@ -652,6 +652,7 @@ name = "hollow-api"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "hollow-cdp",
  "hollow-core",
  "hollow-gateway",
@@ -823,9 +824,11 @@ version = "0.1.0"
 dependencies = [
  "hollow-cdp",
  "hollow-core",
+ "rusqlite",
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

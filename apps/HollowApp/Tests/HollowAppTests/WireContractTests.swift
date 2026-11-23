@@ -147,6 +147,29 @@ struct WireContractTests {
         draft.proxyId = nil
         let json = String(decoding: try encoder.encode(draft.spec), as: UTF8.self)
         #expect(json.contains("\"proxy_id\":null"))
+        #expect(json.contains("\"proxy_required\":false"))
+    }
+
+    @Test("proxy_required decodes when present, defaults false when absent, and stays true when proxy detached unless cleared")
+    func proxyRequiredWireContract() throws {
+        let legacy = try decoder.decode(Profile.self, from: Data(profileJSON.utf8))
+        #expect(!legacy.proxyRequired)
+
+        let requiredJSON = profileJSON.replacingOccurrences(
+            of: "\"proxy_id\": null,",
+            with: "\"proxy_id\": null,\n  \"proxy_required\": true,"
+        )
+        let imported = try decoder.decode(Profile.self, from: Data(requiredJSON.utf8))
+        #expect(imported.proxyRequired)
+        #expect(imported.proxyId == nil)
+
+        var draft = ProfileDraft(profile: imported)
+        let blockedSpecJSON = String(decoding: try encoder.encode(draft.spec), as: UTF8.self)
+        #expect(blockedSpecJSON.contains("\"proxy_required\":true"))
+
+        draft.proxyRequired = false
+        let allowedSpecJSON = String(decoding: try encoder.encode(draft.spec), as: UTF8.self)
+        #expect(allowedSpecJSON.contains("\"proxy_required\":false"))
     }
 
     @Test("a launch response decodes")
@@ -716,12 +739,12 @@ struct WireContractTests {
         #expect(mcpBinary?.lastPathComponent == "hollow-mcp")
     }
 
-    @Test("MCP tool catalogue lists all 35 server tools")
+    @Test("MCP tool catalogue lists all 63 server tools")
     @MainActor
     func mcpToolsCatalogueParity() {
         let names = Set(AgentsView.mcpTools.map(\.0))
-        #expect(AgentsView.mcpTools.count == 35)
-        #expect(names.count == 35)
+        #expect(AgentsView.mcpTools.count == 63)
+        #expect(names.count == 63)
         for expected in [
             "list_profiles", "get_profile", "create_profile", "update_profile", "delete_profile",
             "launch_profile", "stop_profile", "list_running", "fingerprint_profile",
@@ -730,8 +753,16 @@ struct WireContractTests {
             "list_cookies", "import_cookies", "delete_cookie", "clear_cookies", "export_cookies",
             "export_profile", "inspect_archive", "import_archive",
             "get_appearance", "set_appearance",
-            "run_task", "list_tasks", "get_task", "cancel_task",
+            "run_task", "list_tasks", "get_task", "cancel_task", "resume_task",
             "get_agent_config", "set_agent_config",
+            "list_vault_secrets", "create_vault_secret", "update_vault_secret", "delete_vault_secret",
+            "open_session", "list_sessions", "get_session", "close_session",
+            "session_observe", "session_act", "session_tabs",
+            "session_watch_network", "session_read_network",
+            "session_start_recording", "session_stop_recording",
+            "list_playbooks", "get_playbook", "create_playbook", "update_playbook", "delete_playbook",
+            "run_playbook", "promote_playbook_heals", "discard_playbook_heals",
+            "start_batch", "list_batches", "get_batch", "cancel_batch",
         ] {
             #expect(names.contains(expected), "missing \(expected)")
         }
@@ -993,6 +1024,52 @@ struct WireContractTests {
         let snap = try decoder.decode(FingerprintSnapshot.self, from: Data(json.utf8))
         #expect(snap.effectivePluginsCount == 2)
         #expect(snap.screenAvailWidth == 1440)
+    }
+
+    @Test("ProfileDraft.selectProxy atomically attaches proxy_id and enables proxy_required")
+    func profileDraftSelectProxyAttachesAndEncodes() throws {
+        var state: ProfileDraft? = ProfileDraft(profile: Profile(
+            id: "a96ec6ce-0d44-46cb-ba44-5bf05aac9747",
+            name: "joe2",
+            identityId: nil,
+            proxyId: nil,
+            proxyRequired: false,
+            color: "#4f8ef7",
+            geometry: WindowGeometry(maxWidth: 1512, maxHeight: 982, minWidth: nil, minHeight: nil),
+            settings: .default,
+            createdAt: "2026-11-23T00:00:00Z",
+            updatedAt: "2026-11-23T00:00:00Z"
+        ))
+        let snapshot = try #require(state)
+        let proxyId = "4daa8dfb-a7a5-4ee0-a265-9349fe32508f"
+
+        // Simulate the live-backed draft binding used by ProfileDetailView.
+        let binding = Binding<ProfileDraft>(
+            get: { state ?? snapshot },
+            set: { state = $0 }
+        )
+        var updated = binding.wrappedValue
+        updated.selectProxy(proxyId)
+        binding.wrappedValue = updated
+
+        #expect(state?.proxyId == proxyId)
+        #expect(state?.proxyRequired == true)
+
+        let data = try encoder.encode(try #require(state).spec)
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["proxy_id"] as? String == proxyId)
+        #expect(object["proxy_required"] as? Bool == true)
+
+        // Detaching sets proxy_id to explicit JSON null while keeping proxyRequired until explicitly cleared.
+        var detached = binding.wrappedValue
+        detached.selectProxy(nil)
+        binding.wrappedValue = detached
+        #expect(state?.proxyId == nil)
+        #expect(state?.proxyRequired == true)
+
+        let detachData = try encoder.encode(try #require(state).spec)
+        let detachObject = try #require(JSONSerialization.jsonObject(with: detachData) as? [String: Any])
+        #expect(detachObject["proxy_id"] is NSNull)
     }
 
 }

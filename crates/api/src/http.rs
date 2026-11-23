@@ -6,11 +6,13 @@
 //! design of this file:
 //!
 //! * [`api`] is admitted by [`admit`], which requires the `Host` check *and* the
-//!   bearer token. Every route that does anything is in it.
+//!   bearer token (either `<data_root>/api.token` or a live ephemeral panel
+//!   session token). Every route that reads or mutates state is in it.
 //! * [`panel`] is admitted by [`admit_host_only`], which requires the `Host`
-//!   check alone. It contains exactly one route, and that route serves the
-//!   control panel with the token already in its body - a panel that demanded
-//!   the token before it could render is a panel nobody opens.
+//!   check alone. `GET /` serves only the static panel shell — never `api.token`
+//!   — and `POST /panel/exchange` redeems a single-use 30-second bootstrap nonce
+//!   (requiring same-origin `Origin` and `X-Hollow-Bootstrap: 1`) for an
+//!   ephemeral in-memory session token.
 //!
 //! The `Host` check is not relaxed for the panel. It is the check that rejects a
 //! rebound `evil.com`, so a page that cannot pass it never reaches the document
@@ -20,19 +22,32 @@
 //! The MCP server has no equivalent exemption, because it has no equivalent
 //! problem - see `mcp.rs`.
 
-use crate::agent::{AgentConfigInput, AgentError, AgentRunner, TaskId, TaskSpec};
+use crate::agent::{
+    AgentConfigInput, AgentError, AgentRunner, ResumeTaskRequest, TaskId, TaskSpec,
+};
 use crate::auth::Auth;
+use crate::batches::BatchSpec;
 use crate::launch::{LaunchError, Launcher};
+use crate::playbooks::{PlaybookInput, PromoteHealsRequest, RunPlaybookRequest};
 use crate::service::{ApiError, IdentityInput, ProfileSpec, ProxyInput, Service};
+use crate::sessions::{
+    SessionAction, SessionError, SessionNetworkConfigRequest, SessionObserveRequest,
+    SessionOpenSpec, StopRecordingRequest,
+};
+use crate::vault::{ScopedTokenInput, VaultSecretInput};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use hollow_core::cookie::MAX_COOKIE_FILE_BYTES;
 use hollow_core::{IdentityId, ProfileId, ProxyId, Skin};
+use std::collections::HashMap;
+use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 struct AppState {
@@ -45,6 +60,15 @@ struct AppState {
     /// The agent task runner, shared with the MCP front end so a task started
     /// from either is visible to both.
     agents: Arc<AgentRunner>,
+    /// Per-minute sliding rate-limit counters keyed by `ScopedTokenRecord.id`.
+    rate_windows: Arc<std::sync::Mutex<HashMap<String, (Instant, u32)>>>,
+    /// The schedule CRUD/firing coordinator, wired once at startup.
+    schedule_coordinator: Arc<crate::schedule::ScheduleCoordinator>,
+    /// The overlay-run channel receiver, wired once at startup. Some until the
+    /// bar's `UnboundedSender` is handed to the launcher and this half is
+    /// drained by the runner.
+    overlay_rx:
+        Arc<tokio::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<hollow_gateway::OverlayRun>>>>,
 }
 
 pub fn router(
@@ -54,15 +78,37 @@ pub fn router(
     agents: Arc<AgentRunner>,
 ) -> Router {
     let state = AppState {
-        service,
+        rate_windows: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        service: service.clone(),
         auth,
-        launcher,
-        agents,
+        launcher: launcher.clone(),
+        agents: agents.clone(),
+        schedule_coordinator: Arc::new(crate::schedule::ScheduleCoordinator::new(
+            service,
+            agents,
+        )),
+        overlay_rx: Arc::new(tokio::sync::Mutex::new(None)),
     };
     // Annotated so the middleware layer can see which state it will extract
     // from; inference cannot work backwards through `with_state`.
     let api = Router::<AppState>::new()
         .route("/healthz", get(healthz))
+        .route("/panel/bootstrap", post(panel_bootstrap))
+        .route(
+            "/auth/tokens",
+            get(list_scoped_tokens).post(mint_scoped_token),
+        )
+        .route("/auth/tokens/{id}", delete(revoke_scoped_token))
+        .route(
+            "/vault/secrets",
+            get(list_vault_secrets).post(create_vault_secret),
+        )
+        .route(
+            "/vault/secrets/{id}",
+            get(get_vault_secret)
+                .put(update_vault_secret)
+                .delete(delete_vault_secret),
+        )
         .route("/proxies", get(list_proxies).post(create_proxy))
         .route(
             "/proxies/{id}",
@@ -82,34 +128,78 @@ pub fn router(
                 .patch(update_profile)
                 .delete(delete_profile),
         )
+        .route("/profiles/{id}/route", get(get_profile_route))
         .route("/appearance", get(get_appearance).put(put_appearance))
         .route("/running", get(list_running))
         .route("/profiles/{id}/launch", post(launch_profile))
         .route("/profiles/{id}/stop", post(stop_profile))
         .route("/profiles/{id}/fingerprint", post(fingerprint_profile))
         .route(
+            "/profiles/{id}/coherence",
+            get(coherence_profile).post(coherence_profile),
+        )
+        .route(
             "/profiles/{id}/cookies",
             get(list_cookies).delete(clear_cookies),
         )
         .route("/profiles/{id}/cookies/import", post(import_cookies))
         .route("/profiles/{id}/cookies/delete", post(delete_cookie))
+        .route("/profiles/{id}/cookies/purge-waf", post(purge_waf_cookies))
         .route("/profiles/{id}/cookies/export", get(export_cookies))
         .route("/profiles/{id}/export", post(export_profile_archive))
         .route("/archives/inspect", post(inspect_archive))
         .route("/archives/import", post(import_archive))
+        // Tier 1: Stateful imperative browser sessions
+        .route("/profiles/{id}/sessions", post(open_session))
+        .route("/sessions", get(list_sessions))
+        .route("/sessions/{sid}", get(get_session).delete(close_session))
+        .route("/sessions/{sid}/observe", post(session_observe))
+        .route("/sessions/{sid}/act", post(session_act))
+        .route("/sessions/{sid}/tabs", get(session_tabs))
+        .route("/sessions/{sid}/network/watch", post(session_watch_network))
+        .route("/sessions/{sid}/network/entries", get(session_read_network))
+        .route("/sessions/{sid}/record/start", post(session_record_start))
+        .route("/sessions/{sid}/record/stop", post(session_record_stop))
+        // Tier 2: Hybrid Playbooks & Quarantined Selector Self-Healing
+        .route("/playbooks", get(list_playbooks).post(create_playbook))
+        .route(
+            "/playbooks/{id}",
+            get(get_playbook)
+                .put(update_playbook)
+                .delete(delete_playbook),
+        )
+        .route(
+            "/playbooks/{id}/promote-heals",
+            post(promote_playbook_heals),
+        )
+        .route("/playbooks/{id}/heals", delete(discard_playbook_heals))
+        .route(
+            "/profiles/{id}/playbooks/{pid}/run",
+            post(run_playbook_http),
+        )
+        // Tier 3: Durable autonomous sagas + SSE + Human Gate + Fleet Batches
         .route("/profiles/{id}/task", post(start_task))
+        .route("/profiles/{id}/tasks", post(start_task))
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(get_task))
         .route("/tasks/{id}/cancel", post(cancel_task))
+        .route("/tasks/{id}/resume", post(resume_task))
+        .route("/tasks/{id}/events", get(stream_task_events))
+        .route("/batches", get(list_batches).post(start_batch))
+        .route("/batches/{id}", get(get_batch))
+        .route("/batches/{id}/cancel", post(cancel_batch))
+        .route("/batches/{id}/events", get(stream_batch_events))
         .route("/agent/config", get(get_agent_config).put(put_agent_config))
         // `from_fn` cannot extract `State`; `from_fn_with_state` is the variant
         // that can. The layer is the only place a request is admitted, so this
         // is also the only place a future route could bypass it.
         .layer(axum::middleware::from_fn_with_state(state.clone(), admit));
 
-    // The one route that runs without a token. See the module docs.
+    // Host-gated panel shell (never carries `api.token`) + single-use nonce
+    // exchange for native `HollowApp` panel launches.
     let panel = Router::<AppState>::new()
         .route("/", get(panel_document))
+        .route("/panel/exchange", post(panel_exchange))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             admit_host_only,
@@ -118,20 +208,230 @@ pub fn router(
     api.merge(panel).with_state(state)
 }
 
-/// Rejects anything that is not a loopback request carrying the token.
+/// Rejects anything that is not a loopback request carrying the root token,
+/// a panel session token, or an authorized `hlw_tok_...` scoped token.
 async fn admit(
     State(state): State<AppState>,
     headers: HeaderMap,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if let Err(e) = state.auth.authorize_headers(&headers) {
-        // The reason is logged, never returned: telling a prober *why* it was
-        // rejected only helps it try the next thing.
-        tracing::warn!(error = %e, "rejected an API request");
-        return (StatusCode::FORBIDDEN, "forbidden").into_response();
+    match state.auth.authorize_headers(&headers) {
+        Ok(()) => next.run(req).await,
+        Err(e) => {
+            if let Ok(Some(scoped_raw)) = state.auth.presented_scoped_bearer(&headers) {
+                if let Ok(Some(rec)) = state.service.verify_scoped_token(scoped_raw).await {
+                    if !check_rate_limit(&state.rate_windows, &rec.id, rec.rate_limit_per_min) {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(
+                                serde_json::json!({ "error": "scoped token rate limit exceeded" }),
+                            ),
+                        )
+                            .into_response();
+                    }
+                    if authorize_scoped_request(&rec, req.method(), req.uri().path(), &state.agents)
+                        .await
+                    {
+                        return next.run(req).await;
+                    }
+                    tracing::warn!(
+                        token_id = %rec.id,
+                        method = %req.method(),
+                        path = %req.uri().path(),
+                        "scoped token lacked capability or profile ACL for request"
+                    );
+                    return (StatusCode::FORBIDDEN, "forbidden").into_response();
+                }
+            }
+            tracing::warn!(error = %e, "rejected an API request");
+            (StatusCode::FORBIDDEN, "forbidden").into_response()
+        }
     }
-    next.run(req).await
+}
+
+fn check_rate_limit(
+    windows: &std::sync::Mutex<HashMap<String, (Instant, u32)>>,
+    token_id: &str,
+    limit_per_min: u32,
+) -> bool {
+    let mut guard = windows.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    let entry = guard.entry(token_id.to_string()).or_insert((now, 0));
+    if entry.0.elapsed() >= Duration::from_secs(60) {
+        *entry = (now, 1);
+        true
+    } else if entry.1 < limit_per_min {
+        entry.1 += 1;
+        true
+    } else {
+        false
+    }
+}
+
+async fn authorize_scoped_request(
+    rec: &hollow_store::ScopedTokenRecord,
+    method: &Method,
+    path: &str,
+    agents: &AgentRunner,
+) -> bool {
+    let caps = &rec.capabilities;
+    let is_read = matches!(*method, Method::GET | Method::HEAD);
+
+    // Scoped tokens can NEVER mint/revoke tokens or unlock panel bootstrap.
+    if path.starts_with("/auth/") || path.starts_with("/panel/") {
+        return false;
+    }
+    if path == "/healthz" {
+        return true;
+    }
+
+    let restricted = !rec.allowed_profiles.is_empty();
+    let profile_allowed = |pid: ProfileId| -> bool {
+        rec.allowed_profiles.is_empty() || rec.allowed_profiles.contains(&pid)
+    };
+
+    let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    match segs.as_slice() {
+        ["vault", ..] => {
+            if restricted {
+                return false;
+            }
+            if is_read {
+                caps.observe || caps.manage_vault
+            } else {
+                caps.manage_vault
+            }
+        }
+        ["proxies", ..] => {
+            if restricted {
+                return false;
+            }
+            if is_read {
+                caps.observe || caps.manage_proxies
+            } else {
+                caps.manage_proxies
+            }
+        }
+        ["identities", ..] => {
+            if restricted {
+                return false;
+            }
+            if is_read {
+                caps.observe || caps.manage_profiles
+            } else {
+                caps.manage_profiles
+            }
+        }
+        ["appearance"] => {
+            if restricted {
+                return false;
+            }
+            if is_read {
+                caps.observe || caps.appearance
+            } else {
+                caps.appearance
+            }
+        }
+        ["running"] => !restricted && caps.observe,
+        ["profiles"] => {
+            if restricted {
+                return false;
+            }
+            if is_read {
+                caps.observe
+            } else {
+                caps.manage_profiles
+            }
+        }
+        ["profiles", id_str, rest @ ..] => {
+            let Ok(uid) = uuid::Uuid::parse_str(id_str) else {
+                return false;
+            };
+            if !profile_allowed(ProfileId::from_uuid(uid)) {
+                return false;
+            }
+            match rest {
+                [] => match *method {
+                    Method::GET => caps.observe,
+                    Method::DELETE => caps.delete_profiles,
+                    _ => caps.manage_profiles,
+                },
+                ["route"] => caps.observe,
+                ["launch"] | ["stop"] => caps.session_act || caps.run_tasks || caps.run_playbooks,
+                ["fingerprint"] => caps.fingerprint,
+                ["coherence"] => caps.fingerprint || caps.observe,
+                ["cookies", ..] => caps.manage_cookies,
+                ["export"] => caps.manage_profiles,
+                ["sessions"] => caps.observe || caps.session_act,
+                ["task"] | ["tasks"] => caps.run_tasks,
+                ["playbooks", _, "run"] => caps.run_playbooks,
+                _ => false,
+            }
+        }
+        ["sessions"] => !restricted && caps.observe,
+        ["sessions", sid, rest @ ..] => {
+            if restricted {
+                let Ok(pid) = agents.sessions().profile_of(sid).await else {
+                    return false;
+                };
+                if !profile_allowed(pid) {
+                    return false;
+                }
+            }
+            match rest {
+                [] => {
+                    if is_read {
+                        caps.observe
+                    } else {
+                        caps.session_act
+                    }
+                }
+                ["observe"] | ["tabs"] => caps.observe,
+                ["network", "entries"] => caps.observe,
+                _ => caps.session_act,
+            }
+        }
+        ["playbooks", ..] => {
+            if is_read {
+                caps.observe || caps.run_playbooks
+            } else {
+                !restricted && caps.run_playbooks
+            }
+        }
+        ["tasks"] => !restricted && is_read && (caps.observe || caps.run_tasks),
+        ["tasks", tid, ..] => {
+            if restricted {
+                let Ok(uid) = uuid::Uuid::parse_str(tid) else {
+                    return false;
+                };
+                let Ok(task) = agents.get(&TaskId::from(uid)).await else {
+                    return false;
+                };
+                if !profile_allowed(task.profile_id) {
+                    return false;
+                }
+            }
+            if is_read {
+                caps.observe || caps.run_tasks
+            } else {
+                caps.run_tasks
+            }
+        }
+        ["batches", ..] => {
+            if restricted {
+                return false;
+            }
+            if is_read {
+                caps.observe || caps.run_batches
+            } else {
+                caps.run_batches
+            }
+        }
+        ["agent", "config"] => !restricted && is_read && caps.observe,
+        ["archives", ..] => !restricted && caps.manage_profiles,
+        _ => false,
+    }
 }
 
 /// Rejects anything that is not a loopback request. See [`admit`].
@@ -148,12 +448,55 @@ async fn admit_host_only(
     next.run(req).await
 }
 
-/// Serves the control panel with the token in its body.
+/// Serves the control panel shell without embedding `api.token`.
 async fn panel_document(State(state): State<AppState>) -> Response {
     let skin = state.service.get_skin().await;
-    match crate::panel::render(&skin, state.auth.token()) {
+    match crate::panel::render(&skin) {
         Some(body) => crate::panel::into_response(body),
         None => crate::panel::error_response(),
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct PanelExchangeBody {
+    nonce: String,
+}
+
+/// Mints a single-use, 30-second bootstrap nonce so an authenticated native
+/// client (`HollowApp`) can open the web panel without placing `api.token` in
+/// any HTTP response or URL history.
+async fn panel_bootstrap(State(state): State<AppState>) -> Response {
+    let nonce = state.auth.issue_bootstrap_nonce();
+    (
+        StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "nonce": nonce })),
+    )
+        .into_response()
+}
+
+/// Redeems a single-use bootstrap nonce for an ephemeral in-memory panel
+/// session token (`!= api.token`).
+async fn panel_exchange(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<PanelExchangeBody>,
+) -> Response {
+    if let Err(e) = state.auth.authorize_panel_exchange_headers(&headers) {
+        tracing::warn!(error = %e, "rejected panel bootstrap exchange headers");
+        return (StatusCode::FORBIDDEN, "forbidden").into_response();
+    }
+    match state.auth.exchange_bootstrap_nonce(&body.nonce) {
+        Ok(session_token) => (
+            StatusCode::OK,
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "session_token": session_token })),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "rejected panel bootstrap nonce");
+            (StatusCode::FORBIDDEN, "forbidden").into_response()
+        }
     }
 }
 
@@ -208,22 +551,30 @@ async fn update_proxy(
     Path(id): Path<String>,
     Json(input): Json<ProxyInput>,
 ) -> Response {
-    match parse_proxy_id(&id) {
+    let id = match parse_proxy_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.launcher.ensure_proxy_mutable(&s.service, &id).await {
+        return e.into_response();
+    }
+    match s.service.update_proxy(&id, input).await {
+        Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
-        Ok(id) => match s.service.update_proxy(&id, input).await {
-            Ok(v) => Json(v).into_response(),
-            Err(e) => e.into_response(),
-        },
     }
 }
 
 async fn delete_proxy(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match parse_proxy_id(&id) {
+    let id = match parse_proxy_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.launcher.ensure_proxy_mutable(&s.service, &id).await {
+        return e.into_response();
+    }
+    match s.service.delete_proxy(&id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.into_response(),
-        Ok(id) => match s.service.delete_proxy(&id).await {
-            Ok(()) => StatusCode::NO_CONTENT.into_response(),
-            Err(e) => e.into_response(),
-        },
     }
 }
 
@@ -323,25 +674,79 @@ async fn update_profile(
     Path(id): Path<String>,
     Json(spec): Json<ProfileSpec>,
 ) -> Response {
-    match parse_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(id) => match s.service.update_profile(&id, spec).await {
-            Ok(v) => {
-                if s.launcher.is_running(&id).await == Some(true) {
-                    let upstream = s.service.profile_proxy(&id).await.ok().flatten();
-                    let identity = match v.identity_id {
-                        Some(iid) => s.service.get_identity(&iid).await.ok(),
-                        None => None,
-                    };
-                    s.launcher
-                        .refresh_running_profile(&v, upstream.as_ref(), identity.as_ref())
-                        .await;
-                }
-                Json(v).into_response()
-            }
-            Err(e) => e.into_response(),
-        },
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    let existing = match s.service.get_profile(&id).await {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s
+        .launcher
+        .ensure_profile_route_mutable(&existing, &spec)
+        .await
+    {
+        return e.into_response();
     }
+    match s.service.update_profile(&id, spec).await {
+        Ok(v) => {
+            if s.launcher.is_running(&id).await == Some(true) {
+                let upstream = s.service.profile_proxy(&id).await.ok().flatten();
+                let identity = match v.identity_id {
+                    Some(iid) => s.service.get_identity(&iid).await.ok(),
+                    None => None,
+                };
+                s.launcher
+                    .refresh_running_profile(&v, upstream.as_ref(), identity.as_ref())
+                    .await;
+            }
+            Json(v).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Reports configured vs applied proxy routing and `proxy_required` launch
+/// posture for a profile.
+async fn get_profile_route(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    let profile = match s.service.get_profile(&id).await {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let running = s.launcher.is_running(&id).await == Some(true);
+    let local_applied = if running {
+        s.launcher.applied_proxy_id(&id).await
+    } else {
+        None
+    };
+    let (applied_proxy_id, state) = if !running {
+        let st = if profile.proxy_required && profile.proxy_id.is_none() {
+            "blocked_proxy_required"
+        } else {
+            "stopped"
+        };
+        (None, st)
+    } else {
+        match local_applied {
+            Some(applied) if applied == profile.proxy_id => (applied, "applied"),
+            Some(applied) => (applied, "pending_relaunch"),
+            None => (None, "running_external"),
+        }
+    };
+    Json(serde_json::json!({
+        "profile_id": profile.id,
+        "running": running,
+        "configured_proxy_id": profile.proxy_id,
+        "applied_proxy_id": applied_proxy_id,
+        "proxy_required": profile.proxy_required,
+        "state": state,
+    }))
+    .into_response()
 }
 
 /// Deletes a profile, stopping its browser and proxy endpoint first.
@@ -378,6 +783,7 @@ async fn delete_profile(State(s): State<AppState>, Path(id): Path<String>) -> Re
             // of the browser lives outside it and has to go too, or it is a
             // couple of gigabytes named after a profile nobody can open.
             s.launcher.forget_branding(&id);
+            s.launcher.forget_profile_data(&id);
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => e.into_response(),
@@ -425,10 +831,19 @@ async fn launch_profile(
         .await
     {
         Ok(l) => {
+            // Persist the verified proxy egress IP (or clear it on direct launch)
+            // so the UI and Coherence Auditor see the live exit address.
+            let _ = s
+                .service
+                .record_observed_egress_ip(&id, l.egress_ip.clone())
+                .await;
             // The browser is up: drain staged cookie imports (an import made
             // while the profile was stopped) before responding, so the jar is
             // ready when the caller gets its launch answer.
             crate::cookies::apply_staged(&s.service, &s.launcher, &id).await;
+            s.launcher
+                .open_homepage(&id, profile.settings.homepage.as_deref())
+                .await;
             (StatusCode::OK, Json(l)).into_response()
         }
         Err(e) => {
@@ -488,6 +903,37 @@ async fn fingerprint_profile(State(s): State<AppState>, Path(id): Path<String>) 
             Json(serde_json::json!({ "error": e.to_string() })),
         )
             .into_response(),
+    }
+}
+
+/// Runs the 4-Pillar, 7-Gate Multiplicative Coherence & Hygiene Audit.
+///
+/// Works offline (pre-launch) without requiring the browser to be running, and
+/// incorporates live CDP findings when the profile is running.
+async fn coherence_profile(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    match crate::fingerprint::audit_coherence(&s.service, &s.launcher, &id).await {
+        Ok(report) => (StatusCode::OK, Json(report)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Selectively purges stale WAF clearance tokens (`cf_clearance`, `_abck`,
+/// `datadome`, `_px3`, `reese84`, `aws-waf-token`) without touching login cookies.
+async fn purge_waf_cookies(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.service.get_profile(&id).await {
+        return e.into_response();
+    }
+    match crate::cookies::purge_waf_tokens(&s.launcher, &id).await {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
+        Err(e) => cookie_error_response(e),
     }
 }
 
@@ -666,7 +1112,9 @@ fn cookie_error_response(e: crate::cookies::CookieOpError) -> Response {
 /// both as 500 would send the caller looking at logs.
 fn launch_error_response(e: &LaunchError) -> Response {
     let status = match e {
-        LaunchError::AlreadyRunning => StatusCode::CONFLICT,
+        LaunchError::AlreadyRunning | LaunchError::ProxyRequired | LaunchError::ForeignLease(_) => {
+            StatusCode::CONFLICT
+        }
         LaunchError::NoSuchProfile => StatusCode::NOT_FOUND,
         LaunchError::NoVendoredEngine => StatusCode::NOT_IMPLEMENTED,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
@@ -808,10 +1256,459 @@ fn agent_error_response(e: &AgentError) -> Response {
     let status = match e {
         AgentError::BadRequest(_) => StatusCode::BAD_REQUEST,
         AgentError::NoSuchProfile | AgentError::NoSuchTask => StatusCode::NOT_FOUND,
-        AgentError::TaskAlreadyRunning(_) => StatusCode::CONFLICT,
+        AgentError::TaskAlreadyRunning(_) | AgentError::NotAwaitingHuman(_) => StatusCode::CONFLICT,
+        AgentError::Busy(_) => StatusCode::TOO_MANY_REQUESTS,
         AgentError::ConfigStore(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, Json(serde_json::json!({ "error": e.to_string() }))).into_response()
+}
+
+fn session_error_response(e: &SessionError) -> Response {
+    let status = match e {
+        SessionError::BadRequest(_) => StatusCode::BAD_REQUEST,
+        SessionError::NoSuchProfile | SessionError::NoSuchSession => StatusCode::NOT_FOUND,
+        SessionError::SessionAlreadyOpen(_)
+        | SessionError::StaleSnapshot { .. }
+        | SessionError::BudgetExhausted(_) => StatusCode::CONFLICT,
+        SessionError::PolicyViolation(_) => StatusCode::FORBIDDEN,
+        SessionError::Browser(_) => StatusCode::BAD_GATEWAY,
+    };
+    (status, Json(serde_json::json!({ "error": e.to_string() }))).into_response()
+}
+
+// ---- scoped tokens (Pillar 7) ----
+
+async fn list_scoped_tokens(State(s): State<AppState>) -> Response {
+    match s.service.list_scoped_tokens().await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn mint_scoped_token(
+    State(s): State<AppState>,
+    Json(input): Json<ScopedTokenInput>,
+) -> Response {
+    match s.service.mint_scoped_token(input).await {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn revoke_scoped_token(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.revoke_scoped_token(&id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+// ---- secret vault (Pillar 4 / Decision A2) ----
+
+async fn list_vault_secrets(State(s): State<AppState>) -> Response {
+    match s.service.list_vault_secrets().await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_vault_secret(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.get_vault_secret(&id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn create_vault_secret(
+    State(s): State<AppState>,
+    Json(input): Json<VaultSecretInput>,
+) -> Response {
+    match s.service.create_vault_secret(input).await {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn update_vault_secret(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<VaultSecretInput>,
+) -> Response {
+    match s.service.update_vault_secret(&id, input).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn delete_vault_secret(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.delete_vault_secret(&id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+// ---- imperative sessions (Tier 1) ----
+
+async fn open_session(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<SessionOpenSpec>>,
+) -> Response {
+    let pid = match parse_id(&id) {
+        Ok(pid) => pid,
+        Err(e) => return e.into_response(),
+    };
+    let spec = body.map(|Json(v)| v).unwrap_or_default();
+    match s.agents.sessions().open(pid, spec).await {
+        Ok(view) => (StatusCode::CREATED, Json(view)).into_response(),
+        Err(e) => session_error_response(&e),
+    }
+}
+
+async fn list_sessions(State(s): State<AppState>) -> Response {
+    Json(s.agents.sessions().list().await).into_response()
+}
+
+async fn get_session(State(s): State<AppState>, Path(sid): Path<String>) -> Response {
+    match s.agents.sessions().get(&sid).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => session_error_response(&e),
+    }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct CloseSessionQuery {
+    #[serde(default)]
+    stop_browser: Option<bool>,
+}
+
+async fn close_session(
+    State(s): State<AppState>,
+    Path(sid): Path<String>,
+    Query(q): Query<CloseSessionQuery>,
+) -> Response {
+    match s.agents.sessions().close(&sid, q.stop_browser).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => session_error_response(&e),
+    }
+}
+
+async fn session_observe(
+    State(s): State<AppState>,
+    Path(sid): Path<String>,
+    body: Option<Json<SessionObserveRequest>>,
+) -> Response {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    match s.agents.sessions().observe(&sid, req).await {
+        Ok(obs) => Json(obs).into_response(),
+        Err(e) => session_error_response(&e),
+    }
+}
+
+async fn session_act(
+    State(s): State<AppState>,
+    Path(sid): Path<String>,
+    Json(action): Json<SessionAction>,
+) -> Response {
+    match s.agents.sessions().act(&sid, action).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => session_error_response(&e),
+    }
+}
+
+async fn session_tabs(State(s): State<AppState>, Path(sid): Path<String>) -> Response {
+    match s.agents.sessions().tabs(&sid).await {
+        Ok(tabs) => Json(tabs).into_response(),
+        Err(e) => session_error_response(&e),
+    }
+}
+
+async fn session_watch_network(
+    State(s): State<AppState>,
+    Path(sid): Path<String>,
+    Json(cfg): Json<SessionNetworkConfigRequest>,
+) -> Response {
+    match s.agents.sessions().configure_network(&sid, cfg).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => session_error_response(&e),
+    }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct ReadNetworkQuery {
+    #[serde(default)]
+    clear: bool,
+}
+
+async fn session_read_network(
+    State(s): State<AppState>,
+    Path(sid): Path<String>,
+    Query(q): Query<ReadNetworkQuery>,
+) -> Response {
+    match s.agents.sessions().read_network(&sid, q.clear).await {
+        Ok(entries) => Json(entries).into_response(),
+        Err(e) => session_error_response(&e),
+    }
+}
+
+async fn session_record_start(State(s): State<AppState>, Path(sid): Path<String>) -> Response {
+    match s.agents.sessions().start_recording(&sid).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => session_error_response(&e),
+    }
+}
+
+async fn session_record_stop(
+    State(s): State<AppState>,
+    Path(sid): Path<String>,
+    Json(req): Json<StopRecordingRequest>,
+) -> Response {
+    match s.agents.sessions().stop_recording(&sid, req).await {
+        Ok(pb) => (StatusCode::CREATED, Json(pb)).into_response(),
+        Err(e) => session_error_response(&e),
+    }
+}
+
+// ---- hybrid playbooks & quarantined selector heals (Tier 2 / Decision A4) ----
+
+async fn list_playbooks(State(s): State<AppState>) -> Response {
+    match s.service.list_playbooks().await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_playbook(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.get_playbook(&id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn create_playbook(State(s): State<AppState>, Json(input): Json<PlaybookInput>) -> Response {
+    match s.service.create_playbook(input).await {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn update_playbook(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<PlaybookInput>,
+) -> Response {
+    match s.service.update_playbook(&id, input).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn delete_playbook(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.delete_playbook(&id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn promote_playbook_heals(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<PromoteHealsRequest>>,
+) -> Response {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    match s.service.promote_playbook_heals(&id, &req.heal_ids).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn discard_playbook_heals(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.discard_playbook_heals(&id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn run_playbook_http(
+    State(s): State<AppState>,
+    Path((id, pid)): Path<(String, String)>,
+    body: Option<Json<RunPlaybookRequest>>,
+) -> Response {
+    let profile_id = match parse_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    match crate::playbooks::execute_playbook(
+        &s.service,
+        &s.launcher,
+        &s.agents,
+        profile_id,
+        &pid,
+        req,
+    )
+    .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+// ---- task resume, SSE events & fleet batches (Tier 3) ----
+
+async fn resume_task(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<ResumeTaskRequest>>,
+) -> Response {
+    let tid = match parse_task_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    match s.agents.resume(&tid, req).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => agent_error_response(&e),
+    }
+}
+
+async fn stream_task_events(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let tid = match parse_task_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let last_event_id: u64 = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+
+    let (view, rx) = match s.agents.subscribe(&tid).await {
+        Ok(pair) => pair,
+        Err(e) => return agent_error_response(&e),
+    };
+
+    let mut initial_events: Vec<SseEvent> = Vec::new();
+    for step in &view.steps {
+        let step_seq = u64::from(step.index) + 1;
+        if step_seq > last_event_id {
+            if let Ok(payload) = serde_json::to_string(step) {
+                initial_events.push(
+                    SseEvent::default()
+                        .id(step_seq.to_string())
+                        .event("step_replay")
+                        .data(payload),
+                );
+            }
+        }
+    }
+    if let Ok(snap_json) = serde_json::to_string(&view) {
+        initial_events.push(SseEvent::default().event("task_snapshot").data(snap_json));
+    }
+
+    let stream = futures_util::stream::unfold(
+        (std::collections::VecDeque::from(initial_events), rx),
+        |(mut pending, mut rx_opt)| async move {
+            if let Some(ev) = pending.pop_front() {
+                return Some((Ok::<SseEvent, Infallible>(ev), (pending, rx_opt)));
+            }
+            let rx = rx_opt.as_mut()?;
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        let is_terminal = !ev.state.is_live();
+                        let data = serde_json::to_string(&ev).unwrap_or_default();
+                        let sse = SseEvent::default()
+                            .id(ev.seq.to_string())
+                            .event(ev.kind.clone())
+                            .data(data);
+                        if is_terminal {
+                            return Some((Ok(sse), (pending, None)));
+                        }
+                        return Some((Ok(sse), (pending, rx_opt)));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    );
+
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
+}
+
+async fn list_batches(State(s): State<AppState>) -> Response {
+    match s.agents.batches().list().await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn start_batch(State(s): State<AppState>, Json(spec): Json<BatchSpec>) -> Response {
+    match s.agents.batches().start(s.agents.clone(), spec).await {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_batch(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.agents.batches().get(&id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn cancel_batch(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.agents.batches().cancel(&id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn stream_batch_events(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let view = match s.agents.batches().get(&id).await {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let rx = match s.agents.batches().subscribe(&id).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let init_data = serde_json::to_string(&view).unwrap_or_default();
+    let mut initial = std::collections::VecDeque::new();
+    initial.push_back(SseEvent::default().event("batch_snapshot").data(init_data));
+
+    let stream =
+        futures_util::stream::unfold((initial, rx), |(mut pending, mut rx_opt)| async move {
+            if let Some(ev) = pending.pop_front() {
+                return Some((Ok::<SseEvent, Infallible>(ev), (pending, rx_opt)));
+            }
+            let rx = rx_opt.as_mut()?;
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        let done = ev.kind == "batch_finished";
+                        let data = serde_json::to_string(&ev).unwrap_or_default();
+                        let sse = SseEvent::default().event(ev.kind).data(data);
+                        if done {
+                            return Some((Ok(sse), (pending, None)));
+                        }
+                        return Some((Ok(sse), (pending, rx_opt)));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        });
+
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
 }
 
 fn parse_task_id(s: &str) -> Result<TaskId, ApiError> {
@@ -1451,24 +2348,27 @@ mod tests {
 
     // ---- the control panel ----
 
-    /// The panel is the one thing a user can open without a credential, so it
-    /// has to work; everything else has to stay shut.
+    /// Unauthenticated `GET /` renders the static shell and NEVER embeds `api.token`.
     #[tokio::test]
     async fn the_panel_is_served_without_a_token() {
         let (handle, token, _dir) = boot().await;
         let res = get(handle.local_addr(), &[], "/").await;
         assert_eq!(res.0, 200);
-        assert!(res.1.contains(&format!("const TOKEN = \"{token}\";")));
+        assert!(
+            !res.1.contains(&token),
+            "unauthenticated panel leaked api.token"
+        );
         assert!(res.1.contains("<!doctype html>"));
+        assert!(res.1.contains("id=\"auth-gate\""));
         handle.shutdown().await;
     }
 
     /// The exemption is for the token, never for the `Host` check. This is the
     /// test that would fail if someone "simplified" the panel onto a route with
-    /// no middleware at all: a rebound page would get the token in the body.
+    /// no middleware at all: a rebound page would get the panel shell.
     #[tokio::test]
     async fn the_panel_refuses_a_rebound_host() {
-        let (handle, _, _dir) = boot().await;
+        let (handle, token, _dir) = boot().await;
         for host in [
             "evil.com",
             "127.0.0.1.evil.com",
@@ -1479,22 +2379,24 @@ mod tests {
         ] {
             let res = get(handle.local_addr(), &[("host", host)], "/").await;
             assert_eq!(res.0, 403, "{host} was served the panel");
-            assert!(!res.1.contains("const TOKEN"), "{host} received the token");
+            assert!(!res.1.contains(&token), "{host} received the token");
         }
         handle.shutdown().await;
     }
 
-    /// The token is in the panel's body and nowhere else. If a second response
-    /// ever carried it, the same-origin argument that justifies the panel stops
-    /// being a single-origin argument.
+    /// `api.token` appears in ZERO HTTP responses — neither `GET /` nor any
+    /// authenticated route echoes it.
     #[tokio::test]
-    async fn the_token_appears_in_exactly_one_response() {
+    async fn the_token_appears_in_zero_http_responses() {
         let (handle, token, _dir) = boot().await;
         let addr = handle.local_addr();
         let auth = format!("Bearer {token}");
 
         let panel = get(addr, &[], "/").await;
-        assert!(panel.1.contains(&token), "the panel should carry it");
+        assert!(
+            !panel.1.contains(&token),
+            "GET / must never carry api.token"
+        );
 
         for path in ["/healthz", "/proxies", "/profiles", "/appearance"] {
             let res = get(addr, &[("authorization", &auth)], path).await;
@@ -1504,6 +2406,101 @@ mod tests {
                 &res.1[..res.1.len().min(200)]
             );
         }
+        handle.shutdown().await;
+    }
+
+    /// Single-use bootstrap nonces unlock an ephemeral panel session without
+    /// exposing `api.token`, and reject unauthenticated minting, replay, or
+    /// cross-origin exchange.
+    #[tokio::test]
+    async fn panel_bootstrap_mints_ephemeral_session_and_rejects_replay_or_cross_origin() {
+        let (handle, token, _dir) = boot().await;
+        let addr = handle.local_addr();
+        let auth = format!("Bearer {token}");
+
+        // Unauthenticated bootstrap mint is rejected.
+        let (unauth_status, _) = send(addr, "POST", "/panel/bootstrap", "", None).await;
+        assert_eq!(unauth_status, 403);
+
+        // Authenticated mint returns a single-use nonce != api.token.
+        let (mint_status, mint_body) = send(addr, "POST", "/panel/bootstrap", &auth, None).await;
+        assert_eq!(mint_status, 200, "{mint_body}");
+        let nonce = serde_json::from_str::<serde_json::Value>(&mint_body).unwrap()["nonce"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(nonce, token);
+
+        // Cross-origin exchange is rejected WITHOUT burning the nonce, or at
+        // minimum denied with 403 before exchange runs.
+        let evil_exchange = send_inner(
+            addr,
+            "POST",
+            "/panel/exchange",
+            &[
+                ("x-hollow-bootstrap".to_string(), "1".to_string()),
+                ("origin".to_string(), "https://evil.example".to_string()),
+            ],
+            Some(&serde_json::json!({ "nonce": nonce })),
+        )
+        .await;
+        assert_eq!(evil_exchange.0, 403);
+
+        // Exchange without X-Hollow-Bootstrap header is rejected.
+        let missing_hdr = send_inner(
+            addr,
+            "POST",
+            "/panel/exchange",
+            &[("origin".to_string(), format!("http://{addr}"))],
+            Some(&serde_json::json!({ "nonce": nonce })),
+        )
+        .await;
+        assert_eq!(missing_hdr.0, 403);
+
+        // Valid same-origin loopback exchange succeeds once and returns a
+        // session token distinct from `api.token`.
+        let ok_exchange = send_inner(
+            addr,
+            "POST",
+            "/panel/exchange",
+            &[
+                ("x-hollow-bootstrap".to_string(), "1".to_string()),
+                ("origin".to_string(), format!("http://{addr}")),
+            ],
+            Some(&serde_json::json!({ "nonce": nonce })),
+        )
+        .await;
+        assert_eq!(ok_exchange.0, 200, "{}", ok_exchange.2);
+        let session_token = serde_json::from_str::<serde_json::Value>(&ok_exchange.2).unwrap()
+            ["session_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(session_token, token);
+
+        // The ephemeral session token is accepted on API routes.
+        let check = get(
+            addr,
+            &[("authorization", &format!("Bearer {session_token}"))],
+            "/healthz",
+        )
+        .await;
+        assert_eq!(check.0, 200);
+
+        // Replaying the same nonce is rejected with 403.
+        let replay = send_inner(
+            addr,
+            "POST",
+            "/panel/exchange",
+            &[
+                ("x-hollow-bootstrap".to_string(), "1".to_string()),
+                ("origin".to_string(), format!("http://{addr}")),
+            ],
+            Some(&serde_json::json!({ "nonce": nonce })),
+        )
+        .await;
+        assert_eq!(replay.0, 403);
+
         handle.shutdown().await;
     }
 
@@ -2774,7 +3771,7 @@ mod archive_route_tests {
 mod delete_profile_tests {
     // Named explicitly rather than globbed: `super::*` also brings axum's `get`
     // routing helper, which collides with the test client of the same name.
-    use super::tests::{boot_full, get, send};
+    use super::tests::{boot, boot_full, get, send};
     use crate::http::parse_id;
     use std::net::SocketAddr;
 
@@ -2936,6 +3933,645 @@ mod delete_profile_tests {
 
         let deleted = send(addr, "DELETE", &format!("/profiles/{id}"), &auth, None).await;
         assert_eq!(deleted.0, 204, "{}", deleted.1);
+        handle.shutdown().await;
+    }
+
+    /// Changing a running profile's proxy route or mutating its active proxy
+    /// must fail with 409 Conflict, while non-proxy updates still succeed;
+    /// archived proxied profiles preserve `proxy_required: true` across import
+    /// and refuse direct launch with 409 until a proxy is attached or direct
+    /// access is explicitly approved.
+    #[tokio::test]
+    async fn running_profile_blocks_live_proxy_mutation_and_archive_import_enforces_proxy_required()
+    {
+        let (handle, token, dir, _launcher) = boot_full().await;
+        let addr = handle.local_addr();
+        let auth = format!("Bearer {token}");
+
+        let log = dir.path().join("args.log");
+        let binary = crate::launch::tests::stub_engine(&dir.path().join("src"), &log);
+        crate::launch::tests::pin(dir.path(), &binary);
+
+        let id = profile_on_a_proxy(addr, &auth, "proxied-live").await;
+        let prof_body = get(
+            addr,
+            &[("authorization", &auth)],
+            &format!("/profiles/{id}"),
+        )
+        .await;
+        let prof_json: serde_json::Value = serde_json::from_str(&prof_body.1).unwrap();
+        let proxy1_id = prof_json["proxy_id"].as_str().unwrap().to_string();
+        assert_eq!(prof_json["proxy_required"], true);
+
+        let proxy2_resp = send(
+            addr,
+            "POST",
+            "/proxies",
+            &auth,
+            Some(&serde_json::json!({
+                "name": "upstream-2",
+                "kind": "socks5",
+                "host": "127.0.0.1",
+                "port": live_upstream(),
+            })),
+        )
+        .await;
+        assert_eq!(proxy2_resp.0, 201);
+        let proxy2_id = serde_json::from_str::<serde_json::Value>(&proxy2_resp.1).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Launch the profile on proxy1.
+        let launched = send(
+            addr,
+            "POST",
+            &format!("/profiles/{id}/launch"),
+            &auth,
+            Some(&serde_json::json!({ "themed": false })),
+        )
+        .await;
+        assert_eq!(launched.0, 200, "{}", launched.1);
+
+        let route = get(
+            addr,
+            &[("authorization", &auth)],
+            &format!("/profiles/{id}/route"),
+        )
+        .await;
+        assert_eq!(route.0, 200);
+        let route_json: serde_json::Value = serde_json::from_str(&route.1).unwrap();
+        assert_eq!(route_json["state"], "applied");
+        assert_eq!(route_json["applied_proxy_id"], proxy1_id);
+
+        // Switching proxy1 -> proxy2 while running is 409.
+        let switch_res = send(
+            addr,
+            "PATCH",
+            &format!("/profiles/{id}"),
+            &auth,
+            Some(&serde_json::json!({ "name": "proxied-live", "proxy_id": proxy2_id })),
+        )
+        .await;
+        assert_eq!(switch_res.0, 409, "{}", switch_res.1);
+
+        // Detaching proxy1 -> null while running is 409.
+        let detach_res = send(
+            addr,
+            "PATCH",
+            &format!("/profiles/{id}"),
+            &auth,
+            Some(&serde_json::json!({ "name": "proxied-live", "proxy_id": null })),
+        )
+        .await;
+        assert_eq!(detach_res.0, 409, "{}", detach_res.1);
+
+        // Updating active proxy1 while in use by a running browser is 409.
+        let edit_proxy = send(
+            addr,
+            "PUT",
+            &format!("/proxies/{proxy1_id}"),
+            &auth,
+            Some(&serde_json::json!({
+                "name": "mutated",
+                "kind": "socks5",
+                "host": "127.0.0.1",
+                "port": live_upstream(),
+            })),
+        )
+        .await;
+        assert_eq!(edit_proxy.0, 409, "{}", edit_proxy.1);
+
+        // Non-proxy edits (e.g. renaming) while keeping the same proxy_id succeed.
+        let rename_res = send(
+            addr,
+            "PATCH",
+            &format!("/profiles/{id}"),
+            &auth,
+            Some(&serde_json::json!({ "name": "proxied-renamed", "proxy_id": proxy1_id })),
+        )
+        .await;
+        assert_eq!(rename_res.0, 200, "{}", rename_res.1);
+
+        // Stop the profile so we can export it as an archive and re-import it.
+        let stopped = send(addr, "POST", &format!("/profiles/{id}/stop"), &auth, None).await;
+        assert_eq!(stopped.0, 204);
+
+        let exported = send(addr, "POST", &format!("/profiles/{id}/export"), &auth, None).await;
+        assert_eq!(exported.0, 200, "{}", exported.1);
+        let rel_path = serde_json::from_str::<serde_json::Value>(&exported.1).unwrap()["path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let inspected = send(
+            addr,
+            "POST",
+            "/archives/inspect",
+            &auth,
+            Some(&serde_json::json!({ "path": rel_path })),
+        )
+        .await;
+        assert_eq!(inspected.0, 200, "{}", inspected.1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&inspected.1).unwrap()["proxyRequired"],
+            true
+        );
+
+        let imported = send(
+            addr,
+            "POST",
+            "/archives/import",
+            &auth,
+            Some(&serde_json::json!({ "path": rel_path })),
+        )
+        .await;
+        assert_eq!(imported.0, 201, "{}", imported.1);
+        let imp_json: serde_json::Value = serde_json::from_str(&imported.1).unwrap();
+        let imp_id = imp_json["id"].as_str().unwrap().to_string();
+        assert!(imp_json["proxy_id"].is_null());
+        assert_eq!(imp_json["proxy_required"], true);
+
+        // Launching the imported profile without a proxy must fail closed with 409!
+        let blocked_launch = send(
+            addr,
+            "POST",
+            &format!("/profiles/{imp_id}/launch"),
+            &auth,
+            Some(&serde_json::json!({ "themed": false })),
+        )
+        .await;
+        assert_eq!(blocked_launch.0, 409, "{}", blocked_launch.1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&blocked_launch.1).unwrap()["error"],
+            "proxy_required"
+        );
+
+        // Explicitly approving direct connection (`proxy_required: false`) allows launch.
+        let allow_direct = send(
+            addr,
+            "PATCH",
+            &format!("/profiles/{imp_id}"),
+            &auth,
+            Some(&serde_json::json!({
+                "name": "proxied-renamed",
+                "proxy_id": null,
+                "proxy_required": false
+            })),
+        )
+        .await;
+        assert_eq!(allow_direct.0, 200, "{}", allow_direct.1);
+
+        let ok_launch = send(
+            addr,
+            "POST",
+            &format!("/profiles/{imp_id}/launch"),
+            &auth,
+            Some(&serde_json::json!({ "themed": false })),
+        )
+        .await;
+        assert_eq!(ok_launch.0, 200, "{}", ok_launch.1);
+        let _ = send(
+            addr,
+            "POST",
+            &format!("/profiles/{imp_id}/stop"),
+            &auth,
+            None,
+        )
+        .await;
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn scoped_tokens_enforce_profile_acl_capabilities_rate_limits_and_revocation() {
+        let (handle, root_token, _dir) = boot().await;
+        let addr = handle.local_addr();
+        let root_auth = format!("Bearer {root_token}");
+
+        // Create two profiles: A (allowed) and B (forbidden).
+        let p_a: serde_json::Value = serde_json::from_str(
+            &send(
+                addr,
+                "POST",
+                "/profiles",
+                &root_auth,
+                Some(&serde_json::json!({ "name": "allowed-a" })),
+            )
+            .await
+            .1,
+        )
+        .unwrap();
+        let p_b: serde_json::Value = serde_json::from_str(
+            &send(
+                addr,
+                "POST",
+                "/profiles",
+                &root_auth,
+                Some(&serde_json::json!({ "name": "forbidden-b" })),
+            )
+            .await
+            .1,
+        )
+        .unwrap();
+        let id_a = p_a["id"].as_str().unwrap();
+        let id_b = p_b["id"].as_str().unwrap();
+
+        // Mint a scoped token restricted to profile A, observe=true, delete_profiles=false, rate_limit=3/min.
+        let minted_resp = send(
+            addr,
+            "POST",
+            "/auth/tokens",
+            &root_auth,
+            Some(&serde_json::json!({
+                "name": "ci-worker",
+                "allowed_profiles": [id_a],
+                "capabilities": {
+                    "observe": true,
+                    "session_act": false,
+                    "run_tasks": false,
+                    "run_playbooks": false,
+                    "delete_profiles": false,
+                    "manage_vault": false
+                },
+                "rate_limit_per_min": 3
+            })),
+        )
+        .await;
+        assert_eq!(minted_resp.0, 201, "{}", minted_resp.1);
+        let minted_json: serde_json::Value = serde_json::from_str(&minted_resp.1).unwrap();
+        let scoped_raw = minted_json["token"].as_str().unwrap();
+        let token_id = minted_json["record"]["id"].as_str().unwrap();
+        assert!(scoped_raw.starts_with("hlw_tok_"));
+        let scoped_auth = format!("Bearer {scoped_raw}");
+
+        // 1. Allowed read on profile A succeeds (request #1 of 3).
+        let read_a = get(
+            addr,
+            &[("authorization", &scoped_auth)],
+            &format!("/profiles/{id_a}"),
+        )
+        .await;
+        assert_eq!(read_a.0, 200, "{}", read_a.1);
+
+        // 2. Read on forbidden profile B is rejected with 403 (request #2 of 3).
+        let read_b = get(
+            addr,
+            &[("authorization", &scoped_auth)],
+            &format!("/profiles/{id_b}"),
+        )
+        .await;
+        assert_eq!(read_b.0, 403);
+
+        // 3. Privileged endpoint `/auth/tokens` is rejected with 403 (request #3 of 3).
+        let self_escalate = get(addr, &[("authorization", &scoped_auth)], "/auth/tokens").await;
+        assert_eq!(self_escalate.0, 403);
+
+        // 4. Fourth request within the minute exceeds rate_limit_per_min=3 -> 429 Too Many Requests!
+        let throttled = get(
+            addr,
+            &[("authorization", &scoped_auth)],
+            &format!("/profiles/{id_a}"),
+        )
+        .await;
+        assert_eq!(throttled.0, 429, "{}", throttled.1);
+
+        // 5. Revoke token and verify list never leaks raw token string.
+        let listed = get(addr, &[("authorization", &root_auth)], "/auth/tokens").await;
+        assert_eq!(listed.0, 200);
+        assert!(!listed.1.contains(scoped_raw));
+
+        let revoked = send(
+            addr,
+            "DELETE",
+            &format!("/auth/tokens/{token_id}"),
+            &root_auth,
+            None,
+        )
+        .await;
+        assert_eq!(revoked.0, 204);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn vault_secrets_seal_material_and_enforce_strict_origin_and_password_field_pins() {
+        let (handle, token, _dir) = boot().await;
+        let addr = handle.local_addr();
+        let auth = format!("Bearer {token}");
+
+        let prof: serde_json::Value = serde_json::from_str(
+            &send(
+                addr,
+                "POST",
+                "/profiles",
+                &auth,
+                Some(&serde_json::json!({ "name": "vault-prof" })),
+            )
+            .await
+            .1,
+        )
+        .unwrap();
+        let pid = parse_id(prof["id"].as_str().unwrap()).unwrap();
+
+        // Create vault secret with primary_origin + allowed_origins SSO + TOTP seed.
+        let created = send(
+            addr,
+            "POST",
+            "/vault/secrets",
+            &auth,
+            Some(&serde_json::json!({
+                "alias": "acme-prod",
+                "primary_origin": "https://app.acme.example:443/login",
+                "allowed_origins": ["https://sso.acme.example/oauth"],
+                "profile_id": pid.to_string(),
+                "username": "ops@acme.example",
+                "password": "UltraSecretPassword!99",
+                "totp_secret": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+            })),
+        )
+        .await;
+        assert_eq!(created.0, 201, "{}", created.1);
+        assert!(!created.1.contains("UltraSecretPassword!99"));
+        assert!(!created.1.contains("GEZDGNBVGY3TQOJQ"));
+        let view: serde_json::Value = serde_json::from_str(&created.1).unwrap();
+        assert_eq!(view["primary_origin"], "https://app.acme.example");
+        assert!(view["handles"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("{{secret:acme-prod.password}}")));
+
+        // Late-binding succeeds on primary_origin and allowed_origins with type="password".
+        let ok_primary = crate::vault::resolve_secret_handles(
+            handle.service(),
+            pid,
+            "{{secret:acme-prod.password}}",
+            "https://app.acme.example",
+            Some("password"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok_primary.plaintext, "UltraSecretPassword!99");
+        assert!(ok_primary.used_secrets);
+
+        let ok_sso_totp = crate::vault::resolve_secret_handles(
+            handle.service(),
+            pid,
+            "{{secret:acme-prod.totp}}",
+            "https://sso.acme.example",
+            Some("text"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok_sso_totp.plaintext.len(), 6);
+        assert!(ok_sso_totp.plaintext.chars().all(|c| c.is_ascii_digit()));
+
+        // Refuses password handle on non-password <input type="text">!
+        let text_field_err = crate::vault::resolve_secret_handles(
+            handle.service(),
+            pid,
+            "{{secret:acme-prod.password}}",
+            "https://app.acme.example",
+            Some("text"),
+        )
+        .await
+        .err()
+        .expect("should refuse text input");
+        assert!(
+            text_field_err.contains("type=\"password\""),
+            "{text_field_err}"
+        );
+
+        // Refuses unapproved subdomain / cross-origin!
+        let origin_err = crate::vault::resolve_secret_handles(
+            handle.service(),
+            pid,
+            "{{secret:acme-prod.username}}",
+            "https://evil.acme.example",
+            Some("text"),
+        )
+        .await
+        .err()
+        .expect("should refuse unapproved subdomain");
+        assert!(origin_err.contains("origin pin violation"), "{origin_err}");
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn playbooks_quarantine_selector_heals_until_promoted_and_batches_deduplicate() {
+        let (handle, token, _dir) = boot().await;
+        let addr = handle.local_addr();
+        let auth = format!("Bearer {token}");
+
+        let pb_resp = send(
+            addr,
+            "POST",
+            "/playbooks",
+            &auth,
+            Some(&serde_json::json!({
+                "name": "Monthly Export",
+                "description": "Deterministic export flow",
+                "parameters": [{ "name": "month", "required": true }],
+                "steps": [
+                    { "step": "navigate", "url": "https://portal.example/reports/{{param.month}}" },
+                    { "step": "click", "locator": "button:Download CSV" }
+                ],
+                "on_locator_miss": "quarantine_heal"
+            })),
+        )
+        .await;
+        assert_eq!(pb_resp.0, 201, "{}", pb_resp.1);
+        let pb_json: serde_json::Value = serde_json::from_str(&pb_resp.1).unwrap();
+        let pb_id = pb_json["id"].as_str().unwrap().to_string();
+
+        // Quarantine a healed selector via Service; verify saved steps remain untouched!
+        handle
+            .service()
+            .record_playbook_heal(
+                &pb_id,
+                hollow_store::PendingSelectorHeal {
+                    heal_id: "heal_1".into(),
+                    step_index: 1,
+                    original_locator: "button:Download CSV".into(),
+                    proposed_locator: "button:Export CSV".into(),
+                    matched_role: "button".into(),
+                    matched_name: "Export CSV".into(),
+                    observed_url: "https://portal.example/reports/2026-11".into(),
+                    created_at: "2026-11-23T00:00:00Z".into(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let fetched = get(
+            addr,
+            &[("authorization", &auth)],
+            &format!("/playbooks/{pb_id}"),
+        )
+        .await;
+        let fetched_json: serde_json::Value = serde_json::from_str(&fetched.1).unwrap();
+        assert_eq!(fetched_json["steps"][1]["locator"], "button:Download CSV");
+        assert_eq!(fetched_json["pending_heals"].as_array().unwrap().len(), 1);
+
+        // Explicitly promote heal_1 -> step[1] updates and pending_heals empties!
+        let promoted = send(
+            addr,
+            "POST",
+            &format!("/playbooks/{pb_id}/promote-heals"),
+            &auth,
+            Some(&serde_json::json!({ "heal_ids": ["heal_1"] })),
+        )
+        .await;
+        assert_eq!(promoted.0, 200, "{}", promoted.1);
+        let prom_json: serde_json::Value = serde_json::from_str(&promoted.1).unwrap();
+        assert_eq!(prom_json["steps"][1]["locator"], "button:Export CSV");
+        assert!(prom_json["pending_heals"].as_array().unwrap().is_empty());
+
+        // Fleet batch validation: duplicate profile_ids in a batch are rejected with 400.
+        let prof: serde_json::Value = serde_json::from_str(
+            &send(
+                addr,
+                "POST",
+                "/profiles",
+                &auth,
+                Some(&serde_json::json!({ "name": "fleet-1" })),
+            )
+            .await
+            .1,
+        )
+        .unwrap();
+        let pid = prof["id"].as_str().unwrap();
+
+        let dup_batch = send(
+            addr,
+            "POST",
+            "/batches",
+            &auth,
+            Some(&serde_json::json!({
+                "name": "dup-test",
+                "profile_ids": [pid, pid],
+                "workload": { "kind": "playbook", "playbook_id": pb_id }
+            })),
+        )
+        .await;
+        assert_eq!(dup_batch.0, 400, "{}", dup_batch.1);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn coherence_audit_detects_workspace_collision_and_waf_purge_preserves_logins() {
+        let (handle, token, dir) = boot().await;
+        let addr = handle.local_addr();
+        let auth = format!("Bearer {token}");
+
+        // Create one shared proxy and two profiles attached to it -> triggers Gate G6 collision!
+        let px_resp = send(
+            addr,
+            "POST",
+            "/proxies",
+            &auth,
+            Some(&serde_json::json!({
+                "name": "Shared Berlin",
+                "kind": "socks5",
+                "host": "de-ber.example",
+                "port": 1080,
+                "socks_remote_dns": true,
+                "expected_ip": "185.220.101.42"
+            })),
+        )
+        .await;
+        assert_eq!(px_resp.0, 201, "{}", px_resp.1);
+        let px_id = serde_json::from_str::<serde_json::Value>(&px_resp.1).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let p1_resp = send(
+            addr,
+            "POST",
+            "/profiles",
+            &auth,
+            Some(&serde_json::json!({ "name": "Alpha", "proxy_id": px_id })),
+        )
+        .await;
+        assert_eq!(p1_resp.0, 201, "{}", p1_resp.1);
+        let p1_id = serde_json::from_str::<serde_json::Value>(&p1_resp.1).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let p2_resp = send(
+            addr,
+            "POST",
+            "/profiles",
+            &auth,
+            Some(&serde_json::json!({ "name": "Beta", "proxy_id": px_id })),
+        )
+        .await;
+        assert_eq!(p2_resp.0, 201, "{}", p2_resp.1);
+
+        // Seed an offline Chromium Cookies SQLite DB for Alpha with cf_clearance + login_session.
+        let cookies_dir = dir
+            .path()
+            .join("profiles")
+            .join(&p1_id)
+            .join("data")
+            .join("Default")
+            .join("Network");
+        std::fs::create_dir_all(&cookies_dir).unwrap();
+        let conn = rusqlite::Connection::open(cookies_dir.join("Cookies")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cookies (
+                creation_utc INTEGER NOT NULL,
+                host_key TEXT NOT NULL,
+                top_frame_site_key TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL,
+                value TEXT NOT NULL DEFAULT '',
+                encrypted_value BLOB NOT NULL DEFAULT X'',
+                last_update_utc INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO cookies (creation_utc, host_key, name, last_update_utc)
+            VALUES (13380000000000000, '.shop.example', 'cf_clearance', 13380000000000000),
+                   (13380000000000000, '.shop.example', '_abck', 13380000000000000),
+                   (13380000000000000, '.shop.example', 'auth_session', 13380100000000000);",
+        )
+        .unwrap();
+        drop(conn);
+
+        // 1. Coherence audit works offline (stopped profile) and flags G6 Workspace IP Collision!
+        let coh = get(
+            addr,
+            &[("authorization", &auth)],
+            &format!("/profiles/{p1_id}/coherence"),
+        )
+        .await;
+        assert_eq!(coh.0, 200, "{}", coh.1);
+        let coh_json: serde_json::Value = serde_json::from_str(&coh.1).unwrap();
+        assert_eq!(coh_json["band"], "veto");
+        assert_eq!(coh_json["gates"].as_array().unwrap().len(), 7);
+        assert_eq!(coh_json["storage"]["waf_tokens"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            coh_json["workspace_collision"]["colliding_profiles"][0],
+            "Beta"
+        );
+
+        // 2. Selective WAF purge removes cf_clearance & _abck while preserving auth_session!
+        let purge = send(
+            addr,
+            "POST",
+            &format!("/profiles/{p1_id}/cookies/purge-waf"),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(purge.0, 200, "{}", purge.1);
+        let purge_json: serde_json::Value = serde_json::from_str(&purge.1).unwrap();
+        assert_eq!(purge_json["mode"], "offline_db");
+        assert_eq!(purge_json["purged"].as_array().unwrap().len(), 2);
+        assert_eq!(purge_json["preservedCookieCount"], 1);
+
         handle.shutdown().await;
     }
 }

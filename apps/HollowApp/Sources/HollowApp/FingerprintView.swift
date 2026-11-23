@@ -169,6 +169,11 @@ struct FingerprintView: View {
     let report: FingerprintReport?
     let onCheck: () -> Void
     var onOpenBrowserSettings: (() -> Void)? = nil
+    var coherence: CoherenceReport? = nil
+    var isCheckingCoherence: Bool = false
+    var isPurgingWaf: Bool = false
+    var onAuditCoherence: (() -> Void)? = nil
+    var onPurgeWafTokens: (() -> Void)? = nil
 
     @State private var showAllChecks = false
 
@@ -188,6 +193,10 @@ struct FingerprintView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if onAuditCoherence != nil || coherence != nil {
+                coherenceSection
+            }
+
             SectionLabel(text: "Fingerprint inspector", trailing: stateLabel)
 
             Card {
@@ -214,6 +223,138 @@ struct FingerprintView: View {
         .onChange(of: profileId) { _, _ in
             showAllChecks = false
         }
+    }
+
+    private var coherenceSection: some View {
+        let bandColor: Color = switch coherence?.band {
+        case .ready: Palette.live
+        case .caution: Palette.starting
+        case .veto: Palette.failed
+        case nil: Palette.textDim
+        }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(
+                text: "Coherence & hygiene audit",
+                trailing: coherence.map { String(format: "%.1f / 100 · %@", $0.score, $0.band.label) } ?? "Pre-launch ready"
+            )
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 8) {
+                                Text(coherence.map { String(format: "%.1f", $0.score) } ?? "—")
+                                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                                    .foregroundStyle(bandColor)
+                                if let band = coherence?.band {
+                                    Text(band.label.uppercased())
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(bandColor.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(bandColor)
+                                }
+                            }
+                            Text(
+                                coherence?.disclaimer
+                                    ?? "Checks workspace IP collisions (G6), offline cookie/WAF forensics (G5), geo/locale alignment (G3), and hardware parity (G4)—works even while stopped."
+                            )
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                        }
+                        Spacer(minLength: 8)
+                        if let onAuditCoherence {
+                            Button {
+                                onAuditCoherence()
+                            } label: {
+                                Label(isCheckingCoherence ? "Auditing…" : "Run coherence audit", systemImage: "shield.lefthalf.filled")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: false))
+                            .disabled(isCheckingCoherence)
+                        }
+                    }
+
+                    if let c = coherence {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 8) {
+                            pillarTile("L1 · IP & Network", score: c.pillars.ipNetwork)
+                            pillarTile("L2 · Transport", score: c.pillars.transportWire)
+                            pillarTile("L3 · Browser & GPU", score: c.pillars.browserHardware)
+                            pillarTile("L4 · Storage", score: c.pillars.storageMaturity)
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(c.gates) { gate in
+                                let gc: Color = switch gate.status {
+                                case .pass: Palette.live
+                                case .caution: Palette.starting
+                                case .veto: Palette.failed
+                                }
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text(gate.id)
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .frame(width: 24, alignment: .leading)
+                                        .foregroundStyle(gc)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(gate.name)
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(Palette.text)
+                                            Text(String(format: "%.2f×", gate.multiplier))
+                                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(gc)
+                                        }
+                                        Text(gate.summary)
+                                            .font(Typo.small)
+                                            .foregroundStyle(Palette.textDim)
+                                        if let remedy = gate.remedy {
+                                            Text("Fix: \(remedy)")
+                                                .font(Typo.small)
+                                                .foregroundStyle(gc)
+                                        }
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+
+                        if !c.storage.wafTokens.isEmpty, let onPurgeWafTokens {
+                            HStack {
+                                Text("\(c.storage.wafTokens.count) WAF clearance token(s) detected on profile")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.starting)
+                                Spacer()
+                                Button {
+                                    onPurgeWafTokens()
+                                } label: {
+                                    Label(
+                                        isPurgingWaf ? "Purging…" : "Purge Stale WAF Tokens",
+                                        systemImage: "sparkles"
+                                    )
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: false))
+                                .disabled(isPurgingWaf)
+                            }
+                            .padding(.top, 4)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func pillarTile(_ title: String, score: Double) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Palette.textDim)
+            Text(String(format: "%.0f / 100", score))
+                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                .foregroundStyle(Palette.text)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.void.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
     }
 
     private func snapshotCard(_ snapshot: FingerprintSnapshot) -> some View {

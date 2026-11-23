@@ -70,6 +70,9 @@ final class AppModel {
     /// one profile's answer with another's.
     private(set) var fingerprints: [String: FingerprintReport] = [:]
     private(set) var checkingFingerprint: Set<String> = []
+    private(set) var coherenceReports: [String: CoherenceReport] = [:]
+    private(set) var checkingCoherence: Set<String> = []
+    private(set) var purgingWafTokens: Set<String> = []
 
     /// Cookies loaded from a running profile, and which profiles have a load
     /// or import in flight.
@@ -104,6 +107,9 @@ final class AppModel {
     /// Profile id whose detail draft differs from the saved spec, if any.
     /// ProfileDetailView reports this so nav/quit can confirm discard.
     private(set) var dirtyProfileDraftId: String?
+    /// Latest valid unsaved spec for `dirtyProfileDraftId`, auto-saved before
+    /// launching from any entry point (sidebar, context menu, cookies tab).
+    private(set) var dirtyProfileDraftSpec: ProfileSpec?
 
     /// Injection keeps previews and UI tests away from the user's real data
     /// directory while preserving the normal application default.
@@ -132,6 +138,34 @@ final class AppModel {
     var selectedProfile: Profile? {
         profiles.first { $0.id == selectedProfileId }
     }
+
+    #if DEBUG
+    /// Populates in-memory state for deterministic UI snapshot tests without
+    /// spawning `hollow-api`.
+    func seedPreviewState(
+        profiles: [Profile],
+        proxies: [ProxyView] = [],
+        identities: [GeoIdentity] = [],
+        running: [String: Int] = [:],
+        agentConfig: AgentConfigView? = nil,
+        agentTasks: [AgentTaskView] = [],
+        fingerprints: [String: FingerprintReport] = [:],
+        simulateRunningServer: Bool = false
+    ) {
+        self.profiles = profiles
+        self.proxies = proxies
+        self.identities = identities
+        self.running = running
+        self.agentConfig = agentConfig
+        self.agentTasks = agentTasks
+        self.fingerprints = fingerprints
+        self.workspaceDataState = .loaded
+        self.selectedProfileId = profiles.first?.id
+        if simulateRunningServer {
+            self.server.seedRunningForPreview()
+        }
+    }
+    #endif
 
     // MARK: - Server
 
@@ -255,11 +289,13 @@ final class AppModel {
         selectedProfileId = profileId
     }
 
-    func noteProfileDraftDirty(profileId: String, dirty: Bool) {
+    func noteProfileDraftDirty(profileId: String, dirty: Bool, spec: ProfileSpec? = nil) {
         if dirty {
             dirtyProfileDraftId = profileId
+            dirtyProfileDraftSpec = spec
         } else if dirtyProfileDraftId == profileId {
             dirtyProfileDraftId = nil
+            dirtyProfileDraftSpec = nil
         }
     }
 
@@ -312,7 +348,7 @@ final class AppModel {
         }
         var geometry = WindowGeometry(maxWidth: nil, maxHeight: nil, minWidth: nil, minHeight: nil)
         if let hardwarePreset {
-            hardwarePreset.apply(to: &settings, geometry: &geometry, enableNoise: true)
+            hardwarePreset.apply(to: &settings, geometry: &geometry, enableNoise: false)
         }
         let spec = ProfileSpec(
             name: finalName,
@@ -707,6 +743,12 @@ final class AppModel {
     }
 
     func launch(profileId: String, themed: Bool = false) async {
+        // Persist any pending unsaved edits (e.g. newly selected proxy) before
+        // launching so sidebar / context-menu / cookies-tab launches always use
+        // the proxy currently shown in the profile editor.
+        if dirtyProfileDraftId == profileId, let pendingSpec = dirtyProfileDraftSpec {
+            guard await save(profileId: profileId, spec: pendingSpec) else { return }
+        }
         guard let api = server.api,
               let profile = profiles.first(where: { $0.id == profileId }) else { return }
         busy.insert(profile.id)
@@ -715,10 +757,14 @@ final class AppModel {
             let result = try await api.launch(profileId: profile.id, themed: themed)
             running[profile.id] = result.debugPort
             server.noteBrowserLaunched(onDebugPort: result.debugPort)
+            if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
+                profiles[idx].observedEgressIp = result.egressIp
+            }
             let themeNote = result.themed ? " · themed" : ""
+            let egressNote = result.egressIp.map { " · egress \($0)" } ?? ""
             banner = Banner(
                 level: .success,
-                text: "Launched \(profile.name) on \(result.engine) (port \(result.debugPort))\(themeNote)."
+                text: "Launched \(profile.name) on \(result.engine) (port \(result.debugPort))\(egressNote)\(themeNote)."
             )
             // The launch drained any staged cookie import into the jar, so a
             // "staged for the next launch" report is now describing something
@@ -815,6 +861,41 @@ final class AppModel {
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             banner = Banner(level: .failure, text: "Could not inspect that profile: \(message)")
+        }
+    }
+
+    /// Runs the 4-Pillar, 7-Gate Multiplicative Coherence & Hygiene Audit (works offline & live).
+    func auditCoherence(profileId: String) async {
+        guard let api = server.api else { return }
+        checkingCoherence.insert(profileId)
+        defer { checkingCoherence.remove(profileId) }
+        do {
+            coherenceReports[profileId] = try await api.coherenceAudit(profileId: profileId)
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            banner = Banner(level: .failure, text: "Could not run coherence audit: \(message)")
+        }
+    }
+
+    /// Selectively purges stale WAF clearance tokens while preserving site login cookies.
+    func purgeWafTokens(profileId: String) async {
+        guard let api = server.api else { return }
+        purgingWafTokens.insert(profileId)
+        defer { purgingWafTokens.remove(profileId) }
+        do {
+            let result = try await api.purgeWafTokens(profileId: profileId)
+            let n = result.purged.count
+            banner = Banner(
+                level: .success,
+                text: n == 0
+                    ? "No WAF clearance tokens found (\(result.preservedCookieCount) cookies preserved)."
+                    : "Purged \(n) WAF clearance token(s) while preserving \(result.preservedCookieCount) site cookie(s)."
+            )
+            // Re-run coherence audit so the score & G5 gate update immediately.
+            await auditCoherence(profileId: profileId)
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            banner = Banner(level: .failure, text: "Could not purge WAF tokens: \(message)")
         }
     }
 
@@ -952,21 +1033,7 @@ final class AppModel {
         do {
             agentConfig = try await api.getAgentConfig()
         } catch {
-            agentConfig = AgentConfigView(
-                baseUrl: "http://100.67.13.78:9999/v1",
-                model: "UI-Venus",
-                hasApiKey: false,
-                endpoints: [
-                    LocalEndpointView(
-                        id: "default",
-                        name: "Default",
-                        baseUrl: "http://100.67.13.78:9999/v1",
-                        model: "UI-Venus",
-                        hasApiKey: false
-                    )
-                ],
-                activeEndpointId: "default"
-            )
+            agentConfig = nil
         }
     }
 
@@ -1084,6 +1151,28 @@ final class AppModel {
             banner = Banner(level: .info, text: "Task cancelled.")
         } catch {
             report(error, doing: "cancel that task")
+        }
+    }
+
+    /// Resumes a task paused in `awaiting_human` (`POST /tasks/{id}/resume`).
+    func resumeAgentTask(id: String, operatorNote: String? = nil) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
+            return
+        }
+        do {
+            let trimmed = operatorNote?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let updated = try await api.resumeTask(
+                id: id,
+                operatorNote: (trimmed?.isEmpty == false) ? trimmed : nil
+            )
+            if let i = agentTasks.firstIndex(where: { $0.id == id }) {
+                agentTasks[i] = updated
+            }
+            banner = Banner(level: .success, text: "Task resumed after operator review.")
+            ensureAgentTaskPolling()
+        } catch {
+            report(error, doing: "resume that task")
         }
     }
 
@@ -1396,6 +1485,7 @@ struct ProfileDraft: Equatable {
     var settings = BrowserSettings.default
     var proxyId: String?
     var identityId: String?
+    var proxyRequired: Bool = false
 
     init() {}
 
@@ -1407,6 +1497,14 @@ struct ProfileDraft: Equatable {
         settings = profile.settings
         proxyId = profile.proxyId
         identityId = profile.identityId
+        proxyRequired = profile.proxyRequired
+    }
+
+    mutating func selectProxy(_ next: String?) {
+        proxyId = next
+        if next != nil {
+            proxyRequired = true
+        }
     }
 
     /// The `ProfileSpec` the API expects.
@@ -1427,7 +1525,8 @@ struct ProfileDraft: Equatable {
             geometry: sanitizedGeometry,
             settings: settings,
             proxyId: proxyId,
-            identityId: identityId
+            identityId: identityId,
+            proxyRequired: proxyId != nil ? true : proxyRequired
         )
     }
 

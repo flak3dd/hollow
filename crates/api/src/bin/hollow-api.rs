@@ -43,6 +43,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(source = %resolved.source, "master key resolved");
     let secrets = Arc::new(hollow_store::SecretBox::new(&resolved.key));
 
+    if std::env::args().any(|a| a == "--rebind-master-key") {
+        let (backup_path, cleared) =
+            hollow_store::rebind_master_key(&data_root.join("hollow.db"), &secrets)?;
+        eprintln!(
+            "rebound master key cleanly (backup: {}, cleared unreadable credential/vault rows: {})",
+            backup_path.display(),
+            cleared
+        );
+        return Ok(());
+    }
+
     let conn = hollow_store::open(&data_root.join("hollow.db"), &secrets)?;
     let appearance = Arc::new(Appearance::load(&data_root));
     let service = Arc::new(Service::new(conn, secrets, appearance));
@@ -53,34 +64,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &data_root,
     ));
 
-    // Browsers launched from here get a task field in their pages, and what is
-    // typed into it arrives on this channel. Connected before the listener is
-    // served and before any launch, so a bar is never installed with nobody
-    // to answer it.
-    let (overlay_runs, overlay_receiver) = tokio::sync::mpsc::unbounded_channel();
-    launcher.set_overlay_runs(overlay_runs).await;
-    agents.clone().serve_overlay_runs(overlay_receiver);
-
-    // The port is chosen first because the token is validated against the exact
-    // `Host` the server answers on, which includes the port. Binding to 0 and
-    // learning the port afterwards would mean accepting a second, wrong value.
+    // Page-world agent bar (`__hollowRun`) is disabled so visited pages cannot
+    // invoke browser tasks; tasks are started exclusively via authenticated
+    // HTTP routes, MCP tools, or HollowApp.
     let port: u16 = std::env::var("HOLLOW_API_PORT")
         .ok()
         .map(|p| p.parse())
         .transpose()?
         .unwrap_or(8787);
-
     let handle = http::serve(service, &data_root, port, launcher, agents).await?;
 
-    // The token itself is not printed. Saying where it lives is enough, and
-    // printing a credential into a terminal that may be in a scrollback buffer
-    // or a screen share is how it usually ends up somewhere it should not be.
-    //
-    // The panel is the way in for a person, and it does not need the token
-    // pasted into anything: it is served with it already in the body. The token
-    // path is still printed, because the API is a real interface that scripts
-    // and other front ends talk to.
-    eprintln!("  panel      http://{}/", handle.local_addr());
+    // The token itself is never printed or embedded in `/` responses.
+    eprintln!(
+        "  panel      http://{}/ (unlock with api.token or HollowApp)",
+        handle.local_addr()
+    );
     eprintln!("  api        http://{}", handle.local_addr());
     eprintln!("  token file {}", auth::token_path(&data_root).display());
     eprintln!("  header     Authorization: Bearer <contents of that file>");

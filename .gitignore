@@ -44,3 +44,11 @@ api.token
 # Scratch script from an unrelated engagement that lives in this folder.
 /attack_chain.py
 
+# External review / scratch directories.
+/.manus/
+/.work/
+/outputs/
+
+# Offline Cargo vendor cache (regenerable via `cargo vendor`).
+/vendor/
+

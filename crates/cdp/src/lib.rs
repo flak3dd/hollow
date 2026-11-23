@@ -27,6 +27,7 @@ mod error;
 mod history;
 mod input;
 mod locate;
+pub mod network;
 mod page;
 mod tabs;
 mod target;
@@ -41,7 +42,11 @@ pub use error::{CdpError, Code, Result};
 pub use history::{Direction, HistoryEntry};
 pub use input::{Key, Modifiers, ScrollTarget};
 pub use locate::{Locator, LocatorError, Resolution, Strategy};
-pub use page::{ObserveOptions, PageSnapshot, Ref, RefError, RefTable};
+pub use network::{NetworkCapturedEntry, NetworkTap, NetworkWatchSpec};
+pub use page::{
+    InputRealism, ObserveOptions, PageSnapshot, Ref, RefError, RefInputMeta, RefTable,
+    DEFAULT_ELEMENT_LIMIT, DEFAULT_TEXT_LIMIT,
+};
 pub use tabs::{attach_tab, Tab};
 pub use target::{attach_first_page, browser_endpoint, BrowserInfo, PageTarget};
 pub use types::TargetInfo;

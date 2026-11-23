@@ -31,6 +31,7 @@
 //!
 //! Only [`collect`] touches a browser.
 
+pub mod coherence;
 pub mod collect;
 pub mod probe;
 

@@ -23,8 +23,9 @@ mod spawn;
 // supervisor lifecycle in a later phase; exporting now keeps the module
 // boundary honest rather than re-plumbing it later.
 pub use lock::{
-    clear_lock, clear_lock_if_owner, kill_pid, pid_is_alive, read_lock, terminate_pid, write_lock,
-    LockState, ProfileLock, SupervisorError,
+    clear_lock, clear_lock_if_owner, inspect_active_leases, kill_pid, pid_is_alive, read_lock,
+    terminate_pid, write_lock, CrossProcessLease, LeaseRecord, LockState, ProfileLock,
+    SupervisorError,
 };
 pub use spawn::{terminate_instance, LaunchRequest, RunningInstance, Supervisor};
 

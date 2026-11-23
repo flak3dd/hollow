@@ -248,6 +248,129 @@ pub async fn clear(launcher: &Launcher, id: &ProfileId) -> Result<(), CookieOpEr
     res
 }
 
+/// One WAF clearance cookie removed by [`purge_waf_tokens`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PurgedWafToken {
+    pub name: String,
+    pub domain: String,
+    pub vendor: String,
+}
+
+/// Outcome of selectively purging WAF clearance cookies while preserving site logins.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WafPurgeResult {
+    pub purged: Vec<PurgedWafToken>,
+    pub preserved_cookie_count: usize,
+    /// `"live_cdp"` when purged from a running browser, or `"offline_db"` when purged from SQLite.
+    pub mode: String,
+}
+
+/// Selectively removes known WAF clearance tokens (`cf_clearance`, `_abck`, `datadome`,
+/// `_px3`, `reese84`, `aws-waf-token`, etc.) without touching authenticated login cookies.
+///
+/// Works on both running profiles (over CDP) and stopped profiles (against the profile's
+/// Chromium `Cookies` SQLite database).
+pub async fn purge_waf_tokens(
+    launcher: &Launcher,
+    id: &ProfileId,
+) -> Result<WafPurgeResult, CookieOpError> {
+    if launcher.debug_port(id).await.is_some() {
+        let client = attach(launcher, id).await?;
+        let cookies = match hollow_cdp::get_all_cookies(&client).await {
+            Ok(c) => c,
+            Err(e) => {
+                client.close().await;
+                return Err(CookieOpError::Cdp(e.to_string()));
+            }
+        };
+
+        let mut purged = Vec::new();
+        let mut preserved = 0usize;
+        for cookie in cookies {
+            if let Some(vendor) = hollow_validator::coherence::waf_clearance_vendor(&cookie.name) {
+                if hollow_cdp::delete_cookie(
+                    &client,
+                    &cookie.name,
+                    &cookie.cdp_domain(),
+                    Some(cookie.path.as_str()),
+                )
+                .await
+                .is_ok()
+                {
+                    purged.push(PurgedWafToken {
+                        name: cookie.name,
+                        domain: cookie.domain,
+                        vendor: vendor.into(),
+                    });
+                }
+            } else {
+                preserved += 1;
+            }
+        }
+        client.close().await;
+        return Ok(WafPurgeResult {
+            purged,
+            preserved_cookie_count: preserved,
+            mode: "live_cdp".into(),
+        });
+    }
+
+    // Stopped profile: remove matching WAF token rows directly from Chromium's Cookies SQLite DB.
+    let user_data_dir = launcher
+        .data_root()
+        .join("profiles")
+        .join(id.to_string())
+        .join("data");
+    let Some(db_path) = hollow_validator::coherence::find_cookies_db(&user_data_dir) else {
+        return Ok(WafPurgeResult {
+            purged: vec![],
+            preserved_cookie_count: 0,
+            mode: "offline_db".into(),
+        });
+    };
+
+    let conn = rusqlite::Connection::open(&db_path)
+        .map_err(|e| CookieOpError::Staging(format!("could not open offline Cookies DB: {e}")))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+
+    let mut stmt = conn
+        .prepare("SELECT rowid, name, host_key FROM cookies")
+        .map_err(|e| CookieOpError::Staging(format!("could not read offline Cookies DB: {e}")))?;
+    let rows: Vec<(i64, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(|e| CookieOpError::Staging(e.to_string()))?
+        .flatten()
+        .collect();
+    drop(stmt);
+
+    let mut purged = Vec::new();
+    let mut preserved = 0usize;
+    for (rowid, name, host_key) in rows {
+        if let Some(vendor) = hollow_validator::coherence::waf_clearance_vendor(&name) {
+            if conn
+                .execute("DELETE FROM cookies WHERE rowid = ?1", [rowid])
+                .is_ok()
+            {
+                purged.push(PurgedWafToken {
+                    name,
+                    domain: host_key.trim_start_matches('.').to_string(),
+                    vendor: vendor.into(),
+                });
+            }
+        } else {
+            preserved += 1;
+        }
+    }
+
+    Ok(WafPurgeResult {
+        purged,
+        preserved_cookie_count: preserved,
+        mode: "offline_db".into(),
+    })
+}
+
 /// Exports the jar as Netscape text or a JSON array.
 pub async fn export(
     launcher: &Launcher,
@@ -287,10 +410,10 @@ pub fn parse_export_format(raw: &str) -> Result<CookieFormat, CookieOpError> {
 ///   back into the staging table (the newest-evicts cap still applies) so the
 ///   next launch tries again. A break that re-staged only the current batch
 ///   would silently drop the ones already taken and not yet visited.
-///
-/// Taking is deliberately lossy on a crash: a take that completed and a
-/// process that then died before re-staging loses those cookies. That is
-/// accepted rather than building a two-phase commit around a cookie jar.
+/// Drains staged cookie imports into a newly launched browser using crash-safe
+/// peek-and-acknowledge semantics: rows remain sealed in SQLite until their
+/// cookies have been handed to CDP, so a crash or transport break never drops
+/// unapplied batches.
 pub async fn apply_staged(service: &Service, launcher: &Launcher, profile_id: &ProfileId) {
     // Counted before attaching. Attaching is a CDP round trip on the launch
     // path, and against a browser that has not opened its port yet it costs the
@@ -300,14 +423,11 @@ pub async fn apply_staged(service: &Service, launcher: &Launcher, profile_id: &P
     match service.staged_cookie_import_count(profile_id).await {
         Ok(0) => return,
         Ok(_) => {}
-        // Not fatal: the take below reports the same failure, and a launch is
+        // Not fatal: the peek below reports the same failure, and a launch is
         // more useful than an error about a parked import.
         Err(e) => tracing::debug!(error = %e, "could not count staged cookie imports"),
     }
 
-    // Attach before taking. Taking deletes the rows, so an attach failure
-    // afterwards would drop every parked import with nothing applied; this
-    // order leaves them parked for the next launch instead.
     let client = match attach(launcher, profile_id).await {
         Ok(client) => client,
         Err(e) => {
@@ -316,11 +436,9 @@ pub async fn apply_staged(service: &Service, launcher: &Launcher, profile_id: &P
         }
     };
 
-    let staged = match service.take_staged_cookie_imports(profile_id).await {
+    let staged = match service.peek_staged_cookie_imports(profile_id).await {
         Ok(staged) => staged,
         Err(e) => {
-            // A read failure leaves the imports parked for next time; the
-            // launch itself must not fail because staging did.
             tracing::warn!(error = %e, "could not read staged cookie imports at launch");
             client.close().await;
             return;
@@ -331,16 +449,23 @@ pub async fn apply_staged(service: &Service, launcher: &Launcher, profile_id: &P
         return;
     }
 
-    for (batch_index, batch) in staged.iter().enumerate() {
+    for (row_id, batch) in &staged {
         for (index, cookie) in batch.cookies.iter().enumerate() {
             match hollow_cdp::set_cookie(&client, cookie).await {
                 Ok(()) => {}
                 Err(e) if is_transport_break(&e) => {
-                    // The websocket is gone, so nothing left in this drain can
-                    // be applied. Park the rest of this batch and every batch
-                    // not yet visited: the take deleted them all, so whatever
-                    // is not re-staged here is lost.
-                    stage_remainder(service, profile_id, &staged, batch_index, index).await;
+                    // Unvisited batches remain untouched in SQLite. If we made
+                    // partial progress within this batch, persist its unapplied
+                    // slice first and only then retire `row_id`.
+                    if index > 0 {
+                        stage_batch_remainder(service, profile_id, batch, index).await;
+                        if let Err(ack_err) = service
+                            .ack_staged_cookie_imports(profile_id, &[*row_id])
+                            .await
+                        {
+                            tracing::warn!(error = %ack_err, "could not retire partially applied cookie batch");
+                        }
+                    }
                     client.close().await;
                     return;
                 }
@@ -353,36 +478,33 @@ pub async fn apply_staged(service: &Service, launcher: &Launcher, profile_id: &P
                 }
             }
         }
+        if let Err(e) = service
+            .ack_staged_cookie_imports(profile_id, &[*row_id])
+            .await
+        {
+            tracing::warn!(error = %e, "could not acknowledge applied staged cookie batch");
+        }
     }
     client.close().await;
 }
 
-/// Parks everything a transport break left unapplied.
-///
-/// `staged` is what the take returned: batch `batch_index` from cookie `from`
-/// onwards, plus every batch after it. All of it goes back as one import —
-/// the original rows are gone either way, and the cap counts imports rather
-/// than cookies, so one row is kinder to the next launch than several.
-async fn stage_remainder(
+/// Parks the unapplied tail of a single partially-drained batch after a
+/// transport break. Later untouched batches remain in SQLite verbatim.
+async fn stage_batch_remainder(
     service: &Service,
     profile_id: &ProfileId,
-    staged: &[StagedCookieImport],
-    batch_index: usize,
+    batch: &StagedCookieImport,
     from: usize,
 ) {
     let mut remainder = Vec::new();
-    let mut skipped = Vec::new();
-    for (i, batch) in staged.iter().enumerate().skip(batch_index) {
-        let start = if i == batch_index { from } else { 0 };
-        skipped.extend(batch.skipped.iter().cloned());
-        for cookie in &batch.cookies[start..] {
-            remainder.push(cookie.clone());
-            skipped.push(SkippedCookie {
-                line: None,
-                name: Some(cookie.name.clone()),
-                reason: TRANSPORT_BREAK_REASON.to_string(),
-            });
-        }
+    let mut skipped = batch.skipped.clone();
+    for cookie in &batch.cookies[from..] {
+        remainder.push(cookie.clone());
+        skipped.push(SkippedCookie {
+            line: None,
+            name: Some(cookie.name.clone()),
+            reason: TRANSPORT_BREAK_REASON.to_string(),
+        });
     }
     if remainder.is_empty() && skipped.is_empty() {
         return;
