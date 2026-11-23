@@ -29,6 +29,7 @@
 //! accepts the same body over authenticated HTTP, so a client (or a test)
 //! exercises exactly what the bar exercises, minus the browser.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use hollow_core::ProfileId;
@@ -202,18 +203,16 @@ impl ScheduleSpec {
             }
         }
         if let Some(w) = &self.launch_window {
-            for bound in [&w.start, &w.end] {
-                if let Some(ts) = bound {
-                    if time::OffsetDateTime::parse(
-                        ts,
-                        &time::format_description::well_known::Rfc3339,
-                    )
-                    .is_err()
-                    {
-                        return Err(ScheduleError::BadRequest(format!(
-                            "launch_window bound {ts:?} is not RFC 3339"
-                        )));
-                    }
+            for ts in [&w.start, &w.end].into_iter().flatten() {
+                if time::OffsetDateTime::parse(
+                    ts,
+                    &time::format_description::well_known::Rfc3339,
+                )
+                .is_err()
+                {
+                    return Err(ScheduleError::BadRequest(format!(
+                        "launch_window bound {ts:?} is not RFC 3339"
+                    )));
                 }
             }
         }
@@ -367,9 +366,11 @@ pub struct ScheduleCoordinator {
     /// already been answered (started or refused) is diagnostic history, not
     /// durable state; the task journal is the durable half.
     runs: tokio::sync::Mutex<Vec<ScheduleRunRow>>,
+    /// Per-schedule cadence phase tracker: schedule id -> (spec json, last fired unix timestamp).
+    last_fired: tokio::sync::Mutex<HashMap<String, (String, i64)>>,
 }
 
-/// How many recent fires are kept for `GET /agent/schedule/{id}/runs`.
+/// How many recent fires are kept for `GET /agent/schedules/{id}/runs`.
 const MAX_KEPT_RUNS: usize = 500;
 
 impl ScheduleCoordinator {
@@ -378,6 +379,7 @@ impl ScheduleCoordinator {
             service,
             agents,
             runs: tokio::sync::Mutex::new(Vec::new()),
+            last_fired: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -432,6 +434,7 @@ impl ScheduleCoordinator {
             updated_at: now_rfc3339(),
         };
         let stored = self.service.upsert_schedule(&row).await?;
+        self.last_fired.lock().await.remove(&id);
         ScheduleView::from_row(stored)
             .ok_or_else(|| ScheduleError::Store("stored schedule spec no longer parses".into()))
     }
@@ -456,6 +459,7 @@ impl ScheduleCoordinator {
 
     pub async fn delete(&self, id: &str) -> Result<(), ScheduleError> {
         self.service.delete_schedule(id).await?;
+        self.last_fired.lock().await.remove(id);
         Ok(())
     }
 
@@ -486,25 +490,44 @@ impl ScheduleCoordinator {
     /// Starts the tick loop. One ticker for every active schedule; a tick that
     /// finds nothing due costs one indexed query.
     pub fn spawn_ticker(self: &Arc<Self>, every_secs: u64) {
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        self.spawn_ticker_with_shutdown(every_secs, rx);
+    }
+
+    /// Starts the tick loop and exits cleanly when `shutdown` signals `true`
+    /// or its sender is dropped.
+    pub fn spawn_ticker_with_shutdown(
+        self: &Arc<Self>,
+        every_secs: u64,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) {
         let coordinator = Arc::clone(self);
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(
-                every_secs.max(1),
-            ));
+            let mut interval =
+                tokio::time::interval(std::time::Duration::from_secs(every_secs.max(1)));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Skip immediate boot tick so existing schedules do not stampede at startup.
+            interval.tick().await;
             loop {
-                interval.tick().await;
-                coordinator.tick().await;
+                tokio::select! {
+                    _ = interval.tick() => {
+                        coordinator.tick().await;
+                    }
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() {
+                            break;
+                        }
+                    }
+                }
             }
         });
     }
 
     /// One scheduler pass: read active schedules, fire what is due.
     ///
-    /// A fire is "due" when its cadence has elapsed since `last_fired_at`
-    /// (tracked in-memory; a restart re-fires at the next tick, which is the
-    /// honest behaviour for an at-least-once scheduler) and, when set, the
-    /// launch window contains now. A schedule whose start is refused is logged
+    /// A fire is "due" when its cadence (`repeat_window_secs` or `cronish`)
+    /// permits firing at `now` relative to `last_fired` and, when set, the
+    /// launch window contains `now`. A schedule whose start is refused is logged
     /// as `refused` and left active: a busy profile is a condition, not a
     /// reason to disable a recurring job.
     async fn tick(&self) {
@@ -512,10 +535,23 @@ impl ScheduleCoordinator {
             return;
         };
         let now = time::OffsetDateTime::now_utc();
+        let now_unix = now.unix_timestamp();
         for schedule in schedules {
-            if !due_now(&schedule.spec, now) {
+            let spec_fp = serde_json::to_string(&schedule.spec).unwrap_or_default();
+            let last_unix = {
+                let guard = self.last_fired.lock().await;
+                guard
+                    .get(&schedule.id)
+                    .filter(|(fp, _)| fp == &spec_fp)
+                    .map(|(_, ts)| *ts)
+            };
+            if !due_now(&schedule.spec, now, last_unix) {
                 continue;
             }
+            self.last_fired
+                .lock()
+                .await
+                .insert(schedule.id.clone(), (spec_fp, now_unix));
             let profile_id = schedule.profile_id;
             let outcome = self
                 .agents
@@ -524,7 +560,7 @@ impl ScheduleCoordinator {
                     crate::agent::TaskSpec {
                         task: schedule.spec.task.clone(),
                         url: schedule.spec.positions.first().map(|p| p.url.clone()),
-                        idempotency_key: Some(format!("sched:{}:{}", schedule.id, now.unix_timestamp())),
+                        idempotency_key: Some(format!("sched:{}:{}", schedule.id, now_unix)),
                         ..Default::default()
                     },
                 )
@@ -550,13 +586,9 @@ impl ScheduleCoordinator {
     }
 }
 
-/// Whether `spec`'s cadence and launch window say it may fire at `now`.
-///
-/// Deliberately coarse: the in-memory cadence tracker is per-spec-content, so
-/// editing a schedule resets its phase. A full cron-field matcher would buy
-/// precision this crate does not need yet - the tick is already the unit of
-/// scheduling resolution.
-fn due_now(spec: &ScheduleSpec, now: time::OffsetDateTime) -> bool {
+/// Whether `spec`'s launch window and cadence (`repeat_window_secs` or
+/// `cronish`) permit firing at `now`, given the previous fire timestamp (if any).
+fn due_now(spec: &ScheduleSpec, now: time::OffsetDateTime, last_fired_unix: Option<i64>) -> bool {
     if let Some(window) = &spec.launch_window {
         let in_window = match (&window.start, &window.end) {
             (Some(s), Some(e)) => {
@@ -582,11 +614,102 @@ fn due_now(spec: &ScheduleSpec, now: time::OffsetDateTime) -> bool {
             return false;
         }
     }
-    // Cadence itself: the tick loop fires the row when its interval has
-    // elapsed. Tracked through the spec hash so a resumed process does not
-    // stampede every schedule at once - the first tick after boot fires
-    // nothing, and each schedule settles onto its own phase.
-    true
+
+    let now_unix = now.unix_timestamp();
+    if let Some(secs) = spec.repeat_window_secs {
+        let interval = secs.max(1) as i64;
+        return match last_fired_unix {
+            None => true,
+            Some(last) => now_unix.saturating_sub(last) >= interval,
+        };
+    }
+
+    if let Some(expr) = spec.cronish.as_deref().map(str::trim) {
+        if expr == "hourly" {
+            return match last_fired_unix {
+                None => true,
+                Some(last) => now_unix.saturating_sub(last) >= 3600,
+            };
+        }
+        if expr == "daily" {
+            return match last_fired_unix {
+                None => true,
+                Some(last) => now_unix.saturating_sub(last) >= 86_400,
+            };
+        }
+        // Standard 5-field cron: deduplicate within the same UTC minute.
+        if let Some(last) = last_fired_unix {
+            if last.div_euclid(60) == now_unix.div_euclid(60) {
+                return false;
+            }
+        }
+        return cron_matches_utc(expr, now);
+    }
+
+    false
+}
+
+fn cron_matches_utc(expr: &str, now: time::OffsetDateTime) -> bool {
+    let fields: Vec<&str> = expr.split_whitespace().collect();
+    if fields.len() != 5 {
+        return false;
+    }
+    let minute = now.minute() as u32;
+    let hour = now.hour() as u32;
+    let dom = now.day() as u32;
+    let month = now.month() as u32;
+    let dow = now.weekday().number_days_from_sunday() as u32; // 0 = Sun .. 6 = Sat
+
+    cron_field_matches(fields[0], minute, 0, 59)
+        && cron_field_matches(fields[1], hour, 0, 23)
+        && cron_field_matches(fields[2], dom, 1, 31)
+        && cron_field_matches(fields[3], month, 1, 12)
+        && (cron_field_matches(fields[4], dow, 0, 7)
+            || (dow == 0 && cron_field_matches(fields[4], 7, 0, 7)))
+}
+
+fn cron_field_matches(field: &str, value: u32, min: u32, max: u32) -> bool {
+    for part in field.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (range_part, step) = match part.split_once('/') {
+            Some((lhs, rhs)) => {
+                let Ok(s) = rhs.parse::<u32>() else {
+                    continue;
+                };
+                if s == 0 {
+                    continue;
+                }
+                (lhs, s)
+            }
+            None => (part, 1),
+        };
+        let (start, end) = if range_part == "*" {
+            (min, max)
+        } else if let Some((a, b)) = range_part.split_once('-') {
+            let (Ok(a), Ok(b)) = (a.parse::<u32>(), b.parse::<u32>()) else {
+                continue;
+            };
+            (a, b)
+        } else {
+            let Ok(v) = range_part.parse::<u32>() else {
+                continue;
+            };
+            if step == 1 {
+                if v == value {
+                    return true;
+                }
+                continue;
+            }
+            (v, max)
+        };
+        if value >= start && value <= end && (value - start) % step == 0 {
+            return true;
+        }
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -826,5 +949,38 @@ mod tests {
         let mut spec = spec();
         spec.cronish = Some("hourly".into());
         assert!(spec.validate().is_ok());
+    }
+
+    #[test]
+    fn due_now_enforces_repeat_window_and_cron_cadence() {
+        let t0 = time::OffsetDateTime::parse(
+            "2026-11-24T10:15:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        let t_plus_60 = t0 + time::Duration::seconds(60);
+        let t_plus_300 = t0 + time::Duration::seconds(300);
+
+        // Repeat window: fires first time, waits until interval elapses.
+        let mut rep = spec();
+        rep.cronish = None;
+        rep.repeat_window_secs = Some(300);
+        assert!(due_now(&rep, t0, None));
+        assert!(!due_now(&rep, t_plus_60, Some(t0.unix_timestamp())));
+        assert!(due_now(&rep, t_plus_300, Some(t0.unix_timestamp())));
+
+        // 5-field cron: */15 * * * * matches :15, skips :16, deduplicates within :15.
+        let cron = spec();
+        assert!(due_now(&cron, t0, None));
+        assert!(!due_now(&cron, t0 + time::Duration::seconds(30), Some(t0.unix_timestamp())));
+        assert!(!due_now(&cron, t_plus_60, None));
+        assert!(due_now(&cron, t0 + time::Duration::minutes(15), Some(t0.unix_timestamp())));
+
+        // Named shorthands: hourly / daily enforce 3600s / 86400s.
+        let mut daily = spec();
+        daily.cronish = Some("daily".into());
+        assert!(due_now(&daily, t0, None));
+        assert!(!due_now(&daily, t0 + time::Duration::hours(2), Some(t0.unix_timestamp())));
+        assert!(due_now(&daily, t0 + time::Duration::hours(24), Some(t0.unix_timestamp())));
     }
 }

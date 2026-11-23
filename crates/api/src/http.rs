@@ -65,11 +65,6 @@ struct AppState {
     rate_windows: Arc<std::sync::Mutex<HashMap<String, (Instant, u32)>>>,
     /// The schedule CRUD/firing coordinator, wired once at startup.
     schedule_coordinator: Arc<crate::schedule::ScheduleCoordinator>,
-    /// The overlay-run channel receiver, wired once at startup. Some until the
-    /// bar's `UnboundedSender` is handed to the launcher and this half is
-    /// drained by the runner.
-    overlay_rx:
-        Arc<tokio::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<hollow_gateway::OverlayRun>>>>,
 }
 
 pub fn router(
@@ -78,17 +73,27 @@ pub fn router(
     launcher: Arc<Launcher>,
     agents: Arc<AgentRunner>,
 ) -> Router {
+    let schedules = Arc::new(crate::schedule::ScheduleCoordinator::new(
+        service.clone(),
+        agents.clone(),
+    ));
+    router_with_schedules(service, auth, launcher, agents, schedules)
+}
+
+fn router_with_schedules(
+    service: Arc<Service>,
+    auth: Arc<Auth>,
+    launcher: Arc<Launcher>,
+    agents: Arc<AgentRunner>,
+    schedule_coordinator: Arc<crate::schedule::ScheduleCoordinator>,
+) -> Router {
     let state = AppState {
         rate_windows: Arc::new(std::sync::Mutex::new(HashMap::new())),
-        service: service.clone(),
+        service,
         auth,
-        launcher: launcher.clone(),
-        agents: agents.clone(),
-        schedule_coordinator: Arc::new(crate::schedule::ScheduleCoordinator::new(
-            service,
-            agents,
-        )),
-        overlay_rx: Arc::new(tokio::sync::Mutex::new(None)),
+        launcher,
+        agents,
+        schedule_coordinator,
     };
     // Annotated so the middleware layer can see which state it will extract
     // from; inference cannot work backwards through `with_state`.
@@ -196,6 +201,7 @@ pub fn router(
         .route("/agent/schedules", post(upsert_schedule))
         .route("/agent/schedules/{id}", get(get_schedule))
         .route("/agent/schedules/{id}/active", put(set_schedule_active))
+        .route("/agent/schedules/{id}/runs", get(list_schedule_runs))
         .route("/agent/schedules/{id}", delete(delete_schedule))
         .route("/agent/budget", get(budget_snapshot))
         .route("/agent/overlay-run", post(overlay_run))
@@ -438,17 +444,29 @@ async fn authorize_scoped_request(
             }
         }
         ["agent", "config"] | ["agent", "config", "health"] => !restricted && is_read && caps.observe,
-        ["agent", "schedules"] => !restricted && caps.manage_profiles,
+        ["agent", "schedules"] => {
+            if is_read {
+                !restricted && (caps.observe || caps.manage_profiles)
+            } else {
+                !restricted && caps.manage_profiles
+            }
+        }
         ["agent", "schedules", id_str, "active"] => {
-            let Ok(_) = uuid::Uuid::parse_str(id_str) else {
+            if !is_valid_schedule_id(id_str) {
                 return false;
-            };
+            }
             !restricted && caps.manage_profiles
         }
-        ["agent", "schedules", id_str] => {
-            let Ok(_) = uuid::Uuid::parse_str(id_str) else {
+        ["agent", "schedules", id_str, "runs"] => {
+            if !is_valid_schedule_id(id_str) {
                 return false;
-            };
+            }
+            !restricted && is_read && (caps.observe || caps.manage_profiles)
+        }
+        ["agent", "schedules", id_str] => {
+            if !is_valid_schedule_id(id_str) {
+                return false;
+            }
             if is_read {
                 !restricted && (caps.observe || caps.manage_profiles)
             } else {
@@ -1268,15 +1286,28 @@ async fn cancel_task(State(s): State<AppState>, Path(id): Path<String>) -> Respo
 /// loop fires: when due, it starts a task on the schedule's profile using the
 /// schedule's task string and first position URL. Reading schedules is cheap
 /// and does not touch profile state; writing needs manage_profiles.
+fn is_valid_schedule_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 async fn list_schedules(
     State(s): State<AppState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let active_only = q.get("active_only").map_or(false, |v| v == "true");
+    let active_only = q.get("active_only").is_some_and(|v| v == "true");
     match s.schedule_coordinator.list(active_only).await {
         Ok(view) => Json(view).into_response(),
         Err(e) => ApiError::from(e).into_response(),
     }
+}
+
+async fn list_schedule_runs(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let runs = s.schedule_coordinator.runs(&id).await;
+    Json(runs).into_response()
 }
 
 /// Gets one schedule by id.
@@ -1896,6 +1927,7 @@ fn parse_id(s: &str) -> Result<ProfileId, ApiError> {
 pub struct ServerHandle {
     local_addr: SocketAddr,
     shutdown: tokio::sync::oneshot::Sender<()>,
+    ticker_shutdown: tokio::sync::watch::Sender<bool>,
     /// Held so a test can read and write through the same service the routes
     /// use, rather than reaching into the store behind the server's back.
     service: Arc<Service>,
@@ -1913,6 +1945,7 @@ impl ServerHandle {
     }
 
     pub async fn shutdown(self) {
+        let _ = self.ticker_shutdown.send(true);
         let _ = self.shutdown.send(());
     }
 }
@@ -1943,7 +1976,13 @@ pub async fn serve(
     let local_addr = listener.local_addr()?;
 
     let auth = Arc::new(Auth::new(token, local_addr.port()));
-    let app = router(service.clone(), auth, launcher, agents);
+    let schedules = Arc::new(crate::schedule::ScheduleCoordinator::new(
+        service.clone(),
+        agents.clone(),
+    ));
+    let (ticker_tx, ticker_rx) = tokio::sync::watch::channel(false);
+    schedules.spawn_ticker_with_shutdown(15, ticker_rx);
+    let app = router_with_schedules(service.clone(), auth, launcher, agents, schedules);
 
     let (tx, rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
@@ -1958,6 +1997,7 @@ pub async fn serve(
         local_addr,
         service: service.clone(),
         shutdown: tx,
+        ticker_shutdown: ticker_tx,
     })
 }
 

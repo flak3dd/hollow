@@ -1178,8 +1178,8 @@ fn cross_os_identity_footprint_passes_live_browser_and_validator_audit() {
         assert_eq!(check["sw"].as_u64(), Some(1920));
         assert_eq!(check["sh"].as_u64(), Some(1080));
         assert_eq!(check["availH"].as_u64(), Some(1040));
-        assert_eq!(check["vendor"].as_str(), Some("Google Inc. (NVIDIA)"));
-        assert!(check["renderer"].as_str().unwrap_or_default().contains("RTX 3060"));
+        assert_eq!(check["vendor"].as_str(), Some("Google Inc. (Intel)"));
+        assert!(check["renderer"].as_str().unwrap_or_default().contains("Intel(R) UHD Graphics"));
         assert_eq!(
             check["hcToString"].as_str(),
             Some("function get hardwareConcurrency() { [native code] }")

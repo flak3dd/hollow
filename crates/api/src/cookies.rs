@@ -410,6 +410,7 @@ pub fn parse_export_format(raw: &str) -> Result<CookieFormat, CookieOpError> {
 ///   back into the staging table (the newest-evicts cap still applies) so the
 ///   next launch tries again. A break that re-staged only the current batch
 ///   would silently drop the ones already taken and not yet visited.
+///
 /// Drains staged cookie imports into a newly launched browser using crash-safe
 /// peek-and-acknowledge semantics: rows remain sealed in SQLite until their
 /// cookies have been handed to CDP, so a crash or transport break never drops

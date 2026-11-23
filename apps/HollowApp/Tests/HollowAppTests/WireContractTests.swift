@@ -1052,7 +1052,11 @@ struct WireContractTests {
 
     @Test("ProfileDraft.selectProxy atomically attaches proxy_id and enables proxy_required")
     func profileDraftSelectProxyAttachesAndEncodes() throws {
-        var state: ProfileDraft? = ProfileDraft(profile: Profile(
+        final class DraftBox: @unchecked Sendable {
+            var value: ProfileDraft?
+            init(_ value: ProfileDraft) { self.value = value }
+        }
+        let initial = ProfileDraft(profile: Profile(
             id: "a96ec6ce-0d44-46cb-ba44-5bf05aac9747",
             name: "joe2",
             identityId: nil,
@@ -1064,22 +1068,22 @@ struct WireContractTests {
             createdAt: "2026-11-23T00:00:00Z",
             updatedAt: "2026-11-23T00:00:00Z"
         ))
-        let snapshot = try #require(state)
+        let box = DraftBox(initial)
         let proxyId = "4daa8dfb-a7a5-4ee0-a265-9349fe32508f"
 
         // Simulate the live-backed draft binding used by ProfileDetailView.
         let binding = Binding<ProfileDraft>(
-            get: { state ?? snapshot },
-            set: { state = $0 }
+            get: { box.value ?? initial },
+            set: { box.value = $0 }
         )
         var updated = binding.wrappedValue
         updated.selectProxy(proxyId)
         binding.wrappedValue = updated
 
-        #expect(state?.proxyId == proxyId)
-        #expect(state?.proxyRequired == true)
+        #expect(box.value?.proxyId == proxyId)
+        #expect(box.value?.proxyRequired == true)
 
-        let data = try encoder.encode(try #require(state).spec)
+        let data = try encoder.encode(try #require(box.value).spec)
         let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(object["proxy_id"] as? String == proxyId)
         #expect(object["proxy_required"] as? Bool == true)
@@ -1088,10 +1092,10 @@ struct WireContractTests {
         var detached = binding.wrappedValue
         detached.selectProxy(nil)
         binding.wrappedValue = detached
-        #expect(state?.proxyId == nil)
-        #expect(state?.proxyRequired == true)
+        #expect(box.value?.proxyId == nil)
+        #expect(box.value?.proxyRequired == true)
 
-        let detachData = try encoder.encode(try #require(state).spec)
+        let detachData = try encoder.encode(try #require(box.value).spec)
         let detachObject = try #require(JSONSerialization.jsonObject(with: detachData) as? [String: Any])
         #expect(detachObject["proxy_id"] is NSNull)
     }
