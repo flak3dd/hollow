@@ -287,7 +287,8 @@ pub async fn audit_coherence(
     Ok(evaluate_coherence(&input))
 }
 
-/// Result returned by `POST /profiles/{id}/coherence/fix`.
+/// Result returned by `POST /profiles/{id}/coherence/fix` and
+/// `POST /profiles/{id}/coherence/fix/{finding}`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CoherenceFixResult {
     pub profile: Profile,
@@ -307,7 +308,71 @@ pub async fn auto_fix_coherence(
     launcher: &Launcher,
     id: &ProfileId,
 ) -> Result<CoherenceFixResult, ApiError> {
+    fix_coherence(service, launcher, id, None).await
+}
+
+/// Finding ids that Quick Fix knows how to repair one at a time.
+pub const FIXABLE_FINDINGS: &[&str] = &[
+    "proxy_required_disabled",
+    "geo_timezone_mismatch",
+    "geo_language_mismatch",
+    "proxy_geo_sync_disabled",
+    "hide_automation_disabled",
+    "headless_ua_leak",
+    "ua_os_mismatch",
+    "os_webgl_mismatch",
+    "software_webgl_renderer",
+    "incomplete_webgl_pair",
+    "invalid_hardware_specs",
+    "screen_bounds_incoherent",
+    "entropy_defenses_incomplete",
+    "stale_waf_tokens",
+];
+
+/// Repairs just one auto-fixable finding (by its stable id) and leaves every
+/// other setting alone. The finding must be in the profile's current report
+/// and marked auto-fixable.
+pub async fn fix_coherence_finding(
+    service: &Service,
+    launcher: &Launcher,
+    id: &ProfileId,
+    finding: &str,
+) -> Result<CoherenceFixResult, ApiError> {
+    if !FIXABLE_FINDINGS.contains(&finding) {
+        return Err(ApiError::BadRequest(format!(
+            "'{finding}' is not a finding Quick Fix can repair"
+        )));
+    }
+    fix_coherence(service, launcher, id, Some(finding)).await
+}
+
+async fn fix_coherence(
+    service: &Service,
+    launcher: &Launcher,
+    id: &ProfileId,
+    only: Option<&str>,
+) -> Result<CoherenceFixResult, ApiError> {
     let before = audit_coherence(service, launcher, id).await?;
+    if let Some(finding) = only {
+        match before.audit_findings.iter().find(|f| f.id == finding) {
+            Some(f) if f.auto_fixable => {}
+            Some(_) => {
+                return Err(ApiError::BadRequest(format!(
+                    "'{finding}' cannot be fixed automatically on this profile"
+                )))
+            }
+            None => {
+                return Err(ApiError::Conflict {
+                    message: format!(
+                        "'{finding}' is not in this profile's current report; check it again"
+                    ),
+                    detail: None,
+                })
+            }
+        }
+    }
+    // With `only`, each repair below runs just for its own finding id(s).
+    let wants = |finding: &str| only.is_none_or(|o| o == finding);
     let mut profile = service.get_profile(id).await?;
     let proxy = match profile.proxy_id {
         Some(pid) => service.get_proxy(&pid).await.ok(),
@@ -323,20 +388,22 @@ pub async fn auto_fix_coherence(
     let mut proxy_required = profile.proxy_required;
 
     // 1. Proxy leak lock
-    if profile.proxy_id.is_some() && !proxy_required {
+    if wants("proxy_required_disabled") && profile.proxy_id.is_some() && !proxy_required {
         proxy_required = true;
         applied_fixes.push("Enabled Proxy Required leak lock".into());
     }
 
     // 2. Automation concealment
-    if !settings.hide_automation {
+    if wants("hide_automation_disabled") && !settings.hide_automation {
         settings.hide_automation = true;
         applied_fixes.push("Enabled automation concealment (hide_automation)".into());
     }
 
     // 3. Geo / Timezone / Accept-Language alignment
     if let Some(ident) = identity.as_ref() {
-        if settings.timezone.as_deref() != Some(ident.timezone.as_str()) {
+        if wants("geo_timezone_mismatch")
+            && settings.timezone.as_deref() != Some(ident.timezone.as_str())
+        {
             settings.timezone = Some(ident.timezone.clone());
             applied_fixes.push(format!(
                 "Aligned timezone to Geo Identity ({})",
@@ -344,13 +411,18 @@ pub async fn auto_fix_coherence(
             ));
         }
         let expected_accept = format_identity_accept_language(ident);
-        if settings.accept_languages.as_deref() != Some(expected_accept.as_str()) {
+        if wants("geo_language_mismatch")
+            && settings.accept_languages.as_deref() != Some(expected_accept.as_str())
+        {
             settings.accept_languages = Some(expected_accept.clone());
             applied_fixes.push(format!(
                 "Aligned Accept-Language to Geo Identity ({expected_accept})"
             ));
         }
-    } else if proxy.is_some() && settings.timezone.is_none() && !settings.auto_adjust_from_proxy_geo
+    } else if wants("proxy_geo_sync_disabled")
+        && proxy.is_some()
+        && settings.timezone.is_none()
+        && !settings.auto_adjust_from_proxy_geo
     {
         settings.auto_adjust_from_proxy_geo = true;
         applied_fixes.push("Enabled automatic timezone & language sync from proxy country".into());
@@ -385,13 +457,18 @@ pub async fn auto_fix_coherence(
     let (default_ua, default_vendor, default_renderer, default_w, default_h) =
         coherent_os_blueprint(target_os);
 
-    if headless_ua_leak || ua_os_mismatch {
+    if (wants("headless_ua_leak") && headless_ua_leak)
+        || (wants("ua_os_mismatch") && ua_os_mismatch)
+    {
         settings.user_agent = Some(default_ua.into());
         applied_fixes.push(format!(
             "Updated User-Agent to coherent {target_os} Chrome 158 string"
         ));
     }
-    if gpu_os_mismatch || software_gpu || incomplete_webgl {
+    if (wants("os_webgl_mismatch") && gpu_os_mismatch)
+        || (wants("software_webgl_renderer") && software_gpu)
+        || (wants("incomplete_webgl_pair") && incomplete_webgl)
+    {
         settings.webgl_vendor = Some(default_vendor.into());
         settings.webgl_renderer = Some(default_renderer.into());
         applied_fixes.push(format!(
@@ -402,11 +479,11 @@ pub async fn auto_fix_coherence(
     // 5. Hardware concurrency & device memory normalization
     let valid_mem = matches!(settings.device_memory, Some(1 | 2 | 4 | 8));
     let valid_cores = matches!(settings.hardware_concurrency, Some(2..=64));
-    if !valid_cores {
+    if wants("invalid_hardware_specs") && !valid_cores {
         settings.hardware_concurrency = Some(8);
         applied_fixes.push("Normalized hardware_concurrency to 8 logical cores".into());
     }
-    if !valid_mem {
+    if wants("invalid_hardware_specs") && !valid_mem {
         settings.device_memory = Some(8);
         applied_fixes
             .push("Normalized device_memory to 8 GB (Chromium power-of-two bucket)".into());
@@ -419,7 +496,7 @@ pub async fn auto_fix_coherence(
         (Some(w), Some(h)) => w >= min_w && h >= min_h,
         _ => false,
     };
-    if !screen_ok {
+    if wants("screen_bounds_incoherent") && !screen_ok {
         let fixed_w = default_w.max(min_w);
         let fixed_h = default_h.max(min_h);
         settings.screen_width = Some(fixed_w);
@@ -434,7 +511,7 @@ pub async fn auto_fix_coherence(
         || settings.audio_noise
         || settings.client_rects_noise
         || settings.media_devices_spoof;
-    if !any_noise {
+    if wants("entropy_defenses_incomplete") && !any_noise {
         settings.canvas_noise = true;
         settings.audio_noise = true;
         settings.client_rects_noise = true;
@@ -442,7 +519,7 @@ pub async fn auto_fix_coherence(
         applied_fixes
             .push("Enabled Canvas, Web Audio, ClientRects & MediaDevices entropy defenses".into());
     }
-    if settings.noise_seed.is_none() {
+    if wants("entropy_defenses_incomplete") && settings.noise_seed.is_none() {
         let seed = derive_stable_noise_seed(id);
         settings.noise_seed = Some(seed);
         applied_fixes.push(format!(
@@ -466,7 +543,7 @@ pub async fn auto_fix_coherence(
 
     // 8. Selectively purge stale cross-IP WAF clearance tokens if detected.
     let mut purged_waf_tokens = 0usize;
-    if before.storage.stale_waf_token_count() > 0 {
+    if wants("stale_waf_tokens") && before.storage.stale_waf_token_count() > 0 {
         if let Ok(purge) = crate::cookies::purge_waf_tokens(launcher, id).await {
             purged_waf_tokens = purge.purged.len();
             if purged_waf_tokens > 0 {
