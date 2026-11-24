@@ -148,6 +148,10 @@ fn router_with_schedules(
         )
         .route("/profiles/{id}/coherence/fix", post(fix_coherence_profile))
         .route(
+            "/profiles/{id}/coherence/fix/{finding}",
+            post(fix_coherence_finding),
+        )
+        .route(
             "/profiles/{id}/cookies",
             get(list_cookies).delete(clear_cookies),
         )
@@ -504,7 +508,9 @@ async fn authorize_scoped_request(
                 ["launch"] | ["stop"] => caps.session_act || caps.run_tasks || caps.run_playbooks,
                 ["fingerprint"] => caps.fingerprint,
                 ["coherence"] => caps.fingerprint || caps.observe,
-                ["coherence", "fix"] => caps.manage_profiles || caps.fingerprint,
+                ["coherence", "fix"] | ["coherence", "fix", _] => {
+                    caps.manage_profiles || caps.fingerprint
+                }
                 ["cookies", ..] => caps.manage_cookies,
                 ["export"] => caps.manage_profiles,
                 ["sessions"] => caps.observe || caps.session_act,
@@ -1199,6 +1205,24 @@ async fn fix_coherence_profile(State(s): State<AppState>, Path(id): Path<String>
         Err(e) => return e.into_response(),
     };
     match crate::fingerprint::auto_fix_coherence(&s.service, &s.launcher, &id).await {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Repairs one auto-fixable finding by its stable id (for example
+/// `hide_automation_disabled`), leaving the profile's other settings alone.
+/// 400 for an id Quick Fix can't repair, 409 when the finding isn't in the
+/// profile's current report.
+async fn fix_coherence_finding(
+    State(s): State<AppState>,
+    Path((id, finding)): Path<(String, String)>,
+) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    match crate::fingerprint::fix_coherence_finding(&s.service, &s.launcher, &id, &finding).await {
         Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(e) => e.into_response(),
     }
@@ -3000,7 +3024,7 @@ mod tests {
 
         let panel = get(addr, &[], "/").await;
         assert!(panel.1.contains("--accent:#5b8c4a"), "{}", put.1);
-        assert!(panel.1.contains("--bg:#16161a"));
+        assert!(panel.1.contains("--bg:#171c28"));
         handle.shutdown().await;
     }
 
@@ -5153,6 +5177,173 @@ mod delete_profile_tests {
             !fixed_json["applied_fixes"].as_array().unwrap().is_empty(),
             "applied_fixes should list concrete updates"
         );
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn coherence_fix_can_repair_one_finding_and_leave_the_rest() {
+        let (handle, token, _dir) = boot().await;
+        let addr = handle.local_addr();
+        let auth = format!("Bearer {token}");
+        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36";
+        let created = send(
+            addr,
+            "POST",
+            "/profiles",
+            &auth,
+            Some(&serde_json::json!({
+                "name": "OneAtATime",
+                "settings": {
+                    "hide_automation": false,
+                    "user_agent": ua,
+                    "hardware_concurrency": 1,
+                    "device_memory": 3
+                }
+            })),
+        )
+        .await;
+        assert_eq!(created.0, 201, "{}", created.1);
+        let pid = serde_json::from_str::<serde_json::Value>(&created.1).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let ids = |report: &serde_json::Value| -> Vec<String> {
+            report["audit_findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        let before = get(
+            addr,
+            &[("authorization", &auth)],
+            &format!("/profiles/{pid}/coherence"),
+        )
+        .await;
+        assert_eq!(before.0, 200, "{}", before.1);
+        let before_json: serde_json::Value = serde_json::from_str(&before.1).unwrap();
+        let before_ids = ids(&before_json);
+        for id in [
+            "hide_automation_disabled",
+            "headless_ua_leak",
+            "invalid_hardware_specs",
+        ] {
+            assert!(
+                before_ids.iter().any(|f| f == id),
+                "{id} missing: {before_ids:?}"
+            );
+        }
+        let before_fixable = before_json["auto_fixable_count"].as_u64().unwrap();
+
+        // Fix only automation concealment.
+        let fixed = send(
+            addr,
+            "POST",
+            &format!("/profiles/{pid}/coherence/fix/hide_automation_disabled"),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(fixed.0, 200, "{}", fixed.1);
+        let fixed_json: serde_json::Value = serde_json::from_str(&fixed.1).unwrap();
+        let settings = &fixed_json["profile"]["settings"];
+        assert_eq!(settings["hide_automation"], true);
+        // Everything else is untouched.
+        assert_eq!(settings["user_agent"], ua);
+        assert_eq!(settings["device_memory"], 3);
+        assert_eq!(settings["hardware_concurrency"], 1);
+        assert!(settings["noise_seed"].is_null());
+        assert_eq!(
+            fixed_json["applied_fixes"].as_array().unwrap().len(),
+            1,
+            "{fixed_json}"
+        );
+        let after_ids = ids(&fixed_json["report"]);
+        assert!(!after_ids.iter().any(|f| f == "hide_automation_disabled"));
+        assert!(after_ids.iter().any(|f| f == "headless_ua_leak"));
+        assert!(after_ids.iter().any(|f| f == "invalid_hardware_specs"));
+        assert_eq!(
+            fixed_json["report"]["auto_fixable_count"].as_u64(),
+            Some(before_fixable - 1)
+        );
+
+        // The same finding again is no longer in the report: 409.
+        let again = send(
+            addr,
+            "POST",
+            &format!("/profiles/{pid}/coherence/fix/hide_automation_disabled"),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(again.0, 409, "{}", again.1);
+
+        // Ids Quick Fix can't repair, or doesn't know, are rejected.
+        for bad in [
+            "socks_remote_dns_disabled",
+            "workspace_ip_collision",
+            "nope",
+        ] {
+            let r = send(
+                addr,
+                "POST",
+                &format!("/profiles/{pid}/coherence/fix/{bad}"),
+                &auth,
+                None,
+            )
+            .await;
+            assert_eq!(r.0, 400, "{bad}: {}", r.1);
+        }
+
+        // The UA fix replaces the headless string only.
+        let ua_fixed = send(
+            addr,
+            "POST",
+            &format!("/profiles/{pid}/coherence/fix/headless_ua_leak"),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(ua_fixed.0, 200, "{}", ua_fixed.1);
+        let ua_json: serde_json::Value = serde_json::from_str(&ua_fixed.1).unwrap();
+        let new_ua = ua_json["profile"]["settings"]["user_agent"]
+            .as_str()
+            .unwrap();
+        assert!(
+            !new_ua.to_ascii_lowercase().contains("headless"),
+            "{new_ua}"
+        );
+        assert_eq!(ua_json["profile"]["settings"]["device_memory"], 3);
+
+        // Fix-all still repairs whatever is left.
+        let all = send(
+            addr,
+            "POST",
+            &format!("/profiles/{pid}/coherence/fix"),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(all.0, 200, "{}", all.1);
+        let all_json: serde_json::Value = serde_json::from_str(&all.1).unwrap();
+        assert_eq!(all_json["report"]["auto_fixable_count"].as_u64(), Some(0));
+
+        // Unknown profile: 404.
+        let missing = send(
+            addr,
+            "POST",
+            &format!(
+                "/profiles/{}/coherence/fix/hide_automation_disabled",
+                uuid::Uuid::new_v4()
+            ),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(missing.0, 404, "{}", missing.1);
 
         handle.shutdown().await;
     }

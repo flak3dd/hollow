@@ -14,30 +14,37 @@ struct FirstRunTourView: View {
 
     @State private var step = 0
 
-    private let steps: [(icon: String, badge: String, title: String, body: String)] = [
+    // Plain language, short, and only claims the app can back up: data lives
+    // in Hollow's data folder (proxy passwords encrypted), the server listens on loopback,
+    // and agent traffic goes to whichever model provider the user picks.
+    private let steps: [(icon: String, badge: String, title: String, body: String, whereToFind: String)] = [
         (
             "server.rack",
-            "LOCAL-FIRST ENGINE",
-            "Your local workspace is private by default",
-            "Hollow runs hollow-api locally on loopback (127.0.0.1) so your profiles, staged cookie jars, and Keychain-sealed proxy secrets stay strictly on your Mac. The server starts automatically when Hollow opens."
+            "Local server",
+            "Hollow runs a small server on your Mac",
+            "It starts when Hollow opens and only accepts connections from this Mac. Profiles and settings are stored in Hollow’s data folder on this Mac, with proxy passwords encrypted.",
+            "System › Server"
         ),
         (
             "person.crop.rectangle.stack",
-            "ISOLATED PROFILES",
-            "Create profiles with coherent blueprints & proxies",
-            "Press ⌘N or click + to build a profile with its own data directory, 30 Chrome/Edge crowd blueprints, reusable Geo Identities, and optional Require Proxy locks to prevent accidental direct-IP launches."
+            "Profiles",
+            "Each profile is its own browser",
+            "A profile keeps its own cookies, settings and browser data, and can use its own proxy. Press ⌘N to create one.",
+            "Profiles in the sidebar, or ⌘N"
         ),
         (
             "checkmark.shield",
-            "10-GATE COHERENCE",
-            "Audit pre-launch & repair config drift in one click",
-            "Open any profile’s Fingerprint tab to run the 4-Pillar, 10-Gate Coherence & Hygiene Audit—even while stopped. Review the Short Audit Report, hit Quick Fix Config to align mismatched browser settings, or selectively purge stale WAF tokens without logging out."
+            "Checks",
+            "Check a profile before you launch it",
+            "Checks look for setup problems, such as a time zone that doesn’t match the proxy, and can fix many of them for you. They work while the browser is stopped.",
+            "Open a profile › Checks tab"
         ),
         (
             "brain.head.profile",
-            "AI AGENTS & 63 MCP TOOLS",
-            "Automate visually or connect Claude, Cursor & Codex",
-            "Use the built-in Profile Agent with Ollama, vLLM, LM Studio, or hosted OpenAI-compatible models (with one-click endpoint health probes), or wire hollow-mcp over stdio for 63 native MCP browser tools."
+            "Agents",
+            "Let an agent use a profile",
+            "Connect a local or hosted model to let an agent browse with a profile, or connect tools like Claude or Cursor through hollow-mcp. Agent requests go to the model provider you choose.",
+            "Workspace › Agents"
         ),
     ]
 
@@ -84,7 +91,7 @@ struct FirstRunTourView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .accessibilityHidden(true)
                         Text(current.badge)
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .font(Typo.small.weight(.semibold))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .background(Palette.accent.opacity(0.14), in: Capsule())
@@ -97,6 +104,14 @@ struct FirstRunTourView: View {
                         .font(Typo.body)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
+                    Label {
+                        Text("Where to find it: \(current.whereToFind)")
+                    } icon: {
+                        Image(systemName: "location")
+                    }
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textFaint)
+                    .padding(.top, 2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(24)

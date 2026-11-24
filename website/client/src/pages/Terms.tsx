@@ -83,7 +83,8 @@ export default function Terms() {
         <nav className="legal-toc" aria-label="Sections">
           {SECTIONS.map(s => (
             <a key={s.id} href={`#${s.id}`} className="legal-toc-chip">
-              {s.label}
+              <span aria-hidden="true">{s.label.slice(0, 2)}</span>{" "}
+              {s.label.slice(3)}
             </a>
           ))}
         </nav>
@@ -91,7 +92,10 @@ export default function Terms() {
         <article className="legal-body">
           <section id="acceptance" className="legal-section">
             <h2>
-              <span className="legal-num">01</span> Acceptance of Terms
+              <span className="legal-num" aria-hidden="true">
+                01
+              </span>{" "}
+              Acceptance of Terms
             </h2>
             <p>
               By downloading, installing, accessing, or using Hollow or visiting{" "}
@@ -106,7 +110,10 @@ export default function Terms() {
 
           <section id="service" className="legal-section">
             <h2>
-              <span className="legal-num">02</span> Description of the Service
+              <span className="legal-num" aria-hidden="true">
+                02
+              </span>{" "}
+              Description of the Service
             </h2>
             <p>
               Hollow is a local-first desktop browser-profile workspace for
@@ -122,8 +129,10 @@ export default function Terms() {
 
           <section id="access" className="legal-section">
             <h2>
-              <span className="legal-num">03</span> Eligibility, Accounts &amp;
-              Access Keys
+              <span className="legal-num" aria-hidden="true">
+                03
+              </span>{" "}
+              Eligibility, Accounts &amp; Access Keys
             </h2>
             <p>
               You must be at least 16 years old (or the age of digital consent
@@ -142,8 +151,10 @@ export default function Terms() {
 
           <section id="billing" className="legal-section">
             <h2>
-              <span className="legal-num">04</span> Subscriptions, Pricing &amp;
-              Refunds
+              <span className="legal-num" aria-hidden="true">
+                04
+              </span>{" "}
+              Subscriptions, Pricing &amp; Refunds
             </h2>
             <p>
               Certain releases or features of Hollow may be offered under a paid
@@ -183,8 +194,10 @@ export default function Terms() {
 
           <section id="license" className="legal-section">
             <h2>
-              <span className="legal-num">05</span> License Grant &amp;
-              Restrictions
+              <span className="legal-num" aria-hidden="true">
+                05
+              </span>{" "}
+              License Grant &amp; Restrictions
             </h2>
             <p>
               Subject to your compliance with these Terms and payment of any
@@ -214,8 +227,10 @@ export default function Terms() {
 
           <section id="acceptable-use" className="legal-section">
             <h2>
-              <span className="legal-num">06</span> Acceptable Use &amp; Lawful
-              Conduct
+              <span className="legal-num" aria-hidden="true">
+                06
+              </span>{" "}
+              Acceptable Use &amp; Lawful Conduct
             </h2>
             <div className="legal-callout">
               <strong>
@@ -255,8 +270,10 @@ export default function Terms() {
 
           <section id="third-party" className="legal-section">
             <h2>
-              <span className="legal-num">07</span> Third-Party Proxies, AI
-              Providers &amp; Engines
+              <span className="legal-num" aria-hidden="true">
+                07
+              </span>{" "}
+              Third-Party Proxies, AI Providers &amp; Engines
             </h2>
             <p>
               Hollow allows you to connect your own HTTP/SOCKS5 proxies,
@@ -273,8 +290,10 @@ export default function Terms() {
 
           <section id="local-security" className="legal-section">
             <h2>
-              <span className="legal-num">08</span> Local-First Storage &amp;
-              Your Security
+              <span className="legal-num" aria-hidden="true">
+                08
+              </span>{" "}
+              Local-First Storage &amp; Your Security
             </h2>
             <p>
               Because Hollow stores profiles, cookies, settings, and encrypted
@@ -288,7 +307,10 @@ export default function Terms() {
 
           <section id="ip" className="legal-section">
             <h2>
-              <span className="legal-num">09</span> Intellectual Property
+              <span className="legal-num" aria-hidden="true">
+                09
+              </span>{" "}
+              Intellectual Property
             </h2>
             <p>
               The Service, including its software code, visual design, Midnight
@@ -301,7 +323,10 @@ export default function Terms() {
 
           <section id="disclaimers" className="legal-section">
             <h2>
-              <span className="legal-num">10</span> Disclaimers
+              <span className="legal-num" aria-hidden="true">
+                10
+              </span>{" "}
+              Disclaimers
             </h2>
             <p>
               TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE SERVICE IS
@@ -321,7 +346,10 @@ export default function Terms() {
 
           <section id="liability" className="legal-section">
             <h2>
-              <span className="legal-num">11</span> Limitation of Liability
+              <span className="legal-num" aria-hidden="true">
+                11
+              </span>{" "}
+              Limitation of Liability
             </h2>
             <p>
               TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT
@@ -343,7 +371,10 @@ export default function Terms() {
 
           <section id="termination" className="legal-section">
             <h2>
-              <span className="legal-num">12</span> Suspension &amp; Termination
+              <span className="legal-num" aria-hidden="true">
+                12
+              </span>{" "}
+              Suspension &amp; Termination
             </h2>
             <p>
               You may stop using Hollow and uninstall the software at any time.
@@ -357,8 +388,10 @@ export default function Terms() {
 
           <section id="changes" className="legal-section">
             <h2>
-              <span className="legal-num">13</span> Changes to These Terms &amp;
-              Contact
+              <span className="legal-num" aria-hidden="true">
+                13
+              </span>{" "}
+              Changes to These Terms &amp; Contact
             </h2>
             <p>
               We may update these Terms from time to time to reflect changes in

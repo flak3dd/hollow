@@ -12,9 +12,9 @@ describe("homepage release information", () => {
   );
 
   it("offers only the macOS preview download and labels Windows as coming later", () => {
-    expect(markup).toContain('aria-label="Choose a platform"');
-    expect(markup).toMatch(/aria-pressed="true">macOS<\/button>/);
-    expect(markup).toMatch(/aria-pressed="false">Windows<\/button>/);
+    // Only macOS has a build, so there is no platform toggle to pick Windows.
+    expect(markup).not.toContain('aria-label="Choose a platform"');
+    expect(markup).toContain("Hollow for macOS");
     expect(markup).toContain('href="/downloads/Hollow-macOS.zip"');
     expect(markup).not.toContain("Hollow-Windows-x64.zip");
     expect(markup).not.toContain("Download for Windows");
@@ -54,6 +54,44 @@ describe("homepage release information", () => {
     expect(markup).toContain("Filtered Network Tap");
     expect(markup).toContain("Self-Healing Hybrid Playbooks");
     expect(markup).not.toContain("COMPLETE ANTI-DETECT BROWSER");
+  });
+
+  it("groups the twelve capabilities into six labelled cards", () => {
+    const section = markup.slice(
+      markup.indexOf('id="capabilities"'),
+      markup.indexOf('class="cap-foot"')
+    );
+    expect(section.match(/<article class="cap-card"/g)).toHaveLength(6);
+    expect(section.match(/<li>/g)).toHaveLength(12);
+    for (const n of ["01", "02", "03", "04", "05", "06"]) {
+      expect(section).toContain(`aria-labelledby="cap-group-${n}"`);
+      expect(section).toContain(`id="cap-group-${n}"`);
+    }
+    for (const title of [
+      "Profiles",
+      "Browser signals",
+      "Network &amp; location",
+      "Cookies &amp; checks",
+      "Agents &amp; secrets",
+      "Automation",
+      "Separate profiles.",
+      "30 crowd presets.",
+      "Signal alignment.",
+      "Cookie Studio.",
+      "Coherence &amp; WAF purge.",
+      "Geo identities.",
+      "Proxy route locks.",
+      "Portable archives.",
+      "Origin-pinned Vault.",
+      "Agent &amp; health probe.",
+      "Sessions &amp; Playbooks.",
+      "63 MCP tools &amp; Fleets.",
+    ]) {
+      expect(section).toContain(title);
+    }
+    // The cards are not links, so they must not look like links.
+    expect(section).not.toContain("↗");
+    expect(section).not.toContain("/ 12");
   });
 
   it("links to Terms of Service and Privacy Policy in the footer and renders both pages", () => {

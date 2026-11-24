@@ -117,7 +117,8 @@ export default function Privacy() {
         <nav className="legal-toc" aria-label="Sections">
           {SECTIONS.map(s => (
             <a key={s.id} href={`#${s.id}`} className="legal-toc-chip">
-              {s.label}
+              <span aria-hidden="true">{s.label.slice(0, 2)}</span>{" "}
+              {s.label.slice(3)}
             </a>
           ))}
         </nav>
@@ -125,7 +126,10 @@ export default function Privacy() {
         <article className="legal-body">
           <section id="scope" className="legal-section">
             <h2>
-              <span className="legal-num">01</span> Scope of This Policy
+              <span className="legal-num" aria-hidden="true">
+                01
+              </span>{" "}
+              Scope of This Policy
             </h2>
             <p>
               This Privacy Policy applies to{" "}
@@ -138,8 +142,10 @@ export default function Privacy() {
 
           <section id="local-first" className="legal-section">
             <h2>
-              <span className="legal-num">02</span> Data That Stays Strictly
-              Local on Your Device
+              <span className="legal-num" aria-hidden="true">
+                02
+              </span>{" "}
+              Data That Stays Strictly Local on Your Device
             </h2>
             <p>
               Hollow does <strong>not</strong> upload, sync, or harvest your
@@ -182,8 +188,10 @@ export default function Privacy() {
 
           <section id="website-data" className="legal-section">
             <h2>
-              <span className="legal-num">03</span> Information We Collect on
-              hollowbrowser.com
+              <span className="legal-num" aria-hidden="true">
+                03
+              </span>{" "}
+              Information We Collect on hollowbrowser.com
             </h2>
             <p>
               When you visit{" "}
@@ -227,8 +235,10 @@ export default function Privacy() {
 
           <section id="third-parties" className="legal-section">
             <h2>
-              <span className="legal-num">04</span> Third-Party Services You
-              Connect Inside Hollow
+              <span className="legal-num" aria-hidden="true">
+                04
+              </span>{" "}
+              Third-Party Services You Connect Inside Hollow
             </h2>
             <p>
               Inside the desktop application, Hollow only makes outbound network
@@ -260,7 +270,10 @@ export default function Privacy() {
 
           <section id="how-we-use" className="legal-section">
             <h2>
-              <span className="legal-num">05</span> How We Use Information
+              <span className="legal-num" aria-hidden="true">
+                05
+              </span>{" "}
+              How We Use Information
             </h2>
             <p>
               We use the limited website and billing information we process only
@@ -291,7 +304,10 @@ export default function Privacy() {
 
           <section id="cookies" className="legal-section">
             <h2>
-              <span className="legal-num">06</span> Cookies on hollowbrowser.com
+              <span className="legal-num" aria-hidden="true">
+                06
+              </span>{" "}
+              Cookies on hollowbrowser.com
             </h2>
             <p>
               <a href="https://hollowbrowser.com">hollowbrowser.com</a> does not
@@ -304,8 +320,10 @@ export default function Privacy() {
 
           <section id="sharing" className="legal-section">
             <h2>
-              <span className="legal-num">07</span> Data Sharing &amp; Service
-              Providers
+              <span className="legal-num" aria-hidden="true">
+                07
+              </span>{" "}
+              Data Sharing &amp; Service Providers
             </h2>
             <p>
               We share information only in the following narrow circumstances:
@@ -332,8 +350,10 @@ export default function Privacy() {
 
           <section id="retention" className="legal-section">
             <h2>
-              <span className="legal-num">08</span> Data Retention &amp;
-              Deletion
+              <span className="legal-num" aria-hidden="true">
+                08
+              </span>{" "}
+              Data Retention &amp; Deletion
             </h2>
             <p>
               <strong>Local workspace data:</strong> Retained solely on your
@@ -353,7 +373,10 @@ export default function Privacy() {
 
           <section id="rights" className="legal-section">
             <h2>
-              <span className="legal-num">09</span> Your Privacy Rights
+              <span className="legal-num" aria-hidden="true">
+                09
+              </span>{" "}
+              Your Privacy Rights
             </h2>
             <p>
               Depending on where you live (including the EEA, UK, California, or
@@ -375,7 +398,10 @@ export default function Privacy() {
 
           <section id="security" className="legal-section">
             <h2>
-              <span className="legal-num">10</span> Security
+              <span className="legal-num" aria-hidden="true">
+                10
+              </span>{" "}
+              Security
             </h2>
             <p>
               We apply modern transport and application security controls across{" "}
@@ -390,7 +416,10 @@ export default function Privacy() {
 
           <section id="children" className="legal-section">
             <h2>
-              <span className="legal-num">11</span> Children&apos;s Privacy
+              <span className="legal-num" aria-hidden="true">
+                11
+              </span>{" "}
+              Children&apos;s Privacy
             </h2>
             <p>
               The Service is not directed to children under 16 years of age, and
@@ -406,7 +435,10 @@ export default function Privacy() {
 
           <section id="contact" className="legal-section">
             <h2>
-              <span className="legal-num">12</span> Updates &amp; Contact
+              <span className="legal-num" aria-hidden="true">
+                12
+              </span>{" "}
+              Updates &amp; Contact
             </h2>
             <p>
               We may update this Privacy Policy periodically as the Service

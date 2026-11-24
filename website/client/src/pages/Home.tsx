@@ -376,78 +376,118 @@ const mcpSnippet = `{
   }
 }`;
 
-const capabilities = [
+const capabilityGroups = [
   {
     n: "01",
     icon: Layers3,
-    title: "Separate profiles.",
-    text: "Give each browser profile its own settings, color badge, window geometry, and dedicated browser data directory.",
+    title: "Profiles",
+    summary: "Keep every identity in its own space, and take it with you.",
+    items: [
+      {
+        icon: Layers3,
+        title: "Separate profiles.",
+        text: "Give each browser profile its own settings, color badge, window geometry, and dedicated browser data directory.",
+      },
+      {
+        icon: Archive,
+        title: "Portable archives.",
+        text: "Export stopped profiles (with settings, staged cookies, and route locks) to archives, inspect manifests, and import cleanly.",
+      },
+    ],
   },
   {
     n: "02",
     icon: Cpu,
-    title: "30 crowd presets.",
-    text: "Apply 16 hardware blueprints and 30 Chrome 157/158 & Edge 157/158 presets across macOS, Windows, Linux, and Android.",
+    title: "Browser signals",
+    summary:
+      "Pick a realistic starting point, then keep every signal consistent.",
+    items: [
+      {
+        icon: Cpu,
+        title: "30 crowd presets.",
+        text: "Apply 16 hardware blueprints and 30 Chrome 157/158 & Edge 157/158 presets across macOS, Windows, Linux, and Android.",
+      },
+      {
+        icon: Fingerprint,
+        title: "Signal alignment.",
+        text: "Align Navigator properties, PCI-ID WebGL renderers, OS JS font allowlists, 48-key keyboard layout, and 64-bit noise seeds.",
+      },
+    ],
   },
   {
     n: "03",
-    icon: Fingerprint,
-    title: "Signal alignment.",
-    text: "Align Navigator properties, PCI-ID WebGL renderers, OS JS font allowlists, 48-key keyboard layout, and 64-bit noise seeds.",
+    icon: Cable,
+    title: "Network & location",
+    summary:
+      "Route each profile through its own proxy and match where it claims to be.",
+    items: [
+      {
+        icon: Cable,
+        title: "Proxy route locks.",
+        text: "Attach HTTP CONNECT or SOCKS5h proxies with encrypted write-only credentials, Require proxy locks, and verified egress IP capture.",
+      },
+      {
+        icon: Globe2,
+        title: "Geo identities.",
+        text: "Bundle timezone, Accept-Language, GPS coordinates, and claimed OS—with optional sync to verified proxy egress country.",
+      },
+    ],
   },
   {
     n: "04",
     icon: Cookie,
-    title: "Cookie Studio.",
-    text: "Import and export Netscape or JSON jars, stage encrypted cookies offline, and search, delete, or clear cookies live.",
+    title: "Cookies & checks",
+    summary: "Manage what a profile remembers and check it before it goes out.",
+    items: [
+      {
+        icon: Cookie,
+        title: "Cookie Studio.",
+        text: "Import and export Netscape or JSON jars, stage encrypted cookies offline, and search, delete, or clear cookies live.",
+      },
+      {
+        icon: ScanSearch,
+        title: "Coherence & WAF purge.",
+        text: "Run the 4-Pillar, 10-Gate Coherence Audit with 1-click Quick Fix, detect IP collisions, and purge stale WAF clearance tokens while keeping logins.",
+      },
+    ],
   },
   {
     n: "05",
-    icon: ScanSearch,
-    title: "Coherence & WAF purge.",
-    text: "Run the 4-Pillar, 10-Gate Coherence Audit with 1-click Quick Fix, detect IP collisions, and purge stale WAF clearance tokens while keeping logins.",
+    icon: Activity,
+    title: "Agents & secrets",
+    summary:
+      "Let local agents work in a profile without handing them your passwords.",
+    items: [
+      {
+        icon: Activity,
+        title: "Agent & health probe.",
+        text: "Run local Profile Agents with live SSE step_started/task_finished streams, non-JSON diagnostics, and /agent/config/health checks.",
+      },
+      {
+        icon: KeyRound,
+        title: "Origin-pinned Vault.",
+        text: "Store encrypted credentials and TOTP secrets injected locally only on matching origins—never exposed to LLM prompts.",
+      },
+    ],
   },
   {
     n: "06",
-    icon: Globe2,
-    title: "Geo identities.",
-    text: "Bundle timezone, Accept-Language, GPS coordinates, and claimed OS—with optional sync to verified proxy egress country.",
-  },
-  {
-    n: "07",
-    icon: Cable,
-    title: "Proxy route locks.",
-    text: "Attach HTTP CONNECT or SOCKS5h proxies with encrypted write-only credentials, Require proxy locks, and verified egress IP capture.",
-  },
-  {
-    n: "08",
-    icon: Archive,
-    title: "Portable archives.",
-    text: "Export stopped profiles (with settings, staged cookies, and route locks) to archives, inspect manifests, and import cleanly.",
-  },
-  {
-    n: "09",
-    icon: KeyRound,
-    title: "Origin-pinned Vault.",
-    text: "Store encrypted credentials and TOTP secrets injected locally only on matching origins—never exposed to LLM prompts.",
-  },
-  {
-    n: "10",
-    icon: Activity,
-    title: "Agent & health probe.",
-    text: "Run local Profile Agents with live SSE step_started/task_finished streams, non-JSON diagnostics, and /agent/config/health checks.",
-  },
-  {
-    n: "11",
     icon: Radio,
-    title: "Sessions & Playbooks.",
-    text: "Use 14 typed CDP verbs, filtered JSON/HTTP Network Taps, and record-and-replay Hybrid Playbooks with quarantined selector heals.",
-  },
-  {
-    n: "12",
-    icon: TerminalSquare,
-    title: "63 MCP tools & Fleets.",
-    text: "Connect Claude Desktop, Cursor, or Codex over stdio MCP, orchestrate Fleet Batches, and mint profile-scoped hlw_tok_ API tokens.",
+    title: "Automation",
+    summary:
+      "Script, record and scale browser work from the tools you already use.",
+    items: [
+      {
+        icon: Radio,
+        title: "Sessions & Playbooks.",
+        text: "Use 14 typed CDP verbs, filtered JSON/HTTP Network Taps, and record-and-replay Hybrid Playbooks with quarantined selector heals.",
+      },
+      {
+        icon: TerminalSquare,
+        title: "63 MCP tools & Fleets.",
+        text: "Connect Claude Desktop, Cursor, or Codex over stdio MCP, orchestrate Fleet Batches, and mint profile-scoped hlw_tok_ API tokens.",
+      },
+    ],
   },
 ];
 
@@ -832,7 +872,7 @@ function AutomationShowcase() {
       className="deep-section automation-section"
       id="automation"
       style={{
-        backgroundImage: `linear-gradient(180deg, #0b0e19 0%, rgba(11,14,25,.66) 14%, rgba(11,14,25,.48) 50%, rgba(11,14,25,.70) 86%, #0b0e19 100%), radial-gradient(circle at 26% 42%, rgba(11,14,25,.18) 0%, rgba(11,14,25,.78) 68%), url(${emblemBg})`,
+        backgroundImage: `linear-gradient(180deg, var(--night) 0%, color-mix(in srgb, var(--night) 66%, transparent) 14%, color-mix(in srgb, var(--night) 48%, transparent) 50%, color-mix(in srgb, var(--night) 70%, transparent) 86%, var(--night) 100%), radial-gradient(circle at 26% 42%, color-mix(in srgb, var(--night) 18%, transparent) 0%, color-mix(in srgb, var(--night) 78%, transparent) 68%), url(${emblemBg})`,
       }}
     >
       <div className="section-wrap">
@@ -983,8 +1023,9 @@ function AutomationShowcase() {
 }
 
 function Availability() {
-  const [platform, setPlatform] = useState<"macOS" | "Windows">("macOS");
-  const selected = DOWNLOADS[platform];
+  // Only macOS has a build, so the card shows macOS and notes Windows rather
+  // than offering a toggle for a platform with nothing to download.
+  const selected = DOWNLOADS.macOS;
 
   return (
     <section id="availability" className="availability">
@@ -1016,31 +1057,8 @@ function Availability() {
             </span>
           </div>
           <p className="purchase-kicker">THE HOLLOW WORKSPACE</p>
-          <div
-            className="platform-selector"
-            role="group"
-            aria-label="Choose a platform"
-          >
-            {(["macOS", "Windows"] as const).map(option => (
-              <button
-                key={option}
-                type="button"
-                className={
-                  platform === option
-                    ? "platform-option active"
-                    : "platform-option"
-                }
-                aria-pressed={platform === option}
-                onClick={() => setPlatform(option)}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
-          <h3>Hollow for {platform}</h3>
-          <p className="purchase-sub" aria-live="polite">
-            {selected.subtitle}
-          </p>
+          <h3>Hollow for macOS</h3>
+          <p className="purchase-sub">{selected.subtitle}</p>
           <div className="purchase-divider" />
           <div className="purchase-line">
             <span>Package</span>
@@ -1054,30 +1072,25 @@ function Availability() {
             <span>Planned access</span>
             <strong>Access key</strong>
           </div>
-          {DOWNLOADS[platform].href ? (
-            <>
-              <a
-                className="button primary purchase-download"
-                href={DOWNLOADS.macOS.href}
-                download={DOWNLOADS.macOS.filename}
-              >
-                <span>{DOWNLOADS.macOS.label}</span>
-                <Download size={17} />
-              </a>
-              <details className="gatekeeper-steps">
-                <summary>How to open an unsigned app on macOS</summary>
-                <ol>
-                  {GATEKEEPER_STEPS.map(step => (
-                    <li key={step}>{step}</li>
-                  ))}
-                </ol>
-              </details>
-            </>
-          ) : (
-            <p className="purchase-unavailable" role="note">
-              {DOWNLOADS.Windows.label}
-            </p>
-          )}
+          <a
+            className="button primary purchase-download"
+            href={DOWNLOADS.macOS.href}
+            download={DOWNLOADS.macOS.filename}
+          >
+            <span>{DOWNLOADS.macOS.label}</span>
+            <Download size={17} />
+          </a>
+          <details className="gatekeeper-steps" id="open-unsigned">
+            <summary>How to open an unsigned app on macOS</summary>
+            <ol>
+              {GATEKEEPER_STEPS.map(step => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          </details>
+          <p className="purchase-unavailable" role="note">
+            Windows coming later. {DOWNLOADS.Windows.subtitle}
+          </p>
           {EARLY_ACCESS_FORM_ENABLED ? (
             <EarlyAccessForm
               onSubmit={async () => {
@@ -1106,14 +1119,14 @@ function Home() {
         <section
           className="hero"
           style={{
-            backgroundImage: `linear-gradient(90deg, rgba(8,11,23,.34), rgba(8,11,23,.06)), url(${hero})`,
+            backgroundImage: `linear-gradient(90deg, color-mix(in srgb, var(--night) 34%, transparent), color-mix(in srgb, var(--night) 6%, transparent)), url(${hero})`,
           }}
         >
           <div className="hero-inner section-wrap">
             <div className="hero-copy">
               <span className="eyebrow">
-                <span className="eyebrow-dot" /> ISOLATED BROWSER WORKSPACE ·
-                COHERENCE DIAGNOSTICS &amp; AI AUTOMATION
+                <span className="eyebrow-dot" /> ISOLATED BROWSER PROFILES FOR
+                MAC
               </span>
               <h1>
                 Your browser.
@@ -1121,10 +1134,10 @@ function Home() {
                 <span>Your identity.</span>
               </h1>
               <p>
-                Shape isolated browser profiles with custom user agents,
-                hardware &amp; WebGL footprints, 10-gate coherence diagnostics,
-                encrypted cookies, built-in AI agents and 63 MCP tools—all in
-                one local-first workspace.
+                Keep separate browser profiles, each with its own fingerprint
+                settings, proxy and cookies, check them before you launch, and
+                let AI agents use them, all in one local-first workspace on your
+                Mac.
               </p>
               <div className="hero-actions">
                 <a
@@ -1134,24 +1147,25 @@ function Home() {
                 >
                   <Download size={16} /> {DOWNLOADS.macOS.label}
                 </a>
-                <a href="#availability" className="button secondary">
-                  {EARLY_ACCESS_FORM_ENABLED
-                    ? "Join early access"
-                    : "Availability"}
-                </a>
-                <a href="#profile-settings" className="text-link">
-                  Explore profile settings <ArrowUpRight size={16} />
+                <a href="#inside" className="button secondary">
+                  See how it works
                 </a>
               </div>
               <div className="hero-note">
-                <span className="status-dot" /> Unsigned preview{" "}
-                <span className="note-separator" /> macOS, Apple silicon{" "}
+                <span className="status-dot" /> Unsigned preview for Apple
+                silicon <span className="note-separator" />{" "}
+                <a
+                  href="#open-unsigned"
+                  onClick={() => {
+                    // Jumping to a closed <details> would hide the steps.
+                    const steps = document.getElementById("open-unsigned");
+                    if (steps instanceof HTMLDetailsElement) steps.open = true;
+                  }}
+                >
+                  How to open it
+                </a>{" "}
                 <span className="note-separator" /> Windows coming later
               </div>
-            </div>
-            <div className="hero-index" aria-hidden="true">
-              <span>HOLLOW / 001</span>
-              <span>MAKE ROOM FOR MORE</span>
             </div>
           </div>
         </section>
@@ -1172,7 +1186,7 @@ function Home() {
         <div
           className="midpage-stage"
           style={{
-            backgroundImage: `linear-gradient(180deg, #0b0e19 0%, rgba(11,14,25,.56) 15%, rgba(11,14,25,.28) 54%, rgba(11,14,25,.58) 84%, #0b0e19 100%), radial-gradient(circle at 72% 62%, rgba(11,14,25,.76) 0%, rgba(11,14,25,.22) 62%), url(${midpageOrbit})`,
+            backgroundImage: `linear-gradient(180deg, var(--night) 0%, color-mix(in srgb, var(--night) 56%, transparent) 15%, color-mix(in srgb, var(--night) 28%, transparent) 54%, color-mix(in srgb, var(--night) 58%, transparent) 84%, var(--night) 100%), radial-gradient(circle at 72% 62%, color-mix(in srgb, var(--night) 76%, transparent) 0%, color-mix(in srgb, var(--night) 22%, transparent) 62%), url(${midpageOrbit})`,
           }}
         >
           <section id="capabilities" className="capabilities">
@@ -1194,21 +1208,39 @@ function Home() {
                 </p>
               </div>
               <div className="cap-grid">
-                {capabilities.map(({ n, icon: Icon, title, text }) => (
-                  <article className="cap-card" key={n}>
-                    <div className="cap-top">
-                      <span className="cap-icon">
-                        <Icon size={21} strokeWidth={1.5} />
-                      </span>
-                      <span>{n} / 12</span>
-                    </div>
-                    <h3>{title}</h3>
-                    <p>{text}</p>
-                    <span className="cap-arrow">
-                      <ArrowUpRight size={17} />
-                    </span>
-                  </article>
-                ))}
+                {capabilityGroups.map(
+                  ({ n, icon: GroupIcon, title, summary, items }) => (
+                    <article
+                      className="cap-card"
+                      key={n}
+                      aria-labelledby={`cap-group-${n}`}
+                    >
+                      <div className="cap-top">
+                        <span className="cap-icon" aria-hidden="true">
+                          <GroupIcon size={21} strokeWidth={1.5} />
+                        </span>
+                        <span aria-hidden="true">{n} / 06</span>
+                      </div>
+                      <h3 id={`cap-group-${n}`}>{title}</h3>
+                      <p className="cap-summary">{summary}</p>
+                      <ul className="cap-items">
+                        {items.map(({ icon: Icon, title: itemTitle, text }) => (
+                          <li key={itemTitle}>
+                            <h4>
+                              <Icon
+                                size={14}
+                                strokeWidth={1.6}
+                                aria-hidden="true"
+                              />
+                              {itemTitle}
+                            </h4>
+                            <p>{text}</p>
+                          </li>
+                        ))}
+                      </ul>
+                    </article>
+                  )
+                )}
               </div>
               <div className="cap-foot">
                 <span>
@@ -1249,6 +1281,7 @@ function Home() {
           </section>
         </div>
         <Availability />
+        <ProfileSettingsSpecsSection />
         <section className="faq section-wrap" id="questions">
           <div>
             <span className="eyebrow">
@@ -1275,7 +1308,6 @@ function Home() {
             ))}
           </div>
         </section>
-        <ProfileSettingsSpecsSection />
       </main>
       <footer className="footer">
         <div className="section-wrap">

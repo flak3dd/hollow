@@ -1280,6 +1280,19 @@ struct WireContractTests {
         #expect(fix.report.shortReport.contains("89.5/100"))
     }
 
+    @Test("Coherence fix paths: fix-all, one finding, and unsafe ids refused")
+    func coherenceFixPaths() {
+        let pid = "a96ec6ce-0d44-46cb-ba44-5bf05aac9747"
+        #expect(APIClient.coherenceFixPath(profileId: pid, finding: nil) == "/profiles/\(pid)/coherence/fix")
+        #expect(
+            APIClient.coherenceFixPath(profileId: pid, finding: "hide_automation_disabled")
+                == "/profiles/\(pid)/coherence/fix/hide_automation_disabled"
+        )
+        for bad in ["", "../stop", "a/b", "Hide", "x?y=1", String(repeating: "a", count: 65)] {
+            #expect(APIClient.coherenceFixPath(profileId: pid, finding: bad) == nil, "\(bad)")
+        }
+    }
+
     @Test("ProxyTestReport decodes full multi-stage probe payload")
     func decodesProxyTestReport() throws {
         let json = Data(#"""

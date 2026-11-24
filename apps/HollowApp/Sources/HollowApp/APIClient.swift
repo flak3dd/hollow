@@ -208,13 +208,25 @@ struct APIClient: Sendable {
         )
     }
 
-    /// Automatically repairs auto-fixable browser coherence & hygiene settings and returns the refreshed report.
-    func fixCoherence(profileId: String) async throws -> CoherenceFixResult {
-        try await send(
-            path: "/profiles/\(profileId)/coherence/fix",
-            method: "POST",
-            body: Optional<Data>.none
-        )
+    /// Automatically repairs auto-fixable browser coherence & hygiene settings and returns the
+    /// refreshed report. With `finding`, repairs only that finding and leaves the rest alone.
+    func fixCoherence(profileId: String, finding: String? = nil) async throws -> CoherenceFixResult {
+        guard let path = Self.coherenceFixPath(profileId: profileId, finding: finding) else {
+            throw HollowAPIError.transport("That finding can't be fixed from here.")
+        }
+        return try await send(path: path, method: "POST", body: Optional<Data>.none)
+    }
+
+    /// `/profiles/{id}/coherence/fix`, or `/fix/{finding}` for one finding. Finding ids are
+    /// snake_case words; anything else is refused rather than put into a URL path.
+    static func coherenceFixPath(profileId: String, finding: String?) -> String? {
+        let base = "/profiles/\(profileId)/coherence/fix"
+        guard let finding else { return base }
+        let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789_")
+        guard !finding.isEmpty, finding.count <= 64, finding.allSatisfy({ allowed.contains($0) }) else {
+            return nil
+        }
+        return "\(base)/\(finding)"
     }
 
     /// Selectively purges WAF clearance cookies (`cf_clearance`, `_abck`, `datadome`, `_px3`,

@@ -32,6 +32,7 @@ struct ProxiesView: View {
     @State private var query = ""
     @State private var quickPasteText = ""
     @State private var quickPasteError = false
+    @State private var quickPasteOpen = false
     /// Drives initial keyboard focus when a launch failure sent the user here
     /// to re-enter one specific proxy's credentials.
     private enum Field { case username, password }
@@ -360,10 +361,16 @@ struct ProxiesView: View {
                 .padding(.horizontal, 18)
                 .padding(.top, 14)
             }
+            // The last test result stays pinned above the scrolling editor so it
+            // is visible while the fields it talks about are being changed.
+            testResultCard(draft)
+                .frame(maxWidth: 760, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header(draft.wrappedValue)
-                    testResultCard(draft)
                     quickPasteCard(draft)
                     endpointCard(draft)
                     credentialsCard(draft)
@@ -425,42 +432,15 @@ struct ProxiesView: View {
                     .help("Dismiss test result")
                 }
 
-                Text(report.message)
-                    .font(Typo.small)
-                    .foregroundStyle(Palette.textDim)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-
-                HStack(spacing: 8) {
-                    probePill("TCP", ok: report.tcpOk)
-                    probePill(report.authUsed ? "Tunnel + Auth" : "Tunnel", ok: report.tunnelOk)
-                    if let matched = report.expectationsMatched {
-                        probePill("Expectations", ok: matched)
-                    }
-                }
-
                 if let egress = report.egress {
                     let loc = [egress.city, egress.country]
                         .compactMap { $0 }
                         .filter { !$0.isEmpty }
                         .joined(separator: ", ")
-                    HStack(spacing: 12) {
-                        Text("Exit \(egress.ip)")
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.text)
-                            .textSelection(.enabled)
-                        if !loc.isEmpty {
-                            Text(loc)
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textDim)
-                        }
-                        if let asn = egress.asn, !asn.isEmpty {
-                            Text(asn)
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-                                .lineLimit(1)
-                        }
-                    }
+                    Text(loc.isEmpty ? "Exit \(egress.ip)" : "Exit \(egress.ip) · \(loc)")
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.text)
+                        .textSelection(.enabled)
                 }
 
                 HStack(spacing: 8) {
@@ -470,22 +450,48 @@ struct ProxiesView: View {
                         Button("Use \(country) as expected country") {
                             draft.wrappedValue.expectedCountry = country
                         }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        .buttonStyle(.link)
                     }
                     if report.stage == "tunnel" && report.message.contains("HTTP CONNECT") && draft.wrappedValue.kind == .socks5 {
                         Button("Switch to HTTP CONNECT") {
                             draft.wrappedValue.kind = .http
                             draft.wrappedValue.socksRemoteDns = false
                         }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        .buttonStyle(.link)
                     } else if report.stage == "tunnel" && report.message.contains("SOCKS5") && draft.wrappedValue.kind == .http {
                         Button("Switch to SOCKS5") {
                             draft.wrappedValue.kind = .socks5
                             draft.wrappedValue.socksRemoteDns = true
                         }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        .buttonStyle(.link)
                     }
                 }
+
+                DisclosureGroup("Details") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(report.message)
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                        HStack(spacing: 8) {
+                            probePill("TCP", ok: report.tcpOk)
+                            probePill(report.authUsed ? "Tunnel + Auth" : "Tunnel", ok: report.tunnelOk)
+                            if let matched = report.expectationsMatched {
+                                probePill("Expectations", ok: matched)
+                            }
+                        }
+                        if let asn = report.egress?.asn, !asn.isEmpty {
+                            Text(asn)
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textFaint)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -517,8 +523,9 @@ struct ProxiesView: View {
     }
 
     private func quickPasteCard(_ draft: Binding<ProxyDraft>) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Quick paste")
+        // Open for a new proxy, where pasting a line is the fastest start; folded
+        // for an existing one so it doesn't compete with the endpoint form.
+        DisclosureGroup(isExpanded: Binding(get: { isNew || quickPasteOpen }, set: { quickPasteOpen = $0 })) {
             Card {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
@@ -542,12 +549,17 @@ struct ProxiesView: View {
                             .font(Typo.small)
                             .foregroundStyle(Palette.failed)
                     } else {
-                        Text("Paste a proxy line to fill the endpoint and any supplied credentials. Text entered here is visible until parsed.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textFaint)
+                        InfoHint(
+                            summary: "Fills the endpoint and any credentials in the line.",
+                            detail: "Paste a proxy line to fill the endpoint and any supplied credentials. Text entered here is visible until parsed.",
+                            tint: Palette.textFaint
+                        )
                     }
                 }
             }
+            .padding(.top, 8)
+        } label: {
+            SectionLabel(text: "Quick paste")
         }
     }
 
@@ -572,10 +584,10 @@ struct ProxiesView: View {
                     .font(Typo.small)
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Saving updates the library entry. Running sessions do not automatically adopt changes; relaunch a profile to use the saved settings.")
-                    .font(Typo.small)
-                    .foregroundStyle(Palette.textDim)
-                    .fixedSize(horizontal: false, vertical: true)
+                InfoHint(
+                    summary: "Running profiles pick up changes after a relaunch.",
+                    detail: "Saving updates the library entry. Running sessions do not automatically adopt changes; relaunch a profile to use the saved settings."
+                )
             }
         }
     }
@@ -678,10 +690,10 @@ struct ProxiesView: View {
 
                     if hadStored {
                         if keepingStored {
-                            Text("Stored username and password cannot be displayed, but will be preserved when saving or testing. Type a new pair above to replace them, or turn off the toggle to remove them.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textDim)
-                                .fixedSize(horizontal: false, vertical: true)
+                            InfoHint(
+                                summary: "Stored credentials are kept but can’t be shown.",
+                                detail: "Stored username and password cannot be displayed, but will be preserved when saving or testing. Type a new pair above to replace them, or turn off the toggle to remove them."
+                            )
                         } else if !typingReplacement {
                             HStack(spacing: 6) {
                                 Image(systemName: "exclamationmark.triangle.fill")
@@ -722,9 +734,11 @@ struct ProxiesView: View {
                             .accessibilityLabel("Expected egress IP")
                             .frame(maxWidth: 320)
                     }
-                    Text("Verified against the proxy’s live egress when a profile launches. Expected country also powers ‘Match language & timezone to proxy country’.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
+                    InfoHint(
+                        summary: "Checked against the proxy’s real exit when a profile launches.",
+                        detail: "Verified against the proxy’s live egress when a profile launches. Expected country also powers ‘Match language & timezone to proxy country’.",
+                        tint: Palette.textFaint
+                    )
                 }
             }
         }
