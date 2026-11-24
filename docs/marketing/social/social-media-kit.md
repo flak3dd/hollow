@@ -77,7 +77,7 @@
 ### X / Twitter (`@hollowbrowser`)
 - **Display Name:** `Hollow Browser`
 - **Bio (156 chars):** `Local-first anti-detect browser + autonomous AI workspace. 10-gate coherence auditor, 63 MCP tools, Keychain-sealed secrets. Unlimited profiles. $9.99/mo.`
-- **Link:** `https://hollowbrowser.com?utm_source=x&utm_medium=bio&utm_campaign=launch`
+- **Link:** `https://hollowbrowser.com/?utm_source=x&utm_medium=bio&utm_campaign=launch_2026`
 - **Pinned Post:** Thread #1 from [x-twitter-threads.md](file:///Users/adminuser/hollow/docs/marketing/social/x-twitter-threads.md) + `x-launch-hero-16x9.png`.
 
 ### LinkedIn Company Page
@@ -93,7 +93,7 @@
   ⬡ Unlimited local profiles · 63 MCP tools
   ↓ Early access
   ```
-- **Link:** `https://hollowbrowser.com/?utm_source=instagram&utm_medium=bio&utm_campaign=launch#availability`
+- **Link:** `https://hollowbrowser.com/?utm_source=instagram&utm_medium=bio&utm_campaign=launch_2026#availability`
 
 ### TikTok / YouTube Shorts (`@hollowbrowser`)
 - **Bio (80/80 chars):** `Local-first anti-detect browser + AI agents for Mac. 63 MCP tools ↓ Early access`
@@ -117,11 +117,11 @@
 
 | Channel | Campaign URL |
 | --- | --- |
-| X/Twitter Bio | `https://hollowbrowser.com/?utm_source=x&utm_medium=social&utm_campaign=bio` |
+| X/Twitter Bio | `https://hollowbrowser.com/?utm_source=x&utm_medium=bio&utm_campaign=launch_2026` |
 | X/Twitter Launch Thread | `https://hollowbrowser.com/?utm_source=x&utm_medium=thread&utm_campaign=launch_2026#availability` |
 | LinkedIn Feed / Carousel | `https://hollowbrowser.com/?utm_source=linkedin&utm_medium=organic&utm_campaign=launch_2026#availability` |
 | Instagram / Reels | `https://hollowbrowser.com/?utm_source=instagram&utm_medium=reels&utm_campaign=launch_2026#availability` |
 | TikTok / Shorts | `https://hollowbrowser.com/?utm_source=tiktok&utm_medium=short&utm_campaign=launch_2026#availability` |
-| Product Hunt | `https://hollowbrowser.com/?utm_source=producthunt&utm_medium=launch&utm_campaign=ph_day#availability` |
+| Product Hunt | `https://hollowbrowser.com/?utm_source=producthunt&utm_medium=launch&utm_campaign=launch_2026#availability` |
 | Hacker News | `https://hollowbrowser.com/?utm_source=hackernews&utm_medium=showhn&utm_campaign=launch_2026` |
 | Reddit | `https://hollowbrowser.com/?utm_source=reddit&utm_medium=community&utm_campaign=launch_2026#availability` |
