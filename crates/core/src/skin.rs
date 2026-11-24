@@ -52,6 +52,8 @@ impl Skin {
             ("--skin-accent", self.accent.name()),
             ("--radius", self.radius.px()),
             ("--pad", self.density.pad()),
+            ("--pad-y", self.density.pad_y()),
+            ("--pad-x", self.density.pad_x()),
             ("--row-gap", self.density.row_gap()),
             ("--font", self.density.font()),
         ]
@@ -277,6 +279,23 @@ impl Density {
         match self {
             Density::Compact => "10px 12px",
             Density::Comfortable => "16px 18px",
+        }
+    }
+
+    /// The two halves of [`Density::pad`], for shorthands that set one side.
+    /// `--pad` is two values, so `padding: 0 var(--pad)` would be four values
+    /// with the wrong meaning (or, with three, invalid and dropped).
+    const fn pad_y(self) -> &'static str {
+        match self {
+            Density::Compact => "10px",
+            Density::Comfortable => "16px",
+        }
+    }
+
+    const fn pad_x(self) -> &'static str {
+        match self {
+            Density::Compact => "12px",
+            Density::Comfortable => "18px",
         }
     }
 
