@@ -221,6 +221,9 @@ fn router_with_schedules(
     // exchange for native `HollowApp` panel launches.
     let panel = Router::<AppState>::new()
         .route("/", get(panel_document))
+        // Browsers ask for this on every panel load; answer "no icon" rather
+        // than a 404 in the console.
+        .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
         .route("/panel/exchange", post(panel_exchange))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -3090,6 +3093,14 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&res.1).unwrap();
         assert_eq!(v["code"], "invalid_body", "{}", res.1);
         assert!(v["error"].as_str().unwrap().contains("name"), "{}", res.1);
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_favicon_request_is_answered_without_a_token() {
+        let (handle, _, _dir) = boot().await;
+        let (status, _, _) = raw_get(handle.local_addr(), "/favicon.ico").await;
+        assert_eq!(status, 204);
         handle.shutdown().await;
     }
 
