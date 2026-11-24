@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Activity,
   Archive,
@@ -25,11 +25,12 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import { EARLY_ACCESS_FORM_ENABLED, EarlyAccessForm } from "@/components/EarlyAccessForm";
+import { useDocumentMeta } from "@/lib/document-meta";
 
-const logo = "/manus-storage/hollow-icon-master_e4d60f04.png";
+const logo = "/manus-storage/hollow-icon-128.webp";
 const hero = "/manus-storage/hollow-promo-hero.webp";
 const emblemBg = "/manus-storage/hollow-emblem-bg.webp";
-const midpageOrbit = "/hollow-midpage-orbit.jpg";
+const midpageOrbit = "/hollow-midpage-orbit.webp";
 
 // Only builds that open on the stated platform are offered for download.
 // macOS: unsigned developer preview (ad-hoc signed, not notarised), Apple silicon only.
@@ -205,6 +206,7 @@ const automationScreens = [
     description:
       "See a complete multi-step run inside Berlin Research · Win11: entering a plain-English task with Local Ollama Vision (qwen2.5-vl:32b), dispatching through hollow-api, navigating to ipinfo.io/json over Berlin Residential SOCKS5h, extracting egress metadata, and verifying WebGL signals with 0 discrepancies.",
     video: "/manus-storage/hollow-agent-demo.mp4",
+    captions: "/captions/hollow-agent-demo.en.vtt",
     poster: "/manus-storage/hollow-agent-demo-poster.webp",
     image: "/manus-storage/hollow-agent-demo-poster.webp",
     alt: "Split-screen walkthrough of Hollow's built-in Profile Agent driving an isolated Chromium session to verify Berlin SOCKS5h egress IP and WebGL signals",
@@ -219,6 +221,7 @@ const automationScreens = [
     description:
       "Watch Tokyo Storefront · macOS sign into a portal using origin-pinned Vault placeholders ({{secret:portal_email}}, {{secret:portal_pass}}) injected locally by hollow-api so the vision model never sees plaintext passwords—then pause cleanly in awaiting_human for a 6-digit 2FA code before resuming and saving 14 isolated session cookies.",
     video: "/manus-storage/hollow-login-demo.mp4",
+    captions: "/captions/hollow-login-demo.en.vtt",
     poster: "/manus-storage/hollow-login-demo-poster.webp",
     image: "/manus-storage/hollow-login-demo-poster.webp",
     alt: "Split-screen walkthrough of Hollow automating a website login with origin-pinned Vault secrets, pausing for 2FA human handoff, and verifying the authenticated dashboard",
@@ -233,6 +236,7 @@ const automationScreens = [
     description:
       "Describe a goal in plain English (⌘↩ to run) or launch from icon-equipped starter recipes (Audit fingerprint, Verify egress IP, Summarize page, Extract links). hollow-api streams live step_started, step_recorded, and terminal task_finished SSE events, surfaces full HTTP status and body previews if an upstream model returns non-JSON, redacts credentials, and saves prompt history.",
     video: "/manus-storage/hollow-profile-agent-demo.mp4",
+    captions: "/captions/hollow-profile-agent-demo.en.vtt",
     poster: "/manus-storage/hollow-profile-agent-demo-poster.webp",
     image: "/manus-storage/hollow-profile-agent-demo-poster.webp",
     alt: "Video walkthrough of Hollow's Profile Agent running an Extract links recipe, surviving a tab switch, and outputting structured JSON",
@@ -247,6 +251,7 @@ const automationScreens = [
     description:
       "Configure any OpenAI-compatible endpoint—local Ollama, LM Studio, or vLLM alongside hosted OpenRouter or OpenAI—with write-only stored API keys. Run a one-click Endpoint Health Probe (/agent/config/health) to verify reachability, latency, and JSON compliance before starting tasks, switch active endpoints in one click, or dispatch hosted tasks via Browser Use Cloud V4.",
     video: "/manus-storage/hollow-model-hub-demo.mp4",
+    captions: "/captions/hollow-model-hub-demo.en.vtt",
     poster: "/manus-storage/hollow-model-hub-demo-poster.webp",
     image: "/manus-storage/hollow-model-hub-demo-poster.webp",
     alt: "Video walkthrough of Hollow's Model and Provider Hub adding an LM Studio local vision endpoint, switching to OpenRouter Sonnet, and showing Browser Use Cloud V4",
@@ -579,6 +584,52 @@ function ProfileSettingsSpecsSection() {
   );
 }
 
+
+function ShowcaseVideo({
+  item,
+}: {
+  item: (typeof automationScreens)[number];
+}) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const [started, setStarted] = useState(false);
+
+  const playDemo = () => {
+    const el = ref.current;
+    if (!el) return;
+    void el.play();
+    setStarted(true);
+  };
+
+  return (
+    <div className="showcase-video-wrap">
+      <video
+        ref={ref}
+        key={item.video}
+        className="showcase-video"
+        src={item.video}
+        poster={item.poster}
+        preload="none"
+        muted
+        loop
+        playsInline
+        controls={started}
+        aria-label={item.alt}
+        aria-describedby={`${item.id}-walkthrough`}
+        onPlay={() => setStarted(true)}
+      >
+        {"captions" in item && item.captions ? (
+          <track kind="captions" srcLang="en" label="English" src={item.captions} />
+        ) : null}
+      </video>
+      {started ? null : (
+        <button type="button" className="showcase-play" onClick={playDemo}>
+          Play demo
+        </button>
+      )}
+    </div>
+  );
+}
+
 function AutomationShowcase() {
   const [active, setActive] = useState(0);
   const item = automationScreens[active];
@@ -629,7 +680,7 @@ function AutomationShowcase() {
             <div className="gallery-detail">
               <span className="tiny-label">AUTOMATION / {item.number}</span>
               <h3>{item.title}</h3>
-              <p>{item.description}</p>
+              <p id={`${item.id}-walkthrough`}>{item.description}</p>
               <div className="chip-row">
                 {item.chips.map((chip) => (
                   <span className="spec-chip" key={chip}>
@@ -653,18 +704,7 @@ function AutomationShowcase() {
             </div>
             <div className="gallery-image showcase-image">
               {"video" in item && item.video ? (
-                <video
-                  key={item.video}
-                  className="showcase-video"
-                  src={item.video}
-                  poster={item.poster}
-                  autoPlay
-                  muted
-                  loop
-                  playsInline
-                  controls
-                  aria-label={item.alt}
-                />
+                <ShowcaseVideo item={item} />
               ) : (
                 <img src={item.image} alt={item.alt} loading="lazy" decoding="async" />
               )}
@@ -826,6 +866,7 @@ function Availability() {
 }
 
 function Home() {
+  useDocumentMeta("/");
   return (
     <div id="top" className="site">
       <a className="skip-link" href="#main">

@@ -1,0 +1,10 @@
+WEBVTT
+
+00:00.000 --> 00:06.000
+Vault-backed website login with human 2FA handoff.
+
+00:06.000 --> 00:14.000
+Tokyo Storefront · macOS signs into a portal using origin-pinned Vault placeholders injected locally by hollow-api, so the vision model never sees plaintext passwords.
+
+00:14.000 --> 00:20.000
+The run pauses in awaiting_human for a 6-digit 2FA code, then resumes and saves 14 isolated session cookies.
