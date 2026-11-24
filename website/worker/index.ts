@@ -5,6 +5,7 @@ import {
   WELL_KNOWN_STATIC_PATHS,
   applyRouteHtml,
   ensureFacebookTags,
+  ensureGoogleTag,
   isDocumentPath,
   isKnownHtmlRoute,
   isMacAlias,
@@ -100,12 +101,15 @@ export const CSP_POLICY = [
   "default-src 'self'",
   // Keep 'unsafe-inline': adding a script hash would make supporting
   // browsers ignore 'unsafe-inline' (CSP3), which would break other
-  // inline scripts already allowed by this policy.
-  "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://connect.facebook.net",
+  // inline scripts already allowed by this policy. Do not add 'unsafe-eval'.
+  // Google hosts are for container GTM-KDWF33G2 plus the Google Ads and
+  // Analytics tags that container loads (conversion beacons included).
+  "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://connect.facebook.net https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://pagead2.googlesyndication.com https://www.google.com",
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self' data:",
-  "img-src 'self' data: blob: https://www.facebook.com https://connect.facebook.net",
-  "connect-src 'self' https://cloudflareinsights.com https://www.facebook.com https://connect.facebook.net",
+  "img-src 'self' data: blob: https://www.facebook.com https://connect.facebook.net https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://*.g.doubleclick.net https://pagead2.googlesyndication.com https://www.google.com",
+  "connect-src 'self' https://cloudflareinsights.com https://www.facebook.com https://connect.facebook.net https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://*.g.doubleclick.net https://pagead2.googlesyndication.com https://ad.doubleclick.net https://www.google.com",
+  "frame-src https://www.googletagmanager.com",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "object-src 'none'",
@@ -163,7 +167,8 @@ function isKnownSpaRoute(pathname: string): boolean {
   return isKnownHtmlRoute(pathname);
 }
 
-const NOT_FOUND_HTML = ensureFacebookTags(`<!doctype html>
+const NOT_FOUND_HTML = ensureGoogleTag(
+  ensureFacebookTags(`<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -179,7 +184,8 @@ const NOT_FOUND_HTML = ensureFacebookTags(`<!doctype html>
   </main>
 </body>
 </html>
-`);
+`)
+);
 
 function notFoundDocument(): Response {
   return new Response(NOT_FOUND_HTML, {
