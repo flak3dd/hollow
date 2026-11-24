@@ -587,6 +587,50 @@ describe("cloudflare worker handler", () => {
       "Strict-Transport-Security: max-age=31536000; includeSubDomains"
     );
     expect(headers).toContain(CSP_POLICY);
+    expect(CSP_POLICY).toContain("https://connect.facebook.net");
+    expect(CSP_POLICY).toContain("https://www.facebook.com");
+    expect(CSP_POLICY).toMatch(
+      /script-src[^;]*https:\/\/connect\.facebook\.net/
+    );
+    expect(CSP_POLICY).toMatch(/img-src[^;]*https:\/\/www\.facebook\.com/);
+    expect(CSP_POLICY).toMatch(/img-src[^;]*https:\/\/connect\.facebook\.net/);
+    expect(CSP_POLICY).toMatch(/connect-src[^;]*https:\/\/www\.facebook\.com/);
+    expect(CSP_POLICY).toMatch(
+      /connect-src[^;]*https:\/\/connect\.facebook\.net/
+    );
+    expect(CSP_POLICY).toContain("https://www.googletagmanager.com");
+    expect(CSP_POLICY).toContain("https://www.google-analytics.com");
+    expect(CSP_POLICY).toContain("https://*.google-analytics.com");
+    expect(CSP_POLICY).toContain("https://*.analytics.google.com");
+    expect(CSP_POLICY).toContain("https://www.googleadservices.com");
+    expect(CSP_POLICY).toContain("https://googleads.g.doubleclick.net");
+    expect(CSP_POLICY).toContain("https://pagead2.googlesyndication.com");
+    expect(CSP_POLICY).toContain("https://ad.doubleclick.net");
+    expect(CSP_POLICY).toMatch(
+      /script-src[^;]*https:\/\/www\.googletagmanager\.com/
+    );
+    expect(CSP_POLICY).toMatch(
+      /script-src[^;]*https:\/\/www\.google-analytics\.com/
+    );
+    expect(CSP_POLICY).toMatch(
+      /script-src[^;]*https:\/\/www\.googleadservices\.com/
+    );
+    expect(CSP_POLICY).toMatch(
+      /img-src[^;]*https:\/\/www\.googletagmanager\.com/
+    );
+    expect(CSP_POLICY).toMatch(
+      /img-src[^;]*https:\/\/www\.google-analytics\.com/
+    );
+    expect(CSP_POLICY).toMatch(
+      /connect-src[^;]*https:\/\/www\.googleadservices\.com/
+    );
+    expect(CSP_POLICY).toMatch(
+      /connect-src[^;]*https:\/\/googleads\.g\.doubleclick\.net/
+    );
+    expect(CSP_POLICY).toMatch(
+      /frame-src[^;]*https:\/\/www\.googletagmanager\.com/
+    );
+    expect(CSP_POLICY).not.toContain("unsafe-eval");
     expect(headers).toContain("X-Robots-Tag: noindex, nofollow");
   });
 
