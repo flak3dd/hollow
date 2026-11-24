@@ -9,14 +9,18 @@ import Privacy from "../client/src/pages/Privacy";
 describe("homepage release information", () => {
   const markup = renderToStaticMarkup(createElement(Router, { ssrPath: "/" }, createElement(Home)));
 
-  it("offers direct macOS and Windows download links alongside platform selection", () => {
+  it("offers only the macOS preview download and labels Windows as coming later", () => {
     expect(markup).toContain('aria-label="Choose a platform"');
     expect(markup).toMatch(/aria-pressed="true">macOS<\/button>/);
     expect(markup).toMatch(/aria-pressed="false">Windows<\/button>/);
     expect(markup).toContain('href="/downloads/Hollow-macOS.zip"');
-    expect(markup).toContain('href="/downloads/Hollow-Windows-x64.zip"');
-    expect(markup).toContain("Download for macOS");
-    expect(markup).toContain("Download for Windows");
+    expect(markup).not.toContain("Hollow-Windows-x64.zip");
+    expect(markup).not.toContain("Download for Windows");
+    expect(markup).toContain("Download macOS preview");
+    expect(markup).toContain("Unsigned developer preview for Macs with Apple silicon");
+    expect(markup).toContain("How to open an unsigned app on macOS");
+    expect(markup).toContain("Windows coming later");
+    expect(markup).not.toContain("Direct download");
   });
 
   it("keeps planned subscription details visible", () => {

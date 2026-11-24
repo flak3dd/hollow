@@ -359,8 +359,9 @@ When set, launch:
   `Default/Preferences` before spawn, and
 - opens the URL as the first window (positional launch URL).
 
-New profiles default to `https://amiunique.org/` (fingerprint check). Clear the
-field for Chrome’s new-tab page. Older settings blobs that omit `homepage` keep
+New profiles default to `about:blank`, so launching a new profile contacts no
+third-party site. Set a URL (for example a fingerprint-check page) if you want
+one opened on launch, or clear the field for Chrome’s new-tab page. Older settings blobs that omit `homepage` keep
 `None` on upgrade (no surprise redirect). HollowApp → Profile → Browser (and
 Create Profile) expose the field.
 
@@ -542,8 +543,23 @@ silent success. Duplicate `Host` or `Authorization` headers are refused outright
 rather than resolved, since which copy wins is a guess about how whatever sits
 in front of the server will parse the same bytes.
 
-Rejections return the bare body `forbidden` and log the reason. Naming which
-check failed hands a prober a map of what to try next.
+A missing or wrong token is a `401` with `WWW-Authenticate: Bearer`, and both
+get the identical body, so a prober can't tell "no token" from "nearly right".
+A bad `Host`, duplicated headers or a scoped token without the capability are a
+`403`, because no token fixes them. The reason is logged, not returned: naming
+which check failed hands a prober a map of what to try next.
+
+### Error responses
+
+Every error body has the same shape: `{"error": "<sentence to show>", "code":
+"<stable machine code>"}`, for example `{"error": "No AI model is set up yet.
+…", "code": "model_not_configured"}`. Launch errors also repeat the sentence as
+`message` for older clients. An unreachable or broken upstream proxy at launch
+is a `502`; starting an agent task with no model set up is a `409` and no
+browser is opened. `PATCH /profiles/{id}` is a partial update (every key is
+optional, unknown keys are refused by name), and identity time zones must be
+IANA names such as `Australia/Melbourne`; the stored UTC offset is derived from
+the zone, daylight saving included.
 
 **What this does not defend:** malware already running as this user can read the
 token file. Nothing here stops that, and claiming otherwise would be worse than

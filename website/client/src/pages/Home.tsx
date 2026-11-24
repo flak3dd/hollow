@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Activity,
   Archive,
@@ -24,28 +24,40 @@ import {
   X,
 } from "lucide-react";
 import { Link } from "wouter";
+import { EARLY_ACCESS_FORM_ENABLED, EarlyAccessForm } from "@/components/EarlyAccessForm";
+import { useDocumentMeta } from "@/lib/document-meta";
 
-const logo = "/manus-storage/hollow-icon-master_e4d60f04.png";
+const logo = "/manus-storage/hollow-icon-128.webp";
 const hero = "/manus-storage/hollow-promo-hero.webp";
 const emblemBg = "/manus-storage/hollow-emblem-bg.webp";
-const midpageOrbit = "/hollow-midpage-orbit.jpg";
+const midpageOrbit = "/hollow-midpage-orbit.webp";
 
+// Only builds that open on the stated platform are offered for download.
+// macOS: unsigned developer preview (ad-hoc signed, not notarised), Apple silicon only.
+// Windows: not available yet, so there is deliberately no download link.
 const DOWNLOADS = {
   macOS: {
     href: "/downloads/Hollow-macOS.zip",
     filename: "Hollow-macOS.zip",
-    label: "Download for macOS",
-    subtitle: "Browser profiles, identity signals and cookie tools in a native macOS workspace.",
-    packageLabel: "Hollow.app (.zip)",
+    label: "Download macOS preview",
+    subtitle:
+      "Unsigned developer preview for Macs with Apple silicon (M1 or later). macOS will warn you the first time you open it.",
+    packageLabel: "Hollow.app (.zip), Apple silicon",
   },
   Windows: {
-    href: "/downloads/Hollow-Windows-x64.zip",
-    filename: "Hollow-Windows-x64.zip",
-    label: "Download for Windows",
-    subtitle: "Portable win-x64 desktop client with bundled .NET 10 runtime.",
-    packageLabel: "win-x64-portable (.zip)",
+    href: null,
+    filename: null,
+    label: "Windows: coming later",
+    subtitle: "The Windows version isn’t ready yet. There’s nothing to download for Windows today.",
+    packageLabel: "Not available yet",
   },
 } as const;
+
+const GATEKEEPER_STEPS = [
+  "Unzip Hollow-macOS.zip and move Hollow.app to Applications.",
+  "Control-click Hollow.app and choose Open.",
+  "If macOS still blocks it, open System Settings → Privacy & Security and click Open Anyway.",
+];
 
 const gallery = [
   {
@@ -194,6 +206,7 @@ const automationScreens = [
     description:
       "See a complete multi-step run inside Berlin Research · Win11: entering a plain-English task with Local Ollama Vision (qwen2.5-vl:32b), dispatching through hollow-api, navigating to ipinfo.io/json over Berlin Residential SOCKS5h, extracting egress metadata, and verifying WebGL signals with 0 discrepancies.",
     video: "/manus-storage/hollow-agent-demo.mp4",
+    captions: "/captions/hollow-agent-demo.en.vtt",
     poster: "/manus-storage/hollow-agent-demo-poster.webp",
     image: "/manus-storage/hollow-agent-demo-poster.webp",
     alt: "Split-screen walkthrough of Hollow's built-in Profile Agent driving an isolated Chromium session to verify Berlin SOCKS5h egress IP and WebGL signals",
@@ -208,6 +221,7 @@ const automationScreens = [
     description:
       "Watch Tokyo Storefront · macOS sign into a portal using origin-pinned Vault placeholders ({{secret:portal_email}}, {{secret:portal_pass}}) injected locally by hollow-api so the vision model never sees plaintext passwords—then pause cleanly in awaiting_human for a 6-digit 2FA code before resuming and saving 14 isolated session cookies.",
     video: "/manus-storage/hollow-login-demo.mp4",
+    captions: "/captions/hollow-login-demo.en.vtt",
     poster: "/manus-storage/hollow-login-demo-poster.webp",
     image: "/manus-storage/hollow-login-demo-poster.webp",
     alt: "Split-screen walkthrough of Hollow automating a website login with origin-pinned Vault secrets, pausing for 2FA human handoff, and verifying the authenticated dashboard",
@@ -222,6 +236,7 @@ const automationScreens = [
     description:
       "Describe a goal in plain English (⌘↩ to run) or launch from icon-equipped starter recipes (Audit fingerprint, Verify egress IP, Summarize page, Extract links). hollow-api streams live step_started, step_recorded, and terminal task_finished SSE events, surfaces full HTTP status and body previews if an upstream model returns non-JSON, redacts credentials, and saves prompt history.",
     video: "/manus-storage/hollow-profile-agent-demo.mp4",
+    captions: "/captions/hollow-profile-agent-demo.en.vtt",
     poster: "/manus-storage/hollow-profile-agent-demo-poster.webp",
     image: "/manus-storage/hollow-profile-agent-demo-poster.webp",
     alt: "Video walkthrough of Hollow's Profile Agent running an Extract links recipe, surviving a tab switch, and outputting structured JSON",
@@ -236,6 +251,7 @@ const automationScreens = [
     description:
       "Configure any OpenAI-compatible endpoint—local Ollama, LM Studio, or vLLM alongside hosted OpenRouter or OpenAI—with write-only stored API keys. Run a one-click Endpoint Health Probe (/agent/config/health) to verify reachability, latency, and JSON compliance before starting tasks, switch active endpoints in one click, or dispatch hosted tasks via Browser Use Cloud V4.",
     video: "/manus-storage/hollow-model-hub-demo.mp4",
+    captions: "/captions/hollow-model-hub-demo.en.vtt",
     poster: "/manus-storage/hollow-model-hub-demo-poster.webp",
     image: "/manus-storage/hollow-model-hub-demo-poster.webp",
     alt: "Video walkthrough of Hollow's Model and Provider Hub adding an LM Studio local vision endpoint, switching to OpenRouter Sonnet, and showing Browser Use Cloud V4",
@@ -321,7 +337,7 @@ const faqs = [
   { q: "How do Portable Profile Archives and the Origin-Pinned Secret Vault work?", a: "Stopped profiles can be exported to portable archives (preserving settings, fingerprint seeds, geo identities, staged cookies, and Require proxy locks) and inspected before import. The Secret Vault encrypts usernames, passwords, TOTP secrets, and tokens pinned to allowed origins so automation injects them locally without exposing plaintext to vision models." },
   { q: "How does cookie management work?", a: "You can import Netscape or JSON cookie files. In a running profile, you can inspect, delete, clear or export cookies. Imports made while the profile is stopped are encrypted in offline staging and hydrated via CDP before the next launch." },
   { q: "What automation tools are included?", a: "Hollow ships with a built-in Profile Agent (with live step_started/task_finished SSE streaming, non-JSON HTTP diagnostic capture, and one-click /agent/config/health endpoint probes for Ollama, vLLM, LM Studio, OpenRouter, OpenAI and Browser Use Cloud), stateful CDP sessions with 14 typed verbs and filtered Network Taps, record-and-replay Hybrid Playbooks with quarantined selector heals, Fleet Batches, a 65-tool stdio MCP server (hollow-mcp), a built-in localhost web panel, and a loopback REST API (127.0.0.1:8787) with scoped hlw_tok_ tokens." },
-  { q: "Where can I download Hollow for macOS and Windows?", a: "Both builds are available directly from this page: Download for macOS (.zip) and Download for Windows (portable win-x64 .zip)." },
+  { q: "Can I download Hollow today?", a: "There is an unsigned developer preview for Macs with Apple silicon (M1 or later). It isn’t notarised by Apple, so macOS warns you the first time you open it: Control-click Hollow.app and choose Open. A Windows version is planned but isn’t available yet." },
   { q: "When can I purchase a subscription?", a: "Paid checkout is not active yet. The planned subscription is US$9.99 per month, with an access key intended after purchase." },
   { q: "Does Hollow guarantee anonymity or bypass detection?", a: "No. Hollow is designed for profile separation and configuration visibility; it does not guarantee anonymity or bypass of third-party detection. Always verify the behavior of your own setup." },
   { q: "What do the product images show?", a: "These are captures of the macOS Hollow interface rendered with an offline preview model." },
@@ -351,7 +367,7 @@ function Header() {
           <a href="#questions">Questions</a>
         </nav>
         <a href="#availability" className="header-cta">
-          Download Hollow <ArrowUpRight size={15} />
+          Get Hollow <ArrowUpRight size={15} />
         </a>
         <button
           className="menu-toggle"
@@ -370,7 +386,7 @@ function Header() {
           <a href="#automation">Automation</a>
           <a href="#questions">Questions</a>
           <a href="#availability">
-            Downloads <ArrowUpRight size={16} />
+            Availability <ArrowUpRight size={16} />
           </a>
         </nav>
       )}
@@ -568,6 +584,52 @@ function ProfileSettingsSpecsSection() {
   );
 }
 
+
+function ShowcaseVideo({
+  item,
+}: {
+  item: (typeof automationScreens)[number];
+}) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const [started, setStarted] = useState(false);
+
+  const playDemo = () => {
+    const el = ref.current;
+    if (!el) return;
+    void el.play();
+    setStarted(true);
+  };
+
+  return (
+    <div className="showcase-video-wrap">
+      <video
+        ref={ref}
+        key={item.video}
+        className="showcase-video"
+        src={item.video}
+        poster={item.poster}
+        preload="none"
+        muted
+        loop
+        playsInline
+        controls={started}
+        aria-label={item.alt}
+        aria-describedby={`${item.id}-walkthrough`}
+        onPlay={() => setStarted(true)}
+      >
+        {"captions" in item && item.captions ? (
+          <track kind="captions" srcLang="en" label="English" src={item.captions} />
+        ) : null}
+      </video>
+      {started ? null : (
+        <button type="button" className="showcase-play" onClick={playDemo}>
+          Play demo
+        </button>
+      )}
+    </div>
+  );
+}
+
 function AutomationShowcase() {
   const [active, setActive] = useState(0);
   const item = automationScreens[active];
@@ -594,7 +656,7 @@ function AutomationShowcase() {
           </div>
           <p>
             Automate inside the same isolated browser profiles you inspect by hand—from plain-English vision agents and
-            65 native MCP tools to Hybrid Playbooks and Fleet Batches.
+            63 native MCP tools to Hybrid Playbooks and Fleet Batches.
           </p>
         </div>
 
@@ -618,7 +680,7 @@ function AutomationShowcase() {
             <div className="gallery-detail">
               <span className="tiny-label">AUTOMATION / {item.number}</span>
               <h3>{item.title}</h3>
-              <p>{item.description}</p>
+              <p id={`${item.id}-walkthrough`}>{item.description}</p>
               <div className="chip-row">
                 {item.chips.map((chip) => (
                   <span className="spec-chip" key={chip}>
@@ -642,18 +704,7 @@ function AutomationShowcase() {
             </div>
             <div className="gallery-image showcase-image">
               {"video" in item && item.video ? (
-                <video
-                  key={item.video}
-                  className="showcase-video"
-                  src={item.video}
-                  poster={item.poster}
-                  autoPlay
-                  muted
-                  loop
-                  playsInline
-                  controls
-                  aria-label={item.alt}
-                />
+                <ShowcaseVideo item={item} />
               ) : (
                 <img src={item.image} alt={item.alt} loading="lazy" decoding="async" />
               )}
@@ -690,12 +741,12 @@ function AutomationShowcase() {
             </span>
             <h3>Connect Claude Desktop, Cursor, or Codex in seconds.</h3>
             <p>
-              Point any MCP client at <code>hollow-mcp</code> to unlock 65 native tools over stdio, or call{" "}
+              Point any MCP client at <code>hollow-mcp</code> to unlock 63 native tools over stdio, or call{" "}
               <code>http://127.0.0.1:8787</code> directly with revocable profile-scoped bearer tokens (
               <code>hlw_tok_…</code>) and origin-pinned Vault secrets.
             </p>
             <div className="chip-row">
-              <span className="spec-chip">65 MCP Tools</span>
+              <span className="spec-chip">63 MCP Tools</span>
               <span className="spec-chip">14 Typed Browser Verbs</span>
               <span className="spec-chip">Hybrid Playbooks</span>
               <span className="spec-chip">Fleet Batches</span>
@@ -719,22 +770,23 @@ function AutomationShowcase() {
 function Availability() {
   const [platform, setPlatform] = useState<"macOS" | "Windows">("macOS");
   const selected = DOWNLOADS[platform];
-  const otherPlatform = platform === "macOS" ? "Windows" : "macOS";
-  const alternate = DOWNLOADS[otherPlatform];
 
   return (
     <section id="availability" className="availability">
       <div className="section-wrap availability-inner">
         <div className="availability-copy">
           <span className="eyebrow">
-            <span className="eyebrow-dot" /> DOWNLOADS
+            <span className="eyebrow-dot" /> AVAILABILITY
           </span>
           <h2>
             Ready for your
             <br />
             <span>workspace.</span>
           </h2>
-          <p>Download Hollow directly for macOS or Windows. Choose your platform to get the latest package.</p>
+          <p>
+            Hollow is in early access. An unsigned developer preview is available for Macs with Apple silicon. Windows
+            is coming later.
+          </p>
           <a className="text-link bright" href="#questions">
             Read the details <ArrowUpRight size={16} />
           </a>
@@ -745,7 +797,7 @@ function Availability() {
               <img src={logo} alt="" />
             </div>
             <span className="purchase-status">
-              <span className="status-dot" /> DIRECT DOWNLOAD
+              <span className="status-dot" /> EARLY ACCESS
             </span>
           </div>
           <p className="purchase-kicker">THE HOLLOW WORKSPACE</p>
@@ -779,14 +831,34 @@ function Availability() {
             <span>Planned access</span>
             <strong>Access key</strong>
           </div>
-          <a className="button primary purchase-download" href={selected.href} download={selected.filename}>
-            <span>{selected.label}</span>
-            <Download size={17} />
-          </a>
-          <a className="purchase-alt-link" href={alternate.href} download={alternate.filename}>
-            <span>{alternate.label}</span>
-            <Download size={14} />
-          </a>
+          {DOWNLOADS[platform].href ? (
+            <>
+              <a className="button primary purchase-download" href={DOWNLOADS.macOS.href} download={DOWNLOADS.macOS.filename}>
+                <span>{DOWNLOADS.macOS.label}</span>
+                <Download size={17} />
+              </a>
+              <details className="gatekeeper-steps">
+                <summary>How to open an unsigned app on macOS</summary>
+                <ol>
+                  {GATEKEEPER_STEPS.map((step) => (
+                    <li key={step}>{step}</li>
+                  ))}
+                </ol>
+              </details>
+            </>
+          ) : (
+            <p className="purchase-unavailable" role="note">
+              {DOWNLOADS.Windows.label}
+            </p>
+          )}
+          {EARLY_ACCESS_FORM_ENABLED ? (
+            <EarlyAccessForm
+              onSubmit={async () => {
+                // TODO(early-access backend): send the sign-up to the chosen backend.
+                throw new Error("Early-access sign-up is not wired to a backend yet");
+              }}
+            />
+          ) : null}
         </div>
       </div>
     </section>
@@ -794,6 +866,7 @@ function Availability() {
 }
 
 function Home() {
+  useDocumentMeta("/");
   return (
     <div id="top" className="site">
       <a className="skip-link" href="#main">
@@ -823,16 +896,16 @@ function Home() {
                 <a href={DOWNLOADS.macOS.href} download={DOWNLOADS.macOS.filename} className="button primary">
                   <Download size={16} /> {DOWNLOADS.macOS.label}
                 </a>
-                <a href={DOWNLOADS.Windows.href} download={DOWNLOADS.Windows.filename} className="button secondary">
-                  <Download size={16} /> {DOWNLOADS.Windows.label}
+                <a href="#availability" className="button secondary">
+                  {EARLY_ACCESS_FORM_ENABLED ? "Join early access" : "Availability"}
                 </a>
                 <a href="#profile-settings" className="text-link">
                   Explore profile settings <ArrowUpRight size={16} />
                 </a>
               </div>
               <div className="hero-note">
-                <span className="status-dot" /> Direct download <span className="note-separator" /> macOS{" "}
-                <span className="note-separator" /> Windows
+                <span className="status-dot" /> Unsigned preview <span className="note-separator" /> macOS, Apple
+                silicon <span className="note-separator" /> Windows coming later
               </div>
             </div>
             <div className="hero-index" aria-hidden="true">
@@ -963,13 +1036,13 @@ function Home() {
           <div className="footer-top">
             <div>
               <Brand />
-              <p>Browser profile control &amp; AI automation for macOS and Windows.</p>
+              <p>Browser profile control &amp; AI automation for macOS. Windows coming later.</p>
             </div>
             <div className="footer-links">
               <a href="#inside">Inside Hollow</a>
               <a href="#profile-settings">Profile settings</a>
               <a href="#automation">Automation</a>
-              <a href="#availability">Downloads</a>
+              <a href="#availability">Availability</a>
               <Link href="/orders">Purchase history</Link>
               <Link href="/terms">Terms of Service</Link>
               <Link href="/privacy">Privacy Policy</Link>
@@ -977,7 +1050,7 @@ function Home() {
           </div>
           <div className="footer-bottom">
             <span>© {new Date().getFullYear()} HOLLOW</span>
-            <span>MACOS · WINDOWS · DIRECT DOWNLOAD</span>
+            <span>MACOS PREVIEW · WINDOWS COMING LATER</span>
             <a href="#top">BACK TO TOP ↑</a>
           </div>
         </div>

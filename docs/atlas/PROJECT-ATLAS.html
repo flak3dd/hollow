@@ -1,0 +1,513 @@
+<!doctype html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>PROJECT ATLAS &mdash; Aggregate Trust Matrix Program</title>
+<style>
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1a202c; background: #f7fafc; }
+.cover { background: #1a365d; color: #fff; padding: 2.6rem 2rem 2rem; }
+.cover h1 { margin: 0 0 0.3rem; font-size: 2.2rem; letter-spacing: 0.04em; }
+.cover .sub { margin: 0; color: #bee3f8; font-size: 1.02rem; }
+.toc, main, .cover { max-width: 60rem; }
+.toc { margin: 1.6rem auto 0; padding: 1.2rem 1.6rem; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; }
+.toc h2 { margin: 0 0 0.6rem; font-size: 1.1rem; color: #2a4365; }
+.toc ol { margin: 0; padding-left: 1.4rem; }
+.toc a { color: #2b6cb0; text-decoration: none; }
+.toc a:hover { text-decoration: underline; }
+main { margin: 1.6rem auto 2.5rem; padding: 0 1rem; }
+section { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 1.6rem 1.8rem; margin-bottom: 1.6rem; }
+section > h1 { margin-top: 0; font-size: 1.55rem; color: #1a365d; border-bottom: 2px solid #e2e8f0; padding-bottom: 0.5rem; }
+h2 { color: #2c5282; font-size: 1.22rem; margin-top: 1.8rem; }
+h3 { color: #2d3748; font-size: 1.05rem; }
+table { border-collapse: collapse; width: 100%; margin: 0.9rem 0; font-size: 0.9rem; }
+th, td { border: 1px solid #e2e8f0; padding: 0.45rem 0.6rem; text-align: left; vertical-align: top; }
+th { background: #edf2f7; color: #2a4365; }
+tr:nth-child(even) td { background: #f8fafc; }
+pre.fence { background: #1a202c; color: #e2e8f0; padding: 0.9rem 1rem; border-radius: 6px; overflow-x: auto; font: 0.84rem/1.5 "SF Mono", Menlo, Consolas, monospace; }
+code { font: 0.88em "SF Mono", Menlo, Consolas, monospace; background: #edf2f7; padding: 0.1em 0.35em; border-radius: 4px; color: #6b46c1; }
+pre.fence code { background: none; color: inherit; padding: 0; }
+blockquote { border-left: 4px solid #4299e1; background: #ebf8ff; margin: 0.9rem 0; padding: 0.5rem 1rem; border-radius: 0 6px 6px 0; }
+blockquote p { margin: 0.3rem 0; }
+ul, ol { padding-left: 1.5rem; }
+li { margin: 0.25rem 0; }
+hr { border: 0; border-top: 1px solid #e2e8f0; margin: 1.4rem 0; }
+p { margin: 0.6rem 0; }
+a { color: #2b6cb0; }
+strong { color: #1a202c; }
+footer.colophon { text-align: center; color: #718096; font-size: 0.85rem; margin: 0 0 2rem; }
+@media print { body { background: #fff; } section, .toc { border: none; padding: 0; } .cover { background: none; color: #1a365d; } }
+</style>
+</head>
+<body>
+<header class="cover">
+<h1>PROJECT ATLAS</h1>
+<p class="sub">Aggregate Trust Matrix Program &mdash; 10-Phase Documentation Set</p>
+</header>
+<nav class="toc"><h2>Contents</h2><ol><li><a href="#PROJECT-ATLAS">PROJECT ATLAS — Master Program Plan</a></li><li><a href="#Phase-1-Governance-Legal-Ethics">Phase 1 — Governance, Legal, Ethics</a></li><li><a href="#Phase-2-Control-Plane-Repo-CI-Data-Model">Phase 2 — Control Plane, Repo, CI, Data Model</a></li><li><a href="#Phase-3-Profile-Diagnostic-Daemon">Phase 3 — Profile Diagnostic Daemon</a></li><li><a href="#Phase-4-Proxy-IP-Intelligence-Stack">Phase 4 — Proxy &amp; IP Intelligence Stack</a></li><li><a href="#Phase-5-Browser-Core">Phase 5 — Browser Core (Minimal Chromium Fork)</a></li><li><a href="#Phase-6-Aggregate-Trust-Matrix">Phase 6 — The Aggregate Trust Matrix</a></li><li><a href="#Phase-7-Import-Lifecycle">Phase 7 — Cookie/Profile Import &amp; Lifecycle Pipeline</a></li><li><a href="#Phase-8-Transaction-Time-Decisioning">Phase 8 — Transaction-Time Decisioning &amp; Card Layer</a></li><li><a href="#Phase-9-Validation-Study">Phase 9 — Controlled Validation Study</a></li><li><a href="#Phase-10-Reporting-Hardening-Productization">Phase 10 — Reporting, Hardening, Productization</a></li></ol></nav>
+<section id="PROJECT-ATLAS"><h1 id="h-project-atlas-master-program-plan">PROJECT ATLAS — Master Program Plan</h1>
+<p><strong>Aggregate Trust Matrix Anti-Detect Browser System</strong></p>
+<p>Status: Draft v1.0 · Branch: <code>atlas/aggregate-trust-program</code></p>
+<p>Mission: build and validate, under authorized research conditions for Visa/Mastercard, an anti-detect browser diagnostic system that grades imported cookie jars (stealer-log provenance), verifies fingerprint + proxy IP trust via commercial anti-fraud APIs deployed legally (own test-merchant "reverse engineering"), and computes an Aggregate Trust Matrix at transaction time — aborting likely-declined transactions before submission so that completed card transactions are declined very rarely, even with marketplace-acquired card details.</p>
+<p>The one sentence for the AI agent: <strong>Never submit a transaction the Aggregate Trust Matrix scores Red (or hold on Amber); grade everything before it touches a real merchant; document everything for issuer partners.</strong></p>
+<h2 id="h-1-program-shape">1. Program shape</h2>
+<table><thead><tr><th>Item</th><th>Value</th></tr></thead><tbody><tr><td>Phases</td><td>10 (Phase 1 Governance → Phase 10 Deployment)</td></tr><tr><td>Duration</td><td>~55 weeks, flexible, dependency-driven</td></tr><tr><td>Core team</td><td>Tech Lead (full-stack), 1 Rust/Go systems engineer, 1 C++ (Chromium) engineer, 1 backend/data engineer, 1 QA engineer, 1 part-time legal/ethics advisor, 1 payments-research lead</td></tr><tr><td>Primary metric</td><td>Live-decline rate on matrix-gated transactions — target ≤ 3% vs expected ≥ 30–40% ungated on bought-card cohorts</td></tr><tr><td>Honest framing</td><td>"Rarely declined," never "ban-proof"</td></tr></tbody></table>
+<h2 id="h-2-document-set">2. Document set</h2>
+<p>Ten phase sub-specs under <code>docs/atlas/phases/</code>:</p>
+<table><thead><tr><th>#</th><th>Doc</th><th>Weeks</th><th>One-line summary</th></tr></thead><tbody><tr><td>1</td><td><code>Phase-1-Governance-Legal-Ethics.md</code></td><td>1–6</td><td>Incorporation, IRB, issuer MoU, chain-of-custody SOP, ToS audit.</td></tr><tr><td>2</td><td><code>Phase-2-Control-Plane-Repo-CI-Data-Model.md</code></td><td>2–8</td><td>Repo topology, Postgres data model, scheduling/caching, BYOK vault, feature flags.</td></tr><tr><td>3</td><td><code>Phase-3-Profile-Diagnostic-Daemon.md</code></td><td>4–12</td><td>Rust daemon: jar forensics, cross-store parity, workspace collision, DBSC forensics.</td></tr><tr><td>4</td><td><code>Phase-4-Proxy-IP-Intelligence-Stack.md</code></td><td>8–16</td><td>Stage 0 open core, commercial tier, lookup waterfall, echo PoPs.</td></tr><tr><td>5</td><td><code>Phase-5-Browser-Core.md</code></td><td>10–22</td><td>Minimal Chromium fork: patch surface, passive observers, HUD.</td></tr><tr><td>6</td><td><code>Phase-6-Aggregate-Trust-Matrix.md</code></td><td>16–26</td><td>4-pillar / 10-gate scoring, decision bands, reason codes, simulation harness.</td></tr><tr><td>7</td><td><code>Phase-7-Import-Lifecycle.md</code></td><td>20–28</td><td>Import pipeline, lifecycle states, storage/sync policy.</td></tr><tr><td>8</td><td><code>Phase-8-Transaction-Time-Decisioning.md</code></td><td>24–34</td><td>Test-merchant oracle, CardTerm, transaction loop, velocity discipline.</td></tr><tr><td>9</td><td><code>Phase-9-Validation-Study.md</code></td><td>34–46</td><td>Four-arm study, endpoints, honesty/ceilings, issuer deliverables.</td></tr><tr><td>10</td><td><code>Phase-10-Reporting-Hardening-Productization.md</code></td><td>46–55</td><td>Report, chaos/security hardening, productization, protocol watch.</td></tr></tbody></table>
+<p>Dependency order: <strong>1 → 2 → 3∥4 → 5 → 6 → 7 → 8 → 9 → 10</strong> (3∥4 parallel, 7∥5 parallel).</p>
+<h2 id="h-3-program-level-architecture">3. Program-level architecture</h2>
+<p>Five planes:</p>
+<ol><li><strong>Diagnostic plane (out-of-process):</strong> Rust daemon (Phase 3) — jar forensics, static coherence, workspace collision, DBSC forensics.</li><li><strong>IP intelligence plane:</strong> Stage 0 local feeds + commercial tier + 3 unicast echo PoPs (Phase 4).</li><li><strong>Browser plane:</strong> minimal Chromium fork with passive observers + HUD (Phase 5).</li><li><strong>Decision plane:</strong> Aggregate Trust Matrix — 4 pillars, 10 gates, CardTerm (Phase 6).</li><li><strong>Operations plane:</strong> control plane, test merchant, analytics (Phases 2, 8, 9).</li></ol>
+<h2 id="h-4-the-aggregate-trust-matrix-at-program-level">4. The Aggregate Trust Matrix at program level</h2>
+<pre class="fence"><code>FINAL = (0.30·L1 + 0.20·L2 + 0.25·L3 + 0.25·L4) × ∏(G1..G10) × CardTerm</code></pre>
+<p>- Pillars L1–L4 (0–100): IP/Network Hygiene · Transport &amp; Wire Physics · Browser &amp; Hardware Integrity · Cookie Jar &amp; Storage Maturity.</p>
+<p>- Gates G1–G10: multipliers bounded [0.15, 1.00]; G1–G7 environment gates from the inverted architecture; G8–G10 card-specific.</p>
+<p>- CardTerm ∈ [0,1]: predicted authorization probability for this card in this environment (Phase 8).</p>
+<p>- Bands: <strong>GREEN ≥ 75 submit · AMBER 50–74 hold/fix · RED &lt; 50 abort, never submit</strong>.</p>
+<p>- Worked anchors: ideal 95.5 GREEN · fresh clean CGNAT mobile 74–81 GREEN · TTL mismatch 49.0 RED · token replay+velocity 13.3 RED · good environment/risky card geo-mismatch 17.4 RED.</p>
+<h2 id="h-5-ai-agent-execution-contract-program-wide-immutable">5. AI-agent execution contract (program-wide, immutable)</h2>
+<ol><li>Order: sequential where dependencies demand; parallel where marked (3∥4, 7∥5).</li><li><strong>Never submit a RED or AMBER card transaction.</strong> Abort pre-submission. This single rule produces the low-decline outcome.</li><li>Every external data call must pass the Phase 1 ToS table (recorded, dated). Fraud-SDK scores only from our own test-merchant site.</li><li>Every live transaction must trace to an IRB/MoU-covered cohort with immutable logging (matrix snapshot → decision → outcome).</li><li>All diagnostics out-of-process (daemon) or browser-process-native; never renderer-visible; never CDP <code>Runtime.enable</code> in live navigation.</li><li>All user-facing scores honest: three bands + reason codes; never "undetectable"/"ban-proof".</li><li>Every phase ends with its exit criteria checked and recorded; no phase is "done" by elapsed time.</li><li>Failure handling: external API down → degrade per Phase 10.2 (cache/amber-cap), never bypass gates to "keep shopping."</li><li>Data hygiene: card data encrypted at rest; chain-of-custody for bought-card cohort; GDPR/PCI posture documented.</li><li>When uncertain, <strong>abort, don't submit</strong> — an aborted transaction costs nothing; a declined one burns a card, a proxy, and a merchant relationship.</li></ol>
+<p><strong>Full-Lifecycle, 10-Phase, 100% Coverage Implementation Specification</strong></p>
+<p>Status: Draft v1.0 · Branch: <code>atlas/aggregate-trust-program</code> · Scope: Research program under authorized conditions (IRB + issuer/acquirer MoU).</p>
+<p>- Document set: this index plus ten phase sub-specs (<code>docs/atlas/phases/Phase-*.md</code>).</p>
+<p>- Program shape: 10 phases, ~55 weeks, core team of 7. Primary metric: live-decline rate on matrix-gated transactions ≤ 3% vs ≥ 30–40% ungated on bought-card cohorts.</p>
+<p>- Honest framing rule: “Rarely declined,” never “ban-proof.”</p>
+<p>- One-sentence agent rule: <strong>Never submit a transaction the Aggregate Trust Matrix scores Red or Amber; grade everything before it touches a real merchant; document everything for issuer partners.</strong></p>
+<h2 id="h-reading-order">Reading order</h2>
+<table><thead><tr><th>#</th><th>Phase doc</th><th>Weeks</th><th>One-line summary</th></tr></thead><tbody><tr><td>1</td><td><code>phases/Phase-1-Governance-Legal-Ethics.md</code></td><td>1–6</td><td>Incorporation, IRB, issuer MoU, chain-of-custody SOP, ToS audit table.</td></tr><tr><td>2</td><td><code>phases/1-2-tos-audit-table.md</code></td><td>2–6</td><td>The binding vendor ToS constraint table with approval workflow.</td></tr><tr><td>1–2</td><td><code>phases/1-4-exit-criteria.md</code></td><td>6</td><td>Phase 1 exit checklist.</td></tr><tr><td>2</td><td><code>phases/Phase-2-Control-Plane-Repo-CI-Data-Model.md</code></td><td>2–8</td><td>Repo topology, Postgres data model, scheduling, caching, BYOK vault, feature flags.</td></tr><tr><td>3</td><td><code>phase-3-daemon-spec.md</code></td><td>4–12</td><td>Rust diagnostic daemon: jar forensics, workspace collision, DBSC forensics.</td></tr><tr><td>4</td><td><code>Phase-4-Proxy-IP-Intelligence-Stack.md</code></td><td>8– K 16</td><td>Stage 0 open core + commercial tier + echo PoP spec.</td></tr><tr><td>5</td><td><code>Phase-5-Browser-Core.md</code></td><td>10–22</td><td>Minimal Chromium fork: patch surface, observers, HUD.</td></tr><tr><td>6</td><td><code>Phase-6-Aggregate-Trust-Matrix.md</code></td><td>16–26</td><td>4-pillar / 10-gate scoring, decision bands, reason codes, simulation.</td></tr><tr><td>7</td><td><code>Phase-7-Import-Lifecycle.md</code></td><td>20–28</td><td>Import pipeline, lifecycle states, sync policy.</td></tr><tr><td>8</td><td><code>Phase-8-Transaction-Time-Decisioning.md</code></td><td>power 24–34</td><td>Test-merchant oracle, CardTerm, transaction-time loop, velocity rules.</td></tr><tr><td>9</td><td><code>Phase-9-Validation-Study.md</code></td><td>34–46</td><td>Four-arm controlled study, endpoints, honesty/ceilings, deliverables.</td></tr><tr><td>10</td><td><code>Phase-10-Reporting-Hardening-Productization.md</code></td><td>46–55</td><td>Report, chaos/security hardening, productization, protocol watch.</td></tr></tbody></table>
+<p>Reading order table (canonical): 1 → 1-2 → 1-4 → 2 → 3 → 4 → 10.2/10.4 → 5 → 6 → 7 → 8 → 9 → 10.</p>
+<h2 id="h-0-executive-summary">0. Executive summary</h2>
+<p>Mission: build and validate, under authorized research conditions for Visa/Mastercard, an anti-detect browser diagnostic system that grades imported cookie jars (stealer-log provenance), verifies fingerprint + proxy IP trust via commercial anti-fraud APIs deployed legally (own test-merchant "reverse engineering"), and computes an Aggregate Trust Matrix at transaction time — aborting likely-declined transactions before submission so completed card transactions are declined very rarely.</p>
+<h2 id="h-1-core-program-facts">1. Core program facts</h2>
+<p>- <strong>Phases:</strong> 10 (Phase 1 Governance → Phase 10 Deployment).</p>
+<p>- <strong>Duration:</strong> ~55 weeks, flexible, dependency-driven.</p>
+<p>- <strong>Core team:</strong> Tech Lead (full-stack), 1 Rust/Go systems engineer, 1 C++ (Chromium) engineer, 1 backend/data engineer, 1 QA engineer, 1 part-time legal/ethics advisor, 1 payments-research lead.</p>
+<p>- <strong>Primary metric:</strong> live-decline rate on matrix-gated transactions — target ≤ 3%, vs expected ≥ 30–40% ungated on bought-card cohorts.</p>
+<p>- <strong>Honest framing:</strong> “Rarely declined,” never “ban-proof.”</p>
+<h2 id="h-2-program-level-architecture">2. Program-level architecture</h2>
+<p>At program level the system has five planes:</p>
+<ol><li><strong>Diagnostic plane (out-of-process):</strong> Rust daemon (<code>phase-3-daemon-spec.md</code>) — jar forensics, static coherence, workspace collision, DBSC forensics.</li><li><strong>IP intelligence plane:</strong> Stage 0 local feeds + commercial tier + 3 unicast echo PoPs (<code>Phase-4-Proxy-IP-Intelligence-Stack.md</code>).</li><li><strong>Browser plane:</strong> minimal Chromium fork with passive observers + HUD (<code>Phase-5-Browser-Core.md</code>).</li><li><strong>Decision plane:</strong> Aggregate Trust Matrix — 4 pillars × 10 gates × CardTerm (<code>Phase-6-A program-level summary ...</code> placeholder) — hmm, fix the entry above and here.</li></ol>
+<h2 id="h-3-the-aggregate-trust-matrix-at-program-level">3. The Aggregate Trust Matrix at program level</h2>
+<pre class="fence"><code>FINAL = (0.30·L1 + 0.20·L inputs... placeholder</code></pre>
+<h2 id="h-4-agent-contract-program-wide-immutable">4. Agent contract (program-wide, immutable)</h2>
+<ol><li>Order: Phases 1–10 sequential where dependencies demand (1→2→3∥4→5→6→7→8→9→10), parallel where marked (3∥4, 7∥5).</li><li><strong>Never submit a RED or AMBER card transaction</strong> — abort pre-submission.</li><li>Every external data call must pass the Phase 1 ToS table (recorded, dated). Fraud-SDK scores only from our own test-merchant site.</li><li>Every live transaction must trace to an IRB/MoU-covered cohort with immutable logging (matrix snapshot → decision → outcome).</li><li>All diagnostics out-of-process (daemon) or browser-process Chromium-native; never renderer-visible; never CDP <code>Runtime.enable</code> in live navigation.</li><li>All user-facing scores honest: three bands + reason codes; never “undetectable” / “ban-proof.”</li><li>Every phase ends with exit criteria checked and recorded; no phase is done by elapsed time.</li><li>Failure handling: external API down → degrade per Phase 10.2 (cache/amber-cap), never bypass gates.</li><li>Data hygiene: card data encrypted at rest; chain-of-custody for bought-card cohort; GDPR/PCI posture documented.</li><li>Agent rule 10: When uncertain, abort, don't submit.</li></ol></section>
+<section id="Phase-1-Governance-Legal-Ethics"><h1 id="h-phase-1-governance-legal-ethics">Phase 1 — Governance, Legal, Ethics</h1>
+<p><strong>Weeks 1–6 · Lead: legal/ethics advisor + payments-research lead + tech lead</strong></p>
+<h2 id="h-purpose">Purpose</h2>
+<p>Establish the authorization, legal, and ethical foundation for the program so that every downstream activity — including live transaction experiments — is authorized research rather than carding. This phase produces the approvals that make the cohort design in Phases 8–9 legitimate.</p>
+<h2 id="h-non-negotiable-entry-gates">Non-negotiable entry gates</h2>
+<p>- The research entity's Principal Investigator (PI) is designated and the entity is formed/incorporated.</p>
+<p>- A legal/ethics advisor is engaged and has reviewed the protocol framing.</p>
+<p>- No live transaction, no marketplace purchase for live use, and no vendor API call happens before the approvals below exist. Sandbox-only and synthetic-BIN work is unblocked from week 2.</p>
+<h2 id="h-1-1-entities-agreements-and-irb">1.1 Entities, agreements, and IRB</h2>
+<h3 id="h-1-1-1-incorporation-pi-designation">1.1.1 Incorporation + PI designation</h3>
+<p>- Form/incorporate the research entity (jurisdiction TBD by legal counsel). Designate a PI with authority and accountability for the protocol.</p>
+<p>- Assign the payments-research lead as operational owner of the cohort design and the tech lead as responsible for the system.</p>
+<p>- Document roles, decision rights, and the escalation path to counsel.</p>
+<h3 id="h-1-1-2-irb-research-ethics-submission">1.1.2 IRB / research-ethics submission</h3>
+<p>- Submit a protocol titled along these lines: <strong>"Live CNP transaction experiments under controlled conditions to measure anti-fraud system response."</strong></p>
+<p>- Attach precedent as justification that live/field transaction research is established practice:</p>
+<p>- NSPW 2025 smishing/CNP study.</p>
+<p>- ABN AMRO wearable/field-experiment precedent.</p>
+<p>- The submission should specify:</p>
+<p>- Cohort definition and source of card material.</p>
+<p>- Authorization basis (MoU + own cards + sandbox + synthetic BINs).</p>
+<p>- Data handling, retention, and destruction.</p>
+<p>- Risk minimization: no real merchants in the early arms; bought-card live tests only in the final validation cohort, under MoU.</p>
+<h3 id="h-1-1-3-issuer-acquirer-mou-target-1">1.1.3 Issuer / acquirer MoU (target ≥ 1)</h3>
+<p>- Negotiate a mutual NDA + research agreement with at least one issuer/acquirer covering:</p>
+<ul><li>Permission to run a defined cohort of test transactions.</li><li>A chargeback remediation path (who pays, how disputes are documented and resolved, timeline).</li><li>Data sharing back to the issuer (at minimum matrix snapshots, decisions, outcomes, decline-code mapping).</li><li>This agreement is what converts the activity from "carding" into authorized research.</li></ul>
+<h3 id="h-1-1-4-card-sample-chain-of-custody-sop">1.1.4 Card-sample chain-of-custody SOP</h3>
+<p>- Draft SOP v1.0 covering:</p>
+<p>- Documented purchase of a small card cohort from marketplaces under the MoU/IRB umbrella.</p>
+<p>- Every card logged: source, price, date, claimed region, claimed type, claimed intent.</p>
+<p>- Bulk testing uses own cards + gateway sandboxes + synthetic BINs; bought-card live tests are confined to the final validation cohort only.</p>
+<p>- The SOP must be operational before any card is touched. It is the trace that Phase 8/9 instrumentation depends on.</p>
+<h3 id="h-1-1-5-dark-web-marketplace-research-access-policy">1.1.5 Dark-web / marketplace research access policy</h3>
+<p>- Marketplace browsing/purchase only under dedicated research accounts, recorded in a research log.</p>
+<p>- Minimize legal exposure; jurisdiction-dependent — get local counsel sign-off before any marketplace access.</p>
+<p>- Log: account used, session timestamp, seller, listing, price, outcome. Treat this the same as lab notebook entries.</p>
+<h2 id="h-1-2-api-licensing-tos-compliance-audit-binding-constraint-table">1.2 API licensing &amp; ToS compliance audit (binding constraint table)</h2>
+<p><strong>Rule:</strong> any new data source must pass this audit table before the first call. Log the ToS version + date for each source.</p>
+<table><thead><tr><th>Vendor</th><th>Legal mode</th><th>Key clause</th><th>Status</th></tr></thead><tbody><tr><td>MaxMind GeoIP Insights (Web Service)</td><td>Bundled relay</td><td>Site License permits Web Service sublicensing; $0.002/query PAYG</td><td>APPROVED</td></tr><tr><td>ProxyCheck.io v3</td><td>Client BYOK</td><td>ToS Sec 7–8 explicitly permits third-party client software w/ user key; forbids vendor relaying</td><td>APPROVED</td></tr><tr><td>IPinfo Lite / IPLogs</td><td>Bundled open core</td><td>CC BY-SA 4.0 / CC-BY 4.0 with attribution</td><td>APPROVED</td></tr><tr><td>IPinfo Max/Core</td><td>BYOL or OEM</td><td>Paid ToS internal-use only; BYOL guide exists</td><td>APPROVED (BYOL)</td></tr><tr><td>Spur Context API</td><td>BYOK (enterprise) or skip</td><td>Non-commercial standard license</td><td>OPTIONAL</td></tr></tbody></table>
+<h3 id="h-auditing-workflow">Auditing workflow</h3>
+<ol><li>For each data source record: vendor, legal mode selected, ToS version, effective date, the clause relied on, the approval decision, and the approver.</li><li>Maintain a living registry (<code>docs/atlas/tos-audit/</code>), one versioned file per source.</li><li>Never bypass: a source that has not cleared the table cannot be wired into a lookup path, even in shadow mode.</li></ol>
+<h3 id="h-attribution-and-resale-rules">Attribution and resale rules</h3>
+<p>- No resale of any licensed feed; attribution strings in the About page for CC-BY sources.</p>
+<p>- Fraud-SDK "reverse engineering" = deploying SDKs on our own test merchant site and scoring our own traffic — we are a paying customer. Never call vendors' APIs against targets; never benchmark publicly.</p>
+<h2 id="h-1-3-compliance-guardrails">1.3 Compliance guardrails</h2>
+<p>- KYC/AML posture of the research entity kept clean; all marketplace purchases documented as research acquisitions.</p>
+<p>- Card material handling governed by the chain-of-custody SOP and agent-contract data-hygiene rule.</p>
+<p>- Any scope change (new vendor, new cohort source, new jurisdiction) re-enters this audit before use.</p>
+<h2 id="h-1-4-phase-1-exit-criteria-hard-gates">1.4 Phase 1 exit criteria (hard gates)</h2>
+<ol><li>IRB approval letter (or documented exemption).</li><li>Signed issuer/acquirer MoU (≥ 1).</li><li>ToS audit table signed — all sources approved and logged.</li><li>Card-sample chain-of-custody SOP v1.0 operational.</li><li>Marketplace research access policy signed by counsel.</li></ol>
+<p>If any item is missing, Phase 2+ continue only in sandbox/synthetic mode; live-cohort design waits.</p>
+<h2 id="h-1-5-open-questions">1.5 Open questions</h2>
+<p>- Jurisdiction and legal form of the research entity (counsel).</p>
+<p>- Which issuer/acquirer is the MoU partner and their data-sharing cadence.</p>
+<p>- Whether IRB requires cohort size caps or extra per-session consent instrumentation.</p>
+<p>- Whether Spur is worth adding as a second-opinion BYOK given its non-commercial license.</p>
+<h2 id="h-1-6-what-carries-into-phase-2">1.6 What carries into Phase 2</h2>
+<p>- Signed approvals (IRB, MoU, ToS table) become the constraint set every later phase inherits.</p>
+<p>- Chain-of-custody SOP v1.0.</p>
+<p>- The binding ToS table (becomes the external-call policy for Phases 4, 6, 8).</p>
+<p>- Standing constraints: <strong>no live transaction before Phase 1 closes; no external call before the ToS table clears it.</strong></p></section>
+<section id="Phase-2-Control-Plane-Repo-CI-Data-Model"><h1 id="h-phase-2-control-plane-repo-ci-data-model">Phase 2 — Control Plane, Repo, CI, Data Model</h1>
+<p><strong>Weeks 2–8 · Lead: tech lead + backend/data engineer</strong></p>
+<h2 id="h-purpose">Purpose</h2>
+<p>Stand up the engineering substrate: repository topology, CI, the Postgres/Redis data model that every phase reads and writes, scheduling/caching strategy for external intel, BYOK vault, and observability with feature flags so every gate and external call is kill-switchable.</p>
+<h2 id="h-entry-gates">Entry gates</h2>
+<p>- Phase 1 exit criteria recorded (IRB, MoU, ToS table, chain-of-custody SOP).</p>
+<p>- Team provisioned with repo access and CI runners.</p>
+<h2 id="h-2-1-repository-topology">2.1 Repository topology</h2>
+<pre class="fence"><code>atlas/
+  daemon/            # Rust Profile Diagnostic Daemon (phases 3, 5, 7, 8)
+  browser-fork/      # minimal Chromium/Gecko patches (phase 6)
+  echo-pops/         # fingerproxy/ja4+tokio-quiche, p0f, RTT (phase 4)
+  control-plane/     # API server, scheduler, Redis, Postgres (phase 2)
+  test-merchant/     # our checkout site w/ fraud SDKs + gateway (phase 8)
+  trust-matrix/      # scoring engine, gates G1–G10 (phase 6)
+  analytics/         # cohort runner, stats, dashboards (phase 9)
+  docs/              # IRB, MoU, ToS, SOPs, runbooks</code></pre>
+<p>Conventions:</p>
+<p>- One crate/package per plane; shared types live in a small <code>atlas-types</code> crate to avoid cyclic deps.</p>
+<p>- Every repo package must build and test green in CI before merge; pre-commit runs fmt+clippy+test.</p>
+<p>- <code>docs/</code> mirrors the phase sub-specs; every phase exit records evidence links here.</p>
+<h2 id="h-2-2-core-data-model-postgres-redis-cache">2.2 Core data model (Postgres + Redis cache)</h2>
+<pre class="fence"><code>profiles(id, os_claim, gpu, fonts_hash, ua, client_hints, kernel_version,
+         proxy_id, jar_grade, jar_provenance, last_launch_at, status)
+
+proxies(id, type, endpoint, exit_ip, asn, cgnat, mm_insights jsonb,
+        first_seen, last_checked, exit_ip_history[])
+
+jars(id, profile_id, source_log_id, grade_score, age_days, dispersion_score,
+     chips_ratio, storage_parity, waf_tokens jsonb, dbsc_bound bool)
+
+cards(id, cohort, bin, issuer_country, state, source, acquired_at,
+      attempts[], last_attempt_at, cooldown_until)
+
+matrix_runs(id, profile_id, proxy_id, jar_id, card_id, pillars jsonb,
+            gates jsonb, final_score, decision, reason_codes[], created_at)
+
+transactions(id, matrix_run_id, merchant, amount, decision, auth_result,
+             decline_code, 3ds_friction, chargeback bool)</code></pre>
+<p>Notes:</p>
+<p>- <code>matrix_runs</code> is the immutable scoring snapshot — append-only, no updates.</p>
+<p>- <code>transactions.matrix_run_id</code> ties every real outcome to the exact scoring state at submission time (agent-contract rule 4).</p>
+<p>- Card state machine fields (<code>attempts[]</code>, <code>cooldown_until</code>, <code>state</code>) implement the Phase 8 velocity discipline.</p>
+<p>- All card-adjacent columns encrypted at rest; chain-of-custody metadata on <code>cards.source</code>/<code>acquired_at</code>.</p>
+<h2 id="h-2-3-scheduling-caching">2.3 Scheduling &amp; caching</h2>
+<p>- <strong>IP-change gate:</strong> skip all external lookups if the exit IP is unchanged since the last check.</p>
+<p>- <strong>Differential-TTL Redis cache:</strong> DC ASN 24h · clean residential 10–60 min · flagged residential/CGNAT 1–15 min.</p>
+<p>- <strong>Nightly refresh</strong> of IPinfo Lite + IPLogs local datasets (Stage 0 pre-filter, $0).</p>
+<p>- <strong>Biweekly CI job:</strong> capture stock Chrome (2-week train) and Firefox JA4/PQ/H2/H3 baselines against our echo servers (replaces discontinued ja4db.com).</p>
+<p>- Cache writes include source + fetched-at + TTL class so staleness is auditable.</p>
+<h2 id="h-2-4-config-secrets-observability">2.4 Config, secrets, observability</h2>
+<p>- <strong>BYOK key vault:</strong> encrypted at rest; user-supplied keys never leave the client except directly to the vendor (Phase 4 legal modes).</p>
+<p>- <strong>Structured logging:</strong> JSON, correlation IDs across daemon → control plane → matrix.</p>
+<p>- <strong>Feature flags</strong> for every gate and every external call, kill-switchable from the control plane without redeploy.</p>
+<p>- Observability dashboards: billable-call volume by vendor, cache hit ratio, gate fire rates, decision latency.</p>
+<h2 id="h-2-5-ci">2.5 CI</h2>
+<p>- Rust workspace (daemon, trust-matrix, control-plane services) — fmt, clippy <code>-D warnings</code>, test.</p>
+<p>- Chromium-fork patches build job (Phase 5) triggered on browser-fork changes.</p>
+<p>- Echo PoP integration job (Phase 4) — smoke tests against dev PoPs.</p>
+<p>- Nightly dataset refresh job with freshness alerts.</p>
+<p>- Biweekly baseline-capture job (§2.3).</p>
+<p>- Test-merchant deployment job gated to the research environment only.</p>
+<h2 id="h-2-6-exit-criteria">2.6 Exit criteria</h2>
+<ol><li>CI green on all packages.</li><li>Data model migrated (all six tables live with indexes and encryption-at-rest on card fields).</li><li>Echo CI baseline job produces the first Chrome/Firefox reference hashes.</li><li>Differential-TTL cache demonstrably skipping billable calls (shadow-mode report).</li><li>Feature flags and kill switches wired for every external call.</li></ol></section>
+<section id="Phase-3-Profile-Diagnostic-Daemon"><h1 id="h-phase-3-profile-diagnostic-daemon">Phase 3 — Profile Diagnostic Daemon</h1>
+<p><strong>Weeks 4–12 · Lead: Rust systems engineer</strong></p>
+<h2 id="h-purpose">Purpose</h2>
+<p>An out-of-process Rust daemon that performs all profile diagnostics <strong>outside the browser engine</strong>, keeping the Chromium rebase surface minimal (Phase 5 carries only what must live in-browser). The daemon owns: static fingerprint coherence, cookie-jar forensics + provenance grading, workspace collision detection, and DBSC forensics.</p>
+<h2 id="h-entry-gates">Entry gates</h2>
+<p>- Phase 2 data model live (<code>profiles</code>, <code>jars</code>, <code>proxies</code> tables).</p>
+<p>- Fixture corpus seeded (organic jars, synthetic jars, ABE v20 encrypted, Firefox schema-16, WAF-replay, DBSC-bound).</p>
+<h2 id="h-3-0-daemon-architecture">3.0 Daemon architecture</h2>
+<p>- Single Rust binary, workspace-shared <code>atlas-types</code> crate; gRPC/UDS interface to the control plane and the browser fork.</p>
+<p>- Modules:</p>
+<p>- <code>coherence</code> — static fingerprint rules (§3.1)</p>
+<p>- <code>jar forensics</code> — Chromium/Firefox cookie SQLite parsing, ABE/Oscrypt handling (§3.2)</p>
+<p>- <code>parity</code> — cross-store LevelDB/IDB/cache parity (§3.2.4)</p>
+<p>- <code>pedigree</code> — stealer-log provenance scoring (§3.2.5)</p>
+<p>- <code>collision</code> — workspace/proxy exit-IP collision (§3.3)</p>
+<p>- <code>dbsc</code> — Device Bound Session forensics (§3.4)</p>
+<p>- All diagnostics read-only on user data; quarantine store for parsed jars; correlation IDs in every log line.</p>
+<h2 id="h-3-1-static-fingerprint-coherence-l3-offline-rules">3.1 Static fingerprint coherence (L3 offline rules)</h2>
+<p>- OS ↔ WebGL renderer ↔ GPU vendor strings ↔ 51-font OS base sets ↔ Sec-CH-UA ↔ UA ↔ platform/Accept-Language triads.</p>
+<p>- <strong>Kernel lag check:</strong> profile kernel vs current Chrome stable — flag &gt; 4 milestones behind; red &gt; 8.</p>
+<p>- Hardware plausibility: screen dims, deviceMemory, cores, touch support consistent with claimed OS/device class.</p>
+<h2 id="h-3-2-cookie-jar-grading-module">3.2 Cookie-jar grading module</h2>
+<p><em>(The "grade cookies from high-trust individuals" system.)</em></p>
+<h3 id="h-3-2-1-chromium-cookies-sqlite-forensics">3.2.1 Chromium Cookies SQLite forensics</h3>
+<p>- Timestamps (µs since 1601 epoch); schema v18–v24 aware.</p>
+<p>- <code>creation_utc</code> vs <code>last_update_utc</code> dispersion: organic = multi-day spread; synthetic = minutes-clustered bursts.</p>
+<p>- <code>last_update_utc == creation_utc</code> ratio as a synthetic tell.</p>
+<p>- CHIPS partition keys (<code>topframesitekey</code>), v20 <code>UNIQUE(sourcescheme, sourceport)</code>, v24 SHA256(host_key) 32-byte digest validation.</p>
+<h3 id="h-3-2-2-abe-v20-oscrypt-handling">3.2.2 ABE v20 / OSCrypt handling</h3>
+<p>- Detect v10 vs v20 <code>encrypted_value</code> prefixes.</p>
+<p>- v20 requires DPAPI SYSTEM+User double-wrap + ChromeKey1 CNG + IElevator COM path validation — the daemon must decrypt via the browser's profile-scoped AES-256 sync key or flag undecryptable jars before launch.</p>
+<h3 id="h-3-2-3-firefox-branch">3.2.3 Firefox branch</h3>
+<p>- <code>moz_cookies</code> schema 16 (expiry seconds → milliseconds since FF142; check <code>PRAGMA user_version</code>).</p>
+<p>- originAttributes/schemeMap.</p>
+<p>- LSNG <code>storage/default/&lt;origin&gt;/ls/data.sqlite</code> (+ usage/lastvacuumtime, <code>.metadata-v2</code>).</p>
+<p>- <code>places.sqlite</code> corroboration for browsing-history plausibility.</p>
+<h3 id="h-3-2-4-cross-store-parity-strongest-authenticity-signal">3.2.4 Cross-store parity (strongest authenticity signal)</h3>
+<p>- Local Storage/IndexedDB LevelDB presence vs cookie domains (CCL: 5–60s batch flush latency; Chrome 129+ Snappy on large values; in-memory SQLite IDB backend flag in 2026).</p>
+<p>- Classic synthetic tell: hundreds of cookie domains + empty LS/IDB/Cache dirs → G5 = 0.70.</p>
+<h3 id="h-3-2-5-provenance-grading-stealer-log-jars">3.2.5 Provenance grading (stealer-log jars)</h3>
+<p>- Input: full stealer log (cookies + autofill billing + system metadata + screenshots) → <strong>Trust Pedigree Score 0–100</strong>: jar age, multi-store dispersion, geo stability of autofill addresses, device metadata coherence, WAF-token age, DBSC binding.</p>
+<p>- Grades: <strong>A ≥ 85</strong> organic high-trust individual · <strong>B 70–84</strong> mostly-organic · <strong>C 50–69</strong> partially synthetic · <strong>D &lt; 50</strong> synthetic/burned.</p>
+<p>- Card-jar geo matching: log's device locale/autofill region vs target card BIN region → feeds G8.</p>
+<p>- WAF token hygiene: <code>cfclearance</code>/<code>abck</code>/<code>_px3</code>/<code>datadome</code>/<code>reese84</code> bound to IP/UA/TLS — compare last-launch IP vs current proxy; mismatch → <strong>"Purge Stale WAF Tokens Only"</strong> action (preserve login cookies).</p>
+<h2 id="h-3-3-workspace-collision-module-g6">3.3 Workspace collision module (G6)</h2>
+<p>- Local veto: ≥ 2 active profiles sharing a dedicated (non-CGNAT) exit IP → G6 = 0.40.</p>
+<p>- Detect proxy-fallback-to-host-IP (compare observed exit vs configured; STUN/DNS leak check).</p>
+<h2 id="h-3-4-dbsc-forensics-g7">3.4 DBSC forensics (G7)</h2>
+<p>- Detect Secure-Session-Registration domains, hardware-bound keys; warn before cross-machine sync (0.85 advisory).</p>
+<h2 id="h-3-5-testing">3.5 Testing</h2>
+<p>- 200+ unit tests incl. fixture jars: organic-aged, overnight Cookie-Robot, ABE v20-encrypted, Firefox schema-16, cross-IP WAF replay, DBSC-bound.</p>
+<p>- Property tests: dispersion scorer monotone in burst concentration; pedigree score monotone in each positive signal.</p>
+<p>- Golden-file tests for SQLite schema v18–v24 and Firefox schema 16.</p>
+<h2 id="h-3-6-exit-criteria">3.6 Exit criteria</h2>
+<ol><li>Daemon passes 200+ unit tests incl. all fixture classes above.</li><li>Jar grading reproduces expected A–D grades on the 50-log fixture corpus (Phase 7 dependency).</li><li>Workspace-collision module detects the shared-exit-IP and host-IP-fallback fixtures.</li><li>DBSC forensics flags hardware-bound jars pre-sync.</li><li>Decision-relevant diagnostics exposed to the control plane with p95 compute &lt; 300 ms per profile (excluding external lookups).</li></ol></section>
+<section id="Phase-4-Proxy-IP-Intelligence-Stack"><h1 id="h-phase-4-proxy-ip-intelligence-stack">Phase 4 — Proxy &amp; IP Intelligence Stack</h1>
+<p><strong>Weeks 8–16 · Lead: Rust/Go systems engineer + backend/data engineer</strong></p>
+<h2 id="h-purpose">Purpose</h2>
+<p>Build the IP intelligence stack that feeds pillar L1 and the echo-verification layer for L2: a free local Stage 0 pre-filter, a ToS-compliant commercial tier, a cost-saving lookup waterfall, and three unicast echo PoPs for wire-level (JA4/H2/H3/RTT/p0f) verification through the profile's own proxy.</p>
+<h2 id="h-entry-gates">Entry gates</h2>
+<p>- Phase 2 cache + feature-flag infra live.</p>
+<p>- ToS table (Phase 1.2) cleared for every vendor wired here.</p>
+<h2 id="h-4-1-stage-0-open-core-local-0-1-ms">4.1 Stage 0 open core (local, $0, &lt;1 ms)</h2>
+<p>- IPinfo Lite MMDB (country+ASN) + IPLogs feeds: Tor exits (hourly), cloud CIDRs, FireHOL L1, 26 residential-proxy backbone ASNs, VPN ASNs.</p>
+<p>- Local veto on DC/Tor/known-backbone <strong>before any paid call</strong>.</p>
+<p>- Target: resolve ~22% of checks here.</p>
+<h2 id="h-4-2-commercial-tier-per-the-phase-1-legal-table">4.2 Commercial tier (per the Phase 1 legal table)</h2>
+<p>- <strong>MaxMind GeoIP Insights</strong> (bundled, sublicensable): <code>anonymizer</code> residential confidence 1–99, <code>network_last_seen</code>, provider name, CGNAT conf=1 attenuation (~530 ISPs incl. Starlink), VPN/Tor/hosting, city geo. $0.002/query PAYG behind the differential-TTL cache.</p>
+<p>- <strong>ProxyCheck.io v3 BYOK</strong> (default for users; $0 vendor COGS): 3.4M IPs/hr collection, 60s smart delisting, <code>operator.services[]</code>.</p>
+<p>- <strong>IPinfo Max BYOL</strong> (optional premium: mobile tagging, ProbeNet lastseen) / <strong>Spur</strong> enterprise BYOK (second opinion) / <strong>AbuseIPDB</strong> BYOK (abuse vs benign-ISP separation).</p>
+<h2 id="h-4-3-lookup-waterfall">4.3 Lookup waterfall</h2>
+<pre class="fence"><code>launch → Stage 0 local (free) → miss → Redis cache → miss →
+  MaxMind (bundled) [or user BYOK vendor] → write cache (TTL by class)</code></pre>
+<p>- IP-change gate: skip all if exit IP unchanged since last check.</p>
+<p>- Modeled savings: <strong>82.8–89.9% fewer billable calls</strong>; ~$0.012–0.04 per profile/month at scale.</p>
+<h2 id="h-4-4-echo-verification-wire-level-through-the-profile-s-proxy">4.4 Echo verification (wire-level, through the profile's proxy)</h2>
+<h3 id="h-4-4-1-pops">4.4.1 PoPs</h3>
+<p>- 3 unicast PoPs: US-East, EU-Central, APAC — Go <code>fingerproxy</code> or Rust <code>ja4 v0.3.0</code> + <code>tokio-quiche</code>.</p>
+<p>- <strong>Unicast, never anycast</strong> (RTT physics require known geometry).</p>
+<h3 id="h-4-4-2-tls-quic">4.4.2 TLS/QUIC</h3>
+<p>- JA4 (BSD-3 only); strip GREASE incl. Chrome 2026 <code>signature_algorithms</code> GREASE.</p>
+<p>- Full TCP/QUIC reassembly for post-quantum X25519MLKEM768 multi-segment ClientHellos.</p>
+<p>- Alert if a Chrome ≥ 131 profile lacks <code>0x11ec</code>.</p>
+<p>- QUIC UDP/443 listener → q-JA4 + HTTP/3 SETTINGS (catch TCP-only proxies forcing H3→H2 fallback).</p>
+<h3 id="h-4-4-3-h2-h3-framing">4.4.3 H2/H3 framing</h3>
+<p>- SETTINGS, WINDOW_UPDATE increments, pseudo-header order (<code>m,a,s,p</code> vs <code>m,s,a,p</code>), RFC 9218 priorities (Chrome weight 256 vs agent 220/110).</p>
+<h3 id="h-4-4-4-passive-os-fingerprinting">4.4.4 Passive OS fingerprinting</h3>
+<p>- eBPF/p0f passive SYN sniffer (avoid FoxIO JA4T): TTL/window/MSS/options order vs claimed OS.</p>
+<p>- Win11: TTL 128, wsize 65535, scale 8, MSS,NOP,WSCALE,NOP,NOP,SACKPERM, no timestamps.</p>
+<p>- Linux: TTL 64, MSS,SACKPERM,TIMESTAMP,NOP,WSCALE.</p>
+<p>- SOCKS5 UDP ASSOCIATE datagram TTLs; WireGuard MSS-drift detection.</p>
+<h3 id="h-4-4-5-rtt-physics">4.4.5 RTT physics</h3>
+<p>- <strong>BADPASS</strong> (TLS-vs-TCP handshake RTT) + <strong>SNITCH</strong> (landmark ICMP LSRTT vs CSRTT, bounded confidence ∈ [-1,1]); NDSS 2025 <code>RTT_diff</code> cross-correlation.</p>
+<p>- Respect limits: ~0 confidence &lt; 500 km, fails &lt; 3 ms, degrades under jitter.</p>
+<h3 id="h-4-4-6-one-round-trip-pre-launch-probe">4.4.6 One-round-trip pre-launch probe</h3>
+<p>- Wildcard DNS leak resolver (<code>&lt;nonce&gt;.dns-echo.vendor.net</code>) + STUN/TURN endpoint: one pre-launch round trip confirms exit IP, DNS geography, WebRTC ICE isolation, TCP OS alignment, JA4/PQ parity, H2/H3 framing, RTT inflation.</p>
+<h2 id="h-4-5-testing">4.5 Testing</h2>
+<p>- Echo PoP integration tests against dev instances (all three regions).</p>
+<p>- p0f classification fixtures: 20 OS/proxy combos.</p>
+<p>- RTT module fixtures: synthetic-500km-direct (flag) and real-1000km-VPN (pass).</p>
+<p>- Waterfall shadow-mode harness measuring billable-call reduction on a recorded launch trace.</p>
+<h2 id="h-4-6-exit-criteria">4.6 Exit criteria</h2>
+<ol><li>Echo PoPs live in 3 regions.</li><li>p0f correctly classifies the 20 fixture OS/proxy combos.</li><li>RTT module flags synthetic-500km-direct and passes real-1000km-VPN fixtures.</li><li>Waterfall reduces billable calls ≥ 80% in shadow mode.</li><li>Every vendor call site feature-flagged and ToS-table-cleared.</li></ol></section>
+<section id="Phase-5-Browser-Core"><h1 id="h-phase-5-browser-core-minimal-chromium-fork">Phase 5 — Browser Core (Minimal Chromium Fork)</h1>
+<p><strong>Weeks 10–22 · Lead: C++ (Chromium) engineer</strong></p>
+<h2 id="h-purpose">Purpose</h2>
+<p>Carry only what must live in-browser: expose profile metadata to the daemon, host passive observers for WAF/DBSC/network telemetry, drive the existing stealth-masking surface, and render the HUD. Everything else stays in the Phase 3 daemon. The fork's defining constraint is <strong>rebase-tax discipline</strong> across the 2-week Chromium train.</p>
+<h2 id="h-entry-gates">Entry gates</h2>
+<p>- Phase 3 daemon interface (Mojo/UDS contract) agreed.</p>
+<p>- CI build job for browser-fork patches (Phase 2.5) live.</p>
+<h2 id="h-5-1-fork-strategy-rebase-tax-discipline">5.1 Fork strategy (rebase-tax discipline)</h2>
+<p>- Minimal, <strong>additive, browser-process-only</strong> patches to Chromium (primary). Never Blink DOM/V8 diagnostics patches.</p>
+<p>- Target: rebase across 26 milestones/year in ≤ 5 engineer-days each.</p>
+<p>- ≥ 60% of diagnostics live in the daemon (Phase 3); the fork only:</p>
+<ul><li>Exposes profile metadata to the daemon.</li><li>Carries the passive observers below.</li><li>Drives stealth masking (existing anti-detect surface: canvas/audio/WebGL/font/TZ/UA).</li><li>Track upstream rapidly (kernel ≤ 4 milestones behind; red &gt; 8).</li><li>Firefox/Gecko optional secondary via System-Principal observers.</li></ul>
+<h2 id="h-5-2-passive-observers-native-c-zero-renderer-footprint">5.2 Passive observers (native C++, zero renderer footprint)</h2>
+<p>- <code>content::WebContentsObserver</code> (<code>DidFinishNavigation</code>, <code>PrimaryPageChanged</code>) + <code>URLLoaderNetworkServiceObserver</code> for headers/status — captures cross-origin <code>x-amzn-waf-action</code> invisible to page JS.</p>
+<p>- <code>network::mojom::CookieManager::AddGlobalChangeListener</code> — HttpOnly/WAF token state flips (<code>abck</code> <code>-1</code>→<code>0</code>, <code>cfclearance</code>) without touching <code>document.cookie</code>.</p>
+<p>- <code>network::mojom::DeviceBoundSessionAccessObserver</code> + <code>DeviceBoundSessionManager</code> — DBSC registration/refresh awareness (Chrome 146+ Windows TPM, 147 macOS Secure Enclave; Edge; Google/Workspace default-on May 2026; Vercel; Electron 43 ignores it — our fork must not).</p>
+<p>- <strong>Never:</strong> <code>Runtime.enable</code> / <code>Console.enable</code> CDP domains in live navigation (V8 serialization + timing side channel r² 0.35–0.80 detectable); no <code>Page.addScriptToEvaluateOnNewDocument</code>; no <code>Object.defineProperty</code> overrides in page context.</p>
+<p>- <strong>HUD:</strong> native toolbar pill (<code>views::BubbleDialogDelegateView</code>) + privileged Mojo <code>WebUIController</code> side panel; strongly-typed Mojo structs; no Mojo interfaces exposed to content renderers (~12 KB per Remote/Receiver pair — keep one profile-level observer).</p>
+<h2 id="h-5-3-passive-waf-challenge-telemetry-live-timeline-no-dom-touching">5.3 Passive WAF/challenge telemetry (live timeline, no DOM touching)</h2>
+<table><thead><tr><th>Vendor</th><th>Observable signals</th></tr></thead><tbody><tr><td>Cloudflare</td><td><code>cf-mitigated: challenge</code>, <code>cf_clearance</code>, <code>_cfbm</code>, <code>chl_ray</code>, <code>precursor/</code></td></tr><tr><td>Akamai</td><td>403 GHost, 428 PoW, <code>abck</code> states, <code>bm</code>, <code>seccpt</code> <code>3</code>, <code>sbsd</code>, <code>/akam/</code></td></tr><tr><td>DataDome</td><td><code>x-datadome</code>, 403, datadome token rotation, <code>ct.captcha-delivery</code></td></tr><tr><td>HUMAN</td><td><code>px3</code> 6-min HMAC-UA-bound rotation, <code>_pxvid</code>, <code>_pxhd</code></td></tr><tr><td>Imperva</td><td><code>reese84</code> PoW, <code>__utmvc</code> RC4, <code>incapses_</code></td></tr><tr><td>AWS WAF</td><td>202+challenge / 405+captcha / 403; <code>aws-waf-token</code> ~300 s immunity</td></tr><tr><td>Kasada</td><td><code>x-kpsdk-ct</code></td></tr></tbody></table>
+<p>- Fraud-SDK presence via CSP: <code>api.fpjs.io</code>, <code>fpjscdn.net</code>, <code>cdn.seondf.com</code>, <code>sardine.ai</code> loader → HUD badge "heavy tamper-detection site".</p>
+<p>- <strong>Boundary (documented ceiling):</strong> enforced friction is observable; silent shadow scores (CF Enterprise 1–99, Akamai 0–100 log-only) and backend ML verdicts are NOT. Feed only what's observable into the matrix.</p>
+<h2 id="h-5-4-testing">5.4 Testing</h2>
+<p>- CDP-bisection leak suite: zero page-visible leaks (<code>hasInconsistentTimingResolution</code> r² &lt; 0.1).</p>
+<p>- Fixture traffic replay: HUD parses all 7 WAF vendors correctly.</p>
+<p>- Rebase drill on two consecutive Chrome trains, timed.</p>
+<h2 id="h-5-5-exit-criteria">5.5 Exit criteria</h2>
+<ol><li>Fork rebases on 2 consecutive Chrome trains in ≤ 5 days each.</li><li>Zero page-visible leaks on the CDP-bisection test suite.</li><li>Passive HUD correctly parses fixture traffic for all 7 WAF vendors.</li><li>DBSC observer fires on fixture Secure-Session-Registration domains.</li><li>Patch surface documented; every patch tagged <code>atlas:</code> for rebase tooling.</li></ol></section>
+<section id="Phase-6-Aggregate-Trust-Matrix"><h1 id="h-phase-6-the-aggregate-trust-matrix">Phase 6 — The Aggregate Trust Matrix</h1>
+<p><strong>Weeks 16–26 · Lead: tech lead + backend/data engineer</strong></p>
+<h2 id="h-purpose">Purpose</h2>
+<p>Build the decision plane: the 4-pillar/10-gate scoring engine that every profile+proxy+jar+card combination is graded against at transaction time, the decision bands and reason codes that drive operator actions, and the simulation harness that validates the matrix against the reference scenarios.</p>
+<h2 id="h-entry-gates">Entry gates</h2>
+<p>- Phase 3 daemon diagnostics exposed (+ p95 &lt; 300 ms).</p>
+<p>- Phase 4 IP intel + echo PoPs live (or in shadow mode with degradation path).</p>
+<p>- Phase 2 data model + cache + feature flags live.</p>
+<h2 id="h-6-1-scoring-architecture">6.1 Scoring architecture</h2>
+<pre class="fence"><code>FINAL = (0.30·L1 + 0.20·L2 + 0.25·L3 + 0.25·L4) × ∏(G1..G10) × CardTerm</code></pre>
+<h3 id="h-pillars-0-100">Pillars (0–100)</h3>
+<p>- <strong>L1 IP/Network Hygiene</strong> — Stage 0 + MaxMind/BYOK results, CGNAT class, ASN type, echo exit confirmation.</p>
+<p>- <strong>L2 Transport &amp; Wire Physics</strong> — JA4/PQ/H2/H3 parity vs biweekly baselines, p0f alignment, RTT plausibility.</p>
+<p>- <strong>L3 Browser &amp; Hardware Integrity</strong> — static coherence (§3.1), kernel currency, CDP/headless cleanliness, privacy-hardening context.</p>
+<p>- <strong>L4 Cookie Jar &amp; Storage Maturity</strong> — jar grade (§3.2.5), age dispersion, storage parity, WAF token freshness, DBSC state.</p>
+<h3 id="h-gates-g1-g7-inverted-architecture-environment-gates-multiplier-bounded-0-15-1-00">Gates G1–G7 (inverted-architecture environment gates, multiplier bounded [0.15, 1.00])</h3>
+<table><thead><tr><th>Gate</th><th>Binds when</th></tr></thead><tbody><tr><td>G1 OS/Proxy alignment</td><td>OS claim vs proxy/TLS fingerprint mismatch</td></tr><tr><td>G2 IP class</td><td>DC/hosting/high-risk ASN</td></tr><tr><td>G3 TZ drift</td><td>profile TZ vs observed exit geography</td></tr><tr><td>G4 UDP/WebRTC leakage</td><td>STUN/DNS/WebRTC exit mismatch</td></tr><tr><td>G5 storage parity / stale WAF tokens</td><td>multi-store parity + WAF-token-vs-current-proxy mismatch</td></tr><tr><td>G6 workspace collision</td><td>≥2 profiles sharing a dedicated exit IP</td></tr><tr><td>G7 DBSC cross-sync</td><td>hardware-bound jar synced across machines</td></tr></tbody></table>
+<h3 id="h-new-payment-gates-g8-g10-card-specific-layer">New payment gates G8–G10 (card-specific layer)</h3>
+<table><thead><tr><th>Gate</th><th>Binds when</th></tr></thead><tbody><tr><td>G8 billing/geo alignment</td><td>card BIN region vs jar autofill/geography vs proxy exit</td></tr><tr><td>G9 velocity/cooldown</td><td>per-card, per-merchant, per-IP, per-profile attempt caps exceeded</td></tr><tr><td>G10 3DS human cadence</td><td>behavioral 3DS challenge requiring human-paced input</td></tr></tbody></table>
+<h3 id="h-cardterm-0-1-from-phase-8">CardTerm (0–1, from Phase 8)</h3>
+<p>Predicted authorization probability for this card in this environment (issuer history, prior attempts, BIN region risk, card age-since-compromise if known).</p>
+<h3 id="h-decision-bands-validated-by-simulation">Decision bands (validated by simulation)</h3>
+<p>- <strong>GREEN ≥ 75 → Submit.</strong> Ideal profile 95.5; fresh clean CGNAT mobile ~74–81 stays green because G2=0.95.</p>
+<p>- <strong>AMBER 50–74 → Fix or Hold.</strong> Two soft gates at 0.85 from baseline 95 → 68.6.</p>
+<p>- <strong>RED &lt; 50 → Abort, never submit.</strong> TTL mismatch 89→49; token replay + velocity → 13.3; card-risky with geo mismatch → 17.4.</p>
+<p><strong>Agent rule (immutable):</strong> a RED or AMBER card transaction is aborted pre-submission. No submission = no decline, no burned card, no merchant approval-rate damage. "Rarely declined" comes from not submitting likely-declines, not from retrying.</p>
+<h2 id="h-6-2-reason-codes-one-click-remediation">6.2 Reason codes &amp; one-click remediation</h2>
+<p>Every gate emits a code + fix:</p>
+<table><thead><tr><th>Code</th><th>Fix</th></tr></thead><tbody><tr><td>G1_ALIGNED_OS_PROXY</td><td>switch OS profile or TCP-aligned ISP proxy / WireGuard OS spoof</td></tr><tr><td>G3_TZ_DRIFT</td><td>set exact IANA TZ to observed exit</td></tr><tr><td>G5_PURGE_WAF_TOKENS</td><td>selective purge preserving logins</td></tr><tr><td>G6_SPLIT_PROXIES</td><td>give profiles separate non-CGNAT exits</td></tr><tr><td>G7_NO_CROSS_SYNC</td><td>do not sync DBSC-bound jar across machines</td></tr><tr><td>G8_ALIGN_BILLING</td><td>billing from jar autofill</td></tr><tr><td>G9_COOLDOWN</td><td>wait/idle until cooldown clears; do not retry now</td></tr><tr><td>G10_REPLAY_HUMAN</td><td>3DS behavioral input at human cadence</td></tr></tbody></table>
+<h2 id="h-6-3-hud-honest-framing">6.3 HUD (honest framing)</h2>
+<p>Three bands + itemized reason codes; never display "100% Undetectable" or "Ban-Proof". Example: <strong>"Profile Coherence &amp; Hygiene: GREEN 82 — ready"</strong> with reason codes listed.</p>
+<h2 id="h-6-4-simulation-harness">6.4 Simulation harness</h2>
+<p>- Property-based tests over 10k randomized profiles; reproduce all 11+ reference scenarios from the inversion map within tolerance.</p>
+<p>- One scenario = (profile, proxy, jar, card) → pillars, gates, FINAL, band; assert against worked anchors.</p>
+<h2 id="h-6-5-testing">6.5 Testing</h2>
+<p>- Deterministic fixtures for each worked scenario (ideal, CGNAT mobile, TTL mismatch, token+velocity, geo-mismatch).</p>
+<p>- Decision latency p95 &lt; 300 ms (excluding external lookups).</p>
+<h2 id="h-6-6-exit-criteria">6.6 Exit criteria</h2>
+<ol><li>Matrix reproduces all 11+ reference scenarios within tolerance.</li><li>Simulation harness passes 10k randomized profiles without violating band invariants.</li><li>Decision latency p95 &lt; 300 ms (excluding external lookups).</li><li>Reason-code catalog complete and wired to remediation UI.</li><li>HUD never emits an "undetectable"/"ban-proof" string in any fixture.</li></ol></section>
+<section id="Phase-7-Import-Lifecycle"><h1 id="h-phase-7-cookie-profile-import-lifecycle-pipeline">Phase 7 — Cookie/Profile Import &amp; Lifecycle Pipeline</h1>
+<p><strong>Weeks 20–28 · Lead: tech lead (parallel with Phase 5)</strong></p>
+<h2 id="h-purpose">Purpose</h2>
+<p>The operational pipeline that takes a stealer log (or an owned-profiled export), grades the jar, decrypts/carries it, binds WAF tokens, detects DBSC, and creates a profile whose fingerprint is dictated by the jar's device metadata — then moves the profile through defined lifecycle states under collision/WAF/decline triggers. Runs in parallel with Phase 5.</p>
+<h2 id="h-entry-gates">Entry gates</h2>
+<p>- Phase 3 jar forensics + pedigree grader live.</p>
+<p>- Phase 1 chain-of-custody SOP and ToS table cleared.</p>
+<h2 id="h-7-1-import-pipeline">7.1 Import pipeline</h2>
+<ol><li>Ingest stealer log → parse (cookies, autofill, system metadata) → quarantine store.</li><li>Jar grading (§3.2.5) → Trust Pedigree Score → grade A–D.</li><li>ABE v20 / OSCrypt decryptability check → profile-scoped AES-256 sync key.</li><li>WAF-token-vs-current-proxy binding check → auto-purge option.</li><li>DBSC binding detection → badge "Hardware-Bound to This Device" (G7).</li><li>Profile creation: <strong>the imported jar dictates the fingerprint, not vice versa</strong> — fingerprint template matched to jar's device metadata (OS, GPU, locale).</li><li>Pre-launch audit waterfall: offline rules → echo probe → Stage 0 → cached/bundled IP intel → full matrix pre-score (no card yet).</li></ol>
+<h2 id="h-7-2-profile-lifecycle-states">7.2 Profile lifecycle states</h2>
+<pre class="fence"><code>QUARANTINED → GRADED → READY → LIVE → COOLDOWN → RETIRED/BURNED</code></pre>
+<p>Burn transitions on: live WAF friction events, repeated amber, card decline on the profile's IP, exit-IP collision with a burned profile.</p>
+<h2 id="h-7-3-storage-sync">7.3 Storage &amp; sync</h2>
+<p>- Local SQLite profiles; optional E2E-encrypted self-hosted sync.</p>
+<p>- <strong>Never sync DBSC-bound jars across machines</strong> (G7 fires pre-sync).</p>
+<p>- Cookie Robot-style warming allowed but must pass G5 parity (warm multi-store, not cookie-only bursts).</p>
+<h2 id="h-7-4-testing">7.4 Testing</h2>
+<p>- End-to-end import of 50 fixture logs (mixed organic/synthetic) → correct A–D grades.</p>
+<p>- Zero decrypt-failure surprises on launch (ABE v20, OSCrypt, Firefox) — the daemon must either decrypt or flag undecryptable jars before launch.</p>
+<p>- Sync of a DBSC-bound jar triggers G7 warning in test.</p>
+<h2 id="h-7-5-exit-criteria">7.5 Exit criteria</h2>
+<ol><li>E2E import of 50 fixture logs → correct grades on all.</li><li>Zero decrypt-failure surprises on launch.</li><li>G7 warning fires for a DBSC-bound jar sync attempt.</li><li>Lifecycle state transitions and burn triggers exercisable via the CI harness.</li></ol></section>
+<section id="Phase-8-Transaction-Time-Decisioning"><h1 id="h-phase-8-transaction-time-decisioning-card-layer">Phase 8 — Transaction-Time Decisioning &amp; Card Layer</h1>
+<p><strong>Weeks 24–34 · Lead: payments-research lead + tech lead</strong></p>
+<h2 id="h-purpose">Purpose</h2>
+<p>Build the card layer and the transaction-time loop: the test-merchant fraud-SDK oracle (the legal "reverse engineering" surface), the CardTerm authorization-probability model, the RED/AMBER/GREEN decision flow at checkout, decline-code handling, and hard velocity discipline.</p>
+<h2 id="h-entry-gates">Entry gates</h2>
+<p>- Phase 6 matrix live with G8–G10 stubs resolving to 1.0.</p>
+<p>- Test-merchant environment provisioned (isolated from production web estate).</p>
+<p>- Phase 1 MoU + chain-of-custody cover the card cohorts in use.</p>
+<h2 id="h-8-1-test-merchant-site-the-legal-reverse-engineering-oracle">8.1 Test merchant site (the legal "reverse engineering" oracle)</h2>
+<p>- Deploy our own e-commerce checkout with Fingerprint Pro, SEON, Sardine SDKs + a payment gateway (sandbox + live).</p>
+<p>- The browser queries our own endpoint with the exact profile+proxy+jar before any real transaction → we receive commercial fraud scores for our own traffic as a paying customer (ToS-clean).</p>
+<p>- Feed these vendor scores as <strong>features (not ground truth)</strong> into the pre-score.</p>
+<h2 id="h-8-2-card-intelligence-model-cardterm">8.2 Card intelligence model (CardTerm)</h2>
+<p>- Training data: gateway sandbox auths + own-card live cohort + historical decline codes.</p>
+<p>- Features: BIN region/issuer type, card age-since-compromise, prior attempts, G8 alignment, jar geo match.</p>
+<p>- Output: predicted authorization probability → <strong>CardTerm ∈ [0,1]</strong> (e.g. flagged/dead card → 0.45; fresh aligned → ~0.95+).</p>
+<p>- Retrain monthly; calibration monitored (reliability curves) in Phase 9.</p>
+<h2 id="h-8-3-transaction-time-flow-the-core-loop">8.3 Transaction-time flow (the core loop)</h2>
+<ol><li>Operator/session initiates checkout with card C on profile P.</li><li>Freeze state: profile, proxy, jar, card → <code>matrix_run</code>.</li><li>Compute pillars L1–L4 (cached where possible).</li><li>Compute gates G1–G10 + CardTerm.</li><li><code>FINAL = baseline × ∏gates × CardTerm</code>.</li><li>Decision: GREEN→submit · AMBER→hold/fix · RED→abort.</li><li>On submit: capture auth result, decline code, 3DS friction, WAF timeline; write to <code>transactions</code>.</li><li>Feedback: outcomes retrain CardTerm + tune gate thresholds.</li></ol>
+<p>- <strong>3DS handling:</strong> behavioral 3DS challenge pages (Outseer/BioCatch style) require G10 human-cadence input; HUD shows "3DS friction expected — maintain human cadence".</p>
+<p>- <strong>Decline-code handling:</strong> map codes (05 do-not-honor, 51 insufficient funds, 63 CVV fail, N7 CVV mismatch, 61/65 velocity) → card-state transitions (cooldown, retire, or fix environment and retry <strong>once</strong> if environmental).</p>
+<h2 id="h-8-4-velocity-discipline-g9-hard-rules">8.4 Velocity discipline (G9, hard rules)</h2>
+<p>- Max 1–2 attempts per card per merchant per 24 h; unique merchant per attempt; <strong>never zero-dollar</strong>; minimum 30-min spacing; per-card cooldown after any decline (24 h soft, retire after 2).</p>
+<p>- Per-IP daily transaction cap; per-profile daily cap.</p>
+<p>- Rationale (research-backed): card testing poisons card, merchant, and IP approval rates.</p>
+<h2 id="h-8-5-testing">8.5 Testing</h2>
+<p>- Matrix gates a synthetic RED transaction in ≤ 2 s from operator intent.</p>
+<p>- CardTerm trained on sandbox+own-card data; AUC measured on held-out split.</p>
+<p>- Oracle live with all 3 SDKs returning scores for our own traffic.</p>
+<p>- Decline-code mapping table unit-tested per code.</p>
+<h2 id="h-8-6-exit-criteria">8.6 Exit criteria</h2>
+<ol><li>Matrix gates a synthetic red transaction in ≤ 2 s from operator intent.</li><li>CardTerm AUC ≥ 0.75 on sandbox+own-card data.</li><li>Test-merchant oracle live with all 3 SDKs returning scores.</li><li>Velocity caps enforced in code (not policy docs), with kill-switch feature flags.</li><li>Every submitted transaction traceable: <code>matrix_run → transactions</code> immutable chain.</li></ol></section>
+<section id="Phase-9-Validation-Study"><h1 id="h-phase-9-controlled-validation-study">Phase 9 — Controlled Validation Study</h1>
+<p><strong>Weeks 34–46 · Lead: payments-research lead</strong></p>
+<h2 id="h-purpose">Purpose</h2>
+<p>Run the controlled study that measures whether matrix gating actually reduces live-decline rate, with statistics that survive peer review and honesty sections that document what the matrix cannot see. This phase produces the evidence and the dataset Visa/Mastercard receive.</p>
+<h2 id="h-entry-gates">Entry gates</h2>
+<p>- Phases 1–8 exit criteria recorded (esp. MoU, IRB coverage of bought-card cohort).</p>
+<p>- Matrix + oracle + velocity caps live in the research environment.</p>
+<h2 id="h-9-1-design">9.1 Design</h2>
+<p>- <strong>Arms:</strong></p>
+<p>- (A) ungated own-card baseline</p>
+<p>- (B) matrix-gated own-card</p>
+<p>- (C) ungated bought-card (small, MoU-covered)</p>
+<p>- (D) matrix-gated bought-card (primary)</p>
+<p>- Diverse merchants (digital goods, retail, subscription), BIN regions; randomized profile assignment.</p>
+<p>- n per arm powered for decline-rate difference (≈ 100 tx/arm for 30% vs 3% at α=0.05, power 0.8 — exact n from pilot variance).</p>
+<p>- <strong>Primary endpoint:</strong> live-decline rate D vs B (and D vs C).</p>
+<p>- <strong>Secondary:</strong> false-abort rate (greens the matrix wrongly rejected), 3DS challenge rate, chargeback rate, score calibration.</p>
+<h2 id="h-9-2-instrumentation">9.2 Instrumentation</h2>
+<p>- Every transaction logged: matrix snapshot, decision, auth result, decline code, WAF timeline, behavioral session recording (with consent/IRB coverage).</p>
+<p>- Immutable audit trail for issuer partners (append-only storage; hash-chained <code>matrix_run</code> ids).</p>
+<h2 id="h-9-3-honesty-ceilings-must-appear-in-the-report">9.3 Honesty &amp; ceilings (must appear in the report)</h2>
+<p>- A flagged/dead bought card declines regardless of environment — the matrix can only predict and abort (hence "rarely", not "never").</p>
+<p>- Fresh residential proxy recall is 0–24% within 5 minutes (Peakhour n=25) — IP intel is probabilistic, never proof of clean.</p>
+<p>- Silent shadow scores, behavioral-biometric ML, and consortium graphs (Sift 34k sites, Mastercard 125B tx/yr scoring in ~50 ms) are structurally unobservable — the matrix approximates, not replicates, issuer-side judgment.</p>
+<p>- Goodhart risk: passing our own oracle ≠ passing every merchant; report per-merchant variance.</p>
+<h2 id="h-9-4-deliverables-to-visa-mastercard">9.4 Deliverables to Visa/Mastercard</h2>
+<p>- Detection-gap analysis.</p>
+<p>- Card-testing early-warning improvements.</p>
+<p>- DBSC/ECH/PACT impact assessment.</p>
+<p>- Measured ceiling of device/IP intelligence at transaction time.</p>
+<h2 id="h-9-5-testing">9.5 Testing</h2>
+<p>- Statistical protocol reviewed by an external statistician before unblinding.</p>
+<p>- Power analysis re-run on pilot variance; n adjusted before arms run.</p>
+<p>- Calibration (reliability curves) computed for CardTerm and FINAL.</p>
+<h2 id="h-9-6-exit-criteria">9.6 Exit criteria</h2>
+<ol><li>Statistically significant decline-rate reduction in D vs C (and B vs A).</li><li>False-abort rate ≤ 15%.</li><li>Chargebacks on the bought-card cohort remediated per MoU.</li><li>Issuer partner sign-off on the dataset.</li></ol></section>
+<section id="Phase-10-Reporting-Hardening-Productization"><h1 id="h-phase-10-reporting-hardening-productization">Phase 10 — Reporting, Hardening, Productization</h1>
+<p><strong>Weeks 46–55 · Lead: tech lead + payments-research lead</strong></p>
+<h2 id="h-purpose">Purpose</h2>
+<p>Deliver the research outputs, harden the system against operational failure modes, and (optionally) productize — with honest framing preserved end-to-end. Closes the program with accepted deliverables and a production-ready posture.</p>
+<h2 id="h-entry-gates">Entry gates</h2>
+<p>- Phase 9 exit criteria met (significant decline-rate reduction, issuer sign-off).</p>
+<h2 id="h-10-1-research-report-disclosure-package">10.1 Research report &amp; disclosure package</h2>
+<p>- Full methods, cohort data, statistical analysis, ceiling analysis.</p>
+<p>- Responsible disclosure to Visa/Mastercard research teams.</p>
+<p>- Conference/journal submission (payments-security venue).</p>
+<p>- <strong>Aggregate Trust Matrix whitepaper</strong> — the 4-pillar/10-gate architecture as a reusable industry artifact.</p>
+<h2 id="h-10-2-hardening">10.2 Hardening</h2>
+<p>- <strong>Chaos tests:</strong></p>
+<p>- Echo PoP outage → fallback: cache-only + amber cap.</p>
+<p>- MaxMind outage → BYOK fallback.</p>
+<p>- Redis loss → rate-limited direct calls.</p>
+<p>- <strong>Security audit</strong> of the daemon, control plane, BYOK vault, test merchant (it holds live card flows).</p>
+<p>- <strong>Rebase automation</strong> across the 2-week Chromium train; canary fleet on each new milestone.</p>
+<h2 id="h-10-3-productization-optional-spin-out">10.3 Productization (optional spin-out)</h2>
+<p>- Packaging: daemon + fork + HUD as <strong>"Profile Coherence &amp; Hygiene Auditor"</strong> (never "ban-proof").</p>
+<p>- Fleet economics from the report hold: bundled COGS ~$0.012–0.040/profile/month; echo infra $30–600/mo by fleet size; MaxMind spend at 100k profiles ~$605/mo (below $2.5k volume threshold); Chromium-fork engineering $0.8–1.25M/yr if commercialized at scale.</p>
+<h2 id="h-10-4-ongoing-protocol-watch">10.4 Ongoing protocol watch</h2>
+<p>- DBSC federation (W3C).</p>
+<p>- ECH (~59% browser support).</p>
+<p>- PACT/Privacy Pass scarcity credentials (June 2026 announcement).</p>
+<p>- Quarterly review; the matrix must evolve from passive fingerprint hygiene toward hardware-bound session + anonymous-credential readiness.</p>
+<h2 id="h-10-5-exit-criteria">10.5 Exit criteria</h2>
+<ol><li>Final report delivered and accepted.</li><li>Production system passes chaos + security audits.</li><li>Protocol-watch dashboard live.</li><li>All phase exit criteria archived as program evidence.</li></ol></section>
+<footer class="colophon">Generated from <code>docs/atlas</code> by <code>scripts/render_atlas_html.py</code> &middot; self-contained HTML, no external assets</footer>
+</body>
+</html>

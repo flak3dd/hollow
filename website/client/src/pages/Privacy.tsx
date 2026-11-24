@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useDocumentMeta } from "@/lib/document-meta";
 import { Link } from "wouter";
 import { ArrowLeft, FileText, Lock, Shield } from "lucide-react";
 
@@ -20,6 +21,7 @@ const SECTIONS = [
 ];
 
 export default function Privacy() {
+  useDocumentMeta("/privacy");
   useEffect(() => {
     const prevTitle = document.title;
     document.title = "Privacy Policy — Hollow";
@@ -34,7 +36,7 @@ export default function Privacy() {
       <header className="header">
         <div className="header-inner">
           <Link href="/" className="brand">
-            <img src="/manus-storage/hollow-icon-master_e4d60f04.png" alt="" />
+            <img src="/manus-storage/hollow-icon-128.webp" alt="" />
             <span>
               hollow<span className="brand-dot">.</span>
             </span>
@@ -61,10 +63,11 @@ export default function Privacy() {
             Privacy Policy<span className="brand-dot">.</span>
           </h1>
           <p className="legal-lead">
-            Hollow is built around a strict local-first architecture. This Privacy Policy explains
-            what stays on your device, what limited information is processed when you visit{" "}
-            <a href="https://hollowbrowser.com">hollowbrowser.com</a> or purchase a subscription,
-            and the rights you have over your data.
+            Hollow is built around a strict local-first architecture. This
+            Privacy Policy explains what stays on your device, what limited
+            information is processed when you visit{" "}
+            <a href="https://hollowbrowser.com">hollowbrowser.com</a> or
+            purchase a subscription, and the rights you have over your data.
           </p>
           <div className="legal-meta">
             <span>
@@ -83,8 +86,8 @@ export default function Privacy() {
             <div>
               <strong>Zero cloud profile harvesting</strong>
               <p>
-                Browser profiles, browsing history, cookies, fingerprints, and proxy credentials
-                stay strictly on your local disk.
+                Browser profiles, browsing history, cookies, fingerprints, and
+                proxy credentials stay strictly on your local disk.
               </p>
             </div>
           </div>
@@ -93,8 +96,8 @@ export default function Privacy() {
             <div>
               <strong>Encrypted local secrets</strong>
               <p>
-                Proxy credentials and staged cookie jars are sealed locally with XChaCha20-Poly1305
-                and OS Keychain / local master keys.
+                Proxy credentials and staged cookie jars are sealed locally with
+                XChaCha20-Poly1305 and OS Keychain / local master keys.
               </p>
             </div>
           </div>
@@ -103,15 +106,16 @@ export default function Privacy() {
             <div>
               <strong>Minimal website footprint</strong>
               <p>
-                No third-party ad trackers or cross-site ad pixels on hollowbrowser.com. Only
-                essential delivery, security, and billing data.
+                No third-party ad trackers or cross-site ad pixels on
+                hollowbrowser.com. Only essential delivery, security, and
+                billing data.
               </p>
             </div>
           </div>
         </div>
 
         <nav className="legal-toc" aria-label="Sections">
-          {SECTIONS.map((s) => (
+          {SECTIONS.map(s => (
             <a key={s.id} href={`#${s.id}`} className="legal-toc-chip">
               {s.label}
             </a>
@@ -124,106 +128,132 @@ export default function Privacy() {
               <span className="legal-num">01</span> Scope of This Policy
             </h2>
             <p>
-              This Privacy Policy applies to <a href="https://hollowbrowser.com">hollowbrowser.com</a>,
-              our software distribution endpoints, customer support communications, and the Hollow
-              desktop application for macOS and Windows (collectively, the &ldquo;Service&rdquo;).
+              This Privacy Policy applies to{" "}
+              <a href="https://hollowbrowser.com">hollowbrowser.com</a>, our
+              software distribution endpoints, customer support communications,
+              and the Hollow desktop application for macOS and Windows
+              (collectively, the &ldquo;Service&rdquo;).
             </p>
           </section>
 
           <section id="local-first" className="legal-section">
             <h2>
-              <span className="legal-num">02</span> Data That Stays Strictly Local on Your Device
+              <span className="legal-num">02</span> Data That Stays Strictly
+              Local on Your Device
             </h2>
             <p>
-              Hollow does <strong>not</strong> upload, sync, or harvest your browser workspace to
-              Hollow servers. The following data remains exclusively under your control on your
-              local machine:
+              Hollow does <strong>not</strong> upload, sync, or harvest your
+              browser workspace to Hollow servers. The following data remains
+              exclusively under your control on your local machine:
             </p>
             <ul>
               <li>
-                <strong>Browser profiles &amp; browsing activity:</strong> Profile metadata,
-                Chromium user-data directories, browsing history, bookmarks, downloads, cached
-                files, and localStorage/IndexedDB state;
+                <strong>Browser profiles &amp; browsing activity:</strong>{" "}
+                Profile metadata, Chromium user-data directories, browsing
+                history, bookmarks, downloads, cached files, and
+                localStorage/IndexedDB state;
               </li>
               <li>
-                <strong>Cookies &amp; sessions:</strong> Live browser cookies and offline-staged
-                cookie imports;
+                <strong>Cookies &amp; sessions:</strong> Live browser cookies
+                and offline-staged cookie imports;
               </li>
               <li>
-                <strong>Proxy credentials &amp; network routes:</strong> Proxy hosts, ports,
-                usernames, and passwords (encrypted locally using XChaCha20-Poly1305 with your
-                operating system keychain or local key file);
+                <strong>Proxy credentials &amp; network routes:</strong> Proxy
+                hosts, ports, usernames, and passwords (encrypted locally using
+                XChaCha20-Poly1305 with your operating system keychain or local
+                key file);
               </li>
               <li>
-                <strong>Fingerprint, Geo Identity &amp; agent configurations:</strong> Custom
-                User-Agent strings, hardware/WebGL settings, 64-bit noise seeds, Geo Identities,
-                AI provider API keys, and local agent task history;
+                <strong>
+                  Fingerprint, Geo Identity &amp; agent configurations:
+                </strong>{" "}
+                Custom User-Agent strings, hardware/WebGL settings, 64-bit noise
+                seeds, Geo Identities, AI provider API keys, and local agent
+                task history;
               </li>
               <li>
-                <strong>Local API &amp; MCP traffic:</strong> Communication between HollowApp, the
-                loopback REST API (<code>127.0.0.1</code>), and stdio MCP clients (
-                <code>hollow-mcp</code>) never leaves your machine unless you explicitly expose it.
+                <strong>Local API &amp; MCP traffic:</strong> Communication
+                between HollowApp, the loopback REST API (<code>127.0.0.1</code>
+                ), and stdio MCP clients (<code>hollow-mcp</code>) never leaves
+                your machine unless you explicitly expose it.
               </li>
             </ul>
           </section>
 
           <section id="website-data" className="legal-section">
             <h2>
-              <span className="legal-num">03</span> Information We Collect on hollowbrowser.com
+              <span className="legal-num">03</span> Information We Collect on
+              hollowbrowser.com
             </h2>
             <p>
-              When you visit <a href="https://hollowbrowser.com">hollowbrowser.com</a>, download
-              Hollow packages, contact support, or complete a paid checkout (when enabled), we may
-              process limited information:
+              When you visit{" "}
+              <a href="https://hollowbrowser.com">hollowbrowser.com</a>,
+              download Hollow packages, contact support, or complete a paid
+              checkout (when enabled), we may process limited information:
             </p>
             <ul>
               <li>
-                <strong>Edge delivery &amp; security telemetry:</strong> Standard HTTP request
-                metadata processed by our infrastructure provider (Cloudflare), such as IP
-                address, user-agent, requested path, timestamp, and security/DDoS signals, as well
-                as aggregate, privacy-preserving page performance metrics;
+                <strong>Edge delivery &amp; security telemetry:</strong>{" "}
+                Standard HTTP request metadata processed by our infrastructure
+                provider (Cloudflare), such as IP address, user-agent, requested
+                path, timestamp, and security/DDoS signals, as well as
+                aggregate, privacy-preserving page performance metrics;
               </li>
               <li>
-                <strong>Purchase &amp; licensing details (when paid billing is active):</strong>{" "}
-                Your email address, order identifier, subscription status, billing country, and
-                transaction metadata required to deliver your Access Key and display purchase
-                history. Payment card numbers are collected directly by our payment processor (such
-                as Stripe) and are never stored on Hollow servers;
+                <strong>
+                  Purchase &amp; licensing details (when paid billing is
+                  active):
+                </strong>{" "}
+                Your email address, order identifier, subscription status,
+                billing country, and transaction metadata required to deliver
+                your Access Key and display purchase history. Payment card
+                numbers are collected directly by our payment processor (such as
+                Stripe) and are never stored on Hollow servers;
               </li>
               <li>
-                <strong>Support correspondence:</strong> Information you voluntarily include when
-                you email{" "}
-                <a href="mailto:support@hollowbrowser.com">support@hollowbrowser.com</a> or{" "}
-                <a href="mailto:privacy@hollowbrowser.com">privacy@hollowbrowser.com</a>.
+                <strong>Support correspondence:</strong> Information you
+                voluntarily include when you email{" "}
+                <a href="mailto:support@hollowbrowser.com">
+                  support@hollowbrowser.com
+                </a>{" "}
+                or{" "}
+                <a href="mailto:privacy@hollowbrowser.com">
+                  privacy@hollowbrowser.com
+                </a>
+                .
               </li>
             </ul>
           </section>
 
           <section id="third-parties" className="legal-section">
             <h2>
-              <span className="legal-num">04</span> Third-Party Services You Connect Inside Hollow
+              <span className="legal-num">04</span> Third-Party Services You
+              Connect Inside Hollow
             </h2>
             <p>
-              Inside the desktop application, Hollow only makes outbound network requests that you
-              initiate or configure:
+              Inside the desktop application, Hollow only makes outbound network
+              requests that you initiate or configure:
             </p>
             <ul>
               <li>
-                <strong>Websites &amp; proxies:</strong> Traffic from launched browser windows
-                travels directly (or through the HTTP/SOCKS5 proxy you attach) to the websites you
-                visit;
+                <strong>Websites &amp; proxies:</strong> Traffic from launched
+                browser windows travels directly (or through the HTTP/SOCKS5
+                proxy you attach) to the websites you visit;
               </li>
               <li>
-                <strong>AI model providers (optional):</strong> If you run the built-in Profile
-                Agent with a cloud model provider (such as OpenRouter, OpenAI, Anthropic, or
-                Browser Use Cloud) using your own API key, prompts, page snapshots, or screenshots
-                needed for the task are sent directly from your machine to that provider under
-                their privacy policy. If you choose a local runtime (such as Ollama or LM Studio),
-                inference remains local on your machine;
+                <strong>AI model providers (optional):</strong> If you run the
+                built-in Profile Agent with a cloud model provider (such as
+                OpenRouter, OpenAI, Anthropic, or Browser Use Cloud) using your
+                own API key, prompts, page snapshots, or screenshots needed for
+                the task are sent directly from your machine to that provider
+                under their privacy policy. If you choose a local runtime (such
+                as Ollama or LM Studio), inference remains local on your
+                machine;
               </li>
               <li>
-                <strong>Browser engine downloads:</strong> Downloading a pinned Chrome for Testing
-                build fetches binaries directly from Google&apos;s distribution endpoints.
+                <strong>Browser engine downloads:</strong> Downloading a pinned
+                Chrome for Testing build fetches binaries directly from
+                Google&apos;s distribution endpoints.
               </li>
             </ul>
           </section>
@@ -232,16 +262,30 @@ export default function Privacy() {
             <h2>
               <span className="legal-num">05</span> How We Use Information
             </h2>
-            <p>We use the limited website and billing information we process only to:</p>
+            <p>
+              We use the limited website and billing information we process only
+              to:
+            </p>
             <ul>
-              <li>Serve the Hollow website and deliver macOS and Windows software downloads;</li>
-              <li>Process subscriptions, issue Access Keys, and provide purchase receipts;</li>
-              <li>Protect our website and download endpoints against abuse, scraping, and DDoS;</li>
-              <li>Respond to support requests, bug reports, and legal obligations.</li>
+              <li>
+                Serve the Hollow website and deliver macOS and Windows software
+                downloads;
+              </li>
+              <li>
+                Process subscriptions, issue Access Keys, and provide purchase
+                receipts;
+              </li>
+              <li>
+                Protect our website and download endpoints against abuse,
+                scraping, and DDoS;
+              </li>
+              <li>
+                Respond to support requests, bug reports, and legal obligations.
+              </li>
             </ul>
             <p>
-              We do <strong>not</strong> sell your personal information, and we do not share it for
-              cross-context behavioural advertising.
+              We do <strong>not</strong> sell your personal information, and we
+              do not share it for cross-context behavioural advertising.
             </p>
           </section>
 
@@ -250,49 +294,60 @@ export default function Privacy() {
               <span className="legal-num">06</span> Cookies on hollowbrowser.com
             </h2>
             <p>
-              <a href="https://hollowbrowser.com">hollowbrowser.com</a> does not load third-party
-              advertising trackers or remarketing pixels. When account sign-in or checkout is
-              enabled, strictly necessary HttpOnly session cookies may be set to authenticate your
-              session and display your purchase history on <code>/orders</code>.
+              <a href="https://hollowbrowser.com">hollowbrowser.com</a> does not
+              load third-party advertising trackers or remarketing pixels. When
+              account sign-in or checkout is enabled, strictly necessary
+              HttpOnly session cookies may be set to authenticate your session
+              and display your purchase history on <code>/orders</code>.
             </p>
           </section>
 
           <section id="sharing" className="legal-section">
             <h2>
-              <span className="legal-num">07</span> Data Sharing &amp; Service Providers
+              <span className="legal-num">07</span> Data Sharing &amp; Service
+              Providers
             </h2>
-            <p>We share information only in the following narrow circumstances:</p>
+            <p>
+              We share information only in the following narrow circumstances:
+            </p>
             <ul>
               <li>
-                <strong>Infrastructure &amp; hosting:</strong> Cloudflare (Workers, R2 object
-                storage, DNS, and edge security) to host the website and deliver software packages;
+                <strong>Infrastructure &amp; hosting:</strong> Cloudflare
+                (Workers, R2 object storage, DNS, and edge security) to host the
+                website and deliver software packages;
               </li>
               <li>
-                <strong>Payment processing (when active):</strong> Stripe or our designated payment
-                processor to process subscription payments and prevent payment fraud;
+                <strong>Payment processing (when active):</strong> Stripe or our
+                designated payment processor to process subscription payments
+                and prevent payment fraud;
               </li>
               <li>
-                <strong>Legal requirements:</strong> When required to comply with a valid legal
-                obligation, court order, or lawful government request, or to protect the rights and
-                safety of Hollow and its users.
+                <strong>Legal requirements:</strong> When required to comply
+                with a valid legal obligation, court order, or lawful government
+                request, or to protect the rights and safety of Hollow and its
+                users.
               </li>
             </ul>
           </section>
 
           <section id="retention" className="legal-section">
             <h2>
-              <span className="legal-num">08</span> Data Retention &amp; Deletion
+              <span className="legal-num">08</span> Data Retention &amp;
+              Deletion
             </h2>
             <p>
-              <strong>Local workspace data:</strong> Retained solely on your device until you
-              delete a profile, clear data, or remove the Hollow application support directory.
+              <strong>Local workspace data:</strong> Retained solely on your
+              device until you delete a profile, clear data, or remove the
+              Hollow application support directory.
             </p>
             <p>
-              <strong>Website &amp; billing records:</strong> Operational edge logs are retained
-              for short security windows by our hosting provider. Transaction and invoicing records
-              are retained for as long as needed to maintain your subscription and satisfy tax,
-              accounting, and legal record-keeping obligations. Support emails are deleted upon
-              request once no longer required to resolve your inquiry.
+              <strong>Website &amp; billing records:</strong> Operational edge
+              logs are retained for short security windows by our hosting
+              provider. Transaction and invoicing records are retained for as
+              long as needed to maintain your subscription and satisfy tax,
+              accounting, and legal record-keeping obligations. Support emails
+              are deleted upon request once no longer required to resolve your
+              inquiry.
             </p>
           </section>
 
@@ -301,17 +356,20 @@ export default function Privacy() {
               <span className="legal-num">09</span> Your Privacy Rights
             </h2>
             <p>
-              Depending on where you live (including the EEA, UK, California, or Australia), you
-              may have the right to request access to, correction of, export of, or deletion of
-              personal information we hold about you, or to object to or restrict certain
-              processing.
+              Depending on where you live (including the EEA, UK, California, or
+              Australia), you may have the right to request access to,
+              correction of, export of, or deletion of personal information we
+              hold about you, or to object to or restrict certain processing.
             </p>
             <p>
-              Because Hollow does not store your desktop profiles on our servers, you can inspect,
-              export, or permanently delete all local workspace data directly on your own machine
-              at any time. For website, billing, or support data requests, email{" "}
-              <a href="mailto:privacy@hollowbrowser.com">privacy@hollowbrowser.com</a> and we will
-              respond within 30 days.
+              Because Hollow does not store your desktop profiles on our
+              servers, you can inspect, export, or permanently delete all local
+              workspace data directly on your own machine at any time. For
+              website, billing, or support data requests, email{" "}
+              <a href="mailto:privacy@hollowbrowser.com">
+                privacy@hollowbrowser.com
+              </a>{" "}
+              and we will respond within 30 days.
             </p>
           </section>
 
@@ -321,11 +379,12 @@ export default function Privacy() {
             </h2>
             <p>
               We apply modern transport and application security controls across{" "}
-              <a href="https://hollowbrowser.com">hollowbrowser.com</a> (strict HTTPS/HSTS,
-              Content Security Policy, authenticated loopback tokens in the desktop app, and
-              authenticated AEAD encryption for locally stored proxy secrets). No method of
-              electronic transmission or storage is 100% infallible, so please also keep your
-              operating system and Access Keys secure.
+              <a href="https://hollowbrowser.com">hollowbrowser.com</a> (strict
+              HTTPS/HSTS, Content Security Policy, authenticated loopback tokens
+              in the desktop app, and authenticated AEAD encryption for locally
+              stored proxy secrets). No method of electronic transmission or
+              storage is 100% infallible, so please also keep your operating
+              system and Access Keys secure.
             </p>
           </section>
 
@@ -334,11 +393,14 @@ export default function Privacy() {
               <span className="legal-num">11</span> Children&apos;s Privacy
             </h2>
             <p>
-              The Service is not directed to children under 16 years of age, and we do not
-              knowingly collect personal information from children under 16. If you believe a child
-              has provided personal data to us, please contact{" "}
-              <a href="mailto:privacy@hollowbrowser.com">privacy@hollowbrowser.com</a> so we can
-              delete it.
+              The Service is not directed to children under 16 years of age, and
+              we do not knowingly collect personal information from children
+              under 16. If you believe a child has provided personal data to us,
+              please contact{" "}
+              <a href="mailto:privacy@hollowbrowser.com">
+                privacy@hollowbrowser.com
+              </a>{" "}
+              so we can delete it.
             </p>
           </section>
 
@@ -347,15 +409,20 @@ export default function Privacy() {
               <span className="legal-num">12</span> Updates &amp; Contact
             </h2>
             <p>
-              We may update this Privacy Policy periodically as the Service evolves. We will update
-              the &ldquo;Effective&rdquo; date at the top of this page whenever material changes
-              are made.
+              We may update this Privacy Policy periodically as the Service
+              evolves. We will update the &ldquo;Effective&rdquo; date at the
+              top of this page whenever material changes are made.
             </p>
             <p>
               For privacy inquiries or data rights requests, contact{" "}
-              <a href="mailto:privacy@hollowbrowser.com">privacy@hollowbrowser.com</a>. For general
-              product or billing questions, contact{" "}
-              <a href="mailto:support@hollowbrowser.com">support@hollowbrowser.com</a>.
+              <a href="mailto:privacy@hollowbrowser.com">
+                privacy@hollowbrowser.com
+              </a>
+              . For general product or billing questions, contact{" "}
+              <a href="mailto:support@hollowbrowser.com">
+                support@hollowbrowser.com
+              </a>
+              .
             </p>
           </section>
         </article>
@@ -366,12 +433,15 @@ export default function Privacy() {
           <div className="footer-top">
             <div>
               <Link href="/" className="brand">
-                <img src="/manus-storage/hollow-icon-master_e4d60f04.png" alt="" />
+                <img src="/manus-storage/hollow-icon-128.webp" alt="" />
                 <span>
                   hollow<span className="brand-dot">.</span>
                 </span>
               </Link>
-              <p>Browser profile control &amp; AI automation for macOS and Windows.</p>
+              <p>
+                Browser profile control &amp; AI automation for macOS and
+                Windows.
+              </p>
             </div>
             <div className="footer-links">
               <Link href="/">Home</Link>

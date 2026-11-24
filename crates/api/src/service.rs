@@ -191,6 +191,9 @@ impl ProxyInput {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct IdentityInput {
     pub timezone: String,
+    /// Ignored: the stored offset is always derived from `timezone` (current
+    /// UTC offset, daylight saving included), so it can't disagree with the
+    /// zone. Still accepted so older clients that send it keep working.
     #[serde(default)]
     pub timezone_offset_minutes: i32,
     pub language: String,
@@ -214,10 +217,14 @@ impl IdentityInput {
         if languages.is_empty() {
             languages.push(self.language.clone());
         }
+        // An unknown zone gets no offset here and is refused by `validate`.
+        let timezone_offset_minutes =
+            hollow_core::identity::current_utc_offset_minutes(self.timezone.trim())
+                .unwrap_or(self.timezone_offset_minutes);
         let identity = GeoIdentity {
             id,
             timezone: self.timezone.clone(),
-            timezone_offset_minutes: self.timezone_offset_minutes,
+            timezone_offset_minutes,
             language: self.language.clone(),
             languages,
             latitude: self.latitude,
@@ -281,7 +288,9 @@ impl ApiError {
     /// The sentence shown to a user: exactly the wire body's `error` key.
     pub fn sentence(&self) -> String {
         match &self {
-            ApiError::BadRequest(m) | ApiError::NotFound(m) => m.clone(),
+            ApiError::BadRequest(m) => m.clone(),
+            // "<id> not found", not a bare id: the sentence is shown to people.
+            ApiError::NotFound(m) => format!("{m} not found"),
             ApiError::Conflict { message, .. } => message.clone(),
             ApiError::Internal(_) => "internal error".to_string(),
         }
@@ -406,7 +415,13 @@ impl axum::response::IntoResponse for ApiError {
         if status.is_server_error() {
             tracing::error!(error = %self, "api request failed");
         }
-        let mut body = json!({ "error": self.sentence() });
+        let code = match &self {
+            ApiError::BadRequest(_) => "bad_request",
+            ApiError::NotFound(_) => "not_found",
+            ApiError::Conflict { .. } => "conflict",
+            ApiError::Internal(_) => "internal",
+        };
+        let mut body = json!({ "error": self.sentence(), "code": code });
         if let Some(detail) = self.detail() {
             // Additive keys only; a client that ignores them still decodes the
             // message exactly as before.

@@ -88,6 +88,9 @@ h2 {
 .badge.warn { background: color-mix(in srgb, #f59e0b 18%, transparent); color: #f59e0b; }
 .badge.bad { background: color-mix(in srgb, #ef4444 18%, transparent); color: #ef4444; }
 .empty { padding: 1.25rem var(--pad); color: var(--dim); margin: 0; }
+.load-error { padding: 1.25rem var(--pad); color: #e05d7b; margin: 0; display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+/* Visually hidden but read by screen readers: labels for compact inline forms. */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 form.inline, .inline { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
 .grid-2 {
   display: grid;
@@ -198,12 +201,13 @@ button:disabled { opacity: .5; cursor: default; }
   </header>
 
   <section id="auth-gate">
-    <h2>Authentication Required</h2>
+    <h2>Unlock the control panel</h2>
     <form class="inline" id="auth-form" style="padding: var(--pad)">
-      <input type="password" id="auth-token-input" placeholder="Paste bearer token from api.token" autocomplete="off" required>
+      <label for="auth-token-input" class="sr-only">API token</label>
+      <input type="password" id="auth-token-input" placeholder="Paste your API token" autocomplete="off" required aria-describedby="auth-status">
       <button type="submit">Unlock</button>
     </form>
-    <p class="status" id="auth-status">Enter your local API bearer token (or open from HollowApp).</p>
+    <p class="status" id="auth-status" role="status" aria-live="polite">Open this panel from the Hollow app to unlock it automatically, or paste the API token from the <code>api.token</code> file in your Hollow data folder.</p>
   </section>
 
   <div id="app-body" style="display:none">
@@ -216,7 +220,8 @@ button:disabled { opacity: .5; cursor: default; }
     <div id="profiles"><p class="empty">Loading&hellip;</p></div>
     <form id="new-profile" class="pad" style="border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
       <div class="inline">
-        <input name="name" placeholder="New profile name" maxlength="128" autocomplete="off" required>
+        <label for="new-profile-name" class="sr-only">New profile name</label>
+        <input name="name" id="new-profile-name" placeholder="New profile name" maxlength="128" autocomplete="off" required>
         <button type="submit">Create profile</button>
       </div>
       <div class="grid-2">
@@ -230,7 +235,7 @@ button:disabled { opacity: .5; cursor: default; }
         </div>
       </div>
     </form>
-    <p class="status" id="profile-status"></p>
+    <p class="status" id="profile-status" role="status" aria-live="polite"></p>
   </section>
 
   <section>
@@ -270,7 +275,7 @@ button:disabled { opacity: .5; cursor: default; }
         <span class="meta">Keys are stored write-only in agent.json (mode 0600) and never echoed back.</span>
       </div>
     </form>
-    <p class="status" id="agent-config-status"></p>
+    <p class="status" id="agent-config-status" role="status" aria-live="polite"></p>
   </section>
 
   <section>
@@ -300,6 +305,7 @@ button:disabled { opacity: .5; cursor: default; }
         <button type="button" class="ghost sm recipe-btn" data-recipe="summary">Summarize page</button>
         <button type="button" class="ghost sm recipe-btn" data-recipe="links">Extract links</button>
         <span class="grow"></span>
+        <label for="task-max-steps" class="sr-only">Maximum steps (default 24)</label>
         <input id="task-max-steps" name="max_steps" class="mono" inputmode="numeric" placeholder="Max steps (24)" style="flex:0 0 9rem">
         <button type="submit">Run task</button>
       </div>
@@ -314,7 +320,7 @@ button:disabled { opacity: .5; cursor: default; }
       <div class="log-box" id="sse-log"></div>
     </div>
     <div id="tasks-list"><p class="empty">No agent tasks yet.</p></div>
-    <p class="status" id="task-status"></p>
+    <p class="status" id="task-status" role="status" aria-live="polite"></p>
   </section>
 
   <section>
@@ -324,24 +330,30 @@ button:disabled { opacity: .5; cursor: default; }
     </div>
     <div id="proxies"><p class="empty">Loading&hellip;</p></div>
     <form class="inline" id="new-proxy" style="padding: var(--pad); border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
-      <input name="name" placeholder="Name" autocomplete="off" required>
-      <input name="host" placeholder="host" autocomplete="off" required style="flex:1.2">
-      <input name="port" placeholder="port" inputmode="numeric" style="flex:0 0 5rem" required>
-      <select name="kind" style="flex:0 0 7rem">
+      <label for="new-proxy-name" class="sr-only">Proxy name</label>
+      <input name="name" id="new-proxy-name" placeholder="Name" autocomplete="off" required>
+      <label for="new-proxy-host" class="sr-only">Proxy host</label>
+      <input name="host" id="new-proxy-host" placeholder="Host" autocomplete="off" required style="flex:1.2">
+      <label for="new-proxy-port" class="sr-only">Proxy port</label>
+      <input name="port" id="new-proxy-port" placeholder="Port" inputmode="numeric" style="flex:0 0 5rem" required>
+      <label for="new-proxy-kind" class="sr-only">Proxy type</label>
+      <select name="kind" id="new-proxy-kind" style="flex:0 0 7rem">
         <option value="http">http</option>
         <option value="socks5">socks5</option>
       </select>
-      <input name="username" placeholder="user (optional)" autocomplete="off" style="flex:0 0 9rem">
-      <input name="password" placeholder="password" type="password" autocomplete="new-password" style="flex:0 0 9rem">
+      <label for="new-proxy-username" class="sr-only">Proxy username (optional)</label>
+      <input name="username" id="new-proxy-username" placeholder="Username (optional)" autocomplete="off" style="flex:0 0 9rem">
+      <label for="new-proxy-password" class="sr-only">Proxy password (optional)</label>
+      <input name="password" id="new-proxy-password" placeholder="Password (optional)" type="password" autocomplete="new-password" style="flex:0 0 9rem">
       <button type="submit">Create</button>
     </form>
-    <p class="status" id="proxy-status"></p>
+    <p class="status" id="proxy-status" role="status" aria-live="polite"></p>
   </section>
 
   <section>
     <h2>Appearance</h2>
     <div class="skins" id="skins"></div>
-    <p class="status" id="skin-status">Changes apply on save. The panel reloads so the whole page re-renders.</p>
+    <p class="status" id="skin-status" role="status" aria-live="polite">Changes apply on save. The panel reloads so the whole page re-renders.</p>
   </section>
   </div>
 </div>
@@ -495,7 +507,7 @@ async function api(method, path, body) {
     sessionToken = "";
     sessionStorage.removeItem(STORAGE_KEY);
     setUnlockedUI(false);
-    say(document.getElementById("auth-status"), "Token rejected — enter a valid bearer token.", true);
+    say(document.getElementById("auth-status"), "That token didn’t work. Paste the API token again.", true);
     throw new Error("Authentication failed.");
   }
   if (!res.ok) {
@@ -561,7 +573,7 @@ function renderProfiles(profiles) {
   const host = document.getElementById("profiles");
   host.textContent = "";
   if (!profiles.length) {
-    host.append(el("p", { class: "empty" }, ["No profiles yet."]));
+    host.append(el("p", { class: "empty" }, ["No profiles yet. Name one below and choose Create profile."]));
     return;
   }
 
@@ -1012,7 +1024,7 @@ function renderProxies(proxies) {
   const host = document.getElementById("proxies");
   host.textContent = "";
   if (!proxies.length) {
-    host.append(el("p", { class: "empty" }, ["No proxies yet."]));
+    host.append(el("p", { class: "empty" }, ["No proxies yet. Add one below to route a profile through it."]));
     return;
   }
   for (const p of proxies) {
@@ -1083,22 +1095,42 @@ async function refreshTasksOnly() {
   } catch (_) { /* ignore transient poll errors */ }
 }
 
+// Shows a load failure in place of a list, with a Retry button, and announces it.
+function renderLoadError(hostId, what, err, statusId) {
+  const host = document.getElementById(hostId);
+  host.textContent = "";
+  const retry = el("button", { type: "button", class: "ghost sm" }, ["Retry"]);
+  retry.addEventListener("click", () => { refresh(); });
+  host.append(el("p", { class: "load-error" }, [
+    "Couldn't load " + what + ": " + ((err && err.message) || "unknown error") + ".",
+    retry,
+  ]));
+  say(document.getElementById(statusId), "Couldn't load " + what + ". Check the Hollow server is running, then retry.", true);
+}
+
 async function refresh() {
-  const [profiles, proxies, runningList, agentCfg, tasks] = await Promise.all([
-    api("GET", "/profiles"),
-    api("GET", "/proxies"),
+  for (const id of ["profiles", "proxies"]) document.getElementById(id).setAttribute("aria-busy", "true");
+  const [profilesRes, proxiesRes, runningList, agentCfg, tasks] = await Promise.all([
+    api("GET", "/profiles").then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
+    api("GET", "/proxies").then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
     api("GET", "/running").catch(() => []),
     api("GET", "/agent/config").catch(() => null),
     api("GET", "/tasks").catch(() => []),
   ]);
+  for (const id of ["profiles", "proxies"]) document.getElementById(id).removeAttribute("aria-busy");
   cachedRunning = {};
   for (const r of (runningList || [])) {
     if (r && r.profile_id) cachedRunning[r.profile_id] = r.debug_port;
   }
-  renderProxies(proxies || []);
-  renderProfiles(profiles || []);
+  if (proxiesRes.ok) renderProxies(proxiesRes.v || []);
+  else renderLoadError("proxies", "proxies", proxiesRes.e, "proxy-status");
+  if (profilesRes.ok) renderProfiles(profilesRes.v || []);
+  else renderLoadError("profiles", "profiles", profilesRes.e, "profile-status");
   if (agentCfg) renderAgentConfig(agentCfg);
   renderTasks(tasks || []);
+  if (!profilesRes.ok && !proxiesRes.ok && profilesRes.e && profilesRes.e.message === "Authentication failed.") {
+    throw profilesRes.e;
+  }
 }
 
 const newProfileBp = document.getElementById("new-profile-blueprint");

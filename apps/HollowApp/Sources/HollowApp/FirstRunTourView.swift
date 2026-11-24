@@ -71,7 +71,7 @@ struct FirstRunTourView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .accessibilityHidden(true)
                     Text(current.title)
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(.title2, weight: .semibold))
                         .foregroundStyle(Palette.text)
                     Text(current.body)
                         .font(Typo.body)

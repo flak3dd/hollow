@@ -1,0 +1,69 @@
+name: website
+
+# Typecheck, test, build and format-check the website, and make sure the
+# generated design-token files match design/tokens.json. Runs only when the
+# website or the tokens change. Nothing here deploys: Cloudflare deploys stay
+# manual (`pnpm cf:deploy`).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "website/**"
+      - "design/**"
+      - "apps/HollowApp/Sources/HollowApp/DesignTokens.swift"
+      - ".github/workflows/website.yml"
+  pull_request:
+    paths:
+      - "website/**"
+      - "design/**"
+      - "apps/HollowApp/Sources/HollowApp/DesignTokens.swift"
+      - ".github/workflows/website.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  website:
+    name: typecheck + test + build + prettier
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v4
+
+      # Version comes from "packageManager" in website/package.json.
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: website/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
+
+      - name: Design tokens are up to date
+        working-directory: .
+        run: node design/generate.mjs --check
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run check
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm run build:static
+
+      - name: Prettier
+        run: pnpm exec prettier --check .

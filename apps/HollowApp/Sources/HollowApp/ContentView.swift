@@ -36,7 +36,10 @@ struct ContentView: View {
     @State private var showBatchDeleteConfirm = false
     @State private var showStopAllConfirm = false
     @AppStorage(HollowPrefs.hasSeenFirstRunTour) private var hasSeenFirstRunTour = false
-    @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
+    @AppStorage(HollowPrefs.appearanceMode) private var appearanceModeRaw = AppearanceMode.storedDefault
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var appearanceMode: AppearanceMode { AppearanceMode.from(appearanceModeRaw) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -72,7 +75,7 @@ struct ContentView: View {
                     .background {
                         ZStack {
                             Palette.void
-                            if !lightColorScheme {
+                            if colorScheme == .dark {
                                 MatrixRainBackground()
                                     .opacity(0.35)
                             }
@@ -84,8 +87,14 @@ struct ContentView: View {
             }
         }
         .background(Palette.void.allowsHitTesting(false))
-        .environment(\.colorScheme, lightColorScheme ? .light : .dark)
-        .preferredColorScheme(lightColorScheme ? .light : .dark)
+        // nil follows macOS. NSApp.appearance is set too because SwiftUI
+        // doesn't reliably drop back to the system scheme when
+        // preferredColorScheme goes from a value to nil.
+        .preferredColorScheme(appearanceMode.colorScheme)
+        .onAppear { NSApp?.appearance = appearanceMode.nsAppearance }
+        .onChange(of: appearanceModeRaw) { _, _ in
+            NSApp?.appearance = appearanceMode.nsAppearance
+        }
         .onChange(of: model.profiles) { _, profiles in
             // A profile deleted elsewhere must not stay selected, leaving the
             // detail pane editing something that is gone.
@@ -265,17 +274,17 @@ private struct StatusBand: View {
             HStack(spacing: 12) {
                 HStack(spacing: 9) {
                     Image(systemName: "circle.hexagongrid.fill")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(.body, weight: .semibold))
                         .foregroundStyle(Palette.accent)
                         .frame(width: 30, height: 30)
                         .background(Palette.accent.opacity(0.12))
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Hollow")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(.body, weight: .semibold))
                             .foregroundStyle(Palette.text)
                         Text("BROWSER WORKSPACE")
-                            .font(.system(size: 9, weight: .medium))
+                            .font(.system(.caption2, weight: .medium))
                             .tracking(0.8)
                             .foregroundStyle(Palette.textFaint)
                     }
@@ -306,7 +315,7 @@ private struct StatusBand: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
     }
 
-    @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
+    @AppStorage(HollowPrefs.appearanceMode) private var appearanceModeRaw = AppearanceMode.storedDefault
 
     private var facts: some View {
         HStack(spacing: 12) {
@@ -372,19 +381,27 @@ private struct StatusBand: View {
     }
 
     private var appearanceButton: some View {
-        Button {
-            lightColorScheme.toggle()
+        let mode = AppearanceMode.from(appearanceModeRaw)
+        return Menu {
+            Picker("Appearance", selection: $appearanceModeRaw) {
+                ForEach(AppearanceMode.allCases) { option in
+                    Label(option.label, systemImage: option.icon).tag(option.rawValue)
+                }
+            }
+            .pickerStyle(.inline)
         } label: {
-            Image(systemName: lightColorScheme ? "sun.max" : "moon.stars")
-                .font(.system(size: 13, weight: .medium))
+            Image(systemName: mode.icon)
+                .font(.system(.body, weight: .medium))
                 .foregroundStyle(Palette.textDim)
                 .frame(width: 30, height: 30)
                 .background(Palette.elevated.opacity(0.65))
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .help(lightColorScheme ? "Switch to dark appearance" : "Switch to light appearance")
-        .accessibilityLabel(lightColorScheme ? "Switch to dark appearance" : "Switch to light appearance")
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Appearance: \(mode.label)")
+        .accessibilityLabel("Appearance, \(mode.label)")
     }
 
     private var newProfileButton: some View {
@@ -430,7 +447,7 @@ private struct BannerStrip: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 11))
+                .font(.system(.subheadline))
                 .foregroundStyle(tint)
             Text(banner.text)
                 .font(Typo.small)
@@ -445,7 +462,7 @@ private struct BannerStrip: View {
             }
             Button(action: dismiss) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(.caption2, weight: .bold))
                     .foregroundStyle(Palette.textFaint)
             }
             .buttonStyle(.plain)
@@ -953,7 +970,7 @@ private struct SidebarRow: View {
                         lamp.frame(width: 12, height: 12)
                     } else if let icon {
                         Image(systemName: icon)
-                            .font(.system(size: 11))
+                            .font(.system(.subheadline))
                             .foregroundStyle(isSelected ? Palette.accent : Palette.textDim)
                             .frame(width: 12)
                     }
@@ -973,7 +990,7 @@ private struct SidebarRow: View {
                     }
                     if isBatchSelected {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11))
+                            .font(.system(.subheadline))
                             .foregroundStyle(Palette.accent)
                     }
                 }
@@ -986,7 +1003,7 @@ private struct SidebarRow: View {
             if let quickActionIcon, let onQuickAction, (hovering || isSelected) {
                 Button(action: onQuickAction) {
                     Image(systemName: quickActionIcon)
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.system(.caption2, weight: .bold))
                         .foregroundStyle(quickActionTint)
                         .frame(width: 18, height: 18)
                         .background(quickActionTint.opacity(0.16))

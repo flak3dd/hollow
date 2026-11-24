@@ -713,10 +713,7 @@ mod tests {
     #[test]
     fn default_settings_change_nothing_about_the_launch() {
         let settings = hollow_core::BrowserSettings::default();
-        assert_eq!(
-            settings_args(&settings),
-            vec!["--homepage=https://amiunique.org/"]
-        );
+        assert_eq!(settings_args(&settings), vec!["--homepage=about:blank"]);
     }
 
     #[test]
@@ -727,7 +724,7 @@ mod tests {
         };
         assert_eq!(
             settings_args(&settings),
-            vec!["--headless=new", "--homepage=https://amiunique.org/"]
+            vec!["--headless=new", "--homepage=about:blank"]
         );
     }
 
@@ -786,10 +783,7 @@ mod tests {
             accept_languages: Some("de-DE,de;q=0.9,en;q=0.8".into()),
             ..Default::default()
         };
-        assert_eq!(
-            settings_args(&settings),
-            vec!["--homepage=https://amiunique.org/"]
-        );
+        assert_eq!(settings_args(&settings), vec!["--homepage=about:blank"]);
         assert_eq!(
             settings.post_launch_overrides().accept_languages.as_deref(),
             Some("de-DE,de;q=0.9,en;q=0.8"),
@@ -806,10 +800,7 @@ mod tests {
             timezone: Some("Europe/London".into()),
             ..Default::default()
         };
-        assert_eq!(
-            settings_args(&settings),
-            vec!["--homepage=https://amiunique.org/"]
-        );
+        assert_eq!(settings_args(&settings), vec!["--homepage=about:blank"]);
         assert_eq!(
             settings.post_launch_overrides().timezone.as_deref(),
             Some("Europe/London")
@@ -832,7 +823,7 @@ mod tests {
         };
         assert_eq!(
             settings_args(&settings),
-            vec!["--homepage=https://amiunique.org/", "--mute-audio"]
+            vec!["--homepage=about:blank", "--mute-audio"]
         );
     }
 
@@ -853,7 +844,7 @@ mod tests {
         let args = settings_args(&settings);
         assert_eq!(
             args,
-            vec!["--homepage=https://amiunique.org/", "--mute-audio"],
+            vec!["--homepage=about:blank", "--mute-audio"],
             "a reserved flag got through"
         );
     }
@@ -866,10 +857,7 @@ mod tests {
         };
         assert_eq!(
             settings_args(&settings),
-            vec![
-                "--homepage=https://amiunique.org/",
-                "--user-data-directory-cache"
-            ]
+            vec!["--homepage=about:blank", "--user-data-directory-cache"]
         );
     }
 

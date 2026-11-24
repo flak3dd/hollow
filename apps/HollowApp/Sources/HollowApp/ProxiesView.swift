@@ -292,7 +292,7 @@ struct ProxiesView: View {
                 // you mean to remove it" reads like the opposite of advice.
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11))
+                        .font(.system(.subheadline))
                         .foregroundStyle(Palette.failed)
                     Text(
                         target.hasCredentials

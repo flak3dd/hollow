@@ -221,7 +221,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         userAgent: nil,
         acceptLanguages: nil,
         timezone: nil,
-        homepage: "https://amiunique.org/",
+        homepage: "about:blank",
         autoAdjustFromProxyGeo: false,
         hideAutomation: true,
         extraArgs: [],
@@ -289,7 +289,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         timezone = try c.decodeIfPresent(String.self, forKey: .timezone)
         homepage = c.contains(.homepage)
             ? try c.decode(String?.self, forKey: .homepage)
-            : "https://amiunique.org/"
+            : "about:blank"
         autoAdjustFromProxyGeo = try c.decodeIfPresent(Bool.self, forKey: .autoAdjustFromProxyGeo) ?? false
         hideAutomation = try c.decodeIfPresent(Bool.self, forKey: .hideAutomation) ?? false
         hardwareConcurrency = try c.decodeIfPresent(Int.self, forKey: .hardwareConcurrency)

@@ -25,7 +25,7 @@
 use crate::agent::{
     AgentConfigInput, AgentError, AgentRunner, ResumeTaskRequest, TaskId, TaskSpec,
 };
-use crate::auth::Auth;
+use crate::auth::{Auth, AuthError};
 use crate::batches::BatchSpec;
 use crate::launch::{LaunchError, Launcher};
 use crate::playbooks::{PlaybookInput, PromoteHealsRequest, RunPlaybookRequest};
@@ -221,7 +221,131 @@ fn router_with_schedules(
             admit_host_only,
         ));
 
-    api.merge(panel).with_state(state)
+    api.merge(panel)
+        .with_state(state)
+        .layer(axum::middleware::map_response(json_error_bodies))
+}
+
+/// The largest error body [`json_error_bodies`] will rewrite. Error bodies that
+/// are not JSON are axum's own one-line rejections; anything bigger is left
+/// alone rather than buffered.
+const MAX_REWRITTEN_ERROR_BODY: usize = 16 * 1024;
+
+/// A machine-readable code for an HTTP error status, used when a body has none.
+fn code_for_status(status: StatusCode) -> &'static str {
+    match status {
+        StatusCode::BAD_REQUEST => "bad_request",
+        StatusCode::UNAUTHORIZED => "unauthorized",
+        StatusCode::FORBIDDEN => "forbidden",
+        StatusCode::NOT_FOUND => "not_found",
+        StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
+        StatusCode::CONFLICT => "conflict",
+        StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => "unsupported_media_type",
+        StatusCode::UNPROCESSABLE_ENTITY => "invalid_body",
+        StatusCode::TOO_MANY_REQUESTS => "rate_limited",
+        StatusCode::BAD_GATEWAY => "bad_gateway",
+        s if s.is_server_error() => "internal",
+        _ => "error",
+    }
+}
+
+/// Turns axum's plain-text rejection messages into a sentence a person can act on.
+fn plain_error_message(status: StatusCode, text: &str) -> String {
+    let text = text.trim();
+    for (prefix, lead) in [
+        (
+            "Failed to deserialize the JSON body into the target type: ",
+            "The request body is missing or has a wrong field: ",
+        ),
+        (
+            "Failed to parse the request body as JSON: ",
+            "The request body isn't valid JSON: ",
+        ),
+    ] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            return format!("{lead}{rest}");
+        }
+    }
+    if text.starts_with("Expected request with `Content-Type: application/json`") {
+        return "Send the request body as JSON with `Content-Type: application/json`.".into();
+    }
+    if !text.is_empty() && text != "forbidden" {
+        return text.to_string();
+    }
+    match status {
+        StatusCode::NOT_FOUND => "There is no API route at this path.".into(),
+        StatusCode::METHOD_NOT_ALLOWED => "This route doesn't accept that HTTP method.".into(),
+        StatusCode::FORBIDDEN => "This request isn't allowed.".into(),
+        StatusCode::UNAUTHORIZED => "An API token is required.".into(),
+        s => s.canonical_reason().unwrap_or("Request failed").to_string(),
+    }
+}
+
+/// Gives every error response the same JSON shape: `{"error": <sentence>,
+/// "code": <machine code>}`.
+///
+/// Handlers already answer with JSON; this catches what they can't, such as
+/// axum's own rejections (a malformed body used to come back as `422` plain
+/// text), unknown routes and methods, and the auth layer's refusals. JSON
+/// bodies and streams are passed through untouched.
+async fn json_error_bodies(res: Response) -> Response {
+    let status = res.status();
+    if !(status.is_client_error() || status.is_server_error()) {
+        return res;
+    }
+    let is_json = res
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.starts_with("application/json") || ct.starts_with("text/event-stream")
+        });
+    if is_json {
+        return res;
+    }
+    let (mut parts, body) = res.into_parts();
+    let text = match axum::body::to_bytes(body, MAX_REWRITTEN_ERROR_BODY).await {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => String::new(),
+    };
+    let payload = serde_json::json!({
+        "error": plain_error_message(status, &text),
+        "code": code_for_status(status),
+    });
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    parts.headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    Response::from_parts(parts, axum::body::Body::from(payload.to_string()))
+}
+
+/// A refusal from the auth layer. A missing or wrong token is `401` with a
+/// `WWW-Authenticate: Bearer` challenge, because presenting a valid token
+/// fixes it; a bad `Host` or duplicated headers stay `403`, because no token
+/// will.
+fn auth_refusal(e: &AuthError) -> Response {
+    match e {
+        AuthError::Missing | AuthError::Invalid => (
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(serde_json::json!({
+                "error": "A valid API token is required. Send it as `Authorization: Bearer <token>`.",
+                "code": "unauthorized",
+            })),
+        )
+            .into_response(),
+        AuthError::BadHost(_) | AuthError::Ambiguous => forbidden_json("This request isn't allowed."),
+    }
+}
+
+fn forbidden_json(message: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({ "error": message, "code": "forbidden" })),
+    )
+        .into_response()
 }
 
 /// Rejects anything that is not a loopback request carrying the root token,
@@ -240,9 +364,10 @@ async fn admit(
                     if !check_rate_limit(&state.rate_windows, &rec.id, rec.rate_limit_per_min) {
                         return (
                             StatusCode::TOO_MANY_REQUESTS,
-                            Json(
-                                serde_json::json!({ "error": "scoped token rate limit exceeded" }),
-                            ),
+                            Json(serde_json::json!({
+                                "error": "scoped token rate limit exceeded",
+                                "code": "rate_limited",
+                            })),
                         )
                             .into_response();
                     }
@@ -257,11 +382,11 @@ async fn admit(
                         path = %req.uri().path(),
                         "scoped token lacked capability or profile ACL for request"
                     );
-                    return (StatusCode::FORBIDDEN, "forbidden").into_response();
+                    return forbidden_json("This token isn't allowed to make this request.");
                 }
             }
             tracing::warn!(error = %e, "rejected an API request");
-            (StatusCode::FORBIDDEN, "forbidden").into_response()
+            auth_refusal(&e)
         }
     }
 }
@@ -718,16 +843,65 @@ async fn create_profile(State(s): State<AppState>, Json(spec): Json<ProfileSpec>
     }
 }
 
-/// Applies a specification to an existing profile.
+/// The top-level keys `PATCH /profiles/{id}` understands.
+const PROFILE_PATCH_KEYS: &[&str] = &[
+    "name",
+    "color",
+    "geometry",
+    "settings",
+    "proxy_id",
+    "identity_id",
+    "proxy_required",
+];
+
+/// Turns a `PATCH /profiles/{id}` body into a full [`ProfileSpec`].
 ///
-/// `name` is required. `settings` is atomic - send it to replace, send `{}` to
-/// reset to the defaults. `color` and `geometry` are merged (omit = leave).
-/// Attachment ids use three-state merge: omit = leave, `null` = clear, id =
-/// attach. See [`Service::update_profile`].
+/// Every key is optional: an omitted `name` keeps the current one. Unknown
+/// keys are refused by name rather than silently dropped, so a typo such as
+/// `proxyId` can't look like it worked.
+fn profile_patch_spec(
+    existing_name: &str,
+    body: serde_json::Value,
+) -> Result<ProfileSpec, ApiError> {
+    let serde_json::Value::Object(mut map) = body else {
+        return Err(ApiError::BadRequest(
+            "The request body must be a JSON object.".into(),
+        ));
+    };
+    let mut unknown: Vec<&str> = map
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !PROFILE_PATCH_KEYS.contains(k))
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return Err(ApiError::BadRequest(format!(
+            "Unknown field(s): {}. Allowed: {}.",
+            unknown.join(", "),
+            PROFILE_PATCH_KEYS.join(", ")
+        )));
+    }
+    if !map.contains_key("name") {
+        map.insert(
+            "name".into(),
+            serde_json::Value::String(existing_name.to_string()),
+        );
+    }
+    serde_json::from_value(serde_json::Value::Object(map))
+        .map_err(|e| ApiError::BadRequest(format!("The request body has a wrong field: {e}")))
+}
+
+/// Applies a partial update to an existing profile.
+///
+/// Every key is optional (`name` included: omit it to keep the current name);
+/// unknown keys are refused. `settings` is atomic - send it to replace, send
+/// `{}` to reset to the defaults. `color` and `geometry` are merged (omit =
+/// leave). Attachment ids use three-state merge: omit = leave, `null` = clear,
+/// id = attach. See [`Service::update_profile`].
 async fn update_profile(
     State(s): State<AppState>,
     Path(id): Path<String>,
-    Json(spec): Json<ProfileSpec>,
+    Json(body): Json<serde_json::Value>,
 ) -> Response {
     let id = match parse_id(&id) {
         Ok(id) => id,
@@ -735,6 +909,10 @@ async fn update_profile(
     };
     let existing = match s.service.get_profile(&id).await {
         Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let spec = match profile_patch_spec(&existing.name, body) {
+        Ok(spec) => spec,
         Err(e) => return e.into_response(),
     };
     if let Err(e) = s
@@ -1187,6 +1365,9 @@ fn launch_error_response(e: &LaunchError) -> Response {
         }
         LaunchError::NoSuchProfile => StatusCode::NOT_FOUND,
         LaunchError::NoVendoredEngine => StatusCode::NOT_IMPLEMENTED,
+        // An unreachable or broken upstream proxy is a configuration problem
+        // on the far side, not a fault in this server.
+        LaunchError::Proxy(_) => StatusCode::BAD_GATEWAY,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, Json(Launcher::error_json(e))).into_response()
@@ -1454,9 +1635,14 @@ fn agent_error_response(e: &AgentError) -> Response {
         AgentError::NoSuchProfile | AgentError::NoSuchTask => StatusCode::NOT_FOUND,
         AgentError::TaskAlreadyRunning(_) | AgentError::NotAwaitingHuman(_) => StatusCode::CONFLICT,
         AgentError::Busy(_) => StatusCode::TOO_MANY_REQUESTS,
+        AgentError::ModelNotConfigured => StatusCode::CONFLICT,
         AgentError::ConfigStore(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    (status, Json(serde_json::json!({ "error": e.to_string() }))).into_response()
+    (
+        status,
+        Json(serde_json::json!({ "error": e.to_string(), "code": e.code() })),
+    )
+        .into_response()
 }
 
 fn session_error_response(e: &SessionError) -> Response {
@@ -1469,7 +1655,11 @@ fn session_error_response(e: &SessionError) -> Response {
         SessionError::PolicyViolation(_) => StatusCode::FORBIDDEN,
         SessionError::Browser(_) => StatusCode::BAD_GATEWAY,
     };
-    (status, Json(serde_json::json!({ "error": e.to_string() }))).into_response()
+    (
+        status,
+        Json(serde_json::json!({ "error": e.to_string(), "code": code_for_status(status) })),
+    )
+        .into_response()
 }
 
 // ---- scoped tokens (Pillar 7) ----
@@ -2100,7 +2290,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_a_request_with_no_token() {
         let (handle, _, _dir) = boot().await;
-        assert_eq!(get(handle.local_addr(), &[], "/proxies").await.0, 403);
+        assert_eq!(get(handle.local_addr(), &[], "/proxies").await.0, 401);
         handle.shutdown().await;
     }
 
@@ -2142,15 +2332,17 @@ mod tests {
         handle.shutdown().await;
     }
 
-    /// A rejection says "forbidden" and nothing else. Naming which check failed
-    /// would hand a prober a map of what to try next.
+    /// A missing token and a wrong token get the same 401 answer, so a prober
+    /// can't tell "no token" from "nearly the right token". The body says a
+    /// token is needed (the one thing that fixes it) and nothing more.
     #[tokio::test]
     async fn a_rejection_says_nothing_about_why() {
         let (handle, _, _dir) = boot().await;
 
         let no_token = get(handle.local_addr(), &[], "/proxies").await;
-        assert_eq!(no_token.0, 403);
-        assert_eq!(no_token.1, "forbidden");
+        assert_eq!(no_token.0, 401);
+        let v: serde_json::Value = serde_json::from_str(&no_token.1).unwrap();
+        assert_eq!(v["code"], "unauthorized");
 
         let bad_token = get(
             handle.local_addr(),
@@ -2158,9 +2350,11 @@ mod tests {
             "/proxies",
         )
         .await;
-        assert_eq!(bad_token.0, 403);
-        assert_eq!(bad_token.1, "forbidden");
-        assert!(!bad_token.1.contains("token"));
+        assert_eq!(bad_token.0, 401);
+        assert_eq!(
+            bad_token.1, no_token.1,
+            "missing and wrong tokens must look the same"
+        );
         handle.shutdown().await;
     }
 
@@ -2450,10 +2644,10 @@ mod tests {
         handle.shutdown().await;
     }
 
-    /// `name` is required on both verbs. A patch without one is not a patch, it
-    /// is a request to rename a profile to nothing.
+    /// `PATCH` is a partial update: every key is optional, an omitted `name`
+    /// keeps the current one, and an unknown key is refused by name.
     #[tokio::test]
-    async fn a_patch_without_a_name_is_a_400() {
+    async fn a_patch_without_a_name_keeps_the_name_and_unknown_keys_are_refused() {
         let (handle, token, _dir) = boot().await;
         let auth = format!("Bearer {token}");
         let (_, body) = send(
@@ -2477,15 +2671,23 @@ mod tests {
             Some(&serde_json::json!({ "settings": { "headless": true } })),
         )
         .await;
-        // A body that is valid JSON but missing a required field is
-        // unprocessable rather than malformed, so the framework answers 422.
-        // Either way it is a client error, and either way it has to say which
-        // field was wrong.
-        assert!(status == 400 || status == 422, "got {status}: {body}");
-        assert!(
-            body.contains("name"),
-            "the error does not name the field: {body}"
-        );
+        assert_eq!(status, 200, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["name"], "before", "{body}");
+        assert_eq!(v["settings"]["headless"], true, "{body}");
+
+        let (status, body) = send(
+            handle.local_addr(),
+            "PATCH",
+            &format!("/profiles/{id}"),
+            &auth,
+            Some(&serde_json::json!({ "proxyId": null })),
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["code"], "bad_request");
+        assert!(v["error"].as_str().unwrap().contains("proxyId"), "{body}");
         handle.shutdown().await;
     }
 
@@ -2555,7 +2757,7 @@ mod tests {
         let (handle, _, _dir) = boot().await;
         for path in ["/healthz", "/proxies", "/profiles", "/appearance"] {
             let res = get(handle.local_addr(), &[], path).await;
-            assert_eq!(res.0, 403, "{path} was reachable unauthenticated");
+            assert_eq!(res.0, 401, "{path} was reachable unauthenticated");
         }
         handle.shutdown().await;
     }
@@ -2634,7 +2836,7 @@ mod tests {
 
         // Unauthenticated bootstrap mint is rejected.
         let (unauth_status, _) = send(addr, "POST", "/panel/bootstrap", "", None).await;
-        assert_eq!(unauth_status, 403);
+        assert_eq!(unauth_status, 401);
 
         // Authenticated mint returns a single-use nonce != api.token.
         let (mint_status, mint_body) = send(addr, "POST", "/panel/bootstrap", &auth, None).await;
@@ -2781,7 +2983,7 @@ mod tests {
             Some(&serde_json::json!({"accent": "rose"})),
         )
         .await;
-        assert_eq!(res.0, 403);
+        assert_eq!(res.0, 401);
         handle.shutdown().await;
     }
 
@@ -3019,7 +3221,7 @@ mod launch_route_tests {
             format!("/profiles/{id}/stop"),
         ] {
             let (status, _) = send(handle.local_addr(), "POST", &path, "", None).await;
-            assert_eq!(status, 403, "{path} was reachable without a token");
+            assert_eq!(status, 401, "{path} was reachable without a token");
         }
         handle.shutdown().await;
     }
@@ -3043,9 +3245,10 @@ mod launch_route_tests {
         .await;
         assert_eq!(status, 501, "body was {body}");
         let err: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(err["error"], "no_vendored_engine");
+        assert_eq!(err["code"], "no_vendored_engine");
         // The message has to be usable, not a bare code.
-        assert!(err["message"].as_str().unwrap().contains("137"));
+        assert!(err["error"].as_str().unwrap().contains("137"));
+        assert_eq!(err["error"], err["message"]);
         handle.shutdown().await;
     }
 
@@ -3125,7 +3328,7 @@ mod launch_route_tests {
             None,
         )
         .await;
-        assert_eq!(status, 403);
+        assert_eq!(status, 401);
         handle.shutdown().await;
     }
 
@@ -3320,7 +3523,7 @@ mod cookie_route_tests {
             ),
         ] {
             let (status, _) = send(handle.local_addr(), method, &path, "", None).await;
-            assert_eq!(status, 403, "{method} {path} was reachable without a token");
+            assert_eq!(status, 401, "{method} {path} was reachable without a token");
         }
         handle.shutdown().await;
     }
@@ -3670,6 +3873,33 @@ mod agent_route_tests {
         handle.shutdown().await;
     }
 
+    /// With no model set up a task is refused with 409 before any browser is
+    /// launched, and the answer says what to do.
+    #[tokio::test]
+    async fn a_task_without_a_model_is_refused_before_launch() {
+        let (handle, token, _dir, launcher) = boot_full().await;
+        let svc = handle.service().clone();
+        let profile = svc.create_profile("no-model".into()).await.unwrap();
+        let (status, body) = send(
+            handle.local_addr(),
+            "POST",
+            &format!("/profiles/{}/task", profile.id),
+            &format!("Bearer {token}"),
+            Some(&serde_json::json!({ "task": "do something" })),
+        )
+        .await;
+        assert_eq!(status, 409, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["code"], "model_not_configured", "{body}");
+        assert!(v["error"].as_str().unwrap().contains("model"), "{body}");
+        assert_eq!(
+            launcher.is_running(&profile.id).await,
+            None,
+            "a browser was launched"
+        );
+        handle.shutdown().await;
+    }
+
     #[tokio::test]
     async fn an_empty_task_is_a_400() {
         let (handle, token, _dir) = boot().await;
@@ -3728,6 +3958,21 @@ mod agent_route_tests {
             "x",
         )
         .unwrap();
+
+        // A model has to be set up or the task is refused before launch. It
+        // is never called: the browser fails to start first.
+        let (status, body) = send(
+            handle.local_addr(),
+            "PUT",
+            "/agent/config",
+            &auth,
+            Some(&serde_json::json!({
+                "base_url": "http://127.0.0.1:9/v1",
+                "model": "unused"
+            })),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
 
         let (status, body) = send(
             handle.local_addr(),
@@ -3975,7 +4220,7 @@ mod archive_route_tests {
             ),
         ] {
             let (status, _) = send(handle.local_addr(), method, &path, "", body.as_ref()).await;
-            assert_eq!(status, 403, "{method} {path} reachable without a token");
+            assert_eq!(status, 401, "{method} {path} reachable without a token");
         }
         handle.shutdown().await;
     }
@@ -4317,7 +4562,7 @@ mod delete_profile_tests {
         .await;
         assert_eq!(blocked_launch.0, 409, "{}", blocked_launch.1);
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&blocked_launch.1).unwrap()["error"],
+            serde_json::from_str::<serde_json::Value>(&blocked_launch.1).unwrap()["code"],
             "proxy_required"
         );
 

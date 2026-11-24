@@ -154,7 +154,7 @@ struct AgentsView: View {
     private var headline: some View {
         HStack(spacing: 12) {
             Image(systemName: "brain.head.profile")
-                .font(.system(size: 22))
+                .font(.system(.title))
                 .foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Agents")
@@ -217,7 +217,7 @@ struct AgentsView: View {
                 } else {
                     HStack(spacing: 10) {
                         Image(systemName: "exclamationmark.circle")
-                            .font(.system(size: 13))
+                            .font(.system(.body))
                             .foregroundStyle(Palette.textFaint)
                         Text("Server not running. Start it to use local agent connections and settings.")
                             .font(Typo.small)
@@ -242,7 +242,7 @@ struct AgentsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .center, spacing: 12) {
                         Image(systemName: "brain.head.profile")
-                            .font(.system(size: 15, weight: .medium))
+                            .font(.system(.title3, weight: .medium))
                             .foregroundStyle(Palette.accent)
                             .frame(width: 34, height: 34)
                             .background(Palette.accent.opacity(0.12))
@@ -440,7 +440,7 @@ struct AgentsView: View {
                                         showAgentKey.toggle()
                                     } label: {
                                         Image(systemName: showAgentKey ? "eye.slash" : "eye")
-                                            .font(.system(size: 11))
+                                            .font(.system(.subheadline))
                                             .foregroundStyle(Palette.textFaint)
                                     }
                                     .buttonStyle(.plain)
@@ -498,7 +498,7 @@ struct AgentsView: View {
                                     ProgressView().scaleEffect(0.55).frame(width: 11, height: 11)
                                 } else {
                                     Image(systemName: "antenna.radiowaves.left.and.right")
-                                        .font(.system(size: 11))
+                                        .font(.system(.subheadline))
                                 }
                                 Text(model.checkingAgentHealth ? "Testing…" : "Test active")
                             }
@@ -522,7 +522,7 @@ struct AgentsView: View {
                     if let health = model.agentConfigHealth, !health.reachable, let err = health.error {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 11))
+                                .font(.system(.subheadline))
                                 .foregroundStyle(Palette.failed)
                                 .padding(.top, 1)
                             Text(err)
@@ -546,7 +546,7 @@ struct AgentsView: View {
 
                     HStack(alignment: .center, spacing: 10) {
                         Image(systemName: "arrow.right.circle.fill")
-                            .font(.system(size: 14))
+                            .font(.system(.body))
                             .foregroundStyle(Palette.accent)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Run tasks from Profile → Agent")
@@ -599,7 +599,7 @@ struct AgentsView: View {
                     if model.agentTasks.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "tray")
-                                .font(.system(size: 12))
+                                .font(.system(.callout))
                                 .foregroundStyle(Palette.textFaint)
                             Text(model.serverState.isRunning ? "No tasks yet. Run one from Profile → Agent." : "Start the server to refresh local task history.")
                                 .font(Typo.small)
@@ -666,7 +666,7 @@ struct AgentsView: View {
                             .foregroundStyle(Palette.textFaint)
                     }
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(.caption2, weight: .semibold))
                         .foregroundStyle(Palette.textFaint)
                 }
                 .padding(.horizontal, 10)
@@ -739,7 +739,7 @@ struct AgentsView: View {
                     if model.agentPromptHistory.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "text.badge.plus")
-                                .font(.system(size: 12))
+                                .font(.system(.callout))
                                 .foregroundStyle(Palette.textFaint)
                             Text("No saved prompts yet. Run a task from Profile → Agent.")
                                 .font(Typo.small)
@@ -790,7 +790,7 @@ struct AgentsView: View {
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 11))
+                    .font(.system(.subheadline))
                     .foregroundStyle(Palette.textFaint)
                 Text(item)
                     .font(Typo.monoSmall)
@@ -802,7 +802,7 @@ struct AgentsView: View {
                     .font(Typo.monoSmall)
                     .foregroundStyle(Palette.accent)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(.caption2, weight: .semibold))
                     .foregroundStyle(Palette.textFaint)
             }
             .padding(.horizontal, 10)
@@ -827,7 +827,7 @@ struct AgentsView: View {
                     // Title and badge
                     HStack(alignment: .center, spacing: 12) {
                         Image(systemName: "sparkles.rectangle.stack")
-                            .font(.system(size: 15, weight: .medium))
+                            .font(.system(.title3, weight: .medium))
                             .foregroundStyle(Palette.accent)
                             .frame(width: 34, height: 34)
                             .background(Palette.accent.opacity(0.12))
@@ -852,7 +852,7 @@ struct AgentsView: View {
 
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "info.circle")
-                            .font(.system(size: 11))
+                            .font(.system(.subheadline))
                             .foregroundStyle(Palette.accent)
                             .padding(.top, 1)
                         Text("Hosted runs do not automatically control a Hollow profile. The profile picker below only selects a port for the separate CDP integration snippet.")
@@ -900,7 +900,7 @@ struct AgentsView: View {
                                         showApiKey.toggle()
                                     } label: {
                                         Image(systemName: showApiKey ? "eye.slash" : "eye")
-                                            .font(.system(size: 11))
+                                            .font(.system(.subheadline))
                                             .foregroundStyle(Palette.textFaint)
                                     }
                                     .buttonStyle(.plain)
@@ -1022,7 +1022,7 @@ struct AgentsView: View {
                                             .frame(width: 12, height: 12)
                                     } else {
                                         Image(systemName: "play.fill")
-                                            .font(.system(size: 10))
+                                            .font(.system(.footnote))
                                     }
                                     Text(isBuExecuting ? "Hosted task in progress…" : "Run hosted task")
                                 }
@@ -1741,7 +1741,7 @@ struct AgentsView: View {
                     } else {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.circle")
-                                .font(.system(size: 12))
+                                .font(.system(.callout))
                                 .foregroundStyle(Palette.textFaint)
                             Text("Start the server to see connection details.")
                                 .font(Typo.small)
@@ -1790,7 +1790,7 @@ struct AgentsView: View {
                     if presets.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "tray")
-                                .font(.system(size: 12))
+                                .font(.system(.callout))
                                 .foregroundStyle(Palette.textFaint)
                             Text("No presets yet. Add one to record an agent's configuration.")
                                 .font(Typo.small)
@@ -1831,7 +1831,7 @@ struct AgentsView: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: preset.provider.icon)
-                        .font(.system(size: 12))
+                        .font(.system(.callout))
                         .foregroundStyle(isSelected ? Palette.accent : Palette.textDim)
                         .frame(width: 18)
                     VStack(alignment: .leading, spacing: 2) {
@@ -1943,7 +1943,7 @@ struct AgentsView: View {
                                                 .lineLimit(1)
                                             if selected {
                                                 Image(systemName: "checkmark")
-                                                    .font(.system(size: 9, weight: .semibold))
+                                                    .font(.system(.caption2, weight: .semibold))
                                             }
                                         }
                                         .padding(.horizontal, 9)

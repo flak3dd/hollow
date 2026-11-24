@@ -2039,6 +2039,12 @@ impl Default for AgentConfig {
 }
 
 impl AgentConfig {
+    /// Whether a model endpoint is set up: the same test the first model call
+    /// (`LlmDecider::chat`) and the health probe apply.
+    pub fn has_model(&self) -> bool {
+        !self.base_url.trim().is_empty() && !self.model.trim().is_empty()
+    }
+
     /// Reads `agent.json` without applying env overrides.
     ///
     /// Used by [`AgentRunner::set_config`] so a temporary `HOLLOW_AGENT_*`
@@ -2982,8 +2988,31 @@ pub enum AgentError {
     #[error("all {0} concurrent task slots are in use; try again when one finishes")]
     Busy(usize),
 
+    /// No model endpoint is set up, so a task could never take a step.
+    /// Refused before any browser is launched.
+    #[error(
+        "No AI model is set up yet. Add a model endpoint (base URL and model) in Agents settings, then start the task again."
+    )]
+    ModelNotConfigured,
+
     #[error("could not store the agent configuration: {0}")]
     ConfigStore(String),
+}
+
+impl AgentError {
+    /// A stable machine-readable code for the wire body's `code` key.
+    pub fn code(&self) -> &'static str {
+        match self {
+            AgentError::BadRequest(_) => "bad_request",
+            AgentError::NoSuchProfile => "no_such_profile",
+            AgentError::TaskAlreadyRunning(_) => "task_already_running",
+            AgentError::NoSuchTask => "no_such_task",
+            AgentError::NotAwaitingHuman(_) => "not_awaiting_human",
+            AgentError::Busy(_) => "busy",
+            AgentError::ModelNotConfigured => "model_not_configured",
+            AgentError::ConfigStore(_) => "config_store",
+        }
+    }
 }
 
 fn overlay_refusal(e: AgentError) -> String {
@@ -3261,6 +3290,18 @@ impl AgentRunner {
         spec: TaskSpec,
         batch_id: Option<String>,
     ) -> Result<TaskView, AgentError> {
+        // Refuse before reserving a slot or launching a browser: without a
+        // model the task would open Chrome and then sit queued forever. A
+        // malformed task or an unknown profile is reported first, so those
+        // answers don't depend on whether a model happens to be set up.
+        spec.clone().normalized()?;
+        self.service
+            .get_profile(&profile_id)
+            .await
+            .map_err(|_| AgentError::NoSuchProfile)?;
+        if !AgentConfig::load(&self.data_root).has_model() {
+            return Err(AgentError::ModelNotConfigured);
+        }
         // Two-phase budget gate: reserve a slot before any browser work, and
         // release it when the spawned task finishes (or on early refusal).
         // Reserve-then-check inside `register_and_spawn_with_batch` would race

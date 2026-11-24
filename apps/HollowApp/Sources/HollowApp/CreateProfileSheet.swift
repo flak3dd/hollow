@@ -11,12 +11,11 @@ struct CreateProfileSheet: View {
     @Bindable var model: AppModel
     var onDismiss: () -> Void
 
-    @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
     @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
 
     @State private var name = ""
     @State private var color = "#4f8ef7"
-    @State private var homepage = "https://amiunique.org/"
+    @State private var homepage = "about:blank"
     @State private var proxyId: String? = nil
     @State private var identityId: String? = nil
     @State private var blueprintSelection: String = "random"
@@ -43,7 +42,7 @@ struct CreateProfileSheet: View {
                 Spacer(minLength: 8)
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(.subheadline, weight: .semibold))
                         .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
                 }
@@ -112,7 +111,7 @@ struct CreateProfileSheet: View {
                                     .foregroundStyle(Palette.textDim)
 
                                 FieldRow(label: "Homepage") {
-                                    MonoField(placeholder: "https://amiunique.org/", text: $homepage)
+                                    MonoField(placeholder: "about:blank", text: $homepage)
                                         .accessibilityLabel("Homepage")
                                         .accessibilityHint("Leave blank for no custom homepage.")
                                 }
@@ -222,7 +221,6 @@ struct CreateProfileSheet: View {
         }
         .frame(minWidth: 460, idealWidth: 520, maxWidth: 560, minHeight: 440, idealHeight: 600, maxHeight: 650)
         .background(Palette.panel)
-        .environment(\.colorScheme, lightColorScheme ? .light : .dark)
         .onAppear { nameFocused = true }
     }
 

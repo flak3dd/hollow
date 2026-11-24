@@ -1,0 +1,97 @@
+//! Accessibility checks on the served control panel template.
+//!
+//! These read `src/panel.html` directly so they need no server.
+
+const PANEL: &str = include_str!("../src/panel.html");
+
+/// Every `<tag ...>` opening tag in the template, as the text between `<` and `>`.
+fn opening_tags<'a>(html: &'a str, tag: &str) -> Vec<&'a str> {
+    let needle = format!("<{tag}");
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find(&needle) {
+        let after = &rest[start + needle.len()..];
+        // Only whole tag names (`<input ` not `<inputs`).
+        if after.starts_with(|c: char| c.is_whitespace() || c == '>') {
+            let end = after.find('>').expect("unterminated tag");
+            out.push(&after[..end]);
+            rest = &after[end..];
+        } else {
+            rest = after;
+        }
+    }
+    out
+}
+
+fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let needle = format!(" {name}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let end = tag[start..].find('"')?;
+    Some(&tag[start..start + end])
+}
+
+#[test]
+fn every_form_control_has_a_label() {
+    let mut controls = Vec::new();
+    for t in ["input", "select", "textarea"] {
+        controls.extend(opening_tags(PANEL, t));
+    }
+    assert!(
+        controls.len() >= 14,
+        "expected the panel's form controls, found {}",
+        controls.len()
+    );
+    let mut missing = Vec::new();
+    for c in controls {
+        if attr(c, "type") == Some("hidden") || attr(c, "aria-label").is_some() {
+            continue;
+        }
+        let labelled =
+            attr(c, "id").is_some_and(|id| PANEL.contains(&format!("<label for=\"{id}\"")));
+        if !labelled {
+            missing.push(c.trim().to_string());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "form controls without a <label for> or aria-label: {missing:#?}"
+    );
+}
+
+#[test]
+fn status_messages_are_announced() {
+    let statuses: Vec<_> = opening_tags(PANEL, "p")
+        .into_iter()
+        .filter(|t| attr(t, "class").is_some_and(|c| c.split(' ').any(|x| x == "status")))
+        .collect();
+    assert!(statuses.len() >= 5, "expected the panel's status lines");
+    for s in statuses {
+        assert_eq!(
+            attr(s, "aria-live"),
+            Some("polite"),
+            "status line not announced: {s}"
+        );
+        assert_eq!(
+            attr(s, "role"),
+            Some("status"),
+            "status line lacks role=status: {s}"
+        );
+    }
+}
+
+#[test]
+fn lists_have_loading_empty_and_error_states() {
+    assert!(PANEL.contains(r#"<div id="profiles"><p class="empty">Loading&hellip;</p></div>"#));
+    assert!(PANEL.contains(r#"<div id="proxies"><p class="empty">Loading&hellip;</p></div>"#));
+    assert!(PANEL.contains("No profiles yet."));
+    assert!(PANEL.contains("No proxies yet."));
+    assert!(PANEL.contains("function renderLoadError("));
+    assert!(PANEL.contains(r#"renderLoadError("profiles""#));
+    assert!(PANEL.contains(r#"renderLoadError("proxies""#));
+}
+
+#[test]
+fn sign_in_uses_plain_words() {
+    assert!(!PANEL.contains("Paste bearer token"));
+    assert!(PANEL.contains("Unlock the control panel"));
+}

@@ -78,7 +78,7 @@ struct WorkspaceOverview: View {
                         .tracking(1.1)
                         .foregroundStyle(Palette.accent)
                     Text("Browser profiles, in focus.")
-                        .font(.system(size: 25, weight: .semibold))
+                        .font(.system(.largeTitle, weight: .semibold))
                         .foregroundStyle(Palette.text)
                     Text("Manage profiles, review settings and keep track of the browsers running on this Mac.")
                         .font(Typo.body)
@@ -115,7 +115,7 @@ struct WorkspaceOverview: View {
         Card {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: model.serverState.isStarting ? "hourglass" : "server.rack")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(.title3, weight: .medium))
                     .foregroundStyle(model.serverState.tint)
                     .frame(width: 34, height: 34)
                     .background(model.serverState.tint.opacity(0.12))
@@ -220,7 +220,7 @@ struct WorkspaceOverview: View {
                 Spacer(minLength: 8)
                 PillBadge(text: running ? "Running" : "Stopped", tint: running ? Palette.live : Palette.textDim)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(.footnote, weight: .semibold))
                     .foregroundStyle(Palette.textFaint)
             }
             .padding(.horizontal, 16)
@@ -235,7 +235,7 @@ struct WorkspaceOverview: View {
     private func overviewMessage(icon: String, title: String, detail: String) -> some View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 18))
+                .font(.system(.title2))
                 .foregroundStyle(Palette.accent)
                 .frame(width: 36, height: 36)
                 .background(Palette.accent.opacity(0.10))

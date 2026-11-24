@@ -109,7 +109,7 @@ struct CookiesView: View {
             Card {
                 HStack(spacing: 8) {
                     Image(systemName: "clock")
-                        .font(.system(size: 12))
+                        .font(.system(.callout))
                         .foregroundStyle(Palette.textFaint)
                     Text("Cookie import/export is coming in the next build. The API routes are not available yet.")
                         .font(Typo.small)
@@ -403,7 +403,7 @@ struct CookiesView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(.caption2, weight: .bold))
                 Text("Show \(min(hidden, Self.visibleRowLimit)) more of \(filtered.count)")
                     .font(Typo.small)
             }
@@ -628,7 +628,7 @@ struct CookiesView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: showSkipped ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.system(.caption2, weight: .bold))
                     Text("\(skipped.count) cookie\(skipped.count == 1 ? "" : "s") skipped")
                         .font(Typo.small)
                 }
