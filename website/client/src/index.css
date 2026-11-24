@@ -78,7 +78,10 @@
   font-synthesis: none;
   scroll-behavior: smooth;
   --border: #353d57;
-  --accent: #a6abff;
+  /* The one Hollow accent, from design/tokens.json (dark form: the site is
+     always dark). Tints below are mixes of it, not separate colours. */
+  --accent: var(--hollow-dark-accent);
+  --accent-soft: color-mix(in srgb, var(--accent) 72%, white);
   --text-body: #b9bed2;
   --text-faint: #939fbe;
   --font-mono: "DM Mono", monospace;
@@ -117,12 +120,12 @@ button:disabled {
 button:focus-visible,
 a:focus-visible,
 summary:focus-visible {
-  outline: 2px solid #b0b7ff;
+  outline: 2px solid var(--accent-soft);
   outline-offset: 4px;
 }
 
 ::selection {
-  background: #9a9eff;
+  background: var(--accent);
   color: #0a0c17;
 }
 
@@ -272,7 +275,7 @@ summary:focus-visible {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #a8adff;
+  background: var(--accent);
   box-shadow: 0 0 15px #8f98ff;
 }
 
@@ -291,7 +294,7 @@ summary:focus-visible {
 .statement h2 span,
 .availability h2 span,
 .faq h2 span {
-  color: #a6abff;
+  color: var(--accent);
 }
 
 .hero-copy > p {
@@ -323,13 +326,13 @@ summary:focus-visible {
 }
 
 .button.primary {
-  background: #a9acff;
+  background: var(--accent);
   color: #121528;
-  box-shadow: 0 0 35px rgba(133, 141, 255, 0.15);
+  box-shadow: 0 0 35px color-mix(in srgb, var(--accent) 15%, transparent);
 }
 
 .button.primary:hover {
-  background: #c2c5ff;
+  background: var(--accent-soft);
 }
 
 .button.secondary {
@@ -377,8 +380,8 @@ summary:focus-visible {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #a6adff;
-  box-shadow: 0 0 12px #858dff;
+  background: var(--accent);
+  box-shadow: 0 0 12px var(--accent);
 }
 
 .note-separator {
@@ -637,7 +640,7 @@ summary:focus-visible {
 }
 
 .frame-dots i:first-child {
-  background: #a8adff;
+  background: var(--accent);
 }
 
 .gallery-image {
@@ -681,8 +684,8 @@ summary:focus-visible {
 .capabilities {
   padding: 135px 0 100px;
   background: rgba(12, 16, 30, 0.58);
-  border-top: 1px solid rgba(168, 177, 255, 0.14);
-  border-bottom: 1px solid rgba(168, 177, 255, 0.14);
+  border-top: 1px solid color-mix(in srgb, var(--accent) 14%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .cap-grid {
@@ -775,7 +778,7 @@ summary:focus-visible {
 .statement-symbol {
   height: 320px;
   position: relative;
-  border: 1px solid rgba(165, 176, 255, 0.24);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
   border-radius: 10px;
   overflow: hidden;
   background: radial-gradient(
@@ -797,8 +800,8 @@ summary:focus-visible {
   top: 50%;
   transform: translate(-50%, -50%);
   box-shadow:
-    0 0 45px rgba(110, 124, 241, 0.1),
-    inset 0 0 45px rgba(110, 124, 241, 0.08);
+    0 0 45px color-mix(in srgb, var(--accent) 10%, transparent),
+    inset 0 0 45px color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
 .statement-symbol span:nth-child(2) {
@@ -1081,7 +1084,7 @@ summary:focus-visible {
   left: 0;
   width: 14px;
   height: 1px;
-  background: #a8adff;
+  background: var(--accent);
 }
 
 .faq-plus:after {
@@ -1601,12 +1604,12 @@ details[open] .faq-plus:after {
 
 .button.primary:hover {
   transform: translateY(-1px);
-  box-shadow: 0 6px 24px rgba(133, 141, 255, 0.25);
+  box-shadow: 0 6px 24px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
 .button.primary:active {
   transform: translateY(0);
-  box-shadow: 0 2px 10px rgba(133, 141, 255, 0.18);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 /* Header CTA: consistent focus/hover affordance with the hero button. */
@@ -1706,7 +1709,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
   border-radius: 50%;
   border: 1px solid #3a4059;
   color: var(--accent);
-  background: rgba(166, 171, 255, 0.08);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
   margin-bottom: 24px;
 }
 
@@ -1782,7 +1785,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
 .automation-section {
   position: relative;
   padding: 130px 0 140px;
-  border-top: 1px solid rgba(168, 177, 255, 0.14);
+  border-top: 1px solid color-mix(in srgb, var(--accent) 14%, transparent);
   background-color: #0b0e19;
   background-size: cover;
   background-position: 28% center;
@@ -1859,7 +1862,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
   padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid #3c4463;
-  background: rgba(166, 171, 255, 0.08);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
   color: #cdd2ff;
   font:
     10px "DM Mono",
@@ -2021,9 +2024,9 @@ a.text-link:hover svg.lucide-arrow-down-right {
 .code-strip-copy code {
   font-family: var(--font-mono);
   font-size: 11px;
-  color: #cfd4ff;
-  background: rgba(166, 171, 255, 0.1);
-  border: 1px solid rgba(166, 171, 255, 0.22);
+  color: color-mix(in srgb, var(--accent) 40%, white);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
   border-radius: 4px;
   padding: 1px 6px;
 }
@@ -2106,12 +2109,12 @@ a.text-link:hover svg.lucide-arrow-down-right {
   background:
     radial-gradient(
       900px 420px at 82% -8%,
-      rgba(124, 134, 255, 0.14),
+      color-mix(in srgb, var(--accent) 14%, transparent),
       transparent 62%
     ),
     radial-gradient(
       640px 360px at 8% 12%,
-      rgba(92, 108, 226, 0.09),
+      color-mix(in srgb, var(--accent) 9%, transparent),
       transparent 64%
     ),
     #0b0e19;
@@ -2148,7 +2151,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
 .legal-section a {
   color: #b8bdff;
   text-decoration: underline;
-  text-decoration-color: rgba(184, 189, 255, 0.4);
+  text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
   text-underline-offset: 3px;
   transition:
     color var(--dur-fast) var(--ease),
@@ -2217,7 +2220,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
 .legal-summary-item svg {
   flex: 0 0 auto;
   margin-top: 2px;
-  color: #a6abff;
+  color: var(--accent);
 }
 
 .legal-summary-item strong {
@@ -2260,7 +2263,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
 
 .legal-toc-chip:hover {
   border-color: #6b74ad;
-  background: rgba(166, 171, 255, 0.1);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: #ffffff;
 }
 
@@ -2335,9 +2338,9 @@ a.text-link:hover svg.lucide-arrow-down-right {
 .legal-section code {
   font-family: var(--font-mono);
   font-size: 12px;
-  color: #cfd4ff;
-  background: rgba(166, 171, 255, 0.1);
-  border: 1px solid rgba(166, 171, 255, 0.22);
+  color: color-mix(in srgb, var(--accent) 40%, white);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
   border-radius: 4px;
   padding: 1px 6px;
 }
@@ -2345,9 +2348,9 @@ a.text-link:hover svg.lucide-arrow-down-right {
 .legal-callout {
   margin: 0 0 16px;
   padding: 16px 18px;
-  border-left: 3px solid #a6abff;
+  border-left: 3px solid var(--accent);
   border-radius: 0 6px 6px 0;
-  background: rgba(166, 171, 255, 0.08);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
   font-size: 13.5px;
   line-height: 1.7;
   color: #d6dbf5;

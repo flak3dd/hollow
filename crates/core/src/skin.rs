@@ -18,6 +18,7 @@
 //! trade, and the way to reverse it is a validated colour type that parses to
 //! a fixed-width hex string - not a pass-through.
 
+use crate::design_tokens as tokens;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -42,11 +43,13 @@ impl Skin {
     /// Owned `String`s so the caller can interpolate them without doing any
     /// formatting of its own - every byte here is either a constant from this
     /// module or a value derived from one by `format!`.
+    ///
+    /// `--skin-theme` and `--skin-accent` name the choices so the panel can show
+    /// which ones are selected without reverse-engineering them from colours.
     fn shared_variables(&self) -> Vec<(&'static str, &'static str)> {
-        let accent = self.accent.hex();
         vec![
-            ("--accent", accent),
-            ("--on-accent", self.accent.on_hex()),
+            ("--skin-theme", self.theme.name()),
+            ("--skin-accent", self.accent.name()),
             ("--radius", self.radius.px()),
             ("--pad", self.density.pad()),
             ("--row-gap", self.density.row_gap()),
@@ -54,18 +57,24 @@ impl Skin {
         ]
     }
 
-    /// The four colours that differ between light and dark.
+    /// The colours that differ between light and dark.
+    ///
+    /// Taken from the shared design tokens (`design/tokens.json`), so the panel
+    /// matches the Mac app: page on `bg.base`, sections on `bg.raised`, and the
+    /// app's status colours. The default accent is the app's accent too, which
+    /// has a dark and a light form, so the accent lives here rather than in the
+    /// scheme-independent variables.
     fn palette(&self, dark: bool) -> Vec<(&'static str, &'static str)> {
-        let (bg, surface, text, dim) = if dark {
-            ("#16161a", "#1f1f24", "#e8e8ea", "#9a9aa2")
-        } else {
-            ("#f6f6f4", "#ffffff", "#1a1a1a", "#5c5c5c")
-        };
         vec![
-            ("--bg", bg),
-            ("--surface", surface),
-            ("--text", text),
-            ("--dim", dim),
+            ("--bg", tokens::BG_BASE.hex(dark)),
+            ("--surface", tokens::BG_RAISED.hex(dark)),
+            ("--text", tokens::TEXT_PRIMARY.hex(dark)),
+            ("--dim", tokens::TEXT_TERTIARY.hex(dark)),
+            ("--ok", tokens::STATUS_LIVE.hex(dark)),
+            ("--warn", tokens::STATUS_STARTING.hex(dark)),
+            ("--bad", tokens::STATUS_FAILED.hex(dark)),
+            ("--accent", self.accent.hex(dark)),
+            ("--on-accent", self.accent.on_hex(dark)),
         ]
     }
 
@@ -124,6 +133,17 @@ pub enum Theme {
     Auto,
 }
 
+impl Theme {
+    /// The wire name, as serde writes it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+            Theme::Auto => "auto",
+        }
+    }
+}
+
 /// The panel's accent colour.
 ///
 /// Eight options, chosen to stay legible as foreground text on their own
@@ -132,6 +152,9 @@ pub enum Theme {
 #[serde(rename_all = "snake_case")]
 #[schemars(rename_all = "snake_case")]
 pub enum Accent {
+    /// Shown as "Hollow blue": the shared token accent (`accent` in
+    /// `design/tokens.json`). The wire name stays `indigo` so saved skins and
+    /// every client keep working.
     #[default]
     Indigo,
     Teal,
@@ -154,9 +177,21 @@ const fn on_accent(a: Accent) -> &'static str {
 }
 
 impl Accent {
-    const fn hex(self) -> &'static str {
+    /// The wire name, as serde writes it.
+    pub const fn name(self) -> &'static str {
         match self {
-            Accent::Indigo => "#5b5bd6",
+            Accent::Indigo => "indigo",
+            Accent::Teal => "teal",
+            Accent::Amber => "amber",
+            Accent::Rose => "rose",
+            Accent::Moss => "moss",
+            Accent::Slate => "slate",
+        }
+    }
+
+    const fn hex(self, dark: bool) -> &'static str {
+        match self {
+            Accent::Indigo => tokens::ACCENT.hex(dark),
             Accent::Teal => "#0f8b8d",
             Accent::Amber => "#e0a13a",
             Accent::Rose => "#c4577a",
@@ -165,8 +200,13 @@ impl Accent {
         }
     }
 
-    const fn on_hex(self) -> &'static str {
-        on_accent(self)
+    const fn on_hex(self, dark: bool) -> &'static str {
+        match self {
+            // The dark accent is light, so it takes dark ink; the light accent
+            // is deep enough for white.
+            Accent::Indigo if dark => tokens::TEXT_PRIMARY.light,
+            _ => on_accent(self),
+        }
     }
 
     /// The accent as an RGB triple, for callers that need the colour in a
@@ -175,7 +215,12 @@ impl Accent {
     pub const fn rgb(self) -> crate::browser_theme::Rgb {
         use crate::browser_theme::Rgb;
         match self {
-            Accent::Indigo => Rgb(0x5b, 0x5b, 0xd6),
+            // The deeper light-scheme accent: the frame carries white tab text
+            // in both themes.
+            Accent::Indigo => {
+                let [r, g, b] = tokens::ACCENT.light_rgb;
+                Rgb(r, g, b)
+            }
             Accent::Teal => Rgb(0x0f, 0x8b, 0x8d),
             Accent::Amber => Rgb(0xe0, 0xa1, 0x3a),
             Accent::Rose => Rgb(0xc4, 0x57, 0x7a),
@@ -329,10 +374,15 @@ mod tests {
         // A smoke test on the hand-picked pairs: if one is ever left unset it
         // will read as the empty string, which is a silent contrast failure.
         for &a in &Accent::ALL {
-            assert!(!a.hex().is_empty());
-            assert!(!a.on_hex().is_empty());
-            assert_eq!(a.hex().len(), 7, "{} is not a 6-digit hex", a.hex());
-            assert_eq!(a.on_hex().len(), 7, "{} is not a 6-digit hex", a.on_hex());
+            for dark in [true, false] {
+                assert_eq!(a.hex(dark).len(), 7, "{} is not a 6-digit hex", a.hex(dark));
+                assert_eq!(
+                    a.on_hex(dark).len(),
+                    7,
+                    "{} is not a 6-digit hex",
+                    a.on_hex(dark)
+                );
+            }
         }
     }
 
@@ -353,23 +403,30 @@ mod tests {
         .css_rule();
         assert!(auto.contains("prefers-color-scheme:dark"), "got {auto}");
         // Light is the base and dark overrides it, so both backgrounds appear.
-        assert!(auto.contains("--bg:#f6f6f4"), "got {auto}");
-        assert!(auto.contains("--bg:#16161a"), "got {auto}");
+        let (light_bg, dark_bg) = (
+            format!("--bg:{}", tokens::BG_BASE.light),
+            format!("--bg:{}", tokens::BG_BASE.dark),
+        );
+        assert!(auto.contains(&light_bg), "got {auto}");
+        assert!(auto.contains(&dark_bg), "got {auto}");
 
         // A fixed theme emits one palette and no media query: the query reports
         // the operating system, so behind a fixed theme it could only override
         // the choice the user actually made.
-        for (theme, want) in [(Theme::Light, "#f6f6f4"), (Theme::Dark, "#16161a")] {
+        for (theme, want) in [
+            (Theme::Light, light_bg.as_str()),
+            (Theme::Dark, dark_bg.as_str()),
+        ] {
             let rule = Skin {
                 theme,
                 ..Default::default()
             }
             .css_rule();
             assert!(!rule.contains('@'), "{theme:?} emitted a query: {rule}");
-            let other = if want == "#f6f6f4" {
-                "#16161a"
+            let other = if want == light_bg {
+                &dark_bg
             } else {
-                "#f6f6f4"
+                &light_bg
             };
             assert!(!rule.contains(other), "{theme:?} emitted both: {rule}");
         }
@@ -382,13 +439,43 @@ mod tests {
                 accent: a,
                 ..Default::default()
             };
+            // The default theme is auto, which emits both schemes.
             let rule = s.css_rule();
-            assert!(rule.contains(a.hex()), "{} missing from {rule}", a.hex());
-            assert!(
-                rule.contains(a.on_hex()),
-                "{} missing from {rule}",
-                a.on_hex()
-            );
+            for dark in [true, false] {
+                assert!(
+                    rule.contains(a.hex(dark)),
+                    "{} missing from {rule}",
+                    a.hex(dark)
+                );
+                assert!(
+                    rule.contains(a.on_hex(dark)),
+                    "{} missing from {rule}",
+                    a.on_hex(dark)
+                );
+            }
         }
+    }
+
+    #[test]
+    fn the_default_skin_uses_the_shared_tokens() {
+        let rule = Skin {
+            theme: Theme::Dark,
+            ..Default::default()
+        }
+        .css_rule();
+        assert!(
+            rule.contains(&format!("--bg:{}", tokens::BG_BASE.dark)),
+            "{rule}"
+        );
+        assert!(
+            rule.contains(&format!("--accent:{}", tokens::ACCENT.dark)),
+            "{rule}"
+        );
+        assert!(
+            rule.contains(&format!("--ok:{}", tokens::STATUS_LIVE.dark)),
+            "{rule}"
+        );
+        assert!(rule.contains("--skin-theme:dark"), "{rule}");
+        assert!(rule.contains("--skin-accent:indigo"), "{rule}");
     }
 }

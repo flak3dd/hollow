@@ -3000,7 +3000,7 @@ mod tests {
 
         let panel = get(addr, &[], "/").await;
         assert!(panel.1.contains("--accent:#5b8c4a"), "{}", put.1);
-        assert!(panel.1.contains("--bg:#16161a"));
+        assert!(panel.1.contains("--bg:#171c28"));
         handle.shutdown().await;
     }
 

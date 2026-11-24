@@ -89,6 +89,11 @@ function css() {
     Object.entries(tokens.color)
       .map(([k, v]) => `  --hollow-${kebab(k)}: ${v[scheme].toLowerCase()};`)
       .join("\n");
+  // Scheme-fixed copies for surfaces that are always dark (the public
+  // website), so an OS in light mode cannot flip them.
+  const fixedDark = Object.entries(tokens.color)
+    .map(([k, v]) => `  --hollow-dark-${kebab(k)}: ${v.dark.toLowerCase()};`)
+    .join("\n");
   const scale = (group) =>
     Object.entries(tokens[group])
       .map(([k, v]) => `  --hollow-${group}-${k}: ${v}px;`)
@@ -99,6 +104,7 @@ function css() {
    on an element with data-theme="light". */
 :root {
 ${lines("dark")}
+${fixedDark}
   --hollow-font-sans: ${tokens.font.sans};
   --hollow-font-mono: ${tokens.font.mono};
 ${scale("space")}
@@ -117,9 +123,60 @@ ${lines("light")}
 `;
 }
 
+// "bg.base" -> "BG_BASE"
+const screaming = (key) => key.replace(/[.\-]/g, "_").toUpperCase();
+
+function rust() {
+  const rgb = (hex) => {
+    const c = parseHex(hex);
+    return `[${[c.r, c.g, c.b].map((x) => Math.round(x * 255)).join(", ")}]`;
+  };
+  // Only opaque colours: the panel and browser theme take plain #rrggbb.
+  const colours = Object.entries(tokens.color)
+    .filter(([, v]) => parseHex(v.dark).a === 1 && parseHex(v.light).a === 1)
+    .map(
+      ([k, v]) => `/// \`${k}\`
+pub const ${screaming(k)}: Pair = Pair {
+    dark: "${v.dark.toLowerCase()}",
+    light: "${v.light.toLowerCase()}",
+    dark_rgb: ${rgb(v.dark)},
+    light_rgb: ${rgb(v.light)},
+};`,
+    )
+    .join("\n\n");
+  return `//! ${header}
+//!
+//! The shared colour tokens, for the control panel skin and anything else in
+//! Rust that draws Hollow's colours.
+
+/// One colour in its dark and light forms, as CSS hex and as RGB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pair {
+    pub dark: &'static str,
+    pub light: &'static str,
+    pub dark_rgb: [u8; 3],
+    pub light_rgb: [u8; 3],
+}
+
+impl Pair {
+    /// The hex form for one scheme.
+    pub const fn hex(self, dark: bool) -> &'static str {
+        if dark {
+            self.dark
+        } else {
+            self.light
+        }
+    }
+}
+
+${colours}
+`;
+}
+
 const outputs = {
   "apps/HollowApp/Sources/HollowApp/DesignTokens.swift": swift(),
   "website/client/src/design-tokens.css": css(),
+  "crates/core/src/design_tokens.rs": rust(),
 };
 
 const check = process.argv.includes("--check");
