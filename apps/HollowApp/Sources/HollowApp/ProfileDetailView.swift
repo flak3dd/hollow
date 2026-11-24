@@ -232,19 +232,14 @@ struct ProfileDetailView: View {
         }
     }
 
+    /// Every profile tab stays visible, so Cookies (and Agent, Browser, Checks)
+    /// can be found without opening a menu. A dropdown here hid them.
     private func profileTabs(draft: ProfileDraft) -> some View {
-        HStack(spacing: 10) {
-            DropdownTabSelector(
-                items: subnavItems(draft: draft),
-                selection: $tab,
-                accessibilityLabel: tabAccessibilityLabel
-            )
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Palette.panel)
-        .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
+        SubnavTabBar(
+            items: subnavItems(draft: draft),
+            selection: $tab,
+            accessibilityLabel: tabAccessibilityLabel
+        )
     }
 
     private func content(draft: Binding<ProfileDraft>, profile: Profile) -> some View {
