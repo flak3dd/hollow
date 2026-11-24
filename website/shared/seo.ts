@@ -77,7 +77,7 @@ const HOME_FALLBACK = `<main class="fallback">
         <h1>Your browser. Your identity.</h1>
         <p>
           Hollow brings isolated browser profiles, hardware &amp; WebGL
-          footprints, encrypted cookies, built-in AI agents and 63 MCP tools to
+          footprints, encrypted cookies, built-in AI agents and 68 MCP tools to
           macOS. Windows is coming later.
         </p>
         <nav>
@@ -121,7 +121,7 @@ const HOME_FALLBACK = `<main class="fallback">
           <p>
             Run multi-step browser tasks inside any profile with local
             Ollama/vLLM/LM Studio or hosted OpenRouter/OpenAI vision models,
-            connect Claude Desktop, Cursor or Codex via 63 native stdio MCP
+            connect Claude Desktop, Cursor or Codex via 68 native stdio MCP
             tools (hollow-mcp), or drive the loopback REST API (127.0.0.1:8787)
             with Hybrid Playbooks and Fleet Batches.
           </p>
@@ -241,14 +241,14 @@ const NOTFOUND_FALLBACK = `<main class="fallback">
 
 const MAC_TITLE = "Anti-Detect Browser for Mac | Hollow";
 const MAC_DESCRIPTION =
-  "Hollow is a local-first anti-detect browser for Mac. Isolated profiles, fingerprint controls and 63 MCP tools for AI agents. Download the macOS app.";
+  "Hollow is a local-first anti-detect browser for Mac. Isolated profiles, fingerprint controls and 68 MCP tools for AI agents. Download the macOS app.";
 
 const MAC_FALLBACK = `<main class="fallback">
         <p><a href="/">Hollow</a></p>
         <h1>Anti-detect browser for Mac</h1>
         <p>
           Hollow is a local-first anti-detect browser for Mac, with isolated
-          profiles, fingerprint controls and 63 MCP tools for AI agents. The
+          profiles, fingerprint controls and 68 MCP tools for AI agents. The
           macOS download is Hollow.app inside Hollow-macOS.zip. A Windows app
           download is not available yet.
         </p>
@@ -659,7 +659,7 @@ function macJsonLd() {
           "4-pillar, 10-gate coherence audit",
           "Cookie Studio",
           "Proxy route locks and geo identities",
-          "63 native stdio MCP tools",
+          "68 native stdio MCP tools",
           "Loopback API at 127.0.0.1:8787",
         ],
       },

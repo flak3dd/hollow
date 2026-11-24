@@ -739,12 +739,12 @@ struct WireContractTests {
         #expect(mcpBinary?.lastPathComponent == "hollow-mcp")
     }
 
-    @Test("MCP tool catalogue lists all 63 server tools")
+    @Test("MCP tool catalogue lists all 68 server tools")
     @MainActor
     func mcpToolsCatalogueParity() {
         let names = Set(AgentsView.mcpTools.map(\.0))
-        #expect(AgentsView.mcpTools.count == 63)
-        #expect(names.count == 63)
+        #expect(AgentsView.mcpTools.count == 68)
+        #expect(names.count == 68)
         for expected in [
             "list_profiles", "get_profile", "create_profile", "update_profile", "delete_profile",
             "launch_profile", "stop_profile", "list_running", "fingerprint_profile",
@@ -763,6 +763,7 @@ struct WireContractTests {
             "list_playbooks", "get_playbook", "create_playbook", "update_playbook", "delete_playbook",
             "run_playbook", "promote_playbook_heals", "discard_playbook_heals",
             "start_batch", "list_batches", "get_batch", "cancel_batch",
+            "test_proxy", "coherence_profile", "fix_coherence", "fix_coherence_finding", "purge_waf_tokens",
         ] {
             #expect(names.contains(expected), "missing \(expected)")
         }

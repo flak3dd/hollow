@@ -341,7 +341,7 @@ const automationLayers = [
   {
     n: "03",
     icon: Workflow,
-    title: "63 Native MCP Tools (hollow-mcp)",
+    title: "68 Native MCP Tools (hollow-mcp)",
     text: "Expose Hollow over stdio MCP to Claude Desktop, Cursor, Codex, or custom AI agents. Create and launch profiles, configure proxies and geo identities, stage cookies, inspect fingerprints, fill vault secrets, and drive browser tabs natively.",
     meta: "STDIO MCP · CLAUDE / CURSOR / CODEX",
   },
@@ -485,7 +485,7 @@ const capabilityGroups = [
       },
       {
         icon: TerminalSquare,
-        title: "63 MCP tools & Fleets.",
+        title: "68 MCP tools & Fleets.",
         text: "Connect Claude Desktop, Cursor, or Codex over stdio MCP, orchestrate Fleet Batches, and mint profile-scoped hlw_tok_ API tokens.",
       },
     ],
@@ -519,7 +519,7 @@ const faqs = [
   },
   {
     q: "What automation tools are included?",
-    a: "Hollow ships with a built-in Profile Agent (with live step_started/task_finished SSE streaming, non-JSON HTTP diagnostic capture, and one-click /agent/config/health endpoint probes for Ollama, vLLM, LM Studio, OpenRouter, OpenAI and Browser Use Cloud), stateful CDP sessions with 14 typed verbs and filtered Network Taps, record-and-replay Hybrid Playbooks with quarantined selector heals, Fleet Batches, a 63-tool stdio MCP server (hollow-mcp), a built-in localhost web panel, and a loopback REST API (127.0.0.1:8787) with scoped hlw_tok_ tokens.",
+    a: "Hollow ships with a built-in Profile Agent (with live step_started/task_finished SSE streaming, non-JSON HTTP diagnostic capture, and one-click /agent/config/health endpoint probes for Ollama, vLLM, LM Studio, OpenRouter, OpenAI and Browser Use Cloud), stateful CDP sessions with 14 typed verbs and filtered Network Taps, record-and-replay Hybrid Playbooks with quarantined selector heals, Fleet Batches, a 68-tool stdio MCP server (hollow-mcp), a built-in localhost web panel, and a loopback REST API (127.0.0.1:8787) with scoped hlw_tok_ tokens.",
   },
   {
     q: "Can I download Hollow today?",
@@ -903,7 +903,7 @@ function AutomationShowcase() {
           </div>
           <p>
             Automate inside the same isolated browser profiles you inspect by
-            hand—from plain-English vision agents and 63 native MCP tools to
+            hand—from plain-English vision agents and 68 native MCP tools to
             Hybrid Playbooks and Fleet Batches.
           </p>
         </div>
@@ -1006,14 +1006,14 @@ function AutomationShowcase() {
             </span>
             <h3>Connect Claude Desktop, Cursor, or Codex in seconds.</h3>
             <p>
-              Point any MCP client at <code>hollow-mcp</code> to unlock 63
+              Point any MCP client at <code>hollow-mcp</code> to unlock 68
               native tools over stdio, or call{" "}
               <code>http://127.0.0.1:8787</code> directly with revocable
               profile-scoped bearer tokens (<code>hlw_tok_…</code>) and
               origin-pinned Vault secrets.
             </p>
             <div className="chip-row">
-              <span className="spec-chip">63 MCP Tools</span>
+              <span className="spec-chip">68 MCP Tools</span>
               <span className="spec-chip">14 Typed Browser Verbs</span>
               <span className="spec-chip">Hybrid Playbooks</span>
               <span className="spec-chip">Fleet Batches</span>
@@ -1195,7 +1195,7 @@ function Home() {
               AI AUTOMATION
             </span>
             <span className="signal-right">
-              FINGERPRINTS <i /> PROXIES <i /> PROFILE AGENTS <i /> 63 MCP TOOLS
+              FINGERPRINTS <i /> PROXIES <i /> PROFILE AGENTS <i /> 68 MCP TOOLS
             </span>
           </div>
         </div>
