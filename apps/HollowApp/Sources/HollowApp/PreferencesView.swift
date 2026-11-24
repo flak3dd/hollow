@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import AppKit
 
 enum VisualEffectsPref: String, CaseIterable, Identifiable {
     case full
@@ -30,7 +31,69 @@ enum HollowPrefs {
     static let visualEffects = "hollow.visualEffects"
     static let confirmQuitWhenLive = "hollow.confirmQuitWhenLive"
     static let hasSeenFirstRunTour = "hollow.hasSeenFirstRunTour"
+    /// Legacy on/off light workspace switch. Read only to migrate an explicit
+    /// earlier choice into `appearanceMode`; never written any more.
     static let lightColorScheme = "hollow.lightColorScheme"
+    static let appearanceMode = "hollow.appearanceMode"
+}
+
+/// Which appearance the workspace uses. `.system` follows macOS (the default).
+enum AppearanceMode: String, CaseIterable, Identifiable, Sendable {
+    case system, light, dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: "Follow macOS"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max"
+        case .dark: "moon.stars"
+        }
+    }
+
+    /// The scheme to force, or nil to follow macOS.
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
+    /// The app-wide AppKit appearance, or nil to follow macOS.
+    @MainActor var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+
+    /// The `@AppStorage` default: an explicit choice made with the old light
+    /// workspace switch is kept, otherwise follow macOS. Earlier versions
+    /// forced dark unless that switch was turned on.
+    static var storedDefault: String {
+        storedDefault(in: .standard)
+    }
+
+    static func storedDefault(in defaults: UserDefaults) -> String {
+        guard defaults.object(forKey: HollowPrefs.lightColorScheme) != nil else {
+            return AppearanceMode.system.rawValue
+        }
+        return (defaults.bool(forKey: HollowPrefs.lightColorScheme) ? AppearanceMode.light : .dark).rawValue
+    }
+
+    static func from(_ raw: String) -> AppearanceMode {
+        AppearanceMode(rawValue: raw) ?? .system
+    }
 }
 
 struct PreferencesView: View {
@@ -39,7 +102,7 @@ struct PreferencesView: View {
     @AppStorage(HollowPrefs.autoStartServer) private var autoStartServer = true
     @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.full.rawValue
     @AppStorage(HollowPrefs.confirmQuitWhenLive) private var confirmQuitWhenLive = true
-    @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
+    @AppStorage(HollowPrefs.appearanceMode) private var appearanceModeRaw = AppearanceMode.storedDefault
 
     private var visualEffects: Binding<VisualEffectsPref> {
         Binding(
@@ -65,7 +128,26 @@ struct PreferencesView: View {
                     SectionLabel(text: "Workspace")
                     Card {
                         VStack(alignment: .leading, spacing: 14) {
-                            preferenceToggle("Use light workspace", detail: "Switch Hollow between its light and dark workspace surfaces. This does not change the panel or browser skin.", value: $lightColorScheme)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("Appearance")
+                                        .font(Typo.body)
+                                        .foregroundStyle(Palette.text)
+                                    Spacer(minLength: 12)
+                                    Picker("Appearance", selection: $appearanceModeRaw) {
+                                        ForEach(AppearanceMode.allCases) { mode in
+                                            Text(mode.label).tag(mode.rawValue)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .accessibilityLabel("Appearance")
+                                    .frame(maxWidth: 150)
+                                }
+                                Text("Follow macOS switches between light and dark with the system setting. This does not change the panel or browser skin.")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             Rectangle().fill(Palette.stroke).frame(height: 1)
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {

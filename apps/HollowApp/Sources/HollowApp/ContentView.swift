@@ -36,7 +36,10 @@ struct ContentView: View {
     @State private var showBatchDeleteConfirm = false
     @State private var showStopAllConfirm = false
     @AppStorage(HollowPrefs.hasSeenFirstRunTour) private var hasSeenFirstRunTour = false
-    @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
+    @AppStorage(HollowPrefs.appearanceMode) private var appearanceModeRaw = AppearanceMode.storedDefault
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var appearanceMode: AppearanceMode { AppearanceMode.from(appearanceModeRaw) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -72,7 +75,7 @@ struct ContentView: View {
                     .background {
                         ZStack {
                             Palette.void
-                            if !lightColorScheme {
+                            if colorScheme == .dark {
                                 MatrixRainBackground()
                                     .opacity(0.35)
                             }
@@ -84,8 +87,14 @@ struct ContentView: View {
             }
         }
         .background(Palette.void.allowsHitTesting(false))
-        .environment(\.colorScheme, lightColorScheme ? .light : .dark)
-        .preferredColorScheme(lightColorScheme ? .light : .dark)
+        // nil follows macOS. NSApp.appearance is set too because SwiftUI
+        // doesn't reliably drop back to the system scheme when
+        // preferredColorScheme goes from a value to nil.
+        .preferredColorScheme(appearanceMode.colorScheme)
+        .onAppear { NSApp?.appearance = appearanceMode.nsAppearance }
+        .onChange(of: appearanceModeRaw) { _, _ in
+            NSApp?.appearance = appearanceMode.nsAppearance
+        }
         .onChange(of: model.profiles) { _, profiles in
             // A profile deleted elsewhere must not stay selected, leaving the
             // detail pane editing something that is gone.
@@ -306,7 +315,7 @@ private struct StatusBand: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
     }
 
-    @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
+    @AppStorage(HollowPrefs.appearanceMode) private var appearanceModeRaw = AppearanceMode.storedDefault
 
     private var facts: some View {
         HStack(spacing: 12) {
@@ -372,19 +381,27 @@ private struct StatusBand: View {
     }
 
     private var appearanceButton: some View {
-        Button {
-            lightColorScheme.toggle()
+        let mode = AppearanceMode.from(appearanceModeRaw)
+        return Menu {
+            Picker("Appearance", selection: $appearanceModeRaw) {
+                ForEach(AppearanceMode.allCases) { option in
+                    Label(option.label, systemImage: option.icon).tag(option.rawValue)
+                }
+            }
+            .pickerStyle(.inline)
         } label: {
-            Image(systemName: lightColorScheme ? "sun.max" : "moon.stars")
+            Image(systemName: mode.icon)
                 .font(.system(.body, weight: .medium))
                 .foregroundStyle(Palette.textDim)
                 .frame(width: 30, height: 30)
                 .background(Palette.elevated.opacity(0.65))
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .help(lightColorScheme ? "Switch to dark appearance" : "Switch to light appearance")
-        .accessibilityLabel(lightColorScheme ? "Switch to dark appearance" : "Switch to light appearance")
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Appearance: \(mode.label)")
+        .accessibilityLabel("Appearance, \(mode.label)")
     }
 
     private var newProfileButton: some View {

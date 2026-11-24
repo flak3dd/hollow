@@ -11,7 +11,6 @@ struct CreateProfileSheet: View {
     @Bindable var model: AppModel
     var onDismiss: () -> Void
 
-    @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
     @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
 
     @State private var name = ""
@@ -222,7 +221,6 @@ struct CreateProfileSheet: View {
         }
         .frame(minWidth: 460, idealWidth: 520, maxWidth: 560, minHeight: 440, idealHeight: 600, maxHeight: 650)
         .background(Palette.panel)
-        .environment(\.colorScheme, lightColorScheme ? .light : .dark)
         .onAppear { nameFocused = true }
     }
 
