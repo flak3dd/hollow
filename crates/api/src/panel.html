@@ -1376,9 +1376,14 @@ document.getElementById("agent-endpoint-form").addEventListener("submit", async 
   }
   say(status, "Saving endpoint…", false);
   try {
-    const existing = ((cachedAgentConfig && cachedAgentConfig.endpoints) || []).map((x) => ({
-      id: x.id, name: x.name, base_url: x.base_url, model: x.model,
-    }));
+    // Drop the unconfigured placeholder (no URL, no model) a fresh install
+    // starts with, unless it is the entry being edited; sending it back made
+    // the server refuse the whole list.
+    const existing = ((cachedAgentConfig && cachedAgentConfig.endpoints) || [])
+      .filter((x) => x.id === editingEndpointId || (x.base_url || "").trim() || (x.model || "").trim())
+      .map((x) => ({
+        id: x.id, name: x.name, base_url: x.base_url, model: x.model,
+      }));
     let activeId = editingEndpointId;
     if (editingEndpointId) {
       const idx = existing.findIndex((x) => x.id === editingEndpointId);
