@@ -322,7 +322,7 @@ A believable anti-detect config has to pass two tests at once:
 Here's how Hollow's Config Studio solves both:
 
 • 1-Click Crowd Blueprints OR Manual Override
-  Rotate through high-frequency real-world desktop & mobile templates (Chrome 131/134 paired with Apple M1/M2 Metal, Intel Iris Xe/UHD, NVIDIA RTX, or AMD Radeon)—or type custom strings for UA, WebGL vendor/renderer, CPU cores, RAM, and screen resolution.
+  Rotate through high-frequency real-world desktop & mobile templates (Chrome 157/158 paired with Apple M1/M2 Metal, Intel Iris Xe/UHD, NVIDIA RTX, or AMD Radeon)—or type custom strings for UA, WebGL vendor/renderer, CPU cores, RAM, and screen resolution.
 
 • Persistent 64-Bit Per-Profile Noise Seeds
   Toggle Canvas 2D noise, Web Audio perturbation, DOM ClientRects micro-offsets, and MediaDevices spoofing backed by a customizable 64-bit `noiseSeed` saved on the profile.
