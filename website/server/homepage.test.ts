@@ -12,9 +12,9 @@ describe("homepage release information", () => {
   );
 
   it("offers only the macOS preview download and labels Windows as coming later", () => {
-    expect(markup).toContain('aria-label="Choose a platform"');
-    expect(markup).toMatch(/aria-pressed="true">macOS<\/button>/);
-    expect(markup).toMatch(/aria-pressed="false">Windows<\/button>/);
+    // Only macOS has a build, so there is no platform toggle to pick Windows.
+    expect(markup).not.toContain('aria-label="Choose a platform"');
+    expect(markup).toContain("Hollow for macOS");
     expect(markup).toContain('href="/downloads/Hollow-macOS.zip"');
     expect(markup).not.toContain("Hollow-Windows-x64.zip");
     expect(markup).not.toContain("Download for Windows");

@@ -983,8 +983,9 @@ function AutomationShowcase() {
 }
 
 function Availability() {
-  const [platform, setPlatform] = useState<"macOS" | "Windows">("macOS");
-  const selected = DOWNLOADS[platform];
+  // Only macOS has a build, so the card shows macOS and notes Windows rather
+  // than offering a toggle for a platform with nothing to download.
+  const selected = DOWNLOADS.macOS;
 
   return (
     <section id="availability" className="availability">
@@ -1016,31 +1017,8 @@ function Availability() {
             </span>
           </div>
           <p className="purchase-kicker">THE HOLLOW WORKSPACE</p>
-          <div
-            className="platform-selector"
-            role="group"
-            aria-label="Choose a platform"
-          >
-            {(["macOS", "Windows"] as const).map(option => (
-              <button
-                key={option}
-                type="button"
-                className={
-                  platform === option
-                    ? "platform-option active"
-                    : "platform-option"
-                }
-                aria-pressed={platform === option}
-                onClick={() => setPlatform(option)}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
-          <h3>Hollow for {platform}</h3>
-          <p className="purchase-sub" aria-live="polite">
-            {selected.subtitle}
-          </p>
+          <h3>Hollow for macOS</h3>
+          <p className="purchase-sub">{selected.subtitle}</p>
           <div className="purchase-divider" />
           <div className="purchase-line">
             <span>Package</span>
@@ -1054,30 +1032,25 @@ function Availability() {
             <span>Planned access</span>
             <strong>Access key</strong>
           </div>
-          {DOWNLOADS[platform].href ? (
-            <>
-              <a
-                className="button primary purchase-download"
-                href={DOWNLOADS.macOS.href}
-                download={DOWNLOADS.macOS.filename}
-              >
-                <span>{DOWNLOADS.macOS.label}</span>
-                <Download size={17} />
-              </a>
-              <details className="gatekeeper-steps">
-                <summary>How to open an unsigned app on macOS</summary>
-                <ol>
-                  {GATEKEEPER_STEPS.map(step => (
-                    <li key={step}>{step}</li>
-                  ))}
-                </ol>
-              </details>
-            </>
-          ) : (
-            <p className="purchase-unavailable" role="note">
-              {DOWNLOADS.Windows.label}
-            </p>
-          )}
+          <a
+            className="button primary purchase-download"
+            href={DOWNLOADS.macOS.href}
+            download={DOWNLOADS.macOS.filename}
+          >
+            <span>{DOWNLOADS.macOS.label}</span>
+            <Download size={17} />
+          </a>
+          <details className="gatekeeper-steps" id="open-unsigned">
+            <summary>How to open an unsigned app on macOS</summary>
+            <ol>
+              {GATEKEEPER_STEPS.map(step => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          </details>
+          <p className="purchase-unavailable" role="note">
+            Windows coming later. {DOWNLOADS.Windows.subtitle}
+          </p>
           {EARLY_ACCESS_FORM_ENABLED ? (
             <EarlyAccessForm
               onSubmit={async () => {
@@ -1112,8 +1085,8 @@ function Home() {
           <div className="hero-inner section-wrap">
             <div className="hero-copy">
               <span className="eyebrow">
-                <span className="eyebrow-dot" /> ISOLATED BROWSER WORKSPACE ·
-                COHERENCE DIAGNOSTICS &amp; AI AUTOMATION
+                <span className="eyebrow-dot" /> ISOLATED BROWSER PROFILES FOR
+                MAC
               </span>
               <h1>
                 Your browser.
@@ -1121,10 +1094,10 @@ function Home() {
                 <span>Your identity.</span>
               </h1>
               <p>
-                Shape isolated browser profiles with custom user agents,
-                hardware &amp; WebGL footprints, 10-gate coherence diagnostics,
-                encrypted cookies, built-in AI agents and 63 MCP tools—all in
-                one local-first workspace.
+                Keep separate browser profiles, each with its own fingerprint
+                settings, proxy and cookies, check them before you launch, and
+                let AI agents use them, all in one local-first workspace on your
+                Mac.
               </p>
               <div className="hero-actions">
                 <a
@@ -1134,24 +1107,25 @@ function Home() {
                 >
                   <Download size={16} /> {DOWNLOADS.macOS.label}
                 </a>
-                <a href="#availability" className="button secondary">
-                  {EARLY_ACCESS_FORM_ENABLED
-                    ? "Join early access"
-                    : "Availability"}
-                </a>
-                <a href="#profile-settings" className="text-link">
-                  Explore profile settings <ArrowUpRight size={16} />
+                <a href="#inside" className="button secondary">
+                  See how it works
                 </a>
               </div>
               <div className="hero-note">
-                <span className="status-dot" /> Unsigned preview{" "}
-                <span className="note-separator" /> macOS, Apple silicon{" "}
+                <span className="status-dot" /> Unsigned preview for Apple
+                silicon <span className="note-separator" />{" "}
+                <a
+                  href="#open-unsigned"
+                  onClick={() => {
+                    // Jumping to a closed <details> would hide the steps.
+                    const steps = document.getElementById("open-unsigned");
+                    if (steps instanceof HTMLDetailsElement) steps.open = true;
+                  }}
+                >
+                  How to open it
+                </a>{" "}
                 <span className="note-separator" /> Windows coming later
               </div>
-            </div>
-            <div className="hero-index" aria-hidden="true">
-              <span>HOLLOW / 001</span>
-              <span>MAKE ROOM FOR MORE</span>
             </div>
           </div>
         </section>
@@ -1204,9 +1178,6 @@ function Home() {
                     </div>
                     <h3>{title}</h3>
                     <p>{text}</p>
-                    <span className="cap-arrow">
-                      <ArrowUpRight size={17} />
-                    </span>
                   </article>
                 ))}
               </div>
@@ -1249,6 +1220,7 @@ function Home() {
           </section>
         </div>
         <Availability />
+        <ProfileSettingsSpecsSection />
         <section className="faq section-wrap" id="questions">
           <div>
             <span className="eyebrow">
@@ -1275,7 +1247,6 @@ function Home() {
             ))}
           </div>
         </section>
-        <ProfileSettingsSpecsSection />
       </main>
       <footer className="footer">
         <div className="section-wrap">

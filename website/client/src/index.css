@@ -388,19 +388,6 @@ summary:focus-visible {
   margin: 0 3px;
 }
 
-.hero-index {
-  position: absolute;
-  bottom: 60px;
-  right: 0;
-  display: flex;
-  gap: 52px;
-  color: #8d94ad;
-  font:
-    9px "DM Mono",
-    monospace;
-  letter-spacing: 0.12em;
-}
-
 .signal-strip {
   border-top: 1px solid #252a40;
   border-bottom: 1px solid #252a40;
@@ -717,10 +704,6 @@ summary:focus-visible {
   transition: background 0.2s;
 }
 
-.cap-card:hover {
-  background: rgba(28, 35, 62, 0.62);
-}
-
 .cap-top {
   display: flex;
   justify-content: space-between;
@@ -752,13 +735,6 @@ summary:focus-visible {
   color: #9ca4ba;
   line-height: 1.8;
   margin: 0;
-}
-
-.cap-arrow {
-  position: absolute;
-  right: 26px;
-  bottom: 22px;
-  color: #757e9b;
 }
 
 .cap-foot {
@@ -1348,10 +1324,6 @@ details[open] .faq-plus:after {
     margin-top: 35px;
   }
 
-  .hero-index {
-    display: none;
-  }
-
   .signal-inner {
     height: 58px;
   }
@@ -1484,11 +1456,6 @@ details[open] .faq-plus:after {
     font-size: 11px;
   }
 
-  .cap-arrow {
-    right: 18px;
-    bottom: 17px;
-  }
-
   .cap-foot span:last-child {
     display: none;
   }
@@ -1606,37 +1573,18 @@ details[open] .faq-plus:after {
   padding-bottom: 54px;
 }
 
-.platform-selector {
-  display: flex;
-  gap: 8px;
-  margin: 0 0 24px;
-}
-
-.platform-option {
-  flex: 1;
-  border: 1px solid #454d6b;
-  border-radius: 5px;
-  padding: 11px 12px;
-  background: transparent;
-  color: #b9c1d8;
-  font-size: 12px;
-  font-weight: 600;
-  text-align: center;
-}
-
-.platform-option:hover {
-  border-color: #878fbd;
-  color: #fff;
-}
-
-.platform-option.active {
-  border-color: #a9acff;
-  background: rgba(169, 172, 255, 0.14);
-  color: #eef0ff;
-}
-
 .hero-note {
   flex-wrap: wrap;
+}
+
+.hero-note a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.hero-note a:hover {
+  color: #edf0ff;
 }
 
 /* =============================================================
@@ -1670,10 +1618,6 @@ details[open] .faq-plus:after {
 
 /* Gallery tabs / platform options: subtle background on hover. */
 .gallery-tab:hover,
-.platform-option:hover {
-  background: rgba(255, 255, 255, 0.03);
-}
-
 /* Inline links: nudge the trailing arrow on hover. */
 .text-link svg,
 .cap-foot svg {
@@ -1687,11 +1631,6 @@ details[open] .faq-plus:after {
 .text-link:hover .arrow-down,
 a.text-link:hover svg.lucide-arrow-down-right {
   transform: translate(-1px, 1px);
-}
-
-/* Capability cards: arrow drifts toward its corner on hover. */
-.cap-card:hover .cap-arrow {
-  transform: translate(2px, -2px);
 }
 
 /* FAQ: color the plus marker with the question on hover. */
