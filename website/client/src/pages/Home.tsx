@@ -703,8 +703,8 @@ function ProfileSettingsShowcase() {
         </div>
         <p>
           Each profile gets five dedicated tabs—Overview, Agent, Browser,
-          Cookies, and Fingerprint—so hardware footprints, proxy route locks,
-          geo identities, and diagnostics stay transparent and repeatable.
+          Cookies, and Checks—so hardware footprints, proxy route locks, geo
+          identities, and diagnostics stay transparent and repeatable.
         </p>
       </div>
 

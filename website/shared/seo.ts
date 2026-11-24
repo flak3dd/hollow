@@ -155,7 +155,8 @@ const TERMS_FALLBACK = `<main class="fallback">
           These Terms of Service (&ldquo;Terms&rdquo;) govern your access to
           <a href="https://hollowbrowser.com">hollowbrowser.com</a>, software
           downloads, subscriptions, and the Hollow desktop application for
-          macOS and Windows (collectively, the &ldquo;Service&rdquo;).
+          macOS, with Windows coming later (collectively, the
+          &ldquo;Service&rdquo;).
         </p>
         <p>Effective: November 23, 2026.</p>
         <nav aria-label="Terms sections">

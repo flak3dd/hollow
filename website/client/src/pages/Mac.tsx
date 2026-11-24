@@ -143,7 +143,7 @@ export default function Mac() {
             <h2>Hardware and fingerprint controls on a Mac</h2>
             <p>
               Each profile has five tabs: Overview, Agent, Browser, Cookies and
-              Fingerprint. You can apply 16 curated hardware blueprints and 30
+              Checks. You can apply 16 curated hardware blueprints and 30
               crowd-blending Chrome 157/158 and Edge 157/158 presets across
               macOS, Windows, Linux and Android. The site names macOS M1–M4 Pro,
               Windows RTX 3060/4060/4070 / RX 7600 / Intel UHD / Iris Xe, Linux
