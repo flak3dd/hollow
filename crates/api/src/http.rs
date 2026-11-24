@@ -5181,6 +5181,136 @@ mod delete_profile_tests {
         handle.shutdown().await;
     }
 
+    /// Audit P1-3: a UA for another OS than this machine, a New York
+    /// timezone with German, and 64 cores used to pass G1 and G3 as clean.
+    #[tokio::test]
+    async fn coherence_flags_host_os_and_timezone_language_and_fixes_them() {
+        let (handle, token, _dir) = boot().await;
+        let addr = handle.local_addr();
+        let auth = format!("Bearer {token}");
+        let foreign_ua = if cfg!(target_os = "windows") {
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+        } else {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+        };
+        let created = send(
+            addr,
+            "POST",
+            "/profiles",
+            &auth,
+            Some(&serde_json::json!({
+                "name": "Contradictions",
+                "settings": {
+                    "hide_automation": true,
+                    "user_agent": foreign_ua,
+                    "timezone": "America/New_York",
+                    "accept_languages": "de-DE,de;q=0.9",
+                    "hardware_concurrency": 64,
+                    "device_memory": 8
+                }
+            })),
+        )
+        .await;
+        assert_eq!(created.0, 201, "{}", created.1);
+        let pid = serde_json::from_str::<serde_json::Value>(&created.1).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let ids = |report: &serde_json::Value| -> Vec<String> {
+            report["audit_findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let gate = |report: &serde_json::Value, id: &str| -> String {
+            report["gates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g["id"] == id)
+                .unwrap()["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+
+        let before = get(
+            addr,
+            &[("authorization", &auth)],
+            &format!("/profiles/{pid}/coherence"),
+        )
+        .await;
+        assert_eq!(before.0, 200, "{}", before.1);
+        let before_json: serde_json::Value = serde_json::from_str(&before.1).unwrap();
+        let before_ids = ids(&before_json);
+        assert!(
+            before_ids.iter().any(|f| f == "ua_host_os_mismatch"),
+            "{before_ids:?}"
+        );
+        assert!(
+            before_ids.iter().any(|f| f == "timezone_language_mismatch"),
+            "{before_ids:?}"
+        );
+        assert_eq!(gate(&before_json, "G1"), "veto");
+        assert_eq!(gate(&before_json, "G3"), "caution");
+        assert_ne!(before_json["band"], "ready");
+        assert!(
+            before_json["short_report"]
+                .as_str()
+                .unwrap()
+                .contains("vetoed by G1"),
+            "{}",
+            before_json["short_report"]
+        );
+
+        // One finding at a time: only Accept-Language changes.
+        let one = send(
+            addr,
+            "POST",
+            &format!("/profiles/{pid}/coherence/fix/timezone_language_mismatch"),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(one.0, 200, "{}", one.1);
+        let one_json: serde_json::Value = serde_json::from_str(&one.1).unwrap();
+        let settings = &one_json["profile"]["settings"];
+        assert_eq!(settings["accept_languages"], "en-US,en");
+        assert_eq!(settings["timezone"], "America/New_York");
+        assert_eq!(settings["user_agent"], foreign_ua);
+        assert_eq!(gate(&one_json["report"], "G3"), "pass");
+        assert!(ids(&one_json["report"])
+            .iter()
+            .any(|f| f == "ua_host_os_mismatch"));
+
+        // Fix all clears the host-OS contradiction too.
+        let all = send(
+            addr,
+            "POST",
+            &format!("/profiles/{pid}/coherence/fix"),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(all.0, 200, "{}", all.1);
+        let all_json: serde_json::Value = serde_json::from_str(&all.1).unwrap();
+        let after_ids = ids(&all_json["report"]);
+        assert!(
+            !after_ids.iter().any(|f| f == "ua_host_os_mismatch"),
+            "{after_ids:?}"
+        );
+        assert!(
+            !after_ids.iter().any(|f| f == "timezone_language_mismatch"),
+            "{after_ids:?}"
+        );
+        assert_eq!(gate(&all_json["report"], "G1"), "pass");
+        assert_ne!(all_json["profile"]["settings"]["user_agent"], foreign_ua);
+
+        handle.shutdown().await;
+    }
+
     #[tokio::test]
     async fn coherence_fix_can_repair_one_finding_and_leave_the_rest() {
         let (handle, token, _dir) = boot().await;
