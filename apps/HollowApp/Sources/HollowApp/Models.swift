@@ -1122,6 +1122,33 @@ struct ProxyInput: Codable, Sendable {
     var socksRemoteDns: Bool
     var expectedCountry: String?
     var expectedIp: String?
+    /// When `true` on an update (or test of an edited saved proxy) and both
+    /// `username` and `password` are omitted, the server keeps the proxy's
+    /// existing sealed credentials instead of clearing them.
+    var preserveCredentials: Bool = false
+}
+
+/// Live egress identity observed through a tested proxy tunnel.
+struct ProxyEgress: Codable, Hashable, Sendable {
+    let ip: String
+    let country: String?
+    let city: String?
+    let asn: String?
+}
+
+/// Structured multi-stage diagnostic verdict returned by
+/// `POST /proxies/{id}/test` and `POST /proxies/test`.
+struct ProxyTestReport: Codable, Hashable, Sendable {
+    let ok: Bool
+    let stage: String
+    let tcpMs: Int?
+    let totalMs: Int
+    let tcpOk: Bool
+    let tunnelOk: Bool
+    let authUsed: Bool
+    let egress: ProxyEgress?
+    let expectationsMatched: Bool?
+    let message: String
 }
 
 // MARK: - Skin

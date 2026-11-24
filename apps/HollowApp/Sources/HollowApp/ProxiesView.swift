@@ -25,6 +25,8 @@ struct ProxiesView: View {
     /// Set when the editor holds a blank draft, so the list can show a
     /// placeholder row and know the new entry has not been saved yet.
     @State private var isNew = false
+    private enum PendingDraftSwitch { case newDraft, select(ProxyView) }
+    @State private var pendingDraftSwitch: PendingDraftSwitch?
     @State private var confirmingDelete: ProxyView?
     @State private var confirmingCredentialLoss = false
     @State private var query = ""
@@ -34,6 +36,36 @@ struct ProxiesView: View {
     /// to re-enter one specific proxy's credentials.
     private enum Field { case username, password }
     @FocusState private var focusedField: Field?
+
+    private var isDirty: Bool {
+        guard let draft else { return false }
+        if isNew { return draft != ProxyDraft() }
+        guard let saved = model.proxies.first(where: { $0.id == draft.id }) else { return false }
+        return draft != ProxyDraft(proxy: saved)
+    }
+
+    private func requestDraftSwitch(_ target: PendingDraftSwitch) {
+        if case let .select(proxy) = target, !isNew, draft?.id == proxy.id { return }
+        if isDirty {
+            pendingDraftSwitch = target
+        } else {
+            applyDraftSwitch(target)
+        }
+    }
+
+    private func applyDraftSwitch(_ target: PendingDraftSwitch) {
+        switch target {
+        case .newDraft:
+            draft = ProxyDraft()
+            isNew = true
+        case let .select(proxy):
+            draft = ProxyDraft(proxy: proxy)
+            isNew = false
+        }
+        confirmingDelete = nil
+        quickPasteText = ""
+        quickPasteError = false
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -46,8 +78,31 @@ struct ProxiesView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task { if model.serverState.isRunning { await model.refresh() } }
-        .onAppear { consumePendingFix() }
+        .onAppear {
+            consumePendingFix()
+            model.noteProxyDraftDirty(isDirty)
+        }
+        .onDisappear { model.noteProxyDraftDirty(false) }
+        .onChange(of: isDirty) { _, dirty in model.noteProxyDraftDirty(dirty) }
         .onChange(of: model.pendingFixProxyId) { _, _ in consumePendingFix() }
+        .confirmationDialog(
+            "Discard unsaved proxy edits?",
+            isPresented: Binding(
+                get: { pendingDraftSwitch != nil },
+                set: { if !$0 { pendingDraftSwitch = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Discard edits", role: .destructive) {
+                if let pending = pendingDraftSwitch {
+                    applyDraftSwitch(pending)
+                }
+                pendingDraftSwitch = nil
+            }
+            Button("Cancel", role: .cancel) { pendingDraftSwitch = nil }
+        } message: {
+            Text("You have unsaved changes in the proxy editor. Switching now drops them.")
+        }
         .confirmationDialog(
             confirmTitle,
             isPresented: Binding(
@@ -142,11 +197,7 @@ struct ProxiesView: View {
                 )
                 Spacer(minLength: 4)
                 Button {
-                    draft = ProxyDraft()
-                    isNew = true
-                    confirmingDelete = nil
-                    quickPasteText = ""
-                    quickPasteError = false
+                    requestDraftSwitch(.newDraft)
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -216,11 +267,7 @@ struct ProxiesView: View {
         let isSelected = draft?.id == proxy.id
         let users = model.proxyInUse(proxy.id)
         return Button {
-            draft = ProxyDraft(proxy: proxy)
-            isNew = false
-            confirmingDelete = nil
-            quickPasteText = ""
-            quickPasteError = false
+            requestDraftSwitch(.select(proxy))
         } label: {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "network")
@@ -236,10 +283,17 @@ struct ProxiesView: View {
                         .foregroundStyle(Palette.textDim)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text("\(proxy.hasCredentials ? "Credentials stored" : "No credentials") · \(users.count) \(users.count == 1 ? "profile" : "profiles")")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                        .help(users.isEmpty ? "Not attached to a profile" : users.map(\.name).joined(separator: ", "))
+                    HStack(spacing: 5) {
+                        if let report = model.proxyTestReports[proxy.id] {
+                            Circle()
+                                .fill(report.ok ? Palette.live : Palette.failed)
+                                .frame(width: 6, height: 6)
+                        }
+                        Text("\(proxy.hasCredentials ? "Credentials stored" : "No credentials") · \(users.count) \(users.count == 1 ? "profile" : "profiles")")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .help(users.isEmpty ? "Not attached to a profile" : users.map(\.name).joined(separator: ", "))
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -256,12 +310,12 @@ struct ProxiesView: View {
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .contextMenu {
             Button("Edit", systemImage: "pencil") {
-                draft = ProxyDraft(proxy: proxy)
-                isNew = false
-                confirmingDelete = nil
-                quickPasteText = ""
-                quickPasteError = false
+                requestDraftSwitch(.select(proxy))
             }
+            Button("Test proxy", systemImage: "network.badge.shield.half.filled") {
+                Task { await model.testProxy(id: proxy.id) }
+            }
+            .disabled(!model.serverState.isRunning || model.busy.contains("proxy-test"))
             Button("Delete", systemImage: "trash", role: .destructive) {
                 confirmingDelete = proxy
             }
@@ -309,6 +363,7 @@ struct ProxiesView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header(draft.wrappedValue)
+                    testResultCard(draft)
                     quickPasteCard(draft)
                     endpointCard(draft)
                     credentialsCard(draft)
@@ -322,6 +377,143 @@ struct ProxiesView: View {
             Rectangle().fill(Palette.stroke).frame(height: 1)
             footer
         }
+    }
+
+    @ViewBuilder
+    private func testResultCard(_ draft: Binding<ProxyDraft>) -> some View {
+        let key = draft.wrappedValue.id ?? "draft"
+        if let report = model.proxyTestReports[key] {
+            let tint: Color = report.ok ? Palette.live : (report.tunnelOk ? Palette.starting : Palette.failed)
+            let icon = report.ok
+                ? "checkmark.shield.fill"
+                : (report.tunnelOk ? "exclamationmark.triangle.fill" : "xmark.shield.fill")
+            let stageTitle: String = switch report.stage {
+            case "ok": "Proxy verified"
+            case "auth": "Authentication failed"
+            case "tunnel": "Tunnel handshake failed"
+            case "egress": "Tunnel connected · exit IP lookup failed"
+            case "expectations": "Exit mismatch"
+            case "tcp": "TCP unreachable"
+            default: "Proxy check failed"
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: icon)
+                        .foregroundStyle(tint)
+                    Text(stageTitle)
+                        .font(Typo.value)
+                        .foregroundStyle(Palette.text)
+                    Spacer(minLength: 8)
+                    if let tcpMs = report.tcpMs {
+                        Text("TCP \(tcpMs) ms · Total \(report.totalMs) ms")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+                    } else {
+                        Text("\(report.totalMs) ms")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+                    }
+                    Button {
+                        model.clearProxyTestReport(forKey: key)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Palette.textDim)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss test result")
+                }
+
+                Text(report.message)
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+
+                HStack(spacing: 8) {
+                    probePill("TCP", ok: report.tcpOk)
+                    probePill(report.authUsed ? "Tunnel + Auth" : "Tunnel", ok: report.tunnelOk)
+                    if let matched = report.expectationsMatched {
+                        probePill("Expectations", ok: matched)
+                    }
+                }
+
+                if let egress = report.egress {
+                    let loc = [egress.city, egress.country]
+                        .compactMap { $0 }
+                        .filter { !$0.isEmpty }
+                        .joined(separator: ", ")
+                    HStack(spacing: 12) {
+                        Text("Exit \(egress.ip)")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.text)
+                            .textSelection(.enabled)
+                        if !loc.isEmpty {
+                            Text(loc)
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                        }
+                        if let asn = egress.asn, !asn.isEmpty {
+                            Text(asn)
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textFaint)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    if let country = report.egress?.country,
+                       !country.isEmpty,
+                       draft.wrappedValue.expectedCountry.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(country) != .orderedSame {
+                        Button("Use \(country) as expected country") {
+                            draft.wrappedValue.expectedCountry = country
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                    }
+                    if report.stage == "tunnel" && report.message.contains("HTTP CONNECT") && draft.wrappedValue.kind == .socks5 {
+                        Button("Switch to HTTP CONNECT") {
+                            draft.wrappedValue.kind = .http
+                            draft.wrappedValue.socksRemoteDns = false
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                    } else if report.stage == "tunnel" && report.message.contains("SOCKS5") && draft.wrappedValue.kind == .http {
+                        Button("Switch to SOCKS5") {
+                            draft.wrappedValue.kind = .socks5
+                            draft.wrappedValue.socksRemoteDns = true
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                    }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(tint.opacity(0.08))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(tint.opacity(0.35), lineWidth: 1)
+                    )
+            )
+        }
+    }
+
+    private func probePill(_ label: String, ok: Bool) -> some View {
+        let tint = ok ? Palette.live : Palette.failed
+        return HStack(spacing: 4) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .font(.system(size: 10))
+            Text(label)
+                .font(Typo.small)
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(
+            Capsule().fill(tint.opacity(0.12))
+        )
     }
 
     private func quickPasteCard(_ draft: Binding<ProxyDraft>) -> some View {
@@ -448,12 +640,27 @@ struct ProxiesView: View {
 
     private func credentialsCard(_ draft: Binding<ProxyDraft>) -> some View {
         let hadStored = draft.wrappedValue.hadStoredCredentials
+        let typingReplacement = !draft.wrappedValue.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !draft.wrappedValue.password.isEmpty
+        let keepingStored = hadStored && draft.wrappedValue.preserveStoredCredentials && !typingReplacement
         return VStack(alignment: .leading, spacing: 12) {
             SectionLabel(text: "Credentials")
             Card {
                 VStack(alignment: .leading, spacing: 9) {
+                    if hadStored {
+                        Toggle("Keep stored credentials on save & test", isOn: draft.preserveStoredCredentials)
+                            .toggleStyle(.switch)
+                            .tint(Palette.accent)
+                            .font(Typo.body)
+                            .foregroundStyle(Palette.text)
+                            .disabled(typingReplacement)
+                    }
+
                     FieldRow(label: "Username") {
-                        MonoField(placeholder: "none", text: draft.username)
+                        MonoField(
+                            placeholder: keepingStored ? "stored (leave blank to keep)" : "none",
+                            text: draft.username
+                        )
                             .accessibilityLabel("Proxy username")
                             .frame(maxWidth: 320)
                             .focused($focusedField, equals: .username)
@@ -461,7 +668,7 @@ struct ProxiesView: View {
 
                     FieldRow(label: "Password") {
                         SecureMonoField(
-                            placeholder: hadStored ? "blank removes it" : "none",
+                            placeholder: keepingStored ? "stored (leave blank to keep)" : (hadStored ? "blank removes it" : "none"),
                             text: draft.password
                         )
                         .accessibilityLabel("Proxy password")
@@ -470,18 +677,26 @@ struct ProxiesView: View {
                     }
 
                     if hadStored {
-                        // The server replaces credentials wholesale, so a save
-                        // with this left blank deletes the sealed password. It
-                        // cannot be prefilled and it cannot be recovered, so
-                        // saying so is the only honest option.
-                        HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 9))
-                            Text("The stored username and password cannot be shown. To keep credentials when saving any changes, re-enter both. Leaving both blank removes them after confirmation.")
+                        if keepingStored {
+                            Text("Stored username and password cannot be displayed, but will be preserved when saving or testing. Type a new pair above to replace them, or turn off the toggle to remove them.")
                                 .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if !typingReplacement {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 9))
+                                Text("Stored credentials will be removed when you save (after confirmation). Re-enter a username and password above to replace them instead.")
+                                    .font(Typo.small)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .foregroundStyle(Palette.starting)
+                        } else {
+                            Text("Saving will replace the stored username and password with the new values above.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .foregroundStyle(Palette.textDim)
                     } else {
                         Text("A username and a password must be set together, or neither.")
                             .font(Typo.small)
@@ -523,7 +738,7 @@ struct ProxiesView: View {
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             } else if !model.serverState.isRunning {
-                Text("Start the server to save changes.")
+                Text("Start the server to save or test proxies.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textDim)
             }
@@ -537,37 +752,32 @@ struct ProxiesView: View {
                         }
                         .buttonStyle(SlabButtonStyle(tint: Palette.failed))
                         .disabled(model.busy.contains(id))
-
-                        Button {
-                            Task { await model.testProxy(id: id) }
-                        } label: {
-                            Label("Test saved TCP", systemImage: "network.badge.shield.half.filled")
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
-                        .disabled(model.busy.contains(id) || model.busy.contains("proxy-test"))
-                        .help("Test the saved host and port over TCP; does not verify credentials or the proxy tunnel")
-                        .accessibilityLabel("Test saved proxy TCP connectivity")
-                        .accessibilityHint("Does not verify credentials or the proxy tunnel")
-                    } else if draft.id == nil, let port = draft.parsedPort {
-                        // Unsaved draft: probe the typed endpoint without requiring a save.
-                        Button {
-                            Task {
-                                await model.testProxyEndpoint(
-                                    name: draft.name.isEmpty ? "draft" : draft.name,
-                                    host: draft.host,
-                                    port: port,
-                                    kind: draft.kind
-                                )
-                            }
-                        } label: {
-                            Label("Test draft TCP", systemImage: "network.badge.shield.half.filled")
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
-                        .disabled(model.busy.contains("proxy-test") || draft.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .help("Test the draft host and port over TCP; does not verify credentials or the proxy tunnel")
-                        .accessibilityLabel("Test draft proxy TCP connectivity")
-                        .accessibilityHint("Does not verify credentials or the proxy tunnel")
                     }
+
+                    let isTesting = model.busy.contains("proxy-test")
+                    Button {
+                        Task { await model.testProxy(draft: draft) }
+                    } label: {
+                        if isTesting {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Testing…")
+                            }
+                        } else {
+                            Label("Test proxy", systemImage: "network.badge.shield.half.filled")
+                        }
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                    .disabled(
+                        !model.serverState.isRunning
+                            || isTesting
+                            || draft.testInput == nil
+                            || (draft.id.map { model.busy.contains($0) } ?? false)
+                    )
+                    .help("Verify TCP, credentials, CONNECT/SOCKS5 tunnel, live exit IP, and geo expectations via the local server")
+                    .accessibilityLabel("Test proxy connectivity, credentials, and exit IP")
+                    .accessibilityHint("Verifies TCP, credentials, tunnel handshake, and live egress geo")
                 }
             }
             HStack(spacing: 9) {

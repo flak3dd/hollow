@@ -2,59 +2,71 @@
 //  FirstRunTourView.swift
 //  Hollow
 //
-//  Dismissible first-run guidance.
+//  Dismissible, interactive first-run onboarding sheet.
 //
 
 import SwiftUI
 
 struct FirstRunTourView: View {
+    var serverRunning: Bool = true
+    var onCreateProfile: (() -> Void)? = nil
     var onDismiss: () -> Void
 
     @State private var step = 0
 
-    private let steps: [(icon: String, title: String, body: String)] = [
+    private let steps: [(icon: String, badge: String, title: String, body: String)] = [
         (
             "server.rack",
-            "Start the local server",
-            "Hollow uses hollow-api to manage profiles. It normally starts when Hollow opens; otherwise, start it from Server. If it fails, check the error and Logs. The hollow-api executable must be available."
+            "LOCAL-FIRST ENGINE",
+            "Your local workspace is private by default",
+            "Hollow runs hollow-api locally on loopback (127.0.0.1) so your profiles, staged cookie jars, and Keychain-sealed proxy secrets stay strictly on your Mac. The server starts automatically when Hollow opens."
         ),
         (
             "person.crop.rectangle.stack",
-            "Create and launch a profile",
-            "Use the sidebar + button or ⌘N to create a profile. A plain launch needs a supported installed browser or configured engine. Each profile uses its own browser data directory."
+            "ISOLATED PROFILES",
+            "Create profiles with coherent blueprints & proxies",
+            "Press ⌘N or click + to build a profile with its own data directory, 30 Chrome/Edge crowd blueprints, reusable Geo Identities, and optional Require Proxy locks to prevent accidental direct-IP launches."
         ),
         (
-            "network",
-            "Add a proxy or identity",
-            "These are optional. Create them in their libraries and attach them from the profile’s Overview. Check your configuration before relying on it."
+            "checkmark.shield",
+            "10-GATE COHERENCE",
+            "Audit pre-launch & repair config drift in one click",
+            "Open any profile’s Fingerprint tab to run the 4-Pillar, 10-Gate Coherence & Hygiene Audit—even while stopped. Review the Short Audit Report, hit Quick Fix Config to align mismatched browser settings, or selectively purge stale WAF tokens without logging out."
         ),
         (
-            "paintpalette",
-            "Choose a browser skin",
-            "Appearance changes the web panel and the skin used by themed launches. Themed launch requires a compatible engine pinned in Hollow’s data root; it is not downloaded automatically."
-        ),
-        (
-            "checklist",
-            "Ready to work",
-            "Keep the server running while you use profiles. Stopping or restarting it attempts to stop tracked browsers and ends in-memory agent tasks; stop failures may not be reported. Find setup notes in Help and reopen this tour from Preferences."
+            "brain.head.profile",
+            "AI AGENTS & 63 MCP TOOLS",
+            "Automate visually or connect Claude, Cursor & Codex",
+            "Use the built-in Profile Agent with Ollama, vLLM, LM Studio, or hosted OpenAI-compatible models (with one-click endpoint health probes), or wire hollow-mcp over stdio for 63 native MCP browser tools."
         ),
     ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Getting started")
+                    Text("Welcome to Hollow")
                         .font(Typo.title)
                         .foregroundStyle(Palette.text)
-                    Text("Step \(step + 1) of \(steps.count)")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
+                    HStack(spacing: 8) {
+                        Text("Step \(step + 1) of \(steps.count)")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(serverRunning ? Palette.live : Palette.starting)
+                                .frame(width: 6, height: 6)
+                            Text(serverRunning ? "Local server online" : "Starting local server…")
+                                .font(Typo.small)
+                                .foregroundStyle(serverRunning ? Palette.live : Palette.starting)
+                        }
+                    }
                 }
                 Spacer(minLength: 12)
-                Button("Skip tour") { onDismiss() }
+                Button("Skip") { onDismiss() }
                     .buttonStyle(SlabButtonStyle())
-                    .help("Close the tour; you can reopen it in Preferences")
+                    .keyboardShortcut(.cancelAction)
+                    .help("Close onboarding; you can reopen it anytime from Preferences")
             }
             .padding(20)
 
@@ -63,13 +75,21 @@ struct FirstRunTourView: View {
             let current = steps[step]
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Image(systemName: current.icon)
-                        .font(.system(size: 24, weight: .medium))
-                        .foregroundStyle(Palette.accent)
-                        .frame(width: 44, height: 44)
-                        .background(Palette.inset)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .accessibilityHidden(true)
+                    HStack(spacing: 12) {
+                        Image(systemName: current.icon)
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(Palette.accent)
+                            .frame(width: 44, height: 44)
+                            .background(Palette.inset)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .accessibilityHidden(true)
+                        Text(current.badge)
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Palette.accent.opacity(0.14), in: Capsule())
+                            .foregroundStyle(Palette.accent)
+                    }
                     Text(current.title)
                         .font(.system(.title2, weight: .semibold))
                         .foregroundStyle(Palette.text)
@@ -83,6 +103,24 @@ struct FirstRunTourView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
+            // Progress pills
+            HStack(spacing: 6) {
+                ForEach(0..<steps.count, id: \.self) { idx in
+                    Button {
+                        step = idx
+                    } label: {
+                        Capsule()
+                            .fill(idx == step ? Palette.accent : Palette.stroke)
+                            .frame(width: idx == step ? 24 : 8, height: 6)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Go to step \(idx + 1)")
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
+
             Rectangle().fill(Palette.stroke).frame(height: 1)
             HStack(spacing: 10) {
                 Button("Back") { step -= 1 }
@@ -94,14 +132,27 @@ struct FirstRunTourView: View {
                         .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
                         .keyboardShortcut(.defaultAction)
                 } else {
-                    Button("Done") { onDismiss() }
+                    if let onCreateProfile, serverRunning {
+                        Button("Explore workspace") { onDismiss() }
+                            .buttonStyle(SlabButtonStyle())
+                        Button {
+                            onDismiss()
+                            onCreateProfile()
+                        } label: {
+                            Label("Create first profile", systemImage: "plus")
+                        }
                         .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
                         .keyboardShortcut(.defaultAction)
+                    } else {
+                        Button("Get started") { onDismiss() }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                            .keyboardShortcut(.defaultAction)
+                    }
                 }
             }
             .padding(20)
         }
-        .frame(minWidth: 440, idealWidth: 500, minHeight: 380, idealHeight: 420)
+        .frame(minWidth: 460, idealWidth: 520, minHeight: 400, idealHeight: 440)
         .background(Palette.panel)
     }
 }

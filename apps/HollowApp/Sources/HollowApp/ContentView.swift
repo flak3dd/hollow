@@ -117,14 +117,28 @@ struct ContentView: View {
             requestNav(.agents)
         }
         .confirmationDialog(
-            "Discard unsaved changes?",
+            "Unsaved changes",
             isPresented: $showDiscardConfirm,
             titleVisibility: .visible
         ) {
-            Button("Discard", role: .destructive) {
+            if let dirtyId = model.dirtyProfileDraftId,
+               let pendingSpec = model.dirtyProfileDraftSpec {
+                Button("Save & continue") {
+                    let next = pendingNav
+                    pendingNav = nil
+                    Task {
+                        if await model.save(profileId: dirtyId, spec: pendingSpec) {
+                            if let next { applyNav(next) }
+                        }
+                    }
+                }
+            }
+            Button("Discard changes", role: .destructive) {
                 if let id = model.dirtyProfileDraftId {
                     model.noteProfileDraftDirty(profileId: id, dirty: false)
                 }
+                model.noteProxyDraftDirty(false)
+                model.noteIdentityDraftDirty(false)
                 if let pendingNav {
                     applyNav(pendingNav)
                 }
@@ -137,7 +151,11 @@ struct ContentView: View {
                 pendingNav = nil
             }
         } message: {
-            Text("You have unsaved edits on this profile. Leaving now drops them.")
+            Text(
+                model.dirtyProfileDraftSpec != nil
+                    ? "You have unsaved edits on this profile. Save them before leaving or discard them."
+                    : "You have unsaved edits on this screen. Leaving now drops them."
+            )
         }
         .confirmationDialog(
             "Delete \(model.batchSelectedIds.count) profiles?",
@@ -174,9 +192,15 @@ struct ContentView: View {
         }
         .sheet(isPresented: Binding(
             get: { model.presentFirstRunTour },
-            set: { model.presentFirstRunTour = $0 }
+            set: { newValue in
+                if !newValue { hasSeenFirstRunTour = true }
+                model.presentFirstRunTour = newValue
+            }
         )) {
-            FirstRunTourView {
+            FirstRunTourView(
+                serverRunning: model.serverState.isRunning,
+                onCreateProfile: { model.requestCreateProfile() }
+            ) {
                 hasSeenFirstRunTour = true
                 model.presentFirstRunTour = false
             }
@@ -212,11 +236,18 @@ struct ContentView: View {
     }
 
     private func shouldConfirmLeaving(for new: NavItem) -> Bool {
-        guard let dirtyId = model.dirtyProfileDraftId else { return false }
-        // Only when currently viewing the dirty profile and navigating elsewhere.
-        guard case let .profile(current) = nav, current == dirtyId else { return false }
-        if case let .profile(target) = new, target == dirtyId { return false }
-        return true
+        if let dirtyId = model.dirtyProfileDraftId,
+           case let .profile(current) = nav, current == dirtyId {
+            if case let .profile(target) = new, target == dirtyId { return false }
+            return true
+        }
+        if model.hasDirtyProxyDraft, nav == .proxies, new != .proxies {
+            return true
+        }
+        if model.hasDirtyIdentityDraft, nav == .identities, new != .identities {
+            return true
+        }
+        return false
     }
 
     private func applyNav(_ new: NavItem) {
