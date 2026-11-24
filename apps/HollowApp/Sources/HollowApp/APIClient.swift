@@ -431,8 +431,12 @@ struct APIClient: Sendable {
         try await send(path: "/agent/config", method: "GET", body: Optional<Data>.none)
     }
 
-    func getAgentConfigHealth() async throws -> AgentConfigHealth {
-        try await send(path: "/agent/config/health", method: "GET", body: Optional<Data>.none)
+    func getAgentConfigHealth(endpointId: String? = nil) async throws -> AgentConfigHealth {
+        var query: [URLQueryItem] = []
+        if let trimmed = endpointId?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            query.append(URLQueryItem(name: "endpoint_id", value: trimmed))
+        }
+        return try await send(path: "/agent/config/health", method: "GET", body: Optional<Data>.none, query: query)
     }
 
     func setAgentConfig(_ input: AgentConfigInput) async throws -> AgentConfigView {

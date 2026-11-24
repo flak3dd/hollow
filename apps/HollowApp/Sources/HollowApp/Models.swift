@@ -1595,6 +1595,26 @@ struct AgentAction: Codable, Sendable {
     let thought: String?
 }
 
+/// Normalizes an OpenAI-compatible endpoint base URL to match Rust's
+/// `normalize_endpoint_url` (trimmed, no trailing `/`, lowercased scheme+host).
+func normalizeAgentEndpointUrl(_ raw: String) -> String {
+    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    while trimmed.hasSuffix("/") {
+        trimmed.removeLast()
+    }
+    guard let schemeRange = trimmed.range(of: "://") else {
+        return trimmed
+    }
+    let scheme = trimmed[..<schemeRange.lowerBound].lowercased()
+    let rest = trimmed[schemeRange.upperBound...]
+    if let pathStart = rest.firstIndex(of: "/") {
+        let authority = rest[..<pathStart].lowercased()
+        let path = rest[pathStart...]
+        return "\(scheme)://\(authority)\(path)"
+    }
+    return "\(scheme)://\(rest.lowercased())"
+}
+
 struct LocalEndpointView: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let name: String
@@ -1618,6 +1638,67 @@ struct AgentConfigView: Codable, Sendable {
     /// Saved local OpenAI-compatible endpoints; empty only before first load.
     var endpoints: [LocalEndpointView]
     var activeEndpointId: String?
+    /// Sorted normalized endpoint URLs that already have a write-only API key
+    /// stored on disk. Never contains secret material.
+    var configuredKeyUrls: [String]
+
+    init(
+        baseUrl: String,
+        model: String,
+        hasApiKey: Bool,
+        endpoints: [LocalEndpointView],
+        activeEndpointId: String?,
+        configuredKeyUrls: [String] = []
+    ) {
+        self.baseUrl = baseUrl
+        self.model = model
+        self.hasApiKey = hasApiKey
+        self.endpoints = endpoints
+        self.activeEndpointId = activeEndpointId
+        if configuredKeyUrls.isEmpty {
+            let derived = Set(
+                endpoints
+                    .filter { $0.hasApiKey && !$0.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                    .map { normalizeAgentEndpointUrl($0.baseUrl) }
+            )
+            self.configuredKeyUrls = derived.sorted()
+        } else {
+            self.configuredKeyUrls = configuredKeyUrls
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case baseUrl, model, hasApiKey, endpoints, activeEndpointId, configuredKeyUrls
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        baseUrl = try c.decode(String.self, forKey: .baseUrl)
+        model = try c.decode(String.self, forKey: .model)
+        hasApiKey = try c.decode(Bool.self, forKey: .hasApiKey)
+        endpoints = try c.decodeIfPresent([LocalEndpointView].self, forKey: .endpoints) ?? []
+        activeEndpointId = try c.decodeIfPresent(String.self, forKey: .activeEndpointId)
+        if let decoded = try c.decodeIfPresent([String].self, forKey: .configuredKeyUrls) {
+            configuredKeyUrls = decoded
+        } else {
+            let derived = Set(
+                endpoints
+                    .filter { $0.hasApiKey && !$0.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                    .map { normalizeAgentEndpointUrl($0.baseUrl) }
+            )
+            configuredKeyUrls = derived.sorted()
+        }
+    }
+
+    /// True when Hollow already has an API key saved for the given endpoint URL.
+    func hasStoredKey(forBaseUrl url: String) -> Bool {
+        let norm = normalizeAgentEndpointUrl(url)
+        guard !norm.isEmpty else { return false }
+        if configuredKeyUrls.contains(where: { normalizeAgentEndpointUrl($0) == norm }) {
+            return true
+        }
+        return endpoints.contains { $0.hasApiKey && normalizeAgentEndpointUrl($0.baseUrl) == norm }
+    }
 }
 
 struct AgentConfigHealth: Codable, Equatable, Sendable {
@@ -1631,11 +1712,16 @@ struct AgentConfigHealth: Codable, Equatable, Sendable {
 }
 
 struct AgentConfigInput: Codable, Sendable {
-    var baseUrl: String?
-    var model: String?
-    var apiKey: String?
-    var endpoints: [LocalEndpointInput]?
-    var activeEndpointId: String?
+    var baseUrl: String? = nil
+    var model: String? = nil
+    var apiKey: String? = nil
+    var endpoints: [LocalEndpointInput]? = nil
+    var activeEndpointId: String? = nil
+    var activeBaseUrl: String? = nil
+    var upsertEndpoint: LocalEndpointInput? = nil
+    var activate: Bool? = nil
+    var deleteEndpointId: String? = nil
+    var forgetKeyUrl: String? = nil
 }
 
 // MARK: - 4-Pillar, 7-Gate Coherence & Hygiene Audit

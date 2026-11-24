@@ -1140,6 +1140,10 @@ final class AppModel {
     private(set) var agentConfig: AgentConfigView?
     private(set) var agentConfigHealth: AgentConfigHealth?
     private(set) var checkingAgentHealth = false
+    /// Cached per-endpoint probe results keyed by `LocalEndpointView.id`.
+    private(set) var endpointHealthById: [String: AgentConfigHealth] = [:]
+    /// Endpoints currently being probed via `GET /agent/config/health?endpoint_id=...`.
+    private(set) var checkingEndpointHealthIds: Set<String> = []
     private(set) var agentBusy: Set<String> = []
     private(set) var agentPollingTask: Task<Void, Never>?
     /// Bumps whenever a new poll loop starts so a cancelled loop cannot clear a newer one.
@@ -1154,16 +1158,38 @@ final class AppModel {
         }
     }
 
-    func checkAgentConfigHealth() async {
+    func checkAgentConfigHealth(endpointId: String? = nil) async {
         guard let api = server.api else {
             banner = Banner(level: .failure, text: "Start the server to test the model endpoint.")
             return
         }
-        checkingAgentHealth = true
-        defer { checkingAgentHealth = false }
+        let targetId = endpointId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSpecific = targetId.map { !$0.isEmpty } ?? false
+        if let id = targetId, isSpecific {
+            checkingEndpointHealthIds.insert(id)
+        } else {
+            checkingAgentHealth = true
+        }
+        defer {
+            if let id = targetId, isSpecific {
+                checkingEndpointHealthIds.remove(id)
+            } else {
+                checkingAgentHealth = false
+            }
+        }
         do {
-            let health = try await api.getAgentConfigHealth()
-            agentConfigHealth = health
+            let health = try await api.getAgentConfigHealth(endpointId: isSpecific ? targetId : nil)
+            if let id = targetId, isSpecific {
+                endpointHealthById[id] = health
+                if agentConfig?.activeEndpointId == id {
+                    agentConfigHealth = health
+                }
+            } else {
+                agentConfigHealth = health
+                if let activeId = agentConfig?.activeEndpointId {
+                    endpointHealthById[activeId] = health
+                }
+            }
             if health.reachable {
                 banner = Banner(
                     level: .success,
@@ -1189,9 +1215,7 @@ final class AppModel {
             let input = AgentConfigInput(
                 baseUrl: baseUrlInput.isEmpty ? nil : baseUrlInput,
                 model: modelInput.isEmpty ? nil : modelInput,
-                apiKey: apiKeyInput.isEmpty ? nil : apiKeyInput,
-                endpoints: nil,
-                activeEndpointId: nil
+                apiKey: apiKeyInput.isEmpty ? nil : apiKeyInput
             )
             agentConfig = try await api.setAgentConfig(input)
             agentConfigHealth = nil
@@ -1209,9 +1233,6 @@ final class AppModel {
         }
         do {
             let input = AgentConfigInput(
-                baseUrl: nil,
-                model: nil,
-                apiKey: nil,
                 endpoints: endpoints,
                 activeEndpointId: activeEndpointId
             )
@@ -1223,6 +1244,90 @@ final class AppModel {
         }
     }
 
+    /// Adds or updates a single saved LLM endpoint config, automatically
+    /// reusing any stored API key configured for its endpoint URL when omitted.
+    @discardableResult
+    func upsertAgentEndpoint(_ endpoint: LocalEndpointInput, activate: Bool = true) async -> Bool {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to save agent configuration.")
+            return false
+        }
+        do {
+            let updated = try await api.setAgentConfig(
+                AgentConfigInput(
+                    upsertEndpoint: endpoint,
+                    activate: activate
+                )
+            )
+            agentConfig = updated
+            if let id = endpoint.id {
+                endpointHealthById.removeValue(forKey: id)
+            }
+            if activate {
+                agentConfigHealth = nil
+            }
+            let normUrl = normalizeAgentEndpointUrl(endpoint.baseUrl)
+            let savedEp = updated.endpoints.first(where: {
+                if let id = endpoint.id, $0.id == id { return true }
+                return $0.name == endpoint.name && normalizeAgentEndpointUrl($0.baseUrl) == normUrl
+            })
+            let keyNote = (savedEp?.hasApiKey == true) ? " · API key ready" : ""
+            banner = Banner(
+                level: .success,
+                text: activate
+                    ? "Saved “\(endpoint.name)” (\(endpoint.model))\(keyNote) and set active."
+                    : "Saved “\(endpoint.name)” (\(endpoint.model))\(keyNote) to endpoint library."
+            )
+            return true
+        } catch {
+            report(error, doing: "save model endpoint")
+            return false
+        }
+    }
+
+    /// Deletes a single saved endpoint while keeping its URL's stored API key
+    /// available for quick reuse later.
+    func deleteAgentEndpoint(id: String) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to remove an endpoint.")
+            return
+        }
+        let oldName = agentConfig?.endpoints.first(where: { $0.id == id })?.name ?? "endpoint"
+        do {
+            let updated = try await api.setAgentConfig(AgentConfigInput(deleteEndpointId: id))
+            agentConfig = updated
+            endpointHealthById.removeValue(forKey: id)
+            if let activeId = updated.activeEndpointId {
+                agentConfigHealth = endpointHealthById[activeId]
+            } else {
+                agentConfigHealth = nil
+            }
+            banner = Banner(
+                level: .info,
+                text: "Removed “\(oldName)”. Any stored key for its URL remains available for reuse."
+            )
+        } catch {
+            report(error, doing: "remove model endpoint")
+        }
+    }
+
+    /// Explicitly removes a stored per-URL API key from `agent.json`.
+    func forgetAgentKeyUrl(_ baseUrl: String) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to remove a stored API key.")
+            return
+        }
+        do {
+            let updated = try await api.setAgentConfig(AgentConfigInput(forgetKeyUrl: baseUrl))
+            agentConfig = updated
+            agentConfigHealth = nil
+            endpointHealthById.removeAll()
+            banner = Banner(level: .info, text: "Removed saved API key for \(baseUrl).")
+        } catch {
+            report(error, doing: "remove stored endpoint API key")
+        }
+    }
+
     /// Selects which saved local endpoint local agent tasks use.
     func setActiveAgentEndpoint(id: String) async {
         guard let api = server.api else {
@@ -1230,17 +1335,46 @@ final class AppModel {
             return
         }
         do {
-            let input = AgentConfigInput(
-                baseUrl: nil,
-                model: nil,
-                apiKey: nil,
-                endpoints: nil,
-                activeEndpointId: id
-            )
-            agentConfig = try await api.setAgentConfig(input)
-            agentConfigHealth = nil
+            let updated = try await api.setAgentConfig(AgentConfigInput(activeEndpointId: id))
+            agentConfig = updated
+            agentConfigHealth = endpointHealthById[id]
+            if let ep = updated.endpoints.first(where: { $0.id == id }) {
+                let keyNote = ep.hasApiKey ? " · API key ready" : ""
+                banner = Banner(
+                    level: .success,
+                    text: "Switched LLM to \(ep.name) (\(ep.model))\(keyNote)."
+                )
+            }
         } catch {
             report(error, doing: "select active agent endpoint")
+        }
+    }
+
+    /// Swaps active agent config directly by selecting an alternate configured endpoint URL.
+    func setActiveAgentEndpoint(baseUrl: String, model: String? = nil) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to change the active endpoint.")
+            return
+        }
+        do {
+            let updated = try await api.setAgentConfig(
+                AgentConfigInput(model: model, activeBaseUrl: baseUrl)
+            )
+            agentConfig = updated
+            if let activeId = updated.activeEndpointId {
+                agentConfigHealth = endpointHealthById[activeId]
+                if let ep = updated.endpoints.first(where: { $0.id == activeId }) {
+                    let keyNote = ep.hasApiKey ? " · API key ready" : ""
+                    banner = Banner(
+                        level: .success,
+                        text: "Switched LLM to \(ep.name) (\(ep.model))\(keyNote)."
+                    )
+                }
+            } else {
+                agentConfigHealth = nil
+            }
+        } catch {
+            report(error, doing: "switch active agent endpoint URL")
         }
     }
 

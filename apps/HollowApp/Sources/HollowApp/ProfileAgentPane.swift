@@ -82,14 +82,22 @@ struct ProfileAgentPane: View {
             || !credentialEntries.isEmpty
     }
 
+    /// Configured saved endpoints that have both a base URL and model.
+    private var configuredEndpoints: [LocalEndpointView] {
+        (model.agentConfig?.endpoints ?? []).filter {
+            !$0.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !$0.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
     /// Active local endpoint from `agentConfig`, if configured.
     private var activeEndpoint: LocalEndpointView? {
         guard let cfg = model.agentConfig else { return nil }
         if let id = cfg.activeEndpointId,
-           let ep = cfg.endpoints.first(where: { $0.id == id }) {
+           let ep = configuredEndpoints.first(where: { $0.id == id }) {
             return ep
         }
-        return cfg.endpoints.first
+        return configuredEndpoints.first
     }
 
     private var paneStatusBadge: (text: String, tint: Color) {
@@ -310,15 +318,37 @@ struct ProfileAgentPane: View {
         .padding(.top, 2)
     }
 
-    // MARK: - Endpoint chip / configure banner
+    // MARK: - Endpoint chip / inline swapper / configure banner
 
     @ViewBuilder
     private var endpointChip: some View {
         if let ep = activeEndpoint {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .center, spacing: 10) {
-                    Button {
-                        model.pendingOpenAgentsHub = true
+                    Menu {
+                        Section("Saved LLM endpoints") {
+                            ForEach(configuredEndpoints) { candidate in
+                                let isCurrent = candidate.id == ep.id
+                                Button {
+                                    guard !isCurrent else { return }
+                                    Task { await model.setActiveAgentEndpoint(id: candidate.id) }
+                                } label: {
+                                    let keyTag = candidate.hasApiKey ? " · Key ready" : ""
+                                    let labelText = "\(candidate.name) — \(candidate.model) (\(candidate.baseUrl))\(keyTag)"
+                                    if isCurrent {
+                                        Label(labelText, systemImage: "checkmark")
+                                    } else {
+                                        Text(labelText)
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            model.pendingOpenAgentsHub = true
+                        } label: {
+                            Label("Manage or add endpoints…", systemImage: "slider.horizontal.3")
+                        }
                     } label: {
                         HStack(alignment: .center, spacing: 10) {
                             StatusDot(color: Palette.live, size: 7, glow: isRunning)
@@ -342,20 +372,34 @@ struct ProfileAgentPane: View {
                                         )
                                     }
                                 }
-                                Text(ep.baseUrl)
-                                    .font(Typo.monoSmall)
-                                    .foregroundStyle(Palette.textDim)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                                HStack(spacing: 5) {
+                                    Text(ep.baseUrl)
+                                        .font(Typo.monoSmall)
+                                        .foregroundStyle(Palette.textDim)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    if configuredEndpoints.count > 1 {
+                                        Text("· \(configuredEndpoints.count) saved")
+                                            .font(Typo.monoSmall)
+                                            .foregroundStyle(Palette.accent)
+                                    }
+                                }
                             }
                             Spacer(minLength: 4)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(.caption2, weight: .semibold))
+                                .foregroundStyle(Palette.textFaint)
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .help("Open Agents hub to manage endpoints")
-                    .accessibilityLabel("Configured model \(ep.name), \(ep.model), \(ep.baseUrl)")
-                    .accessibilityHint("Open the Agents hub to manage model endpoints")
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .disabled(!model.serverState.isRunning)
+                    .help(configuredEndpoints.count > 1
+                          ? "Swap to another saved LLM endpoint (with its stored API key)"
+                          : "Open Agents hub to add alternate LLM endpoints")
+                    .accessibilityLabel("Active model \(ep.name), \(ep.model), \(ep.baseUrl)")
+                    .accessibilityHint("Select another saved LLM endpoint or manage endpoints")
 
                     Button {
                         Task { await model.checkAgentConfigHealth() }

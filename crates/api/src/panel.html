@@ -332,10 +332,13 @@ dialog.confirm-modal .modal-actions {
       <h2 id="h-agent-model">Agent model</h2>
       <span class="badge" id="agent-health-badge" style="display:none"></span>
       <span class="grow"></span>
+      <label for="active-endpoint-select" class="sr-only">Active LLM endpoint</label>
+      <select id="active-endpoint-select" style="max-width:16rem" title="Quickly swap active LLM endpoint"></select>
       <button type="button" class="ghost sm" id="test-endpoint-btn">Test endpoint</button>
     </div>
-    <p class="sec-desc">The model a profile agent talks to. Test endpoint checks that it answers.</p>
+    <p class="sec-desc">Save multiple OpenAI-compatible LLM configs and swap anytime by picking an alternate endpoint URL whose API key you have already configured.</p>
     <div id="agent-endpoints"><p class="empty">Loading endpoints&hellip;</p></div>
+    <div id="configured-key-urls" style="display:none; padding: 0 var(--pad-x) var(--pad-y)"></div>
     <div id="agent-health-detail" style="display:none; padding: 0 var(--pad-x) var(--pad-y)"></div>
     <details class="create" id="agent-endpoint-details">
     <summary>Add or edit an endpoint</summary>
@@ -347,24 +350,27 @@ dialog.confirm-modal .modal-actions {
       <div class="grid-2">
         <div class="field">
           <label for="ep-name">Name</label>
-          <input id="ep-name" name="name" class="mono" placeholder="e.g. Local Ollama Vision" autocomplete="off" required>
+          <input id="ep-name" name="name" class="mono" placeholder="e.g. OpenRouter Sonnet" autocomplete="off" required>
         </div>
         <div class="field">
           <label for="ep-model">Model</label>
-          <input id="ep-model" name="model" class="mono" placeholder="e.g. qwen2.5-vl:32b" autocomplete="off" required>
+          <input id="ep-model" name="model" class="mono" placeholder="e.g. anthropic/claude-sonnet-4" autocomplete="off" required>
         </div>
         <div class="field">
           <label for="ep-base-url">Base URL</label>
-          <input id="ep-base-url" name="base_url" class="mono" placeholder="http://127.0.0.1:11434/v1" autocomplete="off" required>
+          <input id="ep-base-url" name="base_url" list="configured-url-list" class="mono" placeholder="https://openrouter.ai/api/v1" autocomplete="off" required>
+          <datalist id="configured-url-list"></datalist>
         </div>
         <div class="field">
           <label for="ep-api-key">API key (write-only)</label>
-          <input id="ep-api-key" name="api_key" type="password" class="mono" placeholder="Leave blank to keep stored key" autocomplete="new-password">
+          <input id="ep-api-key" name="api_key" type="password" class="mono" placeholder="Leave blank to keep or reuse URL key" autocomplete="new-password">
         </div>
       </div>
       <div class="inline">
-        <button type="submit" id="ep-submit-btn">Save endpoint</button>
-        <span class="meta">Keys are stored write-only in agent.json (mode 0600) and never echoed back.</span>
+        <button type="submit" id="ep-submit-btn">Save &amp; activate</button>
+        <button type="button" class="ghost sm" id="ep-save-new-btn" style="display:none">Save as new</button>
+        <button type="button" class="ghost sm" id="ep-save-library-btn">Save to library</button>
+        <span class="meta" id="ep-key-reuse-hint">Keys are stored write-only per endpoint URL in agent.json (mode 0600) and never echoed back.</span>
       </div>
     </form>
     </details>
@@ -385,9 +391,13 @@ dialog.confirm-modal .modal-actions {
           <select id="task-profile" name="profile_id" required></select>
         </div>
         <div class="field">
-          <label for="task-url">Start URL (optional)</label>
-          <input id="task-url" name="url" class="mono" placeholder="https://example.com" autocomplete="off">
+          <label for="task-endpoint-select">LLM endpoint</label>
+          <select id="task-endpoint-select" title="Swap the active LLM endpoint before running"></select>
         </div>
+      </div>
+      <div class="field">
+        <label for="task-url">Start URL (optional)</label>
+        <input id="task-url" name="url" class="mono" placeholder="https://example.com" autocomplete="off">
       </div>
       <div class="field">
         <label for="task-prompt">Task description</label>
@@ -898,14 +908,114 @@ function renderProfiles(profiles) {
   }
 }
 
+function normalizeEndpointUrl(raw) {
+  const trimmed = String(raw || "").trim().replace(/\/+$/, "");
+  const idx = trimmed.indexOf("://");
+  if (idx === -1) return trimmed;
+  const scheme = trimmed.slice(0, idx).toLowerCase();
+  const rest = trimmed.slice(idx + 3);
+  const slash = rest.indexOf("/");
+  if (slash === -1) return scheme + "://" + rest.toLowerCase();
+  return scheme + "://" + rest.slice(0, slash).toLowerCase() + rest.slice(slash);
+}
+
+function hasStoredKeyForUrl(rawUrl) {
+  const norm = normalizeEndpointUrl(rawUrl);
+  if (!norm || !cachedAgentConfig) return false;
+  const keyUrls = cachedAgentConfig.configured_key_urls || [];
+  if (keyUrls.some((u) => normalizeEndpointUrl(u) === norm)) return true;
+  return (cachedAgentConfig.endpoints || []).some(
+    (e) => e.has_api_key && normalizeEndpointUrl(e.base_url) === norm
+  );
+}
+
+function updateKeyReuseHint() {
+  const hint = document.getElementById("ep-key-reuse-hint");
+  const keyInput = document.getElementById("ep-api-key");
+  const urlInput = document.getElementById("ep-base-url");
+  if (!hint || !keyInput || !urlInput) return;
+  if (hasStoredKeyForUrl(urlInput.value) && !keyInput.value.trim()) {
+    hint.textContent = "API key already stored for this URL — leave API key blank to reuse automatically.";
+    hint.style.color = "var(--ok, #4ade80)";
+  } else {
+    hint.textContent = "Keys are stored write-only per endpoint URL in agent.json (mode 0600) and never echoed back.";
+    hint.style.color = "";
+  }
+}
+
+function populateEndpointSelectors(cfg) {
+  const endpoints = ((cfg && cfg.endpoints) || []).filter(
+    (e) => (e.base_url || "").trim() && (e.model || "").trim()
+  );
+  for (const selId of ["active-endpoint-select", "task-endpoint-select"]) {
+    const sel = document.getElementById(selId);
+    if (!sel) continue;
+    sel.textContent = "";
+    if (!endpoints.length) {
+      sel.append(el("option", { value: "" }, ["No configured LLM endpoint"]));
+      sel.disabled = true;
+      continue;
+    }
+    sel.disabled = false;
+    for (const ep of endpoints) {
+      const label = ep.name + " · " + ep.model + (ep.has_api_key ? " [KEY]" : "");
+      const opt = el("option", { value: ep.id }, [label]);
+      if (cfg.active_endpoint_id === ep.id) opt.selected = true;
+      sel.append(opt);
+    }
+  }
+
+  const datalist = document.getElementById("configured-url-list");
+  if (datalist) {
+    datalist.textContent = "";
+    const seen = new Set();
+    for (const u of (cfg && cfg.configured_key_urls) || []) {
+      const norm = normalizeEndpointUrl(u);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        datalist.append(el("option", { value: norm, label: "Saved API key ready" }));
+      }
+    }
+    for (const tpl of [
+      "https://openrouter.ai/api/v1",
+      "https://api.openai.com/v1",
+      "https://ark.ap-southeast.bytepluses.com/api/v3",
+      "http://127.0.0.1:11434/v1",
+      "http://127.0.0.1:1234/v1",
+    ]) {
+      if (!seen.has(tpl)) {
+        seen.add(tpl);
+        datalist.append(el("option", { value: tpl }));
+      }
+    }
+  }
+}
+
+function resetEndpointForm(presetUrl) {
+  editingEndpointId = null;
+  const form = document.getElementById("agent-endpoint-form");
+  form.reset();
+  if (presetUrl) {
+    document.getElementById("ep-base-url").value = presetUrl;
+    document.getElementById("agent-endpoint-details").open = true;
+  }
+  document.getElementById("endpoint-form-mode").textContent = presetUrl
+    ? "New config on " + presetUrl
+    : "New endpoint";
+  document.getElementById("ep-submit-btn").textContent = "Save & activate";
+  document.getElementById("ep-save-new-btn").style.display = "none";
+  updateKeyReuseHint();
+}
+
 function renderAgentConfig(cfg) {
   cachedAgentConfig = cfg;
+  populateEndpointSelectors(cfg);
+  updateKeyReuseHint();
   const host = document.getElementById("agent-endpoints");
   host.textContent = "";
   const endpoints = (cfg && cfg.endpoints) || [];
   if (!endpoints.length) {
     host.append(el("p", { class: "empty" }, ["No model endpoints saved yet. Add one below."]));
-    return;
   }
 
   for (const ep of endpoints) {
@@ -932,6 +1042,16 @@ function renderAgentConfig(cfg) {
       actions.push(useBtn);
     }
 
+    if ((ep.base_url || "").trim() && (ep.model || "").trim()) {
+      const testRowBtn = el("button", { class: "ghost sm", type: "button" }, ["Test"]);
+      testRowBtn.addEventListener("click", () => probeAgentHealth(ep.id, ep.name));
+      actions.push(testRowBtn);
+
+      const cloneBtn = el("button", { class: "ghost sm", type: "button", title: "Add another model on this endpoint URL reusing its stored API key" }, ["+ Model"]);
+      cloneBtn.addEventListener("click", () => resetEndpointForm(ep.base_url));
+      actions.push(cloneBtn);
+    }
+
     const editBtn = el("button", { class: "ghost sm", type: "button" }, ["Edit"]);
     editBtn.addEventListener("click", () => {
       editingEndpointId = ep.id;
@@ -941,7 +1061,9 @@ function renderAgentConfig(cfg) {
       document.getElementById("ep-base-url").value = ep.base_url;
       document.getElementById("ep-api-key").value = "";
       document.getElementById("endpoint-form-mode").textContent = "Editing: " + ep.name;
-      document.getElementById("ep-submit-btn").textContent = "Update endpoint";
+      document.getElementById("ep-submit-btn").textContent = "Save changes";
+      document.getElementById("ep-save-new-btn").style.display = "";
+      updateKeyReuseHint();
     });
     actions.push(editBtn);
 
@@ -950,17 +1072,10 @@ function renderAgentConfig(cfg) {
     delBtn.addEventListener("click", async () => {
       delBtn.disabled = true;
       try {
-        const remaining = endpoints.filter((x) => x.id !== ep.id).map((x) => ({
-          id: x.id, name: x.name, base_url: x.base_url, model: x.model,
-        }));
-        const nextActive = isActive && remaining.length ? remaining[0].id : cfg.active_endpoint_id;
-        const updated = await api("PUT", "/agent/config", {
-          endpoints: remaining,
-          active_endpoint_id: nextActive,
-        });
+        const updated = await api("PUT", "/agent/config", { delete_endpoint_id: ep.id });
         renderAgentConfig(updated);
         clearHealthDisplay();
-        say(document.getElementById("agent-config-status"), "Removed endpoint " + ep.name + ".", false);
+        say(document.getElementById("agent-config-status"), "Removed endpoint " + ep.name + ". Stored URL API key remains reusable.", false);
       } catch (e) {
         say(document.getElementById("agent-config-status"), e.message, true);
         delBtn.disabled = false;
@@ -976,6 +1091,73 @@ function renderAgentConfig(cfg) {
       ...actions,
     ]));
   }
+
+  const keyHost = document.getElementById("configured-key-urls");
+  if (keyHost) {
+    keyHost.textContent = "";
+    const keyUrls = (cfg && cfg.configured_key_urls) || [];
+    if (!keyUrls.length) {
+      keyHost.style.display = "none";
+    } else {
+      keyHost.style.display = "";
+      keyHost.append(el("div", { class: "meta", style: "margin-bottom:.4rem; letter-spacing:.04em" }, ["CONFIGURED ENDPOINT URLS (API KEY SAVED)"]));
+      const activeNorm = normalizeEndpointUrl(cfg.base_url);
+      for (const url of keyUrls) {
+        const norm = normalizeEndpointUrl(url);
+        const matches = endpoints.filter((e) => normalizeEndpointUrl(e.base_url) === norm);
+        const rowActions = [];
+        if (matches.length && norm !== activeNorm) {
+          const swapBtn = el("button", { class: "ghost sm", type: "button" }, ["Swap"]);
+          swapBtn.addEventListener("click", async () => {
+            swapBtn.disabled = true;
+            try {
+              const updated = await api("PUT", "/agent/config", { active_base_url: url });
+              renderAgentConfig(updated);
+              clearHealthDisplay();
+              say(document.getElementById("agent-config-status"), "Switched active endpoint URL to " + url + ".", false, true);
+            } catch (e) {
+              say(document.getElementById("agent-config-status"), e.message, true);
+              swapBtn.disabled = false;
+            }
+          });
+          rowActions.push(swapBtn);
+        }
+        const useUrlBtn = el("button", { class: "ghost sm", type: "button" }, ["Use URL"]);
+        useUrlBtn.addEventListener("click", () => resetEndpointForm(url));
+        rowActions.push(useUrlBtn);
+
+        const forgetBtn = el("button", { class: "danger sm", type: "button" }, ["Forget key"]);
+        forgetBtn.addEventListener("click", async () => {
+          forgetBtn.disabled = true;
+          try {
+            const updated = await api("PUT", "/agent/config", { forget_key_url: url });
+            renderAgentConfig(updated);
+            clearHealthDisplay();
+            say(document.getElementById("agent-config-status"), "Removed saved API key for " + url + ".", false);
+          } catch (e) {
+            say(document.getElementById("agent-config-status"), e.message, true);
+            forgetBtn.disabled = false;
+          }
+        });
+        rowActions.push(forgetBtn);
+
+        keyHost.append(el("div", { class: "row" }, [
+          el("span", { class: "grow" }, [
+            el("div", { class: "name" }, [
+              document.createTextNode(url),
+              el("span", { class: norm === activeNorm ? "badge ok" : "badge" }, [norm === activeNorm ? "ACTIVE URL" : "KEY SAVED"]),
+            ]),
+            el("div", { class: "meta" }, [
+              matches.length
+                ? matches.length + " saved config" + (matches.length === 1 ? "" : "s") + " (" + matches.map((m) => m.model).join(", ") + ")"
+                : "Key saved — click Use URL to add a model without re-entering the key",
+            ]),
+          ]),
+          ...rowActions,
+        ]));
+      }
+    }
+  }
 }
 
 function clearHealthDisplay() {
@@ -986,7 +1168,7 @@ function clearHealthDisplay() {
   detail.textContent = "";
 }
 
-async function probeAgentHealth() {
+async function probeAgentHealth(endpointId, labelName) {
   const btn = document.getElementById("test-endpoint-btn");
   const badge = document.getElementById("agent-health-badge");
   const detail = document.getElementById("agent-health-detail");
@@ -994,21 +1176,23 @@ async function probeAgentHealth() {
   btn.disabled = true;
   btn.textContent = "Testing…";
   try {
-    const h = await api("GET", "/agent/config/health");
+    const query = endpointId ? "?endpoint_id=" + encodeURIComponent(endpointId) : "";
+    const h = await api("GET", "/agent/config/health" + query);
     badge.style.display = "";
+    const labelPrefix = labelName ? labelName + ": " : "";
     if (h.reachable) {
       badge.className = "badge ok";
       badge.textContent = "OK · " + h.latency_ms + " ms";
       detail.style.display = "none";
       detail.textContent = "";
-      say(statusEl, "Active endpoint reachable (" + h.model + " · HTTP " + h.status_code + " · " + h.latency_ms + " ms).", false, true);
+      say(statusEl, labelPrefix + "Reachable (" + h.model + " · HTTP " + h.status_code + " · " + h.latency_ms + " ms).", false, true);
     } else {
       badge.className = "badge bad";
       badge.textContent = h.status_code ? "HTTP " + h.status_code : "UNREACHABLE";
       detail.style.display = "";
       detail.textContent = "";
       detail.append(el("div", { class: "diag-box" }, [h.error || "Endpoint did not return a valid JSON response."]));
-      say(statusEl, "Health probe failed.", true);
+      say(statusEl, labelPrefix + "Health probe failed.", true);
     }
   } catch (e) {
     say(statusEl, e.message, true);
@@ -1368,16 +1552,8 @@ document.getElementById("new-profile").addEventListener("submit", async (e) => {
   }
 });
 
-document.getElementById("endpoint-reset-btn").addEventListener("click", () => {
-  editingEndpointId = null;
-  document.getElementById("agent-endpoint-form").reset();
-  document.getElementById("endpoint-form-mode").textContent = "New endpoint";
-  document.getElementById("ep-submit-btn").textContent = "Save endpoint";
-});
-
-document.getElementById("agent-endpoint-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const f = e.target;
+async function savePanelEndpoint({ asNew, activate }) {
+  const f = document.getElementById("agent-endpoint-form");
   const status = document.getElementById("agent-config-status");
   const name = f.name.value.trim();
   const model = f.model.value.trim();
@@ -1389,47 +1565,76 @@ document.getElementById("agent-endpoint-form").addEventListener("submit", async 
   }
   say(status, "Saving endpoint…", false);
   try {
-    // Drop the unconfigured placeholder (no URL, no model) a fresh install
-    // starts with, unless it is the entry being edited; sending it back made
-    // the server refuse the whole list.
-    const existing = ((cachedAgentConfig && cachedAgentConfig.endpoints) || [])
-      .filter((x) => x.id === editingEndpointId || (x.base_url || "").trim() || (x.model || "").trim())
-      .map((x) => ({
-        id: x.id, name: x.name, base_url: x.base_url, model: x.model,
-      }));
-    let activeId = editingEndpointId;
-    if (editingEndpointId) {
-      const idx = existing.findIndex((x) => x.id === editingEndpointId);
-      if (idx >= 0) {
-        existing[idx] = {
-          id: editingEndpointId, name, base_url: baseUrl, model,
-          ...(apiKey ? { api_key: apiKey } : {}),
-        };
-      }
-    } else {
-      activeId = "ep-" + Date.now();
-      existing.push({
-        id: activeId, name, base_url: baseUrl, model,
-        ...(apiKey ? { api_key: apiKey } : {}),
-      });
-    }
+    const upsert = {
+      name,
+      base_url: baseUrl,
+      model,
+      ...(asNew || !editingEndpointId ? {} : { id: editingEndpointId }),
+      ...(apiKey ? { api_key: apiKey } : {}),
+    };
     const updated = await api("PUT", "/agent/config", {
-      endpoints: existing,
-      active_endpoint_id: activeId,
+      upsert_endpoint: upsert,
+      activate: Boolean(activate),
     });
     renderAgentConfig(updated);
-    clearHealthDisplay();
-    editingEndpointId = null;
-    f.reset();
-    document.getElementById("endpoint-form-mode").textContent = "New endpoint";
-    document.getElementById("ep-submit-btn").textContent = "Save endpoint";
-    say(status, "Saved endpoint " + name + ".", false, true);
+    if (activate) clearHealthDisplay();
+    resetEndpointForm();
+    say(
+      status,
+      (activate ? "Saved & activated " : "Saved to library: ") + name + ".",
+      false,
+      true
+    );
   } catch (err) {
     say(status, err.message, true);
   }
+}
+
+document.getElementById("endpoint-reset-btn").addEventListener("click", () => {
+  resetEndpointForm();
 });
 
-document.getElementById("test-endpoint-btn").addEventListener("click", probeAgentHealth);
+document.getElementById("ep-base-url").addEventListener("input", updateKeyReuseHint);
+document.getElementById("ep-api-key").addEventListener("input", updateKeyReuseHint);
+
+document.getElementById("agent-endpoint-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await savePanelEndpoint({ asNew: !editingEndpointId, activate: true });
+});
+
+document.getElementById("ep-save-new-btn").addEventListener("click", async () => {
+  await savePanelEndpoint({ asNew: true, activate: true });
+});
+
+document.getElementById("ep-save-library-btn").addEventListener("click", async () => {
+  await savePanelEndpoint({ asNew: !editingEndpointId, activate: false });
+});
+
+for (const selId of ["active-endpoint-select", "task-endpoint-select"]) {
+  const sel = document.getElementById(selId);
+  if (!sel) continue;
+  sel.addEventListener("change", async () => {
+    const id = sel.value;
+    if (!id) return;
+    const status = document.getElementById("agent-config-status");
+    try {
+      const updated = await api("PUT", "/agent/config", { active_endpoint_id: id });
+      renderAgentConfig(updated);
+      clearHealthDisplay();
+      const chosen = (updated.endpoints || []).find((x) => x.id === id);
+      say(
+        status,
+        "Switched active LLM to " + (chosen ? chosen.name + " (" + chosen.model + ")" : id) + ".",
+        false,
+        true
+      );
+    } catch (err) {
+      say(status, err.message, true);
+    }
+  });
+}
+
+document.getElementById("test-endpoint-btn").addEventListener("click", () => probeAgentHealth());
 
 for (const btn of document.querySelectorAll(".recipe-btn")) {
   btn.addEventListener("click", () => {

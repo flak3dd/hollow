@@ -1140,6 +1140,48 @@ struct WireContractTests {
         #expect(failed.error?.contains("text/html") == true)
     }
 
+    @Test("AgentConfigView decodes configured_key_urls and AgentConfigInput encodes upsert and active_base_url")
+    func agentConfigUrlKeyReuseWireContract() throws {
+        let viewJson = Data(#"""
+        {
+          "base_url": "https://openrouter.ai/api/v1",
+          "model": "anthropic/claude-sonnet-4",
+          "has_api_key": true,
+          "active_endpoint_id": "ep-or",
+          "configured_key_urls": ["https://api.openai.com/v1", "https://openrouter.ai/api/v1"],
+          "endpoints": [
+            {
+              "id": "ep-or",
+              "name": "OpenRouter Sonnet",
+              "base_url": "https://openrouter.ai/api/v1",
+              "model": "anthropic/claude-sonnet-4",
+              "has_api_key": true
+            }
+          ]
+        }
+        """#.utf8)
+        let view = try decoder.decode(AgentConfigView.self, from: viewJson)
+        #expect(view.configuredKeyUrls == ["https://api.openai.com/v1", "https://openrouter.ai/api/v1"])
+        #expect(view.hasStoredKey(forBaseUrl: "https://API.OPENAI.COM/v1/"))
+        #expect(!view.hasStoredKey(forBaseUrl: "http://127.0.0.1:11434/v1"))
+
+        let swapInput = AgentConfigInput(
+            activeBaseUrl: "https://api.openai.com/v1",
+            upsertEndpoint: LocalEndpointInput(
+                id: nil,
+                name: "OpenAI 4o",
+                baseUrl: "https://api.openai.com/v1",
+                model: "gpt-4o",
+                apiKey: nil
+            ),
+            activate: false
+        )
+        let encoded = String(decoding: try encoder.encode(swapInput), as: UTF8.self)
+        #expect(encoded.contains("\"active_base_url\":\"https:\\/\\/api.openai.com\\/v1\""))
+        #expect(encoded.contains("\"upsert_endpoint\""))
+        #expect(encoded.contains("\"activate\":false"))
+    }
+
     @Test("CoherenceReport decodes 10-gate G1..G10 payload and card_term snake_case")
     func coherenceReportDecodesTenGatesAndCardTerm() throws {
         let json = Data(#"""

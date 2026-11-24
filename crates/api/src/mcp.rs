@@ -2463,8 +2463,7 @@ mod launch_tool_tests {
                 base_url: Some("http://127.0.0.1:9/v1".into()),
                 model: Some("m".into()),
                 api_key: Some("sk-mcp-test".into()),
-                endpoints: None,
-                active_endpoint_id: None,
+                ..Default::default()
             }))
             .await
             .unwrap();

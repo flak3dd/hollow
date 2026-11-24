@@ -1968,6 +1968,40 @@ const CONFIG_FILE: &str = "agent.json";
 /// Cap on how many named local endpoints a user may save.
 pub const MAX_LOCAL_ENDPOINTS: usize = 32;
 
+/// Normalizes an endpoint base URL for reliable lookup and key reuse across
+/// configs: trims whitespace, strips trailing slashes, and lowercases the
+/// scheme and host/authority while preserving path casing.
+pub fn normalize_endpoint_url(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    if let Some(scheme_end) = trimmed.find("://") {
+        let scheme = trimmed[..scheme_end].to_ascii_lowercase();
+        let rest = &trimmed[scheme_end + 3..];
+        if let Some(path_start) = rest.find('/') {
+            let authority = rest[..path_start].to_ascii_lowercase();
+            let path = &rest[path_start..];
+            return format!("{scheme}://{authority}{path}");
+        }
+        return format!("{scheme}://{}", rest.to_ascii_lowercase());
+    }
+    trimmed.to_string()
+}
+
+fn default_endpoint_name_from_url(base_url: &str, model: &str) -> String {
+    let host = base_url
+        .split("://")
+        .nth(1)
+        .unwrap_or(base_url)
+        .split('/')
+        .next()
+        .unwrap_or("Endpoint")
+        .trim();
+    if model.trim().is_empty() {
+        host.to_string()
+    } else {
+        format!("{host} ({})", model.trim())
+    }
+}
+
 /// One named OpenAI-compatible endpoint on the local network (or anywhere).
 ///
 /// Users keep several of these — a workstation vLLM box, a LAN Ollama host,
@@ -2008,6 +2042,11 @@ pub struct AgentConfig {
     /// triple (unless an env override wins at load time).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_endpoint_id: Option<String>,
+    /// Write-only API keys indexed by normalized endpoint `base_url`.
+    /// Lets users add new models on an already-configured endpoint URL or swap
+    /// to an alternate endpoint URL without re-entering its API key.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub url_api_keys: std::collections::BTreeMap<String, String>,
 }
 
 /// The agent's default endpoint: the raw tailnet address of the gx10 box,
@@ -2034,6 +2073,7 @@ impl Default for AgentConfig {
             api_key: None,
             endpoints: vec![endpoint],
             active_endpoint_id: Some(DEFAULT_ENDPOINT_ID.into()),
+            url_api_keys: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -2069,10 +2109,88 @@ impl AgentConfig {
         cfg
     }
 
+    /// Records a write-only API key under its normalized endpoint URL, and if
+    /// an earlier key was stored for that exact URL, rotates any sibling
+    /// endpoints that were sharing that previous key.
+    fn record_url_api_key(&mut self, base_url: &str, key: &str) {
+        let norm = normalize_endpoint_url(base_url);
+        let trimmed_key = key.trim();
+        if norm.is_empty() || trimmed_key.is_empty() {
+            return;
+        }
+        let previous = self
+            .url_api_keys
+            .insert(norm.clone(), trimmed_key.to_string());
+        if let Some(prev_key) = previous {
+            if prev_key != trimmed_key {
+                for ep in &mut self.endpoints {
+                    if normalize_endpoint_url(&ep.base_url) == norm
+                        && ep.api_key.as_deref() == Some(prev_key.as_str())
+                    {
+                        ep.api_key = Some(trimmed_key.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Looks up a previously configured API key for a normalized endpoint URL.
+    fn lookup_url_api_key(&self, base_url: &str) -> Option<String> {
+        let norm = normalize_endpoint_url(base_url);
+        if norm.is_empty() {
+            return None;
+        }
+        if let Some(k) = self.url_api_keys.get(&norm) {
+            if !k.trim().is_empty() {
+                return Some(k.trim().to_string());
+            }
+        }
+        self.endpoints
+            .iter()
+            .find(|e| normalize_endpoint_url(&e.base_url) == norm)
+            .and_then(|e| e.api_key.as_deref())
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_string)
+    }
+
+    /// Sorted, deduplicated list of normalized endpoint URLs that have an API
+    /// key stored (never exposes the key material itself).
+    pub fn configured_key_urls(&self) -> Vec<String> {
+        let mut urls = std::collections::BTreeSet::new();
+        for (url, key) in &self.url_api_keys {
+            let norm = normalize_endpoint_url(url);
+            if !norm.is_empty() && !key.trim().is_empty() {
+                urls.insert(norm);
+            }
+        }
+        for ep in &self.endpoints {
+            if ep.api_key.as_deref().is_some_and(|k| !k.trim().is_empty()) {
+                let norm = normalize_endpoint_url(&ep.base_url);
+                if !norm.is_empty() {
+                    urls.insert(norm);
+                }
+            }
+        }
+        urls.into_iter().collect()
+    }
+
     /// Ensures there is at least one endpoint and the active id points at one.
     ///
     /// Legacy files with only flat fields become a single "Default" endpoint.
     fn normalize_endpoints(&mut self) {
+        // Normalize existing keys in `url_api_keys` and drop empty entries.
+        let normalized_map: std::collections::BTreeMap<String, String> = self
+            .url_api_keys
+            .iter()
+            .filter_map(|(url, key)| {
+                let norm = normalize_endpoint_url(url);
+                let trimmed = key.trim().to_string();
+                (!norm.is_empty() && !trimmed.is_empty()).then_some((norm, trimmed))
+            })
+            .collect();
+        self.url_api_keys = normalized_map;
+
         if self.endpoints.is_empty() {
             self.endpoints.push(LocalEndpoint {
                 id: DEFAULT_ENDPOINT_ID.into(),
@@ -2087,6 +2205,23 @@ impl AgentConfig {
         if self.endpoints.is_empty() {
             *self = Self::default();
             return;
+        }
+        // Backfill `url_api_keys` from any saved endpoints that already carry keys
+        // so existing installations immediately get per-URL key reuse.
+        for ep in &self.endpoints {
+            let norm = normalize_endpoint_url(&ep.base_url);
+            if !norm.is_empty() {
+                if let Some(key) = ep
+                    .api_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|k| !k.is_empty())
+                {
+                    self.url_api_keys
+                        .entry(norm)
+                        .or_insert_with(|| key.to_string());
+                }
+            }
         }
         let active_ok = self
             .active_endpoint_id
@@ -2180,6 +2315,7 @@ impl AgentConfig {
                 })
                 .collect(),
             active_endpoint_id: self.active_endpoint_id.clone(),
+            configured_key_urls: self.configured_key_urls(),
         }
     }
 }
@@ -2204,6 +2340,11 @@ pub struct AgentConfigView {
     pub endpoints: Vec<LocalEndpointView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_endpoint_id: Option<String>,
+    /// Sorted normalized endpoint URLs that already have a write-only API key
+    /// saved on disk. Clients use this to indicate key reuse without ever
+    /// exposing secret values.
+    #[serde(default)]
+    pub configured_key_urls: Vec<String>,
 }
 
 /// Lightweight liveness probe result for the active OpenAI-compatible model endpoint.
@@ -2220,7 +2361,7 @@ pub struct AgentConfigHealth {
     pub error: Option<String>,
 }
 
-/// A named endpoint as supplied by a client when replacing the catalogue.
+/// A named endpoint as supplied by a client when replacing or upserting configs.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct LocalEndpointInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2232,7 +2373,7 @@ pub struct LocalEndpointInput {
     pub api_key: Option<String>,
 }
 
-/// A config replacement, as supplied by a client.
+/// A config replacement or targeted update, as supplied by a client.
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct AgentConfigInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2245,17 +2386,38 @@ pub struct AgentConfigInput {
     pub endpoints: Option<Vec<LocalEndpointInput>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_endpoint_id: Option<String>,
+    /// Swap directly to a saved endpoint matching this endpoint URL (or, if
+    /// paired with `model` and a previously configured URL API key, create &
+    /// activate one automatically).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_base_url: Option<String>,
+    /// Add or update a single saved endpoint without replacing the entire list.
+    /// Omitting `api_key` preserves the endpoint's key or reuses the key already
+    /// configured for its `base_url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upsert_endpoint: Option<LocalEndpointInput>,
+    /// When `upsert_endpoint` is supplied, whether to make it active (defaults to `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activate: Option<bool>,
+    /// Remove a single saved endpoint by id (its URL's API key remains saved
+    /// for quick reuse unless `forget_key_url` is also supplied).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_endpoint_id: Option<String>,
+    /// Explicitly purge the stored API key for a normalized endpoint URL and
+    /// clear keys on endpoints using that URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forget_key_url: Option<String>,
 }
 
 fn validate_base_url(base: &str) -> Result<String, String> {
-    let trimmed = base.trim().trim_end_matches('/').to_string();
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+    let normalized = normalize_endpoint_url(base);
+    if !(normalized.starts_with("http://") || normalized.starts_with("https://")) {
         return Err("base_url must be an http(s) URL".into());
     }
-    if trimmed.len() > 2048 {
+    if normalized.len() > 2048 {
         return Err("base_url is too long".into());
     }
-    Ok(trimmed)
+    Ok(normalized)
 }
 
 fn validate_model(model: &str) -> Result<String, String> {
@@ -2288,8 +2450,45 @@ fn validate_endpoint_name(name: &str) -> Result<String, String> {
     Ok(trimmed)
 }
 
+fn lookup_key_in(
+    previous: &[LocalEndpoint],
+    url_keys: &std::collections::BTreeMap<String, String>,
+    norm_url: &str,
+) -> Option<String> {
+    if norm_url.is_empty() {
+        return None;
+    }
+    if let Some(k) = url_keys.get(norm_url) {
+        if !k.trim().is_empty() {
+            return Some(k.trim().to_string());
+        }
+    }
+    previous
+        .iter()
+        .find(|e| normalize_endpoint_url(&e.base_url) == norm_url)
+        .and_then(|e| e.api_key.as_deref())
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(str::to_string)
+}
+
 impl AgentConfigInput {
     pub fn apply_to(self, cfg: &mut AgentConfig) -> Result<(), String> {
+        // 1. Optional explicit URL key forget.
+        if let Some(forget_url) = &self.forget_key_url {
+            let norm = validate_base_url(forget_url)?;
+            cfg.url_api_keys.remove(&norm);
+            for ep in &mut cfg.endpoints {
+                if normalize_endpoint_url(&ep.base_url) == norm {
+                    ep.api_key = None;
+                }
+            }
+            if normalize_endpoint_url(&cfg.base_url) == norm {
+                cfg.api_key = None;
+            }
+        }
+
+        // 2. Full endpoint catalogue replacement (backwards-compatible path).
         if let Some(inputs) = self.endpoints {
             if inputs.len() > MAX_LOCAL_ENDPOINTS {
                 return Err(format!(
@@ -2316,6 +2515,7 @@ impl AgentConfigInput {
             let previous = cfg.endpoints.clone();
             let mut next = Vec::with_capacity(inputs.len());
             let mut seen_ids = std::collections::HashSet::new();
+            let mut rotated_url_keys: Vec<(String, String)> = Vec::new();
             for input in inputs {
                 let name = validate_endpoint_name(&input.name)?;
                 let base_url = validate_base_url(&input.base_url)?;
@@ -2332,13 +2532,32 @@ impl AgentConfigInput {
                 if !seen_ids.insert(id.clone()) {
                     return Err(format!("duplicate endpoint id `{id}`"));
                 }
-                let prev_key = previous
-                    .iter()
-                    .find(|e| e.id == id)
-                    .and_then(|e| e.api_key.clone());
+                let prev_ep = previous.iter().find(|e| e.id == id);
                 let api_key = match &input.api_key {
-                    Some(k) => validate_api_key(k)?,
-                    None => prev_key,
+                    Some(k) => {
+                        let validated = validate_api_key(k)?;
+                        if let Some(ref fresh_key) = validated {
+                            rotated_url_keys.push((base_url.clone(), fresh_key.clone()));
+                        }
+                        validated
+                    }
+                    None => {
+                        if let Some(prev) = prev_ep {
+                            if normalize_endpoint_url(&prev.base_url) == base_url {
+                                prev.api_key.clone().or_else(|| {
+                                    lookup_key_in(&previous, &cfg.url_api_keys, &base_url)
+                                })
+                            } else {
+                                // Endpoint URL changed: pull the configured key for the
+                                // target URL instead of leaking the old provider's key.
+                                lookup_key_in(&previous, &cfg.url_api_keys, &base_url)
+                            }
+                        } else {
+                            // Brand-new endpoint: automatically reuse a key already
+                            // configured for this endpoint URL.
+                            lookup_key_in(&previous, &cfg.url_api_keys, &base_url)
+                        }
+                    }
                 };
                 next.push(LocalEndpoint {
                     id,
@@ -2349,6 +2568,9 @@ impl AgentConfigInput {
                 });
             }
             cfg.endpoints = next;
+            for (url, key) in rotated_url_keys {
+                cfg.record_url_api_key(&url, &key);
+            }
             let active_ok = cfg
                 .active_endpoint_id
                 .as_deref()
@@ -2359,6 +2581,113 @@ impl AgentConfigInput {
             cfg.sync_active_from_endpoint();
         }
 
+        // 3. Targeted single-endpoint upsert (save / save-as-new without replacing the list).
+        if let Some(input) = self.upsert_endpoint {
+            let name = validate_endpoint_name(&input.name)?;
+            let base_url = validate_base_url(&input.base_url)?;
+            let model = validate_model(&input.model)?;
+            let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(id) => {
+                    if id.len() > 64 {
+                        return Err("endpoint id is too long".into());
+                    }
+                    id.to_string()
+                }
+                None => Uuid::new_v4().to_string(),
+            };
+
+            let previous = cfg.endpoints.clone();
+            let prev_ep = previous.iter().find(|e| e.id == id);
+            let mut explicit_new_key: Option<String> = None;
+            let api_key = match &input.api_key {
+                Some(k) => {
+                    let validated = validate_api_key(k)?;
+                    if let Some(ref fresh) = validated {
+                        explicit_new_key = Some(fresh.clone());
+                    }
+                    validated
+                }
+                None => {
+                    if let Some(prev) = prev_ep {
+                        if normalize_endpoint_url(&prev.base_url) == base_url {
+                            prev.api_key
+                                .clone()
+                                .or_else(|| lookup_key_in(&previous, &cfg.url_api_keys, &base_url))
+                        } else {
+                            lookup_key_in(&previous, &cfg.url_api_keys, &base_url)
+                        }
+                    } else {
+                        lookup_key_in(&previous, &cfg.url_api_keys, &base_url)
+                    }
+                }
+            };
+
+            // Drop the blank fresh-install placeholder when adding a real endpoint beside it.
+            cfg.endpoints.retain(|e| {
+                e.id == id || !(e.base_url.trim().is_empty() && e.model.trim().is_empty())
+            });
+
+            if let Some(existing) = cfg.endpoints.iter_mut().find(|e| e.id == id) {
+                existing.name = name;
+                existing.base_url = base_url.clone();
+                existing.model = model;
+                existing.api_key = api_key;
+            } else {
+                if cfg.endpoints.len() >= MAX_LOCAL_ENDPOINTS {
+                    return Err(format!(
+                        "at most {MAX_LOCAL_ENDPOINTS} local endpoints are allowed"
+                    ));
+                }
+                cfg.endpoints.push(LocalEndpoint {
+                    id: id.clone(),
+                    name,
+                    base_url: base_url.clone(),
+                    model,
+                    api_key,
+                });
+            }
+
+            if let Some(fresh_key) = explicit_new_key {
+                cfg.record_url_api_key(&base_url, &fresh_key);
+            }
+
+            let should_activate = self.activate.unwrap_or(true);
+            if should_activate
+                && self.active_endpoint_id.is_none()
+                && self.active_base_url.is_none()
+            {
+                cfg.active_endpoint_id = Some(id);
+            }
+            let active_ok = cfg
+                .active_endpoint_id
+                .as_deref()
+                .is_some_and(|aid| cfg.endpoints.iter().any(|e| e.id == aid));
+            if !active_ok {
+                cfg.active_endpoint_id = Some(cfg.endpoints[0].id.clone());
+            }
+            cfg.sync_active_from_endpoint();
+        }
+
+        // 4. Targeted single-endpoint deletion (preserves its URL API key for later reuse).
+        if let Some(delete_id) = &self.delete_endpoint_id {
+            let trimmed = delete_id.trim();
+            if trimmed.is_empty() {
+                return Err("delete_endpoint_id must not be empty".into());
+            }
+            if !cfg.endpoints.iter().any(|e| e.id == trimmed) {
+                return Err(format!("no endpoint with id `{trimmed}`"));
+            }
+            if cfg.endpoints.len() <= 1 {
+                return Err("at least one local endpoint is required".into());
+            }
+            cfg.endpoints.retain(|e| e.id != trimmed);
+            if cfg.active_endpoint_id.as_deref() == Some(trimmed) {
+                cfg.active_endpoint_id = Some(cfg.endpoints[0].id.clone());
+            }
+            cfg.sync_active_from_endpoint();
+        }
+
+        // 5. Switch active endpoint by id.
         if let Some(active) = &self.active_endpoint_id {
             let trimmed = active.trim().to_string();
             if trimmed.is_empty() {
@@ -2371,14 +2700,101 @@ impl AgentConfigInput {
             cfg.sync_active_from_endpoint();
         }
 
-        if let Some(base) = &self.base_url {
-            cfg.base_url = validate_base_url(base)?;
+        // 6. Switch active endpoint directly by endpoint URL (selecting an
+        //    already-configured endpoint URL swaps in its saved config & key).
+        let mut consumed_model_for_url_swap = false;
+        if let Some(target_url_raw) = &self.active_base_url {
+            let target_url = validate_base_url(target_url_raw)?;
+            let desired_model = self
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty());
+
+            let matched_id = desired_model
+                .and_then(|m| {
+                    cfg.endpoints.iter().find(|e| {
+                        normalize_endpoint_url(&e.base_url) == target_url
+                            && e.model.eq_ignore_ascii_case(m)
+                    })
+                })
+                .or_else(|| {
+                    cfg.endpoints
+                        .iter()
+                        .find(|e| normalize_endpoint_url(&e.base_url) == target_url)
+                })
+                .map(|e| e.id.clone());
+
+            if let Some(id) = matched_id {
+                let reused_key = cfg.lookup_url_api_key(&target_url);
+                if let Some(ep) = cfg.endpoints.iter_mut().find(|e| e.id == id) {
+                    if ep.api_key.is_none() {
+                        ep.api_key = reused_key;
+                    }
+                    if let Some(m) = desired_model {
+                        if ep.model.eq_ignore_ascii_case(m) {
+                            consumed_model_for_url_swap = true;
+                        }
+                    }
+                }
+                cfg.active_endpoint_id = Some(id);
+                cfg.sync_active_from_endpoint();
+            } else if let Some(model_raw) = desired_model {
+                if let Some(stored_key) = cfg.lookup_url_api_key(&target_url) {
+                    let model_valid = validate_model(model_raw)?;
+                    cfg.endpoints
+                        .retain(|e| !(e.base_url.trim().is_empty() && e.model.trim().is_empty()));
+                    if cfg.endpoints.len() >= MAX_LOCAL_ENDPOINTS {
+                        return Err(format!(
+                            "at most {MAX_LOCAL_ENDPOINTS} local endpoints are allowed"
+                        ));
+                    }
+                    let new_id = Uuid::new_v4().to_string();
+                    let name = default_endpoint_name_from_url(&target_url, &model_valid);
+                    cfg.endpoints.push(LocalEndpoint {
+                        id: new_id.clone(),
+                        name,
+                        base_url: target_url,
+                        model: model_valid,
+                        api_key: Some(stored_key),
+                    });
+                    cfg.active_endpoint_id = Some(new_id);
+                    cfg.sync_active_from_endpoint();
+                    consumed_model_for_url_swap = true;
+                } else {
+                    return Err(format!("no saved endpoint with base_url `{target_url}`"));
+                }
+            } else {
+                return Err(format!("no saved endpoint with base_url `{target_url}`"));
+            }
         }
-        if let Some(model) = &self.model {
-            cfg.model = validate_model(model)?;
+
+        // 7. Flat field merges on the active endpoint (backwards-compatible path).
+        let previous_active_url = normalize_endpoint_url(&cfg.base_url);
+        if let Some(base) = &self.base_url {
+            let validated = validate_base_url(base)?;
+            let url_changed = !previous_active_url.is_empty() && previous_active_url != validated;
+            cfg.base_url = validated.clone();
+            if url_changed && self.api_key.is_none() {
+                // Switching base_url directly pulls the stored key for the new
+                // endpoint URL instead of carrying over the old provider's key.
+                cfg.api_key = cfg.lookup_url_api_key(&validated);
+            } else if self.api_key.is_none() && cfg.api_key.is_none() {
+                cfg.api_key = cfg.lookup_url_api_key(&validated);
+            }
+        }
+        if !consumed_model_for_url_swap {
+            if let Some(model) = &self.model {
+                cfg.model = validate_model(model)?;
+            }
         }
         if let Some(key) = &self.api_key {
-            cfg.api_key = validate_api_key(key)?;
+            let validated = validate_api_key(key)?;
+            cfg.api_key = validated.clone();
+            if let Some(fresh) = validated {
+                let active_url = cfg.base_url.clone();
+                cfg.record_url_api_key(&active_url, &fresh);
+            }
         }
 
         cfg.sync_endpoint_from_active();
@@ -3142,9 +3558,42 @@ impl AgentRunner {
     /// `/chat/completions` POST so operators can confirm reachability and JSON
     /// compliance before starting a task.
     pub async fn probe_config_health(&self) -> AgentConfigHealth {
+        self.probe_config_health_for(None).await
+    }
+
+    /// Probes either a specific saved endpoint (`endpoint_id = Some(...)`) or
+    /// the active endpoint (`endpoint_id = None`).
+    pub async fn probe_config_health_for(&self, endpoint_id: Option<&str>) -> AgentConfigHealth {
         let cfg = AgentConfig::load(&self.data_root);
-        let base_url = cfg.base_url.trim().trim_end_matches('/').to_string();
-        let model = cfg.model.trim().to_string();
+        let (base_url, model, api_key) =
+            if let Some(target_id) = endpoint_id.map(str::trim).filter(|s| !s.is_empty()) {
+                match cfg.endpoints.iter().find(|e| e.id == target_id) {
+                    Some(ep) => (
+                        ep.base_url.trim().trim_end_matches('/').to_string(),
+                        ep.model.trim().to_string(),
+                        ep.api_key
+                            .clone()
+                            .or_else(|| cfg.lookup_url_api_key(&ep.base_url)),
+                    ),
+                    None => {
+                        return AgentConfigHealth {
+                            reachable: false,
+                            configured: false,
+                            base_url: String::new(),
+                            model: String::new(),
+                            status_code: None,
+                            latency_ms: 0,
+                            error: Some(format!("No saved endpoint found with id `{target_id}`.")),
+                        };
+                    }
+                }
+            } else {
+                (
+                    cfg.base_url.trim().trim_end_matches('/').to_string(),
+                    cfg.model.trim().to_string(),
+                    cfg.api_key.clone(),
+                )
+            };
         if base_url.is_empty() || model.is_empty() {
             return AgentConfigHealth {
                 reachable: false,
@@ -3189,12 +3638,7 @@ impl AgentRunner {
             "max_tokens": 1,
         });
         let mut req = client.post(&url).json(&payload);
-        if let Some(key) = cfg
-            .api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-        {
+        if let Some(key) = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
             req = req.bearer_auth(key);
         }
 
@@ -4650,6 +5094,178 @@ mod tests {
         .is_err());
     }
 
+    #[test]
+    fn per_url_api_keys_reuse_rotate_and_never_leak_across_providers() {
+        let mut cfg = AgentConfig::default();
+
+        // 1. Save OpenRouter and OpenAI endpoints with distinct API keys.
+        AgentConfigInput {
+            upsert_endpoint: Some(LocalEndpointInput {
+                id: Some("or-claude".into()),
+                name: "OpenRouter Claude".into(),
+                base_url: "https://OpenRouter.AI/api/v1/".into(),
+                model: "anthropic/claude-sonnet-4".into(),
+                api_key: Some("sk-or-secret-1".into()),
+            }),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+
+        AgentConfigInput {
+            upsert_endpoint: Some(LocalEndpointInput {
+                id: Some("oai-4o".into()),
+                name: "OpenAI 4o".into(),
+                base_url: "https://api.openai.com/v1".into(),
+                model: "gpt-4o".into(),
+                api_key: Some("sk-openai-secret-2".into()),
+            }),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+
+        assert_eq!(cfg.endpoints.len(), 2);
+        assert_eq!(cfg.active_endpoint_id.as_deref(), Some("oai-4o"));
+        assert_eq!(
+            cfg.view().configured_key_urls,
+            vec![
+                "https://api.openai.com/v1".to_string(),
+                "https://openrouter.ai/api/v1".to_string()
+            ]
+        );
+
+        // 2. Adding a second model on OpenRouter WITHOUT passing api_key
+        //    reuses the key already configured for https://openrouter.ai/api/v1.
+        AgentConfigInput {
+            upsert_endpoint: Some(LocalEndpointInput {
+                id: Some("or-qwen".into()),
+                name: "OpenRouter Qwen VL".into(),
+                base_url: "https://openrouter.ai/api/v1".into(),
+                model: "qwen/qwen2.5-vl-72b".into(),
+                api_key: None,
+            }),
+            activate: Some(false),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        assert_eq!(
+            cfg.active_endpoint_id.as_deref(),
+            Some("oai-4o"),
+            "activate=false must not disturb active endpoint"
+        );
+        let qwen = cfg.endpoints.iter().find(|e| e.id == "or-qwen").unwrap();
+        assert_eq!(qwen.api_key.as_deref(), Some("sk-or-secret-1"));
+
+        // 3. Swapping directly by alternate endpoint URL selects that config + key.
+        AgentConfigInput {
+            active_base_url: Some("https://openrouter.ai/api/v1/".into()),
+            model: Some("qwen/qwen2.5-vl-72b".into()),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        assert_eq!(cfg.active_endpoint_id.as_deref(), Some("or-qwen"));
+        assert_eq!(cfg.model, "qwen/qwen2.5-vl-72b");
+        assert_eq!(cfg.api_key.as_deref(), Some("sk-or-secret-1"));
+
+        // 4. Changing an endpoint's base_url to another provider swaps in the
+        //    target URL's stored key instead of leaking the old provider's key.
+        AgentConfigInput {
+            upsert_endpoint: Some(LocalEndpointInput {
+                id: Some("or-qwen".into()),
+                name: "Switched to OpenAI".into(),
+                base_url: "https://api.openai.com/v1".into(),
+                model: "gpt-4.1-mini".into(),
+                api_key: None,
+            }),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        assert_eq!(cfg.api_key.as_deref(), Some("sk-openai-secret-2"));
+
+        // Switching to a brand-new keyless local URL must NOT carry over OpenAI's key.
+        AgentConfigInput {
+            base_url: Some("http://127.0.0.1:11434/v1".into()),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        assert_eq!(cfg.api_key, None);
+
+        // 5. Rotating OpenRouter's key updates sibling endpoints sharing the previous key.
+        AgentConfigInput {
+            upsert_endpoint: Some(LocalEndpointInput {
+                id: Some("or-extra".into()),
+                name: "OpenRouter Extra".into(),
+                base_url: "https://openrouter.ai/api/v1".into(),
+                model: "google/gemini-2.5-pro".into(),
+                api_key: None,
+            }),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        AgentConfigInput {
+            upsert_endpoint: Some(LocalEndpointInput {
+                id: Some("or-claude".into()),
+                name: "OpenRouter Claude".into(),
+                base_url: "https://openrouter.ai/api/v1".into(),
+                model: "anthropic/claude-sonnet-4".into(),
+                api_key: Some("sk-or-rotated-99".into()),
+            }),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        let extra = cfg.endpoints.iter().find(|e| e.id == "or-extra").unwrap();
+        assert_eq!(extra.api_key.as_deref(), Some("sk-or-rotated-99"));
+
+        // 6. Deleting an endpoint keeps its URL key ready for future reuse unless forgotten.
+        AgentConfigInput {
+            delete_endpoint_id: Some("oai-4o".into()),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        assert!(cfg
+            .view()
+            .configured_key_urls
+            .contains(&"https://api.openai.com/v1".to_string()));
+
+        // Swapping back to https://api.openai.com/v1 + model auto-creates with saved key!
+        AgentConfigInput {
+            active_base_url: Some("https://api.openai.com/v1".into()),
+            model: Some("gpt-4o-mini".into()),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        assert_eq!(cfg.base_url, "https://api.openai.com/v1");
+        assert_eq!(cfg.model, "gpt-4o-mini");
+        assert_eq!(cfg.api_key.as_deref(), Some("sk-openai-secret-2"));
+
+        // 7. Explicitly forgetting a URL key purges it from both map and endpoints.
+        AgentConfigInput {
+            forget_key_url: Some("https://api.openai.com/v1".into()),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .unwrap();
+        assert_eq!(cfg.api_key, None);
+        assert!(!cfg
+            .view()
+            .configured_key_urls
+            .contains(&"https://api.openai.com/v1".to_string()));
+
+        // No secret ever leaks in view JSON.
+        let view_json = serde_json::to_string(&cfg.view()).unwrap();
+        assert!(!view_json.contains("sk-or-"));
+        assert!(!view_json.contains("sk-openai-"));
+    }
+
     // ---- the spec ----
 
     #[test]
@@ -5255,6 +5871,7 @@ mod tests {
                 api_key: None,
                 endpoints: vec![],
                 active_endpoint_id: None,
+                url_api_keys: std::collections::BTreeMap::new(),
             },
             vec![],
         );

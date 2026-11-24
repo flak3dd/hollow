@@ -80,6 +80,15 @@ struct AgentsView: View {
 
     // MARK: - Local agent state
 
+    private static let endpointUrlTemplates: [(label: String, baseUrl: String, suggestedModel: String)] = [
+        ("OpenRouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4"),
+        ("OpenAI", "https://api.openai.com/v1", "gpt-4o"),
+        ("BytePlus ModelArk", "https://ark.ap-southeast.bytepluses.com/api/v3", ""),
+        ("Ollama (Local)", "http://127.0.0.1:11434/v1", "qwen2.5-vl:32b"),
+        ("LM Studio (Local)", "http://127.0.0.1:1234/v1", ""),
+        ("vLLM (Local)", "http://127.0.0.1:8000/v1", ""),
+    ]
+
     @State private var agentModelInput: String = ""
     @State private var agentBaseUrlInput: String = ""
     @State private var agentApiKeyInput: String = ""
@@ -92,6 +101,25 @@ struct AgentsView: View {
     @FocusState private var agentKeyFocused: Bool
     @FocusState private var buKeyFocused: Bool
     @FocusState private var buTaskFocused: Bool
+
+    private var baseUrlHasStoredKey: Bool {
+        model.agentConfig?.hasStoredKey(forBaseUrl: agentBaseUrlInput) ?? false
+    }
+
+    private var editingEndpointHasStoredKey: Bool {
+        guard let editingId = editingEndpointId,
+              let ep = model.agentConfig?.endpoints.first(where: { $0.id == editingId }) else {
+            return false
+        }
+        return ep.hasApiKey
+    }
+
+    private var configuredSavedEndpoints: [LocalEndpointView] {
+        (model.agentConfig?.endpoints ?? []).filter {
+            !$0.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !$0.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
 
     private var selectedPreset: Binding<AgentPreset>? {
         guard let id = selectedPresetId,
@@ -272,6 +300,45 @@ struct AgentsView: View {
                             .tracking(0.6)
                             .foregroundStyle(Palette.textFaint)
                         Spacer(minLength: 8)
+                        if configuredSavedEndpoints.count > 1 {
+                            Menu {
+                                ForEach(configuredSavedEndpoints) { ep in
+                                    let isCurrent = ep.id == model.agentConfig?.activeEndpointId
+                                    Button {
+                                        guard !isCurrent else { return }
+                                        selectActiveEndpoint(id: ep.id)
+                                    } label: {
+                                        let keyTag = ep.hasApiKey ? " · Key ready" : ""
+                                        let labelText = "\(ep.name) — \(ep.model) (\(ep.baseUrl))\(keyTag)"
+                                        if isCurrent {
+                                            Label(labelText, systemImage: "checkmark")
+                                        } else {
+                                            Text(labelText)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.system(.caption, weight: .semibold))
+                                    Text("Quick swap")
+                                        .font(Typo.monoSmall)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Palette.accent.opacity(0.14))
+                                .foregroundStyle(Palette.accent)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(Palette.accent.opacity(0.35), lineWidth: 1)
+                                )
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .disabled(!model.serverState.isRunning)
+                            .help("Swap active LLM config to any saved endpoint URL")
+                        }
                         let hasKey = model.agentConfig?.hasApiKey
                         HStack(spacing: 6) {
                             StatusDot(color: hasKey == true ? Palette.live : Palette.textFaint, size: 6)
@@ -286,6 +353,8 @@ struct AgentsView: View {
                             ForEach(endpoints) { ep in
                                 let isActive = ep.id == model.agentConfig?.activeEndpointId
                                 let isEditing = editingEndpointId == ep.id
+                                let epHealth = model.endpointHealthById[ep.id]
+                                let isProbingThis = model.checkingEndpointHealthIds.contains(ep.id)
                                 HStack(spacing: 10) {
                                     StatusDot(
                                         color: isActive ? Palette.live : Palette.textFaint,
@@ -304,6 +373,14 @@ struct AgentsView: View {
                                             )
                                             if ep.hasApiKey {
                                                 PillBadge(text: "KEY STORED", tint: Palette.live)
+                                            }
+                                            if let epHealth {
+                                                PillBadge(
+                                                    text: epHealth.reachable
+                                                        ? "OK · \(epHealth.latencyMs) ms"
+                                                        : (epHealth.statusCode.map { "HTTP \($0)" } ?? "OFFLINE"),
+                                                    tint: epHealth.reachable ? Palette.live : Palette.failed
+                                                )
                                             }
                                             if isEditing {
                                                 PillBadge(text: "EDITING", tint: Palette.accent)
@@ -328,7 +405,33 @@ struct AgentsView: View {
                                             .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
                                             .disabled(!model.serverState.isRunning)
                                             .accessibilityLabel("Set \(ep.name) as active endpoint")
-                                            .help("Set this endpoint as active")
+                                            .help("Swap active LLM to this saved config")
+                                        }
+
+                                        if !ep.baseUrl.isEmpty && !ep.model.isEmpty {
+                                            Button {
+                                                Task { await model.checkAgentConfigHealth(endpointId: ep.id) }
+                                            } label: {
+                                                if isProbingThis {
+                                                    ProgressView().scaleEffect(0.5).frame(width: 11, height: 11)
+                                                } else {
+                                                    Label("Test", systemImage: "antenna.radiowaves.left.and.right")
+                                                }
+                                            }
+                                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                                            .disabled(!model.serverState.isRunning || isProbingThis)
+                                            .accessibilityLabel("Test endpoint \(ep.name)")
+                                            .help("Probe this endpoint directly without changing the active LLM")
+
+                                            Button {
+                                                beginNewEndpoint(forBaseUrl: ep.baseUrl)
+                                            } label: {
+                                                Label("Add model", systemImage: "plus.square.on.square")
+                                            }
+                                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                                            .disabled(!model.serverState.isRunning)
+                                            .accessibilityLabel("Add another model on \(ep.baseUrl)")
+                                            .help("Create another saved config on this endpoint URL reusing its stored API key")
                                         }
 
                                         Button {
@@ -349,7 +452,7 @@ struct AgentsView: View {
                                         .disabled(endpoints.count <= 1 || !model.serverState.isRunning)
                                         .help(endpoints.count <= 1
                                               ? "Keep at least one endpoint"
-                                              : "Remove this saved endpoint")
+                                              : "Remove this saved endpoint (its URL API key remains reusable)")
                                     }
                                 }
                                 .padding(.horizontal, 11)
@@ -372,6 +475,90 @@ struct AgentsView: View {
                             .foregroundStyle(Palette.textDim)
                     }
 
+                    if let keyUrls = model.agentConfig?.configuredKeyUrls, !keyUrls.isEmpty {
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "key.fill")
+                                    .font(.system(.caption2))
+                                    .foregroundStyle(Palette.live)
+                                Text("CONFIGURED ENDPOINT URLS (API KEY SAVED)")
+                                    .font(Typo.monoSmall)
+                                    .tracking(0.6)
+                                    .foregroundStyle(Palette.textFaint)
+                                Spacer(minLength: 0)
+                            }
+
+                            VStack(spacing: 6) {
+                                ForEach(keyUrls, id: \.self) { url in
+                                    let matchingEndpoints = configuredSavedEndpoints.filter {
+                                        normalizeAgentEndpointUrl($0.baseUrl) == normalizeAgentEndpointUrl(url)
+                                    }
+                                    let isActiveUrl = normalizeAgentEndpointUrl(model.agentConfig?.baseUrl ?? "") == normalizeAgentEndpointUrl(url)
+                                    HStack(spacing: 8) {
+                                        StatusDot(color: isActiveUrl ? Palette.live : Palette.accent, size: 6)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(url)
+                                                .font(Typo.monoSmall)
+                                                .foregroundStyle(Palette.text)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                            Text(
+                                                matchingEndpoints.isEmpty
+                                                    ? "Stored API key ready — select to create a config without re-entering the key"
+                                                    : "\(matchingEndpoints.count) saved config\(matchingEndpoints.count == 1 ? "" : "s") · \(matchingEndpoints.map(\.model).joined(separator: ", "))"
+                                            )
+                                            .font(Typo.monoSmall)
+                                            .foregroundStyle(Palette.textFaint)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        }
+                                        Spacer(minLength: 8)
+
+                                        if !matchingEndpoints.isEmpty && !isActiveUrl {
+                                            Button {
+                                                selectActiveEndpointUrl(url)
+                                            } label: {
+                                                Label("Swap", systemImage: "arrow.triangle.2.circlepath")
+                                            }
+                                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+                                            .disabled(!model.serverState.isRunning)
+                                            .help("Switch active agent LLM to this configured endpoint URL")
+                                        }
+
+                                        Button {
+                                            beginNewEndpoint(forBaseUrl: url)
+                                        } label: {
+                                            Label("Use URL", systemImage: "plus")
+                                        }
+                                        .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                                        .disabled(!model.serverState.isRunning)
+                                        .help("Create a new model config on this URL reusing its stored API key")
+
+                                        Button {
+                                            Task {
+                                                await model.forgetAgentKeyUrl(url)
+                                                applyAgentConfigToForm()
+                                            }
+                                        } label: {
+                                            Label("Forget key", systemImage: "key.slash")
+                                        }
+                                        .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                                        .disabled(!model.serverState.isRunning)
+                                        .help("Remove the saved API key for this endpoint URL")
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(Palette.elevated.opacity(0.35))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(isActiveUrl ? Palette.live.opacity(0.35) : Palette.stroke, lineWidth: 1)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                }
+                            }
+                        }
+                    }
+
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
                     HStack(spacing: 8) {
@@ -383,6 +570,9 @@ struct AgentsView: View {
                             text: editingEndpointId == nil ? "CREATE" : "EDITING",
                             tint: Palette.accent
                         )
+                        if baseUrlHasStoredKey {
+                            PillBadge(text: "KEY READY FOR URL", tint: Palette.live)
+                        }
                         Spacer(minLength: 0)
                     }
 
@@ -393,7 +583,7 @@ struct AgentsView: View {
                                 Text("Name")
                                     .font(Typo.small)
                                     .foregroundStyle(Palette.textDim)
-                                MonoField(placeholder: "e.g. GX10 Venus", text: $agentEndpointNameInput)
+                                MonoField(placeholder: "e.g. OpenRouter Sonnet", text: $agentEndpointNameInput)
                                     .accessibilityLabel("Endpoint name")
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -402,7 +592,7 @@ struct AgentsView: View {
                                 Text("Model")
                                     .font(Typo.small)
                                     .foregroundStyle(Palette.textDim)
-                                MonoField(placeholder: "e.g. UI-Venus", text: $agentModelInput)
+                                MonoField(placeholder: "e.g. anthropic/claude-sonnet-4", text: $agentModelInput)
                                     .accessibilityLabel("Model name")
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -410,10 +600,52 @@ struct AgentsView: View {
 
                         HStack(alignment: .top, spacing: 12) {
                             VStack(alignment: .leading, spacing: 5) {
-                                Text("Base URL")
-                                    .font(Typo.small)
-                                    .foregroundStyle(Palette.textDim)
-                                MonoField(placeholder: "https://api.openai.com/v1", text: $agentBaseUrlInput)
+                                HStack(spacing: 6) {
+                                    Text("Base URL")
+                                        .font(Typo.small)
+                                        .foregroundStyle(Palette.textDim)
+                                    Spacer(minLength: 4)
+                                    Menu {
+                                        if let keyUrls = model.agentConfig?.configuredKeyUrls, !keyUrls.isEmpty {
+                                            Section("Configured URLs (API key saved)") {
+                                                ForEach(keyUrls, id: \.self) { url in
+                                                    Button {
+                                                        applyConfiguredBaseUrl(url)
+                                                    } label: {
+                                                        Label(url, systemImage: "key.fill")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Section("Provider templates") {
+                                            ForEach(Self.endpointUrlTemplates, id: \.baseUrl) { tpl in
+                                                Button {
+                                                    agentBaseUrlInput = tpl.baseUrl
+                                                    if agentEndpointNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                                        agentEndpointNameInput = tpl.label
+                                                    }
+                                                    if agentModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !tpl.suggestedModel.isEmpty {
+                                                        agentModelInput = tpl.suggestedModel
+                                                    }
+                                                } label: {
+                                                    Text("\(tpl.label) — \(tpl.baseUrl)")
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "link")
+                                                .font(.system(.caption2))
+                                            Text("Pick URL")
+                                                .font(Typo.monoSmall)
+                                        }
+                                        .foregroundStyle(Palette.accent)
+                                    }
+                                    .menuStyle(.borderlessButton)
+                                    .menuIndicator(.hidden)
+                                    .help("Pick an endpoint URL you already configured an API key for, or a provider template")
+                                }
+                                MonoField(placeholder: "https://openrouter.ai/api/v1", text: $agentBaseUrlInput)
                                     .accessibilityLabel("Endpoint base URL")
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -423,14 +655,17 @@ struct AgentsView: View {
                                     .font(Typo.small)
                                     .foregroundStyle(Palette.textDim)
                                 HStack(spacing: 8) {
+                                    let keyPlaceholder = baseUrlHasStoredKey
+                                        ? "Stored key ready — leave blank to reuse"
+                                        : "Optional for local servers; write-only"
                                     if showAgentKey {
-                                        TextField("Leave blank to keep stored key", text: $agentApiKeyInput)
+                                        TextField(keyPlaceholder, text: $agentApiKeyInput)
                                             .textFieldStyle(.plain)
                                             .focused($agentKeyFocused)
                                             .font(Typo.mono)
                                             .foregroundStyle(Palette.text)
                                     } else {
-                                        SecureField("Leave blank to keep stored key", text: $agentApiKeyInput)
+                                        SecureField(keyPlaceholder, text: $agentApiKeyInput)
                                             .textFieldStyle(.plain)
                                             .focused($agentKeyFocused)
                                             .font(Typo.mono)
@@ -452,32 +687,69 @@ struct AgentsView: View {
                                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(agentKeyFocused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
+                                        .strokeBorder(
+                                            agentKeyFocused
+                                                ? Palette.accent
+                                                : (baseUrlHasStoredKey ? Palette.live.opacity(0.45) : Palette.strokeStrong),
+                                            lineWidth: 1
+                                        )
                                 )
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
 
-                    Text("Stored keys are never echoed back. Leave API Key blank when editing to preserve the existing key.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if baseUrlHasStoredKey && agentApiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.system(.caption))
+                                .foregroundStyle(Palette.live)
+                            Text("An API key is already stored for this endpoint URL. Leave API Key blank to reuse it automatically, or enter a new key to rotate it.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.live)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        Text("Stored keys are write-only and remembered per endpoint URL, so you can swap to alternate configured URLs or add models without re-entering keys.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textFaint)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
 
                     HStack(spacing: 10) {
                         Button {
-                            saveAgentConfig()
+                            saveAgentConfig(asNew: editingEndpointId == nil, activate: true)
                         } label: {
                             Label(
-                                editingEndpointId == nil ? "Add endpoint" : "Save endpoint",
+                                editingEndpointId == nil ? "Save & activate" : "Save changes",
                                 systemImage: editingEndpointId == nil ? "plus" : "checkmark"
                             )
                         }
                         .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
                         .disabled(!model.serverState.isRunning)
                         .help(model.serverState.isRunning
-                              ? "Write endpoints to agent.json under the data directory"
+                              ? "Save this LLM config to agent.json and make it active"
                               : "Start the server to save agent configuration")
+
+                        if editingEndpointId != nil {
+                            Button {
+                                saveAgentConfig(asNew: true, activate: true)
+                            } label: {
+                                Label("Save as new", systemImage: "plus.square.on.square")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                            .disabled(!model.serverState.isRunning)
+                            .help("Save the current fields as a separate saved config without overwriting the selected endpoint")
+                        } else {
+                            Button {
+                                saveAgentConfig(asNew: true, activate: false)
+                            } label: {
+                                Label("Save to library", systemImage: "tray.and.arrow.down")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                            .disabled(!model.serverState.isRunning)
+                            .help("Save to your endpoint library without switching the active LLM")
+                        }
 
                         Button {
                             beginNewEndpoint()
@@ -489,6 +761,17 @@ struct AgentsView: View {
                         }
                         .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
                         .disabled(!model.serverState.isRunning)
+
+                        if editingEndpointHasStoredKey {
+                            Button {
+                                clearEditingEndpointKey()
+                            } label: {
+                                Label("Clear key", systemImage: "key.slash")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                            .disabled(!model.serverState.isRunning)
+                            .help("Clear the API key stored on this endpoint")
+                        }
 
                         Button {
                             Task { await model.checkAgentConfigHealth() }
@@ -1303,12 +1586,21 @@ struct AgentsView: View {
         agentApiKeyInput = ""
     }
 
-    private func beginNewEndpoint() {
+    private func beginNewEndpoint(forBaseUrl presetUrl: String? = nil) {
         editingEndpointId = nil
         agentEndpointNameInput = ""
         agentModelInput = ""
-        agentBaseUrlInput = "http://"
+        agentBaseUrlInput = presetUrl ?? "https://"
         agentApiKeyInput = ""
+    }
+
+    private func applyConfiguredBaseUrl(_ url: String) {
+        agentBaseUrlInput = url
+        agentApiKeyInput = ""
+        if agentEndpointNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let host = URL(string: url)?.host {
+            agentEndpointNameInput = host
+        }
     }
 
     private func selectActiveEndpoint(id: String) {
@@ -1318,23 +1610,45 @@ struct AgentsView: View {
         }
     }
 
-    private func deleteEndpoint(id: String) {
-        guard let cfg = model.agentConfig else { return }
-        let remaining = cfg.endpoints.filter { $0.id != id }
-        guard !remaining.isEmpty else { return }
-        let inputs = remaining.map {
-            LocalEndpointInput(id: $0.id, name: $0.name, baseUrl: $0.baseUrl, model: $0.model, apiKey: nil)
-        }
-        let nextActive = (cfg.activeEndpointId == id)
-            ? remaining.first?.id
-            : cfg.activeEndpointId
+    private func selectActiveEndpointUrl(_ baseUrl: String) {
         Task {
-            await model.saveAgentEndpoints(endpoints: inputs, activeEndpointId: nextActive)
+            await model.setActiveAgentEndpoint(baseUrl: baseUrl)
             applyAgentConfigToForm()
         }
     }
 
-    private func saveAgentConfig() {
+    private func deleteEndpoint(id: String) {
+        Task {
+            await model.deleteAgentEndpoint(id: id)
+            applyAgentConfigToForm()
+        }
+    }
+
+    private func clearEditingEndpointKey() {
+        guard let editingId = editingEndpointId,
+              let ep = model.agentConfig?.endpoints.first(where: { $0.id == editingId }) else {
+            return
+        }
+        let payload = LocalEndpointInput(
+            id: ep.id,
+            name: ep.name,
+            baseUrl: ep.baseUrl,
+            model: ep.model,
+            apiKey: ""
+        )
+        Task {
+            let ok = await model.upsertAgentEndpoint(
+                payload,
+                activate: model.agentConfig?.activeEndpointId == ep.id
+            )
+            if ok {
+                applyAgentConfigToForm()
+                agentApiKeyInput = ""
+            }
+        }
+    }
+
+    private func saveAgentConfig(asNew: Bool = false, activate: Bool = true) {
         let name = agentEndpointNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let modelName = agentModelInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = agentBaseUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1343,33 +1657,24 @@ struct AgentsView: View {
             return
         }
 
+        let trimmedKey = agentApiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetId: String? = asNew ? nil : editingEndpointId
+        let payload = LocalEndpointInput(
+            id: targetId,
+            name: name,
+            baseUrl: base,
+            model: modelName,
+            apiKey: trimmedKey.isEmpty ? nil : trimmedKey
+        )
+
         Task {
-            var list: [LocalEndpointInput] = (model.agentConfig?.endpoints ?? []).map {
-                LocalEndpointInput(id: $0.id, name: $0.name, baseUrl: $0.baseUrl, model: $0.model, apiKey: nil)
-            }
-            if let editingId = editingEndpointId,
-               let idx = list.firstIndex(where: { $0.id == editingId }) {
-                list[idx] = LocalEndpointInput(
-                    id: editingId,
-                    name: name,
-                    baseUrl: base,
-                    model: modelName,
-                    apiKey: agentApiKeyInput.isEmpty ? nil : agentApiKeyInput
-                )
-                await model.saveAgentEndpoints(endpoints: list, activeEndpointId: editingId)
+            let ok = await model.upsertAgentEndpoint(payload, activate: activate)
+            guard ok else { return }
+            if activate {
+                applyAgentConfigToForm()
             } else {
-                let newId = UUID().uuidString
-                list.append(LocalEndpointInput(
-                    id: newId,
-                    name: name,
-                    baseUrl: base,
-                    model: modelName,
-                    apiKey: agentApiKeyInput.isEmpty ? nil : agentApiKeyInput
-                ))
-                await model.saveAgentEndpoints(endpoints: list, activeEndpointId: newId)
-                editingEndpointId = newId
+                beginNewEndpoint()
             }
-            applyAgentConfigToForm()
             agentApiKeyInput = ""
         }
     }

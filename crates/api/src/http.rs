@@ -1675,12 +1675,26 @@ async fn overlay_run(State(s): State<AppState>, Json(body): Json<OverlayRunHttpB
     Json(result).into_response()
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+struct AgentHealthQuery {
+    #[serde(default)]
+    endpoint_id: Option<String>,
+}
+
 async fn get_agent_config(State(s): State<AppState>) -> Response {
     Json(s.agents.config()).into_response()
 }
 
-async fn get_agent_config_health(State(s): State<AppState>) -> Response {
-    Json(s.agents.probe_config_health().await).into_response()
+async fn get_agent_config_health(
+    State(s): State<AppState>,
+    Query(query): Query<AgentHealthQuery>,
+) -> Response {
+    Json(
+        s.agents
+            .probe_config_health_for(query.endpoint_id.as_deref())
+            .await,
+    )
+    .into_response()
 }
 
 /// Replaces parts of the agent's model configuration.
@@ -3955,7 +3969,68 @@ mod agent_route_tests {
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["model"], "UI-Venus");
         assert_eq!(v["has_api_key"], true);
+        assert_eq!(
+            v["configured_key_urls"],
+            serde_json::json!(["http://gx10.local:8002/v1"])
+        );
         assert!(!body.contains("sk-one"), "{body}");
+
+        // Adding a second model on http://gx10.local:8002/v1 without api_key
+        // reuses the configured key, and swapping by active_base_url works.
+        let (status, body) = send(
+            addr,
+            "PUT",
+            "/agent/config",
+            &auth,
+            Some(&serde_json::json!({
+                "upsert_endpoint": {
+                    "id": "gx10-fast",
+                    "name": "GX10 Fast",
+                    "base_url": "http://gx10.local:8002/v1/",
+                    "model": "qwen2.5-vl-7b"
+                },
+                "activate": false
+            })),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["active_endpoint_id"], "gx10");
+        let fast = v["endpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "gx10-fast")
+            .unwrap();
+        assert_eq!(fast["has_api_key"], true);
+        assert!(!body.contains("sk-one"), "{body}");
+
+        let (status, body) = send(
+            addr,
+            "PUT",
+            "/agent/config",
+            &auth,
+            Some(&serde_json::json!({
+                "active_base_url": "http://192.168.1.50:11434/v1"
+            })),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["active_endpoint_id"], "ollama");
+        assert_eq!(v["model"], "llama3.2");
+
+        // Targeted health probe for an unknown endpoint returns a clear diagnostic.
+        let (status, body) = get(
+            addr,
+            &[("authorization", &auth)],
+            "/agent/config/health?endpoint_id=missing-ep",
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let h: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(h["configured"], false);
+        assert_eq!(h["reachable"], false);
 
         handle.shutdown().await;
     }
