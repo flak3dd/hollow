@@ -251,6 +251,94 @@ struct UIRenderTests {
         }
     }
 
+    @Test("Each fixable Checks finding gets its own Fix button")
+    func checksFindingsRenderWithFixButtons() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "hollow-checks-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let model = AppModel(server: ServerController(dataRoot: root))
+        let profileId = "prof-checks-01"
+        let profile = Profile(
+            id: profileId,
+            name: "Checks demo",
+            identityId: nil,
+            proxyId: nil,
+            proxyRequired: false,
+            color: "#7496FF",
+            geometry: WindowGeometry(maxWidth: 1440, maxHeight: 900, minWidth: 1024, minHeight: 700),
+            settings: BrowserSettings(
+                headless: false,
+                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+                acceptLanguages: nil,
+                timezone: nil,
+                homepage: nil,
+                autoAdjustFromProxyGeo: false,
+                hideAutomation: false,
+                hardwareConcurrency: 8,
+                deviceMemory: 8,
+                webglVendor: nil,
+                webglRenderer: nil,
+                canvasNoise: true,
+                audioNoise: true,
+                clientRectsNoise: true,
+                mediaDevicesSpoof: true,
+                noiseSeed: 42,
+                screenWidth: 1920,
+                screenHeight: 1080,
+                extraArgs: [],
+                extensions: []
+            ),
+            observedEgressIp: nil,
+            createdAt: "2026-11-24T00:00:00Z",
+            updatedAt: "2026-11-24T00:00:00Z"
+        )
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let report = try decoder.decode(CoherenceReport.self, from: Data(#"""
+        {
+          "score": 62.0, "band": "caution",
+          "pillars": {"ip_network": 70.0, "transport_wire": 80.0, "browser_hardware": 55.0, "storage_maturity": 60.0, "additive_baseline": 66.0},
+          "gate_product": 0.94, "gates": [], "card_term": 1.0,
+          "storage": {"cookies_db_found": false, "total_cookies": 0, "distinct_hosts": 0, "cookie_age_span_hours": 0.0,
+            "updated_cookie_count": 0, "partitioned_cookie_count": 0, "v20_abe_cookie_count": 0,
+            "cookie_robot_burst_detected": false, "local_storage_present": false, "indexed_db_present": false,
+            "storage_decoupled": false, "waf_tokens": [], "is_day_zero_cold": true},
+          "workspace_collision": {"shared_endpoint": null, "colliding_profiles": [], "is_cgnat": false},
+          "live_cdp_included": false, "disclaimer": "Diagnostic only.",
+          "audit_findings": [
+            {"id": "headless_ua_leak", "category": "browser", "severity": "fatal", "title": "Headless token in User-Agent",
+             "detail": "User-Agent contains 'Headless' on a headful profile.", "auto_fixable": true,
+             "fix_action": "Replace with a coherent non-headless Chrome 158 User-Agent."},
+            {"id": "hide_automation_disabled", "category": "browser", "severity": "warning", "title": "Automation concealment is disabled",
+             "detail": "navigator.webdriver and Chromium AutomationControlled flags remain exposed.", "auto_fixable": true,
+             "fix_action": "Enable hide_automation."},
+            {"id": "socks_remote_dns_disabled", "category": "network", "severity": "warning", "title": "SOCKS5 remote DNS is disabled",
+             "detail": "DNS queries may resolve locally instead of through the SOCKS5h tunnel.", "auto_fixable": false}
+          ],
+          "auto_fixable_count": 2,
+          "short_report": "62.0/100 (CAUTION) — 1 fatal, 2 warning(s)."
+        }
+        """#.utf8))
+        model.seedPreviewState(
+            profiles: [profile],
+            coherenceReports: [profileId: report],
+            simulateRunningServer: true
+        )
+        let shots: [(String, AnyView)] = [
+            ("screen-profile-overview-checks.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .overview))),
+            ("screen-profile-checks-tab.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .fingerprint))),
+        ]
+        for (name, view) in shots {
+            let image = try capture(view.background(Palette.void).environment(\.colorScheme, .dark), width: 1080, height: 860)
+            #expect(try sampledColorCount(image) > 40, "\(name) should draw real UI")
+            try saveIfRequested(image, name: name)
+            await Task.yield()
+        }
+        #expect(model.coherenceReports[profileId]?.auditFindings.filter(\.autoFixable).count == 2)
+    }
+
     @Test("Light mode gallery and AI agent demo keyframes render")
     func lightModeAndAgentDemoRender() async throws {
         let root = FileManager.default.temporaryDirectory

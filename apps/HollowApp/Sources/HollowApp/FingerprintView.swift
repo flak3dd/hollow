@@ -177,6 +177,12 @@ struct FingerprintView: View {
     var isPurgingWaf: Bool = false
     var onAuditCoherence: (() -> Void)? = nil
     var onFixCoherence: (() -> Void)? = nil
+    /// Repairs one finding. Shown as a Fix button on each auto-fixable finding.
+    var onFixFinding: ((CoherenceAuditFinding) -> Void)? = nil
+    /// The finding being fixed right now, if a single fix is running.
+    var fixingFindingId: String? = nil
+    /// Why fixes are unavailable (unsaved edits, server stopped); nil when they can run.
+    var fixDisabledReason: String? = nil
     var onPurgeWafTokens: (() -> Void)? = nil
 
     @State private var showAllChecks = false
@@ -275,14 +281,16 @@ struct FingerprintView: View {
                                     onFixCoherence()
                                 } label: {
                                     Label(
-                                        isFixingCoherence
+                                        isFixingCoherence && fixingFindingId == nil
                                             ? "Fixing…"
-                                            : "Quick Fix Config (\(c.autoFixableCount))",
+                                            : "Fix \(c.autoFixableCount)",
                                         systemImage: "wand.and.stars"
                                     )
                                 }
                                 .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
-                                .disabled(isFixingCoherence || isCheckingCoherence)
+                                .disabled(isFixingCoherence || isCheckingCoherence || fixDisabledReason != nil)
+                                .help(fixDisabledReason ?? "Fix all \(c.autoFixableCount) automatically")
+                                .accessibilityLabel("Fix all \(c.autoFixableCount) fixable findings")
                             }
                             if let onAuditCoherence {
                                 Button {
@@ -484,6 +492,15 @@ struct FingerprintView: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 4)
+                            if finding.autoFixable, let onFixFinding {
+                                FindingFixButton(
+                                    finding: finding,
+                                    isFixingThis: fixingFindingId == finding.id,
+                                    busy: isFixingCoherence || isCheckingCoherence,
+                                    disabledReason: fixDisabledReason,
+                                    action: { onFixFinding(finding) }
+                                )
+                            }
                         }
                         .padding(.vertical, 2)
                     }
@@ -926,5 +943,27 @@ struct FingerprintView: View {
         case .warning: Palette.starting
         case .info: Palette.textDim
         }
+    }
+}
+
+/// A small Fix button for one auto-fixable Checks finding. It repairs only
+/// that finding; "Fix N" next to the score still fixes them all.
+struct FindingFixButton: View {
+    let finding: CoherenceAuditFinding
+    let isFixingThis: Bool
+    let busy: Bool
+    /// Why fixing is unavailable right now; nil when it can run.
+    let disabledReason: String?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(isFixingThis ? "Fixing…" : "Fix", systemImage: "wand.and.stars")
+        }
+        .buttonStyle(SlabButtonStyle(tint: Palette.live, compact: true))
+        .disabled(busy || disabledReason != nil)
+        .help(disabledReason ?? finding.fixAction ?? "Fix just this finding")
+        .accessibilityLabel("Fix \(finding.title)")
+        .accessibilityHint(disabledReason ?? finding.fixAction ?? "Repairs only this finding.")
     }
 }

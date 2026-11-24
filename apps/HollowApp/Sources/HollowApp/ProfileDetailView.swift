@@ -375,6 +375,15 @@ struct ProfileDetailView: View {
                                     }
                                 }
                             },
+                            onFixFinding: { finding in
+                                Task {
+                                    if let fixed = await model.fixCoherence(profileId: profileId, finding: finding) {
+                                        draft.wrappedValue = ProfileDraft(profile: fixed.profile)
+                                    }
+                                }
+                            },
+                            fixingFindingId: model.fixingCoherenceFinding[profileId],
+                            fixDisabledReason: coherenceFixBlocker,
                             onPurgeWafTokens: { Task { await model.purgeWafTokens(profileId: profileId) } }
                         )
                     }
@@ -424,7 +433,8 @@ struct ProfileDetailView: View {
         let isChecking = model.checkingCoherence.contains(profileId)
         let isFixing = model.fixingCoherence.contains(profileId)
         let serverUp = model.serverState.isRunning
-        let hasUnsavedEdits = draft != nil && profile != nil && draft != ProfileDraft(profile: profile!)
+        let fixBlocker = coherenceFixBlocker
+        let fixingFindingId = model.fixingCoherenceFinding[profileId]
         let tint: Color = switch coherence?.band {
         case .ready: Palette.live
         case .caution: Palette.starting
@@ -491,13 +501,12 @@ struct ProfileDetailView: View {
                                 }
                             }
                         } label: {
-                            Label(isFixing ? "Fixing…" : "Fix \(coherence.autoFixableCount)", systemImage: "wand.and.stars")
+                            Label(isFixing && fixingFindingId == nil ? "Fixing…" : "Fix \(coherence.autoFixableCount)", systemImage: "wand.and.stars")
                         }
                         .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
-                        .disabled(isFixing || isChecking || !serverUp || hasUnsavedEdits)
-                        .help(hasUnsavedEdits
-                            ? "Save or discard your changes first; fixing replaces the profile's settings"
-                            : "Apply the automatic fixes to this profile's settings")
+                        .disabled(isFixing || isChecking || fixBlocker != nil)
+                        .help(fixBlocker ?? "Apply all the automatic fixes to this profile's settings")
+                        .accessibilityLabel("Fix all \(coherence.autoFixableCount) fixable findings")
                     }
                     Button(isChecking ? "Checking…" : (coherence == nil ? "Run checks" : "Check again")) {
                         Task { await model.auditCoherence(profileId: profileId) }
@@ -514,25 +523,37 @@ struct ProfileDetailView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(top) { finding in
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                StatusDot(color: Self.severityColor(finding.severity), size: 7)
-                                    .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(finding.title)
-                                        .font(Typo.body.weight(.medium))
-                                        .foregroundStyle(Palette.text)
-                                    Text(finding.detail)
-                                        .font(Typo.small)
-                                        .foregroundStyle(Palette.textDim)
-                                        .lineLimit(2)
+                                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                    StatusDot(color: Self.severityColor(finding.severity), size: 7)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(finding.title)
+                                            .font(Typo.body.weight(.medium))
+                                            .foregroundStyle(Palette.text)
+                                        Text(finding.detail)
+                                            .font(Typo.small)
+                                            .foregroundStyle(Palette.textDim)
+                                            .lineLimit(2)
+                                    }
                                 }
+                                .accessibilityElement(children: .combine)
                                 Spacer(minLength: 8)
                                 if finding.autoFixable {
-                                    Text("Fixable")
-                                        .font(Typo.small.weight(.medium))
-                                        .foregroundStyle(Palette.live)
+                                    FindingFixButton(
+                                        finding: finding,
+                                        isFixingThis: fixingFindingId == finding.id,
+                                        busy: isFixing || isChecking,
+                                        disabledReason: fixBlocker,
+                                        action: {
+                                            Task {
+                                                if let fixed = await model.fixCoherence(profileId: profileId, finding: finding) {
+                                                    draft = ProfileDraft(profile: fixed.profile)
+                                                }
+                                            }
+                                        }
+                                    )
                                 }
                             }
-                            .accessibilityElement(children: .combine)
                         }
                         if findings.count > top.count {
                             Text("\(findings.count - top.count) more in Checks")
@@ -548,6 +569,16 @@ struct ProfileDetailView: View {
             .overlay(shape.strokeBorder(coherence == nil ? Palette.stroke : tint.opacity(0.4), lineWidth: 1))
             .clipShape(shape)
         }
+    }
+
+    /// Why fixes can't run right now, or nil when they can. Fixing replaces the
+    /// profile's saved settings and the draft, so unsaved edits block it.
+    private var coherenceFixBlocker: String? {
+        if !model.serverState.isRunning { return "Start the server to apply fixes" }
+        if let draft, let profile, draft != ProfileDraft(profile: profile) {
+            return "Save or discard your changes first; fixing replaces the profile's settings"
+        }
+        return nil
     }
 
     /// Fatal first, then warnings, then anything else.

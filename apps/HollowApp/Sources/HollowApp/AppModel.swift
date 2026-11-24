@@ -73,6 +73,8 @@ final class AppModel {
     private(set) var coherenceReports: [String: CoherenceReport] = [:]
     private(set) var checkingCoherence: Set<String> = []
     private(set) var fixingCoherence: Set<String> = []
+    /// The single finding being fixed, per profile, while `fixingCoherence` holds it.
+    private(set) var fixingCoherenceFinding: [String: String] = [:]
     private(set) var lastCoherenceFixes: [String: CoherenceFixResult] = [:]
     private(set) var purgingWafTokens: Set<String> = []
     private(set) var proxyTestReports: [String: ProxyTestReport] = [:]
@@ -156,6 +158,7 @@ final class AppModel {
         agentConfig: AgentConfigView? = nil,
         agentTasks: [AgentTaskView] = [],
         fingerprints: [String: FingerprintReport] = [:],
+        coherenceReports: [String: CoherenceReport] = [:],
         simulateRunningServer: Bool = false
     ) {
         self.profiles = profiles
@@ -165,6 +168,7 @@ final class AppModel {
         self.agentConfig = agentConfig
         self.agentTasks = agentTasks
         self.fingerprints = fingerprints
+        self.coherenceReports = coherenceReports
         self.workspaceDataState = .loaded
         self.selectedProfileId = profiles.first?.id
         if simulateRunningServer {
@@ -945,12 +949,17 @@ final class AppModel {
 
     /// Automatically updates browser config settings to repair auto-fixable coherence & hygiene findings.
     @discardableResult
-    func fixCoherence(profileId: String) async -> CoherenceFixResult? {
+    func fixCoherence(profileId: String, finding: CoherenceAuditFinding? = nil) async -> CoherenceFixResult? {
         guard let api = server.api else { return nil }
+        guard !fixingCoherence.contains(profileId) else { return nil }
         fixingCoherence.insert(profileId)
-        defer { fixingCoherence.remove(profileId) }
+        fixingCoherenceFinding[profileId] = finding?.id
+        defer {
+            fixingCoherence.remove(profileId)
+            fixingCoherenceFinding[profileId] = nil
+        }
         do {
-            let result = try await api.fixCoherence(profileId: profileId)
+            let result = try await api.fixCoherence(profileId: profileId, finding: finding?.id)
             if let idx = profiles.firstIndex(where: { $0.id == result.profile.id }) {
                 profiles[idx] = result.profile
             }
@@ -958,6 +967,13 @@ final class AppModel {
             lastCoherenceFixes[profileId] = result
             let count = result.appliedFixes.count
             let restartHint = running[profileId] != nil ? " Restart the browser to apply launch settings." : ""
+            if let finding {
+                banner = Banner(
+                    level: .success,
+                    text: "Fixed “\(finding.title)”: score \(String(format: "%.1f", result.beforeScore)) → \(String(format: "%.1f", result.afterScore)).\(restartHint)"
+                )
+                return result
+            }
             banner = Banner(
                 level: .success,
                 text: count == 0
