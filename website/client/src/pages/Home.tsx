@@ -376,78 +376,118 @@ const mcpSnippet = `{
   }
 }`;
 
-const capabilities = [
+const capabilityGroups = [
   {
     n: "01",
     icon: Layers3,
-    title: "Separate profiles.",
-    text: "Give each browser profile its own settings, color badge, window geometry, and dedicated browser data directory.",
+    title: "Profiles",
+    summary: "Keep every identity in its own space, and take it with you.",
+    items: [
+      {
+        icon: Layers3,
+        title: "Separate profiles.",
+        text: "Give each browser profile its own settings, color badge, window geometry, and dedicated browser data directory.",
+      },
+      {
+        icon: Archive,
+        title: "Portable archives.",
+        text: "Export stopped profiles (with settings, staged cookies, and route locks) to archives, inspect manifests, and import cleanly.",
+      },
+    ],
   },
   {
     n: "02",
     icon: Cpu,
-    title: "30 crowd presets.",
-    text: "Apply 16 hardware blueprints and 30 Chrome 157/158 & Edge 157/158 presets across macOS, Windows, Linux, and Android.",
+    title: "Browser signals",
+    summary:
+      "Pick a realistic starting point, then keep every signal consistent.",
+    items: [
+      {
+        icon: Cpu,
+        title: "30 crowd presets.",
+        text: "Apply 16 hardware blueprints and 30 Chrome 157/158 & Edge 157/158 presets across macOS, Windows, Linux, and Android.",
+      },
+      {
+        icon: Fingerprint,
+        title: "Signal alignment.",
+        text: "Align Navigator properties, PCI-ID WebGL renderers, OS JS font allowlists, 48-key keyboard layout, and 64-bit noise seeds.",
+      },
+    ],
   },
   {
     n: "03",
-    icon: Fingerprint,
-    title: "Signal alignment.",
-    text: "Align Navigator properties, PCI-ID WebGL renderers, OS JS font allowlists, 48-key keyboard layout, and 64-bit noise seeds.",
+    icon: Cable,
+    title: "Network & location",
+    summary:
+      "Route each profile through its own proxy and match where it claims to be.",
+    items: [
+      {
+        icon: Cable,
+        title: "Proxy route locks.",
+        text: "Attach HTTP CONNECT or SOCKS5h proxies with encrypted write-only credentials, Require proxy locks, and verified egress IP capture.",
+      },
+      {
+        icon: Globe2,
+        title: "Geo identities.",
+        text: "Bundle timezone, Accept-Language, GPS coordinates, and claimed OS—with optional sync to verified proxy egress country.",
+      },
+    ],
   },
   {
     n: "04",
     icon: Cookie,
-    title: "Cookie Studio.",
-    text: "Import and export Netscape or JSON jars, stage encrypted cookies offline, and search, delete, or clear cookies live.",
+    title: "Cookies & checks",
+    summary: "Manage what a profile remembers and check it before it goes out.",
+    items: [
+      {
+        icon: Cookie,
+        title: "Cookie Studio.",
+        text: "Import and export Netscape or JSON jars, stage encrypted cookies offline, and search, delete, or clear cookies live.",
+      },
+      {
+        icon: ScanSearch,
+        title: "Coherence & WAF purge.",
+        text: "Run the 4-Pillar, 10-Gate Coherence Audit with 1-click Quick Fix, detect IP collisions, and purge stale WAF clearance tokens while keeping logins.",
+      },
+    ],
   },
   {
     n: "05",
-    icon: ScanSearch,
-    title: "Coherence & WAF purge.",
-    text: "Run the 4-Pillar, 10-Gate Coherence Audit with 1-click Quick Fix, detect IP collisions, and purge stale WAF clearance tokens while keeping logins.",
+    icon: Activity,
+    title: "Agents & secrets",
+    summary:
+      "Let local agents work in a profile without handing them your passwords.",
+    items: [
+      {
+        icon: Activity,
+        title: "Agent & health probe.",
+        text: "Run local Profile Agents with live SSE step_started/task_finished streams, non-JSON diagnostics, and /agent/config/health checks.",
+      },
+      {
+        icon: KeyRound,
+        title: "Origin-pinned Vault.",
+        text: "Store encrypted credentials and TOTP secrets injected locally only on matching origins—never exposed to LLM prompts.",
+      },
+    ],
   },
   {
     n: "06",
-    icon: Globe2,
-    title: "Geo identities.",
-    text: "Bundle timezone, Accept-Language, GPS coordinates, and claimed OS—with optional sync to verified proxy egress country.",
-  },
-  {
-    n: "07",
-    icon: Cable,
-    title: "Proxy route locks.",
-    text: "Attach HTTP CONNECT or SOCKS5h proxies with encrypted write-only credentials, Require proxy locks, and verified egress IP capture.",
-  },
-  {
-    n: "08",
-    icon: Archive,
-    title: "Portable archives.",
-    text: "Export stopped profiles (with settings, staged cookies, and route locks) to archives, inspect manifests, and import cleanly.",
-  },
-  {
-    n: "09",
-    icon: KeyRound,
-    title: "Origin-pinned Vault.",
-    text: "Store encrypted credentials and TOTP secrets injected locally only on matching origins—never exposed to LLM prompts.",
-  },
-  {
-    n: "10",
-    icon: Activity,
-    title: "Agent & health probe.",
-    text: "Run local Profile Agents with live SSE step_started/task_finished streams, non-JSON diagnostics, and /agent/config/health checks.",
-  },
-  {
-    n: "11",
     icon: Radio,
-    title: "Sessions & Playbooks.",
-    text: "Use 14 typed CDP verbs, filtered JSON/HTTP Network Taps, and record-and-replay Hybrid Playbooks with quarantined selector heals.",
-  },
-  {
-    n: "12",
-    icon: TerminalSquare,
-    title: "63 MCP tools & Fleets.",
-    text: "Connect Claude Desktop, Cursor, or Codex over stdio MCP, orchestrate Fleet Batches, and mint profile-scoped hlw_tok_ API tokens.",
+    title: "Automation",
+    summary:
+      "Script, record and scale browser work from the tools you already use.",
+    items: [
+      {
+        icon: Radio,
+        title: "Sessions & Playbooks.",
+        text: "Use 14 typed CDP verbs, filtered JSON/HTTP Network Taps, and record-and-replay Hybrid Playbooks with quarantined selector heals.",
+      },
+      {
+        icon: TerminalSquare,
+        title: "63 MCP tools & Fleets.",
+        text: "Connect Claude Desktop, Cursor, or Codex over stdio MCP, orchestrate Fleet Batches, and mint profile-scoped hlw_tok_ API tokens.",
+      },
+    ],
   },
 ];
 
@@ -1168,18 +1208,39 @@ function Home() {
                 </p>
               </div>
               <div className="cap-grid">
-                {capabilities.map(({ n, icon: Icon, title, text }) => (
-                  <article className="cap-card" key={n}>
-                    <div className="cap-top">
-                      <span className="cap-icon">
-                        <Icon size={21} strokeWidth={1.5} />
-                      </span>
-                      <span>{n} / 12</span>
-                    </div>
-                    <h3>{title}</h3>
-                    <p>{text}</p>
-                  </article>
-                ))}
+                {capabilityGroups.map(
+                  ({ n, icon: GroupIcon, title, summary, items }) => (
+                    <article
+                      className="cap-card"
+                      key={n}
+                      aria-labelledby={`cap-group-${n}`}
+                    >
+                      <div className="cap-top">
+                        <span className="cap-icon" aria-hidden="true">
+                          <GroupIcon size={21} strokeWidth={1.5} />
+                        </span>
+                        <span aria-hidden="true">{n} / 06</span>
+                      </div>
+                      <h3 id={`cap-group-${n}`}>{title}</h3>
+                      <p className="cap-summary">{summary}</p>
+                      <ul className="cap-items">
+                        {items.map(({ icon: Icon, title: itemTitle, text }) => (
+                          <li key={itemTitle}>
+                            <h4>
+                              <Icon
+                                size={14}
+                                strokeWidth={1.6}
+                                aria-hidden="true"
+                              />
+                              {itemTitle}
+                            </h4>
+                            <p>{text}</p>
+                          </li>
+                        ))}
+                      </ul>
+                    </article>
+                  )
+                )}
               </div>
               <div className="cap-foot">
                 <span>

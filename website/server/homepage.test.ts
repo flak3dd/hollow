@@ -56,6 +56,44 @@ describe("homepage release information", () => {
     expect(markup).not.toContain("COMPLETE ANTI-DETECT BROWSER");
   });
 
+  it("groups the twelve capabilities into six labelled cards", () => {
+    const section = markup.slice(
+      markup.indexOf('id="capabilities"'),
+      markup.indexOf('class="cap-foot"')
+    );
+    expect(section.match(/<article class="cap-card"/g)).toHaveLength(6);
+    expect(section.match(/<li>/g)).toHaveLength(12);
+    for (const n of ["01", "02", "03", "04", "05", "06"]) {
+      expect(section).toContain(`aria-labelledby="cap-group-${n}"`);
+      expect(section).toContain(`id="cap-group-${n}"`);
+    }
+    for (const title of [
+      "Profiles",
+      "Browser signals",
+      "Network &amp; location",
+      "Cookies &amp; checks",
+      "Agents &amp; secrets",
+      "Automation",
+      "Separate profiles.",
+      "30 crowd presets.",
+      "Signal alignment.",
+      "Cookie Studio.",
+      "Coherence &amp; WAF purge.",
+      "Geo identities.",
+      "Proxy route locks.",
+      "Portable archives.",
+      "Origin-pinned Vault.",
+      "Agent &amp; health probe.",
+      "Sessions &amp; Playbooks.",
+      "63 MCP tools &amp; Fleets.",
+    ]) {
+      expect(section).toContain(title);
+    }
+    // The cards are not links, so they must not look like links.
+    expect(section).not.toContain("↗");
+    expect(section).not.toContain("/ 12");
+  });
+
   it("links to Terms of Service and Privacy Policy in the footer and renders both pages", () => {
     expect(markup).toContain('href="/terms"');
     expect(markup).toContain('href="/privacy"');

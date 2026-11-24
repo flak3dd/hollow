@@ -690,7 +690,7 @@ summary:focus-visible {
 
 .cap-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   border-top: 1px solid rgba(154, 166, 235, 0.24);
   border-left: 1px solid rgba(154, 166, 235, 0.24);
   background: rgba(11, 15, 28, 0.56);
@@ -728,8 +728,8 @@ summary:focus-visible {
 }
 
 .cap-card h3 {
-  margin: 48px 0 13px;
-  font-size: 17px;
+  margin: 40px 0 8px;
+  font-size: 19px;
   letter-spacing: -0.04em;
 }
 
@@ -738,6 +738,39 @@ summary:focus-visible {
   color: #9ca4ba;
   line-height: 1.8;
   margin: 0;
+}
+
+.cap-card .cap-summary {
+  font-size: 13px;
+  color: #c3c9dc;
+  line-height: 1.6;
+}
+
+.cap-items {
+  list-style: none;
+  margin: 22px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 18px;
+}
+
+.cap-items li {
+  padding-top: 16px;
+  border-top: 1px solid rgba(154, 166, 235, 0.16);
+}
+
+.cap-items h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 14px;
+  letter-spacing: -0.02em;
+}
+
+.cap-items h4 svg {
+  flex: none;
+  color: #b5b8ff;
 }
 
 .cap-foot {
@@ -1442,7 +1475,7 @@ details[open] .faq-plus:after {
   }
 
   .cap-grid {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr;
   }
 
   .cap-card {
