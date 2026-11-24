@@ -20,7 +20,7 @@
 >
 > We built **Hollow** because we were frustrated by two things in the browser isolation / anti-detect space:
 > 1. **Per-profile cloud rent:** Paying \$99–\$149+/month just to keep 50–100 Chromium `--user-data-dir` folders isolated—while syncing sensitive session cookies and proxy passwords to third-party servers.
-> 2. **Opaque "stealth scores" & brittle automation:** Tools that give you a fake green badge while your Windows UA contradicts an Apple Metal GPU, or force AI agents to run in easily-flagged headless Playwright.
+> 2. **Opaque "stealth scores" & brittle automation:** Tools that give you a fake green badge while your Windows UA contradicts an Apple Metal GPU, or leave AI agents with no separate, persistent browser profile.
 >
 > **What makes Hollow different:**
 > - **100% Local-First (Rust + SwiftUI):** Unlimited profiles on your own disk, Keychain-backed `XChaCha20-Poly1305` secret sealing, write-only proxy/vault credentials, and a loopback API hardened against DNS rebinding.
@@ -84,7 +84,7 @@
 ### 3c. `r/macapps`
 - **Title:** `Hollow – Native SwiftUI + Rust local-first isolated browser workspace for managing multiple accounts on macOS`
 - **Body:**
-  > I got tired of Electron-based multi-account browsers burning gigabytes of RAM and charging \$100+/mo for profile caps, so I built **Hollow** in native SwiftUI + Rust.
+  > I got tired of Electron-based multi-profile browsers using gigabytes of RAM and charging \$100+/mo for profile caps, so I built **Hollow** in native SwiftUI + Rust.
   >
   > Highlights for Mac users:
   > - Every launched Chrome profile gets its own **named, color-coded window** in your Dock and ⌘-Tab
@@ -112,7 +112,7 @@
 ### 3e. `r/affiliatemarketing`
 - **Title:** `Built a $9.99/mo local-first anti-detect browser with unlimited profiles, Geo Identities & 1-click WAF token purge`
 - **Body:**
-  > If you're running multiple ad/testing profiles across geos and tired of paying \$100+/mo for profile limits or burning accounts from timezone/proxy mismatches, we just opened early access for **Hollow**:
+  > If you're running multiple ad/testing profiles across geos and tired of paying \$100+/mo for profile limits or untangling timezone/proxy mismatches across profiles, we just opened early access for **Hollow**:
   > - **Unlimited local profiles** (flat US\$9.99/mo, nothing stored on vendor clouds)
   > - **Reusable Geo Identities:** Sync IANA timezone, GPS, `Accept-Language`, and target OS directly with locked `socks5h`/HTTP proxies + WebRTC suppression
   > - **Proxy Required Leak Guard:** Refuses to launch a proxied profile on a raw IP (even after `.zip` team handoffs)

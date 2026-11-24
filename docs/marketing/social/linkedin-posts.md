@@ -7,7 +7,7 @@
 ## Post #1 — Flagship Launch (Local-First Anti-Detect Workspace)
 *Visual:* `assets/x-launch-hero-16x9.png`
 
-Most multi-account browser platforms ask you to accept two uncomfortable tradeoffs:
+Most multi-profile browser platforms ask you to accept two uncomfortable tradeoffs:
 
 1. Pay \$99 to \$149+ per month for artificial profile limits.
 2. Upload your active session cookies, custom fingerprints, and residential proxy passwords to someone else's cloud.
@@ -59,7 +59,7 @@ https://hollowbrowser.com/#availability
 ## Post #3 — Why AI Agents Fail in Raw Headless Browsers
 *Visual:* `assets/ig-mcp-automation-square-1x1.png`
 
-Everyone is wiring AI coding assistants into Playwright or Puppeteer—and immediately watching their workflows hit challenge loops.
+Everyone is wiring AI coding assistants into Playwright or Puppeteer—and then fighting shared state, stale sessions and inconsistent profiles.
 
 Why? Because stock headless Chromium broadcasts automation on every axis: SwiftShader WebGL, empty cookie jars, mismatched Client Hints, and unproxied datacenter IPs.
 
@@ -90,7 +90,7 @@ What's live on day one:
 ⬡ Built-in autonomous Profile Agents, Fleet Batches & 63 MCP tools
 ⬡ US\$9.99/mo flat with unlimited local profiles
 
-If you work in QA geo-testing, multi-account operations, privacy research, or AI browser automation, I'd love your honest technical feedback today.
+If you work in QA geo-testing, multi-profile operations, privacy research, or AI browser automation, I'd love your honest technical feedback today.
 
 Check out Hollow here: https://hollowbrowser.com/#availability
 
@@ -182,10 +182,10 @@ https://hollowbrowser.com/#availability
 ## 7-Slide LinkedIn Document (PDF) Carousel Script
 *Design source:* Render & export slides from [instagram-carousel-templates.html](file:///Users/adminuser/hollow/docs/marketing/social/instagram-carousel-templates.html).
 
-- **Slide 1 (Cover):** `5 Browser Signals That Quietly Break Multi-Account Isolation` · Subtitle: *And how to audit & fix every layer before you launch.* · Badge: `HOLLOW ENGINEERING FIELD GUIDE`
-- **Slide 2 (Signal 1 — UA vs. GPU):** `01 · OS ↔ WebGL Contradictions` — Claiming Windows 11 in `User-Agent` while WebGL reports `ANGLE (Apple Metal)` or `SwiftShader` is an immediate red flag. Align UA, `Sec-CH-UA`, platform, and hardware ANGLE renderer as one coherent blueprint.
+- **Slide 1 (Cover):** `5 Browser Signals That Quietly Break Multi-Profile Isolation` · Subtitle: *And how to audit & fix every layer before you launch.* · Badge: `HOLLOW ENGINEERING FIELD GUIDE`
+- **Slide 2 (Signal 1 — UA vs. GPU):** `01 · OS ↔ WebGL Contradictions` — Claiming Windows 11 in `User-Agent` while WebGL reports `ANGLE (Apple Metal)` or `SwiftShader` is an obvious inconsistency. Align UA, `Sec-CH-UA`, platform, and hardware ANGLE renderer as one coherent blueprint.
 - **Slide 3 (Signal 2 — IP Collision):** `02 · Workspace Exit-IP Collisions` — Two "isolated" profiles sharing one static proxy exit link accounts faster than any cookie. Scan your entire workspace pre-launch for dedicated IP overlap (`Gate G6`).
-- **Slide 4 (Signal 3 — Stale WAF Replay):** `03 · Stale Cross-IP WAF Tokens` — Rotating a proxy while keeping yesterday's `cf_clearance`, `_abck`, or `datadome` triggers instant challenge loops. Purge only WAF clearance tokens—keep authenticated login cookies intact.
+- **Slide 4 (Signal 3 — Stale WAF Replay):** `03 · Stale Cross-IP WAF Tokens` — Rotating a proxy while keeping yesterday's `cf_clearance`, `_abck`, or `datadome` leaves stale security cookies tied to the old network. Purge only WAF clearance tokens—keep authenticated login cookies intact.
 - **Slide 5 (Signal 4 — Geo & WebRTC Drift):** `04 · Timezone, Locale & WebRTC Leaks` — A European proxy paired with a US timezone, mismatched `Accept-Language`, or unmasked WebRTC UDP contradicts itself. Bind reusable Geo Identities + `socks5h` remote DNS + `Proxy Required` lock.
 - **Slide 6 (Signal 5 — Extension & Entropy Drift):** `05 · Cookie Extensions & Shared Canvas Hashes` — Third-party cookie extensions mutate your extension footprint, and identical Canvas/Audio hashes link sibling profiles on one Mac. Stage cookies offline via native CDP and assign a persistent 64-bit `noise_seed` per profile.
 - **Slide 7 (CTA):** `Audit All 10 Gates. Fix Configs in 1 Click.` — **Hollow Browser**: Local-first anti-detect workspace + Coherence Auditor + 63 MCP tools. Unlimited local profiles for **US\$9.99/mo**. → `hollowbrowser.com/#availability`

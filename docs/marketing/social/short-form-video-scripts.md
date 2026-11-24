@@ -69,14 +69,14 @@
 
 ---
 
-## Script #5 — "Fix Cloudflare / Akamai Loops Without Logging Out" (`35s`)
-- **Goal:** High-save tactical tip for multi-account operators
+## Script #5 — "Clear Stale Security Cookies Without Logging Out" (`35s`)
+- **Goal:** High-save tactical tip for multi-profile operators
 - **0–3s (Hook — On-screen text: `STOP WIPING ALL YOUR COOKIES`):**
   - *Visual:* Close-up of Gate `G5` VETO showing `2 stale WAF clearance tokens detected (cf_clearance, _abck)`.
-  - *VO:* "Rotated a proxy and got trapped in an infinite Cloudflare or Akamai loop? Stop nuking your entire cookie jar."
+  - *VO:* "Changed networks and a site keeps re-checking you? You don't have to wipe your whole cookie jar."
 - **3–22s (The Surgical Fix):**
   - *Visual:* Click **Purge Stale WAF Tokens** → toast reads `Purged 2 WAF clearance tokens while preserving 47 site cookies`.
-  - *VO:* "The loop happens because old clearance tokens are tied to your previous IP. Hollow's Purge Stale WAF Tokens strips only Cloudflare, Akamai, DataDome, and PerimeterX tokens—offline or live—while keeping every single login session intact."
+  - *VO:* "Old security-check cookies stay tied to your previous network. Hollow's Purge Stale WAF Tokens clears only those stale cookies—offline or live—while keeping every login session intact."
 - **22–35s (CTA):**
   - *VO:* "Save this for your next proxy swap. Hollow early access is live in bio."
 

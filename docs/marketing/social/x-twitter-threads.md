@@ -17,7 +17,7 @@ Here's what ships inside 🧵👇
 **2/**
 Swapping a User-Agent alone doesn't work anymore.
 
-When your UA claims Windows 11, your WebGL says Apple Metal, your `Sec-CH-UA` disagrees, and your WebRTC leaks your real LAN IP, modern risk engines flag the contradiction immediately.
+When your UA claims Windows 11, your WebGL says Apple Metal, your `Sec-CH-UA` disagrees, and your WebRTC leaks your real LAN IP, the profile is inconsistent from the first page load.
 
 Hollow aligns every layer per profile—across main documents, iframes, and Web Workers.
 
@@ -134,7 +134,7 @@ https://hollowbrowser.com/#availability
 *Attach:* `assets/ig-mcp-automation-square-1x1.png`
 
 **1/**
-Raw headless Playwright gets flagged in 3 seconds.
+Raw headless Playwright gives your agent no persistent, separate profile.
 
 Default WebGL SwiftShader, missing plugins, zero cookie history, datacenter IP, `navigator.webdriver = true`.
 
@@ -239,7 +239,7 @@ https://hollowbrowser.com/#availability
 3. Unpopular opinion: third-party cookie-import Chrome extensions are a fingerprint liability. Stage Netscape `cookies.txt` or JSON directly onto stopped profiles in Hollow—hydrated via native CDP on launch.
 4. Just wired **63 native MCP tools** (`hollow-mcp`) directly into Claude Code. Now my AI agent spins up a geo-coherent profile, loads staged cookies, verifies the DOM with completion proofs, and never touches my personal Chrome.
 5. Swapped proxies on a warmed profile? Don't nuke your whole cookie jar. Hollow's **Purge Stale WAF Tokens** removes `cf_clearance`, `_abck`, `datadome`, and `_px3` while preserving every login cookie.
-6. What's the #1 silent killer in multi-account agency setups? Two "isolated" profiles accidentally assigned to the same static exit IP. Hollow's Gate `G6` scans your entire workspace for IP collisions before you click Launch.
+6. What's the most common mix-up in agency multi-profile setups? Two "isolated" profiles accidentally assigned to the same static exit IP. Hollow's Gate `G6` scans your entire workspace for IP collisions before you click Launch.
 7. Every Hollow profile has its own persistent 64-bit `noise_seed` for Canvas 2D, Web Audio, ClientRects, and MediaDevices—consistent across reloads for *that* profile, completely distinct from every sibling profile.
 8. Running AI browser agents against local Ollama or vLLM? Nothing is worse than an opaque `"not JSON"` error. Hollow's `/agent/config/health` probe tests your endpoint first and surfaces HTTP status + content-type + body preview if a proxy returns HTML.
 9. Real engineering rule we live by in Hollow: never claim "100% undetectable." Give operators transparent 4-pillar, 10-gate coherence diagnostics and one-click hygiene fixes instead.
@@ -250,7 +250,7 @@ https://hollowbrowser.com/#availability
 14. Headless Playwright gets blocked because it *looks* like headless Playwright. Drive real headful Chrome profiles through Hollow's stateful CDP session API or `hollow-mcp` instead.
 15. Built-in Human Gates (`awaiting_human`): when an autonomous browser agent hits 2FA or a consequential checkout step, Hollow pauses cleanly, lets you review & approve with an operator note, and resumes without killing the browser session.
 16. **Poll:** How many isolated browser profiles do you run weekly? `1–10` / `11–50` / `50–200` / `200+ (fleet)`. (Drop what you're paying per month below 👇)
-17. **Poll:** Biggest headache with your current anti-detect browser? `Monthly price / profile caps` / `Fingerprint leaks & bans` / `Weak API / AI automation` / `Cloud privacy concerns`.
-18. A German SOCKS5 proxy paired with an `Australia/Sydney` timezone and `en-AU` `Accept-Language` isn't stealth—it's a flare gun. Hollow's reusable Geo Identities lock timezone, GPS, locale, and proxy country together.
+17. **Poll:** Biggest headache with your current anti-detect browser? `Monthly price / profile caps` / `Inconsistent profiles` / `Weak API / AI automation` / `Cloud privacy concerns`.
+18. A German SOCKS5 proxy paired with an `Australia/Sydney` timezone and `en-AU` `Accept-Language` is an inconsistent profile. Hollow's reusable Geo Identities lock timezone, GPS, locale, and proxy country together.
 19. Need to run the same task across 10 isolated profiles with staggered launch jitter and unique-egress-IP enforcement? One `POST /batches` call in Hollow handles the whole fleet.
 20. Early access for Hollow is open. Local-first Rust + SwiftUI anti-detect workspace. Unlimited profiles. 10-gate coherence auditor. 63 MCP tools. US\$9.99/mo. → `hollowbrowser.com/#availability`
