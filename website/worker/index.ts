@@ -3,6 +3,7 @@ import {
   CANONICAL_HOST,
   CANONICAL_ORIGIN,
   isKnownHtmlRoute,
+  isMacAlias,
   robotsTxt,
   sitemapXml,
 } from "../shared/seo";
@@ -81,8 +82,8 @@ const ASSET_CONTENT_TYPES: Record<string, string> = {
 export const CSP_POLICY = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com data:",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self' data:",
   "img-src 'self' data: blob:",
   "connect-src 'self' https://cloudflareinsights.com",
   "frame-ancestors 'none'",
@@ -195,13 +196,7 @@ function originalScheme(request: Request, url: URL): "http" | "https" {
   return url.protocol === "http:" ? "http" : "https";
 }
 
-/** 301 www and observed HTTP requests onto https://hollowbrowser.com. */
-function canonicalRedirect(request: Request, url: URL): Response | null {
-  const host = url.hostname.toLowerCase().replace(/\.+$/, "");
-  if (host !== CANONICAL_HOST && host !== `www.${CANONICAL_HOST}`) return null;
-  const scheme = originalScheme(request, url);
-  if (scheme === "https" && host === CANONICAL_HOST) return null;
-  const location = `${CANONICAL_ORIGIN}${url.pathname}${url.search}`;
+function redirectTo(location: string): Response {
   return applySecurityHeaders(
     new Response(null, {
       status: 301,
@@ -211,6 +206,20 @@ function canonicalRedirect(request: Request, url: URL): Response | null {
       },
     })
   );
+}
+
+/** 301 www, observed HTTP, and /mac|/macos onto https://hollowbrowser.com. */
+function canonicalRedirect(request: Request, url: URL): Response | null {
+  if (isMacAlias(url.pathname)) {
+    return redirectTo(
+      `${CANONICAL_ORIGIN}/antidetect-browser-for-mac${url.search}`
+    );
+  }
+  const host = url.hostname.toLowerCase().replace(/\.+$/, "");
+  if (host !== CANONICAL_HOST && host !== `www.${CANONICAL_HOST}`) return null;
+  const scheme = originalScheme(request, url);
+  if (scheme === "https" && host === CANONICAL_HOST) return null;
+  return redirectTo(`${CANONICAL_ORIGIN}${url.pathname}${url.search}`);
 }
 
 function discoveryResponse(

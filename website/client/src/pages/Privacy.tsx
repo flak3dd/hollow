@@ -32,7 +32,7 @@ export default function Privacy() {
       <header className="header">
         <div className="header-inner">
           <Link href="/" className="brand">
-            <img src="/manus-storage/hollow-icon-master_e4d60f04.png" alt="" />
+            <img src="/icon-192.png" alt="" width={34} height={34} />
             <span>
               hollow<span className="brand-dot">.</span>
             </span>
@@ -364,7 +364,7 @@ export default function Privacy() {
           <div className="footer-top">
             <div>
               <Link href="/" className="brand">
-                <img src="/manus-storage/hollow-icon-master_e4d60f04.png" alt="" />
+                <img src="/icon-192.png" alt="" width={34} height={34} />
                 <span>
                   hollow<span className="brand-dot">.</span>
                 </span>
@@ -373,6 +373,7 @@ export default function Privacy() {
             </div>
             <div className="footer-links">
               <Link href="/">Home</Link>
+              <Link href="/antidetect-browser-for-mac">Mac</Link>
               <Link href="/orders">Purchase history</Link>
               <Link href="/terms">Terms of Service</Link>
               <Link href="/privacy">Privacy Policy</Link>

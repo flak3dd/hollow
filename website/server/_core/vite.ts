@@ -4,6 +4,7 @@ import { type Server } from "http";
 import { nanoid } from "nanoid";
 import path from "path";
 import { createServer as createViteServer } from "vite";
+import { isMacAlias } from "@shared/seo";
 import viteConfig from "../../vite.config";
 
 export async function setupVite(app: Express, server: Server) {
@@ -91,6 +92,17 @@ export function serveStatic(app: Express, distPath = defaultDistPath()) {
       `Could not find the build directory: ${distPath}, make sure to build the client first`
     );
   }
+
+  app.use((req, res, next) => {
+    if (isMacAlias(req.path || "/")) {
+      const search = req.url.includes("?")
+        ? req.url.slice(req.url.indexOf("?"))
+        : "";
+      res.redirect(301, `/antidetect-browser-for-mac${search}`);
+      return;
+    }
+    next();
+  });
 
   app.use((req, res, next) => {
     const base = path.posix.basename(req.path);

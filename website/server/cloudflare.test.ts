@@ -382,6 +382,9 @@ describe("cloudflare worker handler", () => {
     expect(xml).toContain("https://hollowbrowser.com/</loc>");
     expect(xml).toContain("https://hollowbrowser.com/terms</loc>");
     expect(xml).toContain("https://hollowbrowser.com/privacy</loc>");
+    expect(xml).toContain(
+      "https://hollowbrowser.com/antidetect-browser-for-mac</loc>"
+    );
     expect(xml).not.toContain("/orders");
     expect(xml).not.toContain("/blog");
     expect(xml).not.toContain("/pricing");
@@ -446,6 +449,26 @@ describe("cloudflare worker handler", () => {
       dummyCtx
     );
     expect(forwarded.status).toBe(301);
+
+    const mac = await worker.fetch(
+      new Request("https://hollowbrowser.com/mac"),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(mac.status).toBe(301);
+    expect(mac.headers.get("Location")).toBe(
+      "https://hollowbrowser.com/antidetect-browser-for-mac"
+    );
+
+    const macos = await worker.fetch(
+      new Request("https://www.hollowbrowser.com/macos/?ref=old"),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(macos.status).toBe(301);
+    expect(macos.headers.get("Location")).toBe(
+      "https://hollowbrowser.com/antidetect-browser-for-mac?ref=old"
+    );
 
     const apex = await worker.fetch(
       new Request("https://hollowbrowser.com/"),

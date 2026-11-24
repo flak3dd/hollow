@@ -49,6 +49,7 @@ describe("homepage release information", () => {
   it("links to Terms of Service and Privacy Policy in the footer and renders both pages", () => {
     expect(markup).toContain('href="/terms"');
     expect(markup).toContain('href="/privacy"');
+    expect(markup).toContain('href="/antidetect-browser-for-mac"');
 
     const termsMarkup = renderToStaticMarkup(
       createElement(Router, { ssrPath: "/terms" }, createElement(Terms))
