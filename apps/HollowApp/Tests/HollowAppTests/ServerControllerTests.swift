@@ -102,7 +102,9 @@ struct ServerControllerTests {
                     pass
             server = http.server.HTTPServer(("127.0.0.1", port), Handler)
             threading.Thread(target=server.serve_forever, daemon=True).start()
-            time.sleep(1.5)
+            # Long enough for start() to see it ready even when the whole suite
+            # runs in parallel on a busy machine (1.5 s was sometimes too short).
+            time.sleep(5)
             """
         let stub = Self.stub(in: root, name: "flaky", body: script, python: true)
 
@@ -115,7 +117,7 @@ struct ServerControllerTests {
 
         // The watchdog hops to the main actor, so poll rather than assume a
         // single tick is enough.
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(20)
         while Date() < deadline, controller.state.isRunning {
             try await Task.sleep(for: .milliseconds(100))
         }
