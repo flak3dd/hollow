@@ -2299,6 +2299,20 @@ impl AgentConfigInput {
             if inputs.is_empty() {
                 return Err("at least one local endpoint is required".into());
             }
+            // A fresh install carries an unconfigured "Default" placeholder
+            // (blank base URL and model). Clients that add a second endpoint
+            // send the list back whole, placeholder included; refusing the
+            // whole list for it made a new endpoint impossible to save. An
+            // entry with neither a URL nor a model carries no configuration,
+            // so it is dropped when real entries sit beside it. A list of
+            // only placeholders still fails validation below.
+            let is_placeholder =
+                |e: &LocalEndpointInput| e.base_url.trim().is_empty() && e.model.trim().is_empty();
+            let inputs: Vec<LocalEndpointInput> = if inputs.iter().any(|e| !is_placeholder(e)) {
+                inputs.into_iter().filter(|e| !is_placeholder(e)).collect()
+            } else {
+                inputs
+            };
             let previous = cfg.endpoints.clone();
             let mut next = Vec::with_capacity(inputs.len());
             let mut seen_ids = std::collections::HashSet::new();
@@ -4469,6 +4483,58 @@ mod tests {
         assert_eq!(view.endpoints.len(), 2);
         assert_eq!(view.active_endpoint_id.as_deref(), Some("a"));
         assert!(!serde_json::to_string(&view).unwrap().contains("key-a"));
+    }
+
+    #[test]
+    fn adding_an_endpoint_beside_the_blank_default_drops_the_placeholder() {
+        // A fresh install: the only endpoint is the unconfigured "Default".
+        let mut cfg = AgentConfig::default();
+        let placeholder = cfg.view().endpoints[0].clone();
+        assert!(placeholder.base_url.is_empty() && placeholder.model.is_empty());
+
+        // The panel sends the list back whole, placeholder included.
+        AgentConfigInput {
+            endpoints: Some(vec![
+                LocalEndpointInput {
+                    id: Some(placeholder.id.clone()),
+                    name: placeholder.name.clone(),
+                    base_url: String::new(),
+                    model: String::new(),
+                    api_key: None,
+                },
+                LocalEndpointInput {
+                    id: Some("ep-new".into()),
+                    name: "Local".into(),
+                    base_url: "http://127.0.0.1:11434/v1".into(),
+                    model: "llama3".into(),
+                    api_key: None,
+                },
+            ]),
+            active_endpoint_id: Some("ep-new".into()),
+            ..Default::default()
+        }
+        .apply_to(&mut cfg)
+        .expect("the blank placeholder must not block saving a real endpoint");
+        let view = cfg.view();
+        assert_eq!(view.endpoints.len(), 1);
+        assert_eq!(view.endpoints[0].id, "ep-new");
+        assert_eq!(cfg.model, "llama3");
+
+        // A list of nothing but blanks still has nothing to save.
+        let mut fresh = AgentConfig::default();
+        let err = AgentConfigInput {
+            endpoints: Some(vec![LocalEndpointInput {
+                id: None,
+                name: "Blank".into(),
+                base_url: String::new(),
+                model: String::new(),
+                api_key: None,
+            }]),
+            ..Default::default()
+        }
+        .apply_to(&mut fresh)
+        .unwrap_err();
+        assert!(err.contains("base_url"), "{err}");
     }
 
     #[test]

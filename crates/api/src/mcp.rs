@@ -90,6 +90,22 @@ impl Toolset {
         ok(serde_json::to_value(view).map_err(internal)?)
     }
 
+    /// Tests a saved proxy: TCP, credentials, the CONNECT/SOCKS5 tunnel, the
+    /// live exit IP and any expected country/IP. Uses the stored credentials;
+    /// the report never contains them.
+    #[tool]
+    pub async fn test_proxy(
+        &self,
+        Parameters(args): Parameters<ByProxyId>,
+    ) -> Result<CallToolResult, McpError> {
+        let report = self
+            .service
+            .test_proxy(&proxy_id(&args.id)?, None)
+            .await
+            .map_err(lookup)?;
+        ok(json!(report))
+    }
+
     /// Stores a new proxy.
     ///
     /// `username` and `password` are write-only. Once the call returns they are
@@ -401,6 +417,76 @@ impl Toolset {
         match crate::fingerprint::inspect(&self.launcher, &id).await {
             Ok(report) => ok(json!(report)),
             Err(e) => Err(McpError::invalid_params(e.to_string(), None)),
+        }
+    }
+
+    /// Runs the profile's Checks: the 4-pillar, 10-gate coherence audit.
+    ///
+    /// Works on a stopped profile (offline settings and on-disk storage) and
+    /// folds in live browser findings when it is running. Same report as
+    /// `GET /profiles/{id}/coherence`. A diagnostic score, not a guarantee.
+    #[tool]
+    pub async fn coherence_profile(
+        &self,
+        Parameters(args): Parameters<ByProfileId>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = profile_id(&args.id)?;
+        let report = crate::fingerprint::audit_coherence(&self.service, &self.launcher, &id)
+            .await
+            .map_err(lookup)?;
+        ok(json!(report))
+    }
+
+    /// Applies every auto-fixable Checks finding (Quick Fix) and returns the
+    /// updated profile, what changed, and the before/after scores.
+    ///
+    /// This changes the profile's settings. Same as
+    /// `POST /profiles/{id}/coherence/fix`.
+    #[tool]
+    pub async fn fix_coherence(
+        &self,
+        Parameters(args): Parameters<ByProfileId>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = profile_id(&args.id)?;
+        let result = crate::fingerprint::auto_fix_coherence(&self.service, &self.launcher, &id)
+            .await
+            .map_err(lookup)?;
+        ok(json!(result))
+    }
+
+    /// Repairs one auto-fixable Checks finding by its id (from
+    /// `coherence_profile`'s `audit_findings`) and leaves every other setting
+    /// alone. A finding no longer in the report is refused; check again.
+    #[tool]
+    pub async fn fix_coherence_finding(
+        &self,
+        Parameters(args): Parameters<ByProfileFinding>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = profile_id(&args.id)?;
+        let result = crate::fingerprint::fix_coherence_finding(
+            &self.service,
+            &self.launcher,
+            &id,
+            &args.finding,
+        )
+        .await
+        .map_err(lookup)?;
+        ok(json!(result))
+    }
+
+    /// Deletes WAF clearance cookies (Cloudflare, Akamai, DataDome and the
+    /// like) and keeps site login cookies. A running profile is purged in its
+    /// live jar; a stopped one in its cookie database (`mode` says which).
+    #[tool]
+    pub async fn purge_waf_tokens(
+        &self,
+        Parameters(args): Parameters<ByProfileId>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = profile_id(&args.id)?;
+        self.service.get_profile(&id).await.map_err(lookup)?;
+        match crate::cookies::purge_waf_tokens(&self.launcher, &id).await {
+            Ok(result) => ok(json!(result)),
+            Err(e) => Err(cookie_mcp_error(e)),
         }
     }
 
@@ -1220,6 +1306,15 @@ pub struct ByProfileId {
     pub id: String,
 }
 
+/// One Checks finding on one profile.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ByProfileFinding {
+    /// The profile's id, as returned by `list_profiles`.
+    pub id: String,
+    /// The finding's `id` from `coherence_profile`'s `audit_findings`, e.g. `hide_automation_disabled`.
+    pub finding: String,
+}
+
 /// A task to run on a profile.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 pub struct RunTask {
@@ -1542,6 +1637,11 @@ mod tests {
             "cancel_task",
             "get_agent_config",
             "set_agent_config",
+            "test_proxy",
+            "coherence_profile",
+            "fix_coherence",
+            "fix_coherence_finding",
+            "purge_waf_tokens",
         ] {
             assert!(
                 names.contains(&expected),
@@ -2080,6 +2180,83 @@ mod launch_tool_tests {
         let text = err.message.to_string();
         assert!(text.contains("not running"), "{text}");
         assert!(text.contains("launch"), "{text}");
+    }
+
+    /// Checks and its fixes are reachable over MCP, not only HTTP (audit P2-1).
+    #[tokio::test]
+    async fn checks_can_be_run_and_fixed_over_mcp() {
+        let t = Toolset::new(
+            service(),
+            test_launcher(),
+            test_runner(service(), test_launcher()),
+        );
+        let profile = t.service.create_profile("mcp-checks".into()).await.unwrap();
+        let id = profile.id.to_string();
+
+        let report = t
+            .coherence_profile(Parameters(ByProfileId { id: id.clone() }))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert!(report["score"].is_number(), "{report}");
+        let findings: Vec<String> = report["audit_findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["id"].as_str().unwrap().to_string())
+            .collect();
+        let target = findings
+            .iter()
+            .find(|f| *f == "entropy_defenses_incomplete" || *f == "invalid_hardware_specs")
+            .cloned()
+            .expect("a fresh profile has a fixable finding");
+
+        let fixed = t
+            .fix_coherence_finding(Parameters(ByProfileFinding {
+                id: id.clone(),
+                finding: target.clone(),
+            }))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert!(
+            !fixed["applied_fixes"].as_array().unwrap().is_empty(),
+            "{fixed}"
+        );
+        assert!(!fixed["report"]["audit_findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["id"] == target.as_str()));
+
+        let err = t
+            .fix_coherence_finding(Parameters(ByProfileFinding {
+                id: id.clone(),
+                finding: "nope".into(),
+            }))
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("nope"), "{}", err.message);
+
+        let all = t
+            .fix_coherence(Parameters(ByProfileId { id: id.clone() }))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert!(all["after_score"].is_number(), "{all}");
+
+        // A stopped profile is purged in its cookie database.
+        let purged = t
+            .purge_waf_tokens(Parameters(ByProfileId { id }))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(purged["mode"], "offline_db", "{purged}");
+        assert_eq!(purged["purged"].as_array().map(Vec::len), Some(0));
     }
 
     /// An unknown profile is a lookup failure, not "not running". The two have

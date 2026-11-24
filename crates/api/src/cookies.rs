@@ -55,6 +55,20 @@ pub enum CookieOpError {
     TooLarge(String),
 }
 
+impl CookieOpError {
+    /// Stable machine code for the `{"error", "code"}` error shape.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NotRunning => "profile_not_running",
+            Self::Attach(_) => "browser_attach_failed",
+            Self::Cdp(_) => "cookie_operation_failed",
+            Self::Staging(_) => "cookie_staging_failed",
+            Self::BadRequest(_) => "bad_request",
+            Self::TooLarge(_) => "payload_too_large",
+        }
+    }
+}
+
 impl From<ParseError> for CookieOpError {
     fn from(e: ParseError) -> Self {
         CookieOpError::BadRequest(e.to_string())

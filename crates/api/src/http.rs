@@ -221,6 +221,9 @@ fn router_with_schedules(
     // exchange for native `HollowApp` panel launches.
     let panel = Router::<AppState>::new()
         .route("/", get(panel_document))
+        // Browsers ask for this on every panel load; answer "no icon" rather
+        // than a 404 in the console.
+        .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
         .route("/panel/exchange", post(panel_exchange))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -311,6 +314,13 @@ async fn json_error_bodies(res: Response) -> Response {
         return res;
     }
     let (mut parts, body) = res.into_parts();
+    // axum answers a body that parses but doesn't fit the type (a missing
+    // `name`) with 422, while the handlers' own checks (an unknown key)
+    // answer 400. One status for "your body is wrong" keeps clients simple;
+    // `code: invalid_body` still tells the two apart.
+    if status == StatusCode::UNPROCESSABLE_ENTITY {
+        parts.status = StatusCode::BAD_REQUEST;
+    }
     let text = match axum::body::to_bytes(body, MAX_REWRITTEN_ERROR_BODY).await {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(_) => String::new(),
@@ -1408,7 +1418,11 @@ fn cookie_error_response(e: crate::cookies::CookieOpError) -> Response {
         E::Staging(_) => StatusCode::INTERNAL_SERVER_ERROR,
         E::Attach(_) | E::Cdp(_) => StatusCode::BAD_GATEWAY,
     };
-    (status, Json(serde_json::json!({ "error": e.to_string() }))).into_response()
+    (
+        status,
+        Json(serde_json::json!({ "error": e.to_string(), "code": e.code() })),
+    )
+        .into_response()
 }
 
 /// Maps a launch failure onto a status code.
@@ -3048,7 +3062,7 @@ mod tests {
 
     /// A skin field nothing renders is refused rather than stored and dropped.
     #[tokio::test]
-    async fn an_unknown_skin_field_is_a_422() {
+    async fn an_unknown_skin_field_is_a_400() {
         let (handle, token, _dir) = boot().await;
         let res = send(
             handle.local_addr(),
@@ -3058,12 +3072,35 @@ mod tests {
             Some(&serde_json::json!({"accent": "moss", "colour": "#fff"})),
         )
         .await;
-        assert!(
-            res.0 == 400 || res.0 == 422,
-            "expected a client error, got {}: {}",
-            res.0,
-            res.1
-        );
+        assert_eq!(res.0, 400, "{}", res.1);
+        handle.shutdown().await;
+    }
+
+    /// A body missing a required field is 400 like every other bad body
+    /// (axum's own answer is 422), with `code: invalid_body`.
+    #[tokio::test]
+    async fn a_body_missing_a_required_field_is_a_400_with_a_code() {
+        let (handle, token, _dir) = boot().await;
+        let res = send(
+            handle.local_addr(),
+            "POST",
+            "/profiles",
+            &format!("Bearer {token}"),
+            Some(&serde_json::json!({"color": "#7496FF"})),
+        )
+        .await;
+        assert_eq!(res.0, 400, "{}", res.1);
+        let v: serde_json::Value = serde_json::from_str(&res.1).unwrap();
+        assert_eq!(v["code"], "invalid_body", "{}", res.1);
+        assert!(v["error"].as_str().unwrap().contains("name"), "{}", res.1);
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_favicon_request_is_answered_without_a_token() {
+        let (handle, _, _dir) = boot().await;
+        let (status, _, _) = raw_get(handle.local_addr(), "/favicon.ico").await;
+        assert_eq!(status, 204);
         handle.shutdown().await;
     }
 
@@ -3584,6 +3621,29 @@ mod cookie_route_tests {
             let (status, _) = send(handle.local_addr(), method, &path, "", None).await;
             assert_eq!(status, 401, "{method} {path} was reachable without a token");
         }
+        handle.shutdown().await;
+    }
+
+    /// Cookie errors carry the same `{"error", "code"}` shape as the rest.
+    #[tokio::test]
+    async fn cookie_errors_carry_a_machine_code() {
+        let (handle, token, _dir) = boot().await;
+        let svc = handle.service().clone();
+        let profile = svc.create_profile("cookie-stopped".into()).await.unwrap();
+        let auth = format!("Bearer {token}");
+        let (status, body) = send(
+            handle.local_addr(),
+            "GET",
+            &format!("/profiles/{}/cookies", profile.id),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(status, 409, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["code"], "profile_not_running", "{body}");
+        assert!(v["error"].is_string(), "{body}");
+
         handle.shutdown().await;
     }
 
@@ -4717,6 +4777,22 @@ mod delete_profile_tests {
         )
         .await;
         assert_eq!(minted_resp.0, 201, "{}", minted_resp.1);
+
+        // A capability name that doesn't exist is refused, not silently
+        // replaced by the default grants.
+        let unknown_cap = send(
+            addr,
+            "POST",
+            "/auth/tokens",
+            &root_auth,
+            Some(&serde_json::json!({
+                "name": "typo",
+                "capabilities": { "read_profiles": true }
+            })),
+        )
+        .await;
+        assert_eq!(unknown_cap.0, 400, "{}", unknown_cap.1);
+        assert!(unknown_cap.1.contains("read_profiles"), "{}", unknown_cap.1);
         let minted_json: serde_json::Value = serde_json::from_str(&minted_resp.1).unwrap();
         let scoped_raw = minted_json["token"].as_str().unwrap();
         let token_id = minted_json["record"]["id"].as_str().unwrap();
@@ -5177,6 +5253,136 @@ mod delete_profile_tests {
             !fixed_json["applied_fixes"].as_array().unwrap().is_empty(),
             "applied_fixes should list concrete updates"
         );
+
+        handle.shutdown().await;
+    }
+
+    /// Audit P1-3: a UA for another OS than this machine, a New York
+    /// timezone with German, and 64 cores used to pass G1 and G3 as clean.
+    #[tokio::test]
+    async fn coherence_flags_host_os_and_timezone_language_and_fixes_them() {
+        let (handle, token, _dir) = boot().await;
+        let addr = handle.local_addr();
+        let auth = format!("Bearer {token}");
+        let foreign_ua = if cfg!(target_os = "windows") {
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+        } else {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+        };
+        let created = send(
+            addr,
+            "POST",
+            "/profiles",
+            &auth,
+            Some(&serde_json::json!({
+                "name": "Contradictions",
+                "settings": {
+                    "hide_automation": true,
+                    "user_agent": foreign_ua,
+                    "timezone": "America/New_York",
+                    "accept_languages": "de-DE,de;q=0.9",
+                    "hardware_concurrency": 64,
+                    "device_memory": 8
+                }
+            })),
+        )
+        .await;
+        assert_eq!(created.0, 201, "{}", created.1);
+        let pid = serde_json::from_str::<serde_json::Value>(&created.1).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let ids = |report: &serde_json::Value| -> Vec<String> {
+            report["audit_findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let gate = |report: &serde_json::Value, id: &str| -> String {
+            report["gates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g["id"] == id)
+                .unwrap()["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+
+        let before = get(
+            addr,
+            &[("authorization", &auth)],
+            &format!("/profiles/{pid}/coherence"),
+        )
+        .await;
+        assert_eq!(before.0, 200, "{}", before.1);
+        let before_json: serde_json::Value = serde_json::from_str(&before.1).unwrap();
+        let before_ids = ids(&before_json);
+        assert!(
+            before_ids.iter().any(|f| f == "ua_host_os_mismatch"),
+            "{before_ids:?}"
+        );
+        assert!(
+            before_ids.iter().any(|f| f == "timezone_language_mismatch"),
+            "{before_ids:?}"
+        );
+        assert_eq!(gate(&before_json, "G1"), "veto");
+        assert_eq!(gate(&before_json, "G3"), "caution");
+        assert_ne!(before_json["band"], "ready");
+        assert!(
+            before_json["short_report"]
+                .as_str()
+                .unwrap()
+                .contains("vetoed by G1"),
+            "{}",
+            before_json["short_report"]
+        );
+
+        // One finding at a time: only Accept-Language changes.
+        let one = send(
+            addr,
+            "POST",
+            &format!("/profiles/{pid}/coherence/fix/timezone_language_mismatch"),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(one.0, 200, "{}", one.1);
+        let one_json: serde_json::Value = serde_json::from_str(&one.1).unwrap();
+        let settings = &one_json["profile"]["settings"];
+        assert_eq!(settings["accept_languages"], "en-US,en");
+        assert_eq!(settings["timezone"], "America/New_York");
+        assert_eq!(settings["user_agent"], foreign_ua);
+        assert_eq!(gate(&one_json["report"], "G3"), "pass");
+        assert!(ids(&one_json["report"])
+            .iter()
+            .any(|f| f == "ua_host_os_mismatch"));
+
+        // Fix all clears the host-OS contradiction too.
+        let all = send(
+            addr,
+            "POST",
+            &format!("/profiles/{pid}/coherence/fix"),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(all.0, 200, "{}", all.1);
+        let all_json: serde_json::Value = serde_json::from_str(&all.1).unwrap();
+        let after_ids = ids(&all_json["report"]);
+        assert!(
+            !after_ids.iter().any(|f| f == "ua_host_os_mismatch"),
+            "{after_ids:?}"
+        );
+        assert!(
+            !after_ids.iter().any(|f| f == "timezone_language_mismatch"),
+            "{after_ids:?}"
+        );
+        assert_eq!(gate(&all_json["report"], "G1"), "pass");
+        assert_ne!(all_json["profile"]["settings"]["user_agent"], foreign_ua);
 
         handle.shutdown().await;
     }

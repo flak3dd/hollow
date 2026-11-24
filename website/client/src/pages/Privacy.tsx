@@ -137,8 +137,8 @@ export default function Privacy() {
               This Privacy Policy applies to{" "}
               <a href="https://hollowbrowser.com">hollowbrowser.com</a>, our
               software distribution endpoints, customer support communications,
-              and the Hollow desktop application for macOS and Windows
-              (collectively, the &ldquo;Service&rdquo;).
+              and the Hollow desktop application for macOS, with Windows coming
+              later (collectively, the &ldquo;Service&rdquo;).
             </p>
           </section>
 
@@ -288,8 +288,8 @@ export default function Privacy() {
             </p>
             <ul>
               <li>
-                Serve the Hollow website and deliver macOS and Windows software
-                downloads;
+                Serve the Hollow website and deliver macOS software downloads
+                (Windows is coming later);
               </li>
               <li>
                 Process subscriptions, issue Access Keys, and provide purchase
@@ -521,8 +521,8 @@ export default function Privacy() {
                 </span>
               </Link>
               <p>
-                Browser profile control &amp; AI automation for macOS and
-                Windows.
+                Browser profile control &amp; AI automation for macOS. Windows
+                coming later.
               </p>
             </div>
             <div className="footer-links">

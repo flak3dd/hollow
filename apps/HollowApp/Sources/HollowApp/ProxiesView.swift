@@ -38,6 +38,15 @@ struct ProxiesView: View {
     private enum Field { case username, password }
     @FocusState private var focusedField: Field?
 
+    /// `initialProxyId` opens that proxy in the editor straight away (used by
+    /// render tests; the app opens the list with the editor closed).
+    init(model: AppModel, initialProxyId: String? = nil) {
+        _model = Bindable(model)
+        if let id = initialProxyId, let proxy = model.proxies.first(where: { $0.id == id }) {
+            _draft = State(initialValue: ProxyDraft(proxy: proxy))
+        }
+    }
+
     private var isDirty: Bool {
         guard let draft else { return false }
         if isNew { return draft != ProxyDraft() }
@@ -279,7 +288,7 @@ struct ProxiesView: View {
                         .font(Typo.value)
                         .foregroundStyle(Palette.text)
                         .lineLimit(1)
-                    Text("\(proxy.kind.label) · \(proxy.host):\(proxy.port)")
+                    Text("\(proxy.kind.label) · \(proxy.host):\(String(proxy.port))")
                         .font(Typo.monoSmall)
                         .foregroundStyle(Palette.textDim)
                         .lineLimit(1)

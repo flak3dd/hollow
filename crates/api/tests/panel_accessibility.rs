@@ -95,3 +95,27 @@ fn sign_in_uses_plain_words() {
     assert!(!PANEL.contains("Paste bearer token"));
     assert!(PANEL.contains("Unlock the control panel"));
 }
+
+/// Controls the script builds (`el("select", {...})`) never reach the static
+/// check above, and the Configure drawer's selects shipped unlabelled.
+#[test]
+fn every_script_built_control_has_an_aria_label() {
+    let mut missing = Vec::new();
+    for tag in ["input", "select", "textarea"] {
+        let needle = format!("el(\"{tag}\", {{");
+        let mut rest = PANEL;
+        while let Some(start) = rest.find(&needle) {
+            let after = &rest[start + needle.len()..];
+            let end = after.find('}').expect("unterminated props");
+            let props = &after[..end];
+            if !props.contains("\"aria-label\"") {
+                missing.push(format!("{tag}: {{{}}}", props.trim()));
+            }
+            rest = &after[end..];
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "script-built controls without an aria-label: {missing:#?}"
+    );
+}

@@ -975,7 +975,7 @@ struct AgentsView: View {
                         if let targetId = buConfig.targetProfileId, let port = model.running[targetId] {
                             HStack(spacing: 6) {
                                 StatusDot(color: Palette.live, size: 6, glow: true)
-                                Text("Running profile port for snippet: 127.0.0.1:\(port)")
+                                Text("Running profile port for snippet: 127.0.0.1:\(String(port))")
                                     .font(Typo.monoSmall)
                                     .foregroundStyle(Palette.textDim)
                             }
@@ -1633,8 +1633,13 @@ struct AgentsView: View {
         ("stop_profile", "Stop a profile's browser"),
         ("list_running", "List running profiles and CDP ports"),
         ("fingerprint_profile", "Probe a running browser"),
+        ("coherence_profile", "Run a profile's Checks"),
+        ("fix_coherence", "Apply every Checks quick fix"),
+        ("fix_coherence_finding", "Fix one Checks finding"),
+        ("purge_waf_tokens", "Clear WAF clearance cookies"),
         ("list_proxies", "List configured proxies"),
         ("get_proxy", "Read one proxy's config"),
+        ("test_proxy", "Test a saved proxy's tunnel & exit IP"),
         ("create_proxy", "Store a new proxy"),
         ("update_proxy", "Replace a proxy's config"),
         ("delete_proxy", "Remove a proxy"),
