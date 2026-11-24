@@ -4,7 +4,7 @@
 > **Content Pillars:**
 > - **P1 — Product & Coherence Engineering** (10-gate auditor, Quick Fix, 8 hardened identifiers)
 > - **P2 — AI Agents & 63 MCP Tools** (Claude/Cursor/Codex, local LLMs, Fleet Batches, Proofs)
-> - **P3 — Pricing & Local-First Disruption** (US\$9.99/mo unlimited vs. \$149/mo cloud tax)
+> - **P3 — Pricing & Local-First Disruption** (free developer preview now, planned US\$9.99/mo, unlimited local profiles)
 > - **P4 — Operator Workflows & Tutorials** (Staged `cookies.txt`, WAF purge, Geo Identities, SOCKS5h locks)
 
 ---
@@ -55,12 +55,12 @@
 
 | Day | Pillar | Channel(s) | Format & Copy Ref | Visual Asset | CTA |
 | --- | --- | --- | --- | --- | --- |
-| **Day 22** | P3 | X, LinkedIn | Competitor Pricing Tear-Down (`X Thread #5` + `LI #6`) | `linkedin-comparison-4x5.png` | Claim \$9.99/mo |
+| **Day 22** | P3 | X, LinkedIn | Competitor Pricing Tear-Down (`X Thread #5` + `LI #6`) | `linkedin-comparison-4x5.png` | Download free preview |
 | **Day 23** | P2 | TikTok, Reels, Shorts | Video Script #7: "Multi-Profile Fleet Batches in One API Call" | `screenshots/agents-hub.webp` | Bio link |
 | **Day 24** | P1 | LinkedIn, X | Security Architecture Deep-Dive: Keychain + XChaCha20-Poly1305 + Vault (`LI #7`) | `og-social-share-card.png` | Read / Try |
 | **Day 25** | P4 | Reddit (`r/SideProject`) | Building Hollow Solo/Lean in Rust + SwiftUI (`Community #3d`) | `x-launch-hero-16x9.png` | Feedback / Try |
 | **Day 26** | P1 | Instagram, Threads, X | Standalone #14–#17: 30 Crowd Blueprints (Chrome 157/158 & Edge 157/158) | `email/create-profile-preview.png` | Early Access |
 | **Day 27** | P4 | TikTok, Reels, Shorts | Video Script #8: "Portable `.zip` Profile Handoffs With Auto Proxy-Lock" | Archive export/import clip | Bio link |
 | **Day 28** | P2 | LinkedIn, X | Agent Endpoint Health Probes & Live SSE Diagnostics (`LI #8`) | `hollow-model-hub-demo.mp4` | Early Access |
-| **Day 29** | P3 | X, Instagram, Email | Founding Rate Reminder — Unlimited Local Profiles for US\$9.99/mo (`Standalone #18–#19`) | `linkedin-comparison-4x5.png` | Early Access |
+| **Day 29** | P3 | X, Instagram, Email | Free Preview Reminder — Unlimited Local Profiles (`Standalone #18–#19`) | `linkedin-comparison-4x5.png` | Early Access |
 | **Day 30** | All | All Channels | Monthly Changelog + Community Demo Showcase (`Standalone #20` + Discord) | `x-launch-hero-16x9.png` | `hollowbrowser.com` |

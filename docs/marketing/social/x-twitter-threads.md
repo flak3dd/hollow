@@ -10,7 +10,7 @@ Anti-detect browsers have two broken defaults:
 1. They charge \$99–\$149+/mo for 10 to 100 profiles.
 2. They upload your cookies, fingerprints, and proxy passwords to vendor clouds.
 
-So we built Hollow: a native Rust + SwiftUI anti-detect browser workspace with unlimited local profiles for US\$9.99/mo.
+So we built Hollow: a native Rust + SwiftUI anti-detect browser workspace with unlimited local profiles — free developer preview (planned US\$9.99/mo).
 
 Here's what ships inside 🧵👇
 
@@ -56,7 +56,7 @@ Your profiles stay on your SSD.
 Your proxy and vault secrets are sealed with XChaCha20-Poly1305 + macOS Keychain.
 Zero profile caps. Zero cloud tax.
 
-Early access is open now for US\$9.99/mo:
+The free developer preview for Mac is out now:
 https://hollowbrowser.com/#availability
 
 ---
@@ -160,7 +160,7 @@ For real production reliability (not brittle demos):
 • **Human Gates:** Pause cleanly on 2FA/challenges (`awaiting_human`), let an operator approve with a note, and resume without killing the browser.
 
 **5/**
-Unlimited local anti-detect profiles + 63 MCP tools for US\$9.99/mo.
+Unlimited local anti-detect profiles + 63 MCP tools — free developer preview (planned US\$9.99/mo).
 
 Grab early access:
 https://hollowbrowser.com/#availability
@@ -189,7 +189,7 @@ There is zero technical reason to rent profile slots by the dozen.
 
 **4/**
 Hollow's model is dead simple:
-• **US\$9.99/month flat**
+• **Free developer preview (planned US\$9.99/mo)**
 • **Unlimited local profiles** (bound only by your disk)
 • Full custom WebGL/Canvas/Audio/ClientRects/Geo/Cookie Studio included
 • Built-in AI agents + 63 MCP tools + loopback REST API included
@@ -235,7 +235,7 @@ https://hollowbrowser.com/#availability
 ## 20 Standalone Punchy Posts (X / Twitter & Threads)
 
 1. Most "anti-detect" setups fail on basics: Windows User-Agent + Apple Metal GPU + missing `proxy_required` lock + mismatched timezone. Hollow catches all 12 config contradictions pre-launch and fixes them in one click. `hollowbrowser.com`
-2. Reminder: if your anti-detect browser charges you \$149/mo for 100 profiles, you're paying rent on your own SSD. Hollow is US\$9.99/mo with unlimited local profiles.
+2. Reminder: if your anti-detect browser charges you \$149/mo for 100 profiles, you're paying rent on your own SSD. Hollow is a free developer preview (planned US\$9.99/mo) with unlimited local profiles.
 3. Unpopular opinion: third-party cookie-import Chrome extensions are a fingerprint liability. Stage Netscape `cookies.txt` or JSON directly onto stopped profiles in Hollow—hydrated via native CDP on launch.
 4. Just wired **63 native MCP tools** (`hollow-mcp`) directly into Claude Code. Now my AI agent spins up a geo-coherent profile, loads staged cookies, verifies the DOM with completion proofs, and never touches my personal Chrome.
 5. Swapped proxies on a warmed profile? Don't nuke your whole cookie jar. Hollow's **Purge Stale WAF Tokens** removes `cf_clearance`, `_abck`, `datadome`, and `_px3` while preserving every login cookie.
@@ -253,4 +253,4 @@ https://hollowbrowser.com/#availability
 17. **Poll:** Biggest headache with your current anti-detect browser? `Monthly price / profile caps` / `Inconsistent profiles` / `Weak API / AI automation` / `Cloud privacy concerns`.
 18. A German SOCKS5 proxy paired with an `Australia/Sydney` timezone and `en-AU` `Accept-Language` is an inconsistent profile. Hollow's reusable Geo Identities lock timezone, GPS, locale, and proxy country together.
 19. Need to run the same task across 10 isolated profiles with staggered launch jitter and unique-egress-IP enforcement? One `POST /batches` call in Hollow handles the whole fleet.
-20. Early access for Hollow is open. Local-first Rust + SwiftUI anti-detect workspace. Unlimited profiles. 10-gate coherence auditor. 63 MCP tools. US\$9.99/mo. → `hollowbrowser.com/#availability`
+20. Early access for Hollow is open. Local-first Rust + SwiftUI anti-detect workspace. Unlimited profiles. 10-gate coherence auditor. 63 MCP tools. Free developer preview (planned US\$9.99/mo). → `hollowbrowser.com/#availability`

@@ -22,7 +22,7 @@ Hollow is a native Rust + SwiftUI browser workspace where every isolated profile
 • Offline-staged Netscape `cookies.txt` & JSON jars + selective WAF clearance token purging
 • Built-in autonomous AI agents + **63 native MCP tools** for Claude Code, Cursor, and Codex
 
-Unlimited local profiles. One flat price: **US\$9.99/month**.
+Unlimited local profiles. Free developer preview now; planned price **US\$9.99/month**.
 
 Early access is open now (link in comments / below):
 https://hollowbrowser.com/#availability
@@ -46,7 +46,7 @@ With Hollow:
 → Every launched window carries the client's name and color badge in your Dock & ⌘-Tab
 → Portable `.zip` profile archives automatically enforce **Proxy Required** on import so teammates can never accidentally launch a client session on a raw office IP
 
-All for **US\$9.99/month flat**.
+Free in the developer preview; planned price **US\$9.99/month**.
 
 Are you still paying per-profile cloud rent, or moving operations local-first?
 
@@ -88,7 +88,7 @@ What's live on day one:
 ⬡ Offline Chromium SQLite forensics & surgical WAF clearance cookie purge
 ⬡ Reusable Geo Identities & route-locked SOCKS5h/HTTP proxies
 ⬡ Built-in autonomous Profile Agents, Fleet Batches & 63 MCP tools
-⬡ US\$9.99/mo flat with unlimited local profiles
+⬡ Free developer preview (planned US\$9.99/mo) with unlimited local profiles
 
 If you work in QA geo-testing, multi-profile operations, privacy research, or AI browser automation, I'd love your honest technical feedback today.
 
@@ -188,4 +188,4 @@ https://hollowbrowser.com/#availability
 - **Slide 4 (Signal 3 — Stale WAF Replay):** `03 · Stale Cross-IP WAF Tokens` — Rotating a proxy while keeping yesterday's `cf_clearance`, `_abck`, or `datadome` leaves stale security cookies tied to the old network. Purge only WAF clearance tokens—keep authenticated login cookies intact.
 - **Slide 5 (Signal 4 — Geo & WebRTC Drift):** `04 · Timezone, Locale & WebRTC Leaks` — A European proxy paired with a US timezone, mismatched `Accept-Language`, or unmasked WebRTC UDP contradicts itself. Bind reusable Geo Identities + `socks5h` remote DNS + `Proxy Required` lock.
 - **Slide 6 (Signal 5 — Extension & Entropy Drift):** `05 · Cookie Extensions & Shared Canvas Hashes` — Third-party cookie extensions mutate your extension footprint, and identical Canvas/Audio hashes link sibling profiles on one Mac. Stage cookies offline via native CDP and assign a persistent 64-bit `noise_seed` per profile.
-- **Slide 7 (CTA):** `Audit All 10 Gates. Fix Configs in 1 Click.` — **Hollow Browser**: Local-first anti-detect workspace + Coherence Auditor + 63 MCP tools. Unlimited local profiles for **US\$9.99/mo**. → `hollowbrowser.com/#availability`
+- **Slide 7 (CTA):** `Audit All 10 Gates. Fix Configs in 1 Click.` — **Hollow Browser**: Local-first anti-detect workspace + Coherence Auditor + 63 MCP tools. Unlimited local profiles, **free in the developer preview** (planned US\$9.99/mo). → `hollowbrowser.com/#availability`

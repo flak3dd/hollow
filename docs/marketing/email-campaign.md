@@ -1,6 +1,6 @@
 # Hollow Anti-Detect Browser — Complete Email Marketing, Promotional & Transactional Library
 
-> **Core Positioning:** Hollow is a **full-stack Anti-Detect Browser** engineered around **unique, deeply customisable per-profile configs** — giving operators, agencies, researchers, and AI builders granular control over every fingerprint, hardware, rendering, entropy, cookie, geo, and proxy signal at **US\$9.99/month** with **unlimited local profiles**.
+> **Core Positioning:** Hollow is a **full-stack Anti-Detect Browser** engineered around **unique, deeply customisable per-profile configs** — giving operators, agencies, researchers, and AI builders granular control over every fingerprint, hardware, rendering, entropy, cookie, geo, and proxy signal with **unlimited local profiles**. Free developer preview for Macs with Apple silicon now; planned **US\$9.99/month** subscription once paid checkout opens (not active yet).
 >
 > **Customisable Anti-Detect Surface Area (Featured Across Campaigns):**
 > - **Identity & Headers:** Custom or crowd-blending `User-Agent`, automatic high-entropy `Sec-CH-UA` Client Hints (`brands`, `platform`, `platformVersion`, `architecture`, `model`), `navigator.platform`, and `Accept-Language` q-weights.
@@ -15,10 +15,10 @@
 
 | ID | Campaign | Subject A (Anti-Detect Lead) | Subject B (Custom Config Hook) | Subject C (Direct / Offer) | Preheader |
 |---|---|---|---|---|---|
-| **P1** | Flagship Anti-Detect Launch | Every signal. Every layer. Customised per profile. | Meet Hollow: The full anti-detect browser built for total config control | Hollow is here — unlimited custom anti-detect configs for US\$9.99/mo | Customize UA, Client Hints, WebGL, 64-bit noise seeds, Geo, cookies & proxies per profile. |
-| **P2** | Founding Member Pass | Unlimited custom anti-detect configs — US\$9.99/mo | Why cap your browser identities at 10 profiles? | Lock in your Hollow Founding Member Anti-Detect Pass | Full hardware/WebGL overrides, seeded noise, staged cookies & AI automation—rate locked. |
-| **P3** | Annual Bundle Promo | 3 months free: Unlimited anti-detect profiles all year | Engineer as many unique browser configs as your work demands | Save 25% on Hollow Annual + Custom Blueprint & Geo Pack | Full anti-detect workspace + 10 global Geo Identities + 15 AI automation recipes. |
-| **P4** | Competitor Switcher Promo | Stop paying \$149/mo for capped anti-detect profiles | Rigid templates vs. true per-profile config engineering | Switch to Hollow: Full anti-detect browser for US\$9.99/mo | Unlimited local configs, custom WebGL/noise seeds, Keychain-sealed proxies, zero cloud tax. |
+| **P1** | Flagship Anti-Detect Launch | Every signal. Every layer. Customised per profile. | Meet Hollow: The full anti-detect browser built for total config control | Hollow is here — free developer preview for Mac | Customize UA, Client Hints, WebGL, 64-bit noise seeds, Geo, cookies & proxies per profile. |
+| **P2 (HOLD)** | Founding Member Pass | Unlimited custom anti-detect configs — US\$9.99/mo | Why cap your browser identities at 10 profiles? | Lock in your Hollow Founding Member Anti-Detect Pass | Full hardware/WebGL overrides, seeded noise, staged cookies & AI automation—rate locked. |
+| **P3 (HOLD)** | Annual Bundle Promo | 3 months free: Unlimited anti-detect profiles all year | Engineer as many unique browser configs as your work demands | Save 25% on Hollow Annual + Custom Blueprint & Geo Pack | Full anti-detect workspace + 10 global Geo Identities + 15 AI automation recipes. |
+| **P4** | Competitor Switcher Promo | Stop paying \$149/mo for capped anti-detect profiles | Rigid templates vs. true per-profile config engineering | Try Hollow: free developer preview for Mac | Unlimited local configs, custom WebGL/noise seeds, Keychain-sealed proxies, zero cloud tax. |
 | **M1** | Multi-Profile & Agencies | 50 clients. 50 separate browser profiles. Organised by design. | Keep every client's browser work in its own profile | Isolated anti-detect configs with named windows & portable archives | Dedicated data dirs, custom fingerprints, staged `cookies.txt`, and `.zip` handoffs. |
 | **M2** | AI & Scraping Engineers | Anti-detect configs you can drive via 63 MCP tools | Give your scripts consistent, separate browser profiles. | Give Claude, Cursor & your scrapers real anti-detect profiles | Spin up custom WebGL/noise/proxy browser configs programmatically via MCP or REST. |
 | **M3** | Affiliate & Geo Media Buyers | Match your fingerprint config to your proxy's exact city | Keep each profile's proxy, timezone and locale consistent | Custom Geo Identities + locked SOCKS5h anti-detect configs | Sync timezone, locale, GPS, WebRTC suppression, and hardware per profile. |
@@ -26,14 +26,14 @@
 | **F1** | Custom Hardware & WebGL | Build browser fingerprints where every signal agrees | Custom WebGL GPUs, Client Hints & 64-bit entropy seeds | Inside Hollow's Custom Anti-Detect Config Studio | Tune CPU, RAM, ANGLE renderers, Canvas/Audio/Rects noise & Worker overrides. |
 | **F2** | Staged Cookie Studio | Pre-load `cookies.txt` into a custom config before launch | No sketchy extensions needed to import session cookies | Offline-staged & live Netscape/JSON cookie jars per profile | Queue encrypted cookie imports while stopped—hydrated into Chrome on launch. |
 | **F3** | AI Agents on Custom Configs | Run autonomous AI agents inside your anti-detect profiles | Plain-English automation meets custom fingerprint isolation | Built-in AI Agents + Browser Use Cloud on every config | Automate research and repeatable workflows inside isolated identities. |
-| **O1** | Cold Outreach: Agencies | How are you isolating client browser configs at {{company}}? | Paying \$100+/mo for capped anti-detect seats? | Unlimited custom anti-detect profiles on Mac for US\$9.99/mo | Custom fingerprints, staged cookies, locked proxies, and named windows. |
+| **O1** | Cold Outreach: Agencies | How are you isolating client browser configs at {{company}}? | Paying \$100+/mo for capped anti-detect seats? | Unlimited local profiles on Mac — free developer preview | Custom fingerprints, staged cookies, locked proxies, and named windows. |
 | **O2** | Cold Outreach: Creators | Free lifetime key: Full anti-detect browser + 63 MCP tools | Custom WebGL/Canvas configs + native AI automation | Partner invite: Hollow Anti-Detect Workspace (40% recurring) | Built in Rust + SwiftUI for multi-profile pros & AI builders. |
 | **O3** | Cold Outreach: Follow-Up | 60s look at Hollow's custom anti-detect config studio | Re: isolating browser configs at {{company}} | Want a sandbox key to test custom configs? | Happy to send a complimentary key over. |
 | **L1** | Waitlist / Welcome | Welcome to Hollow — custom anti-detect configs, unlocked | You're on the list for Hollow Anti-Detect Browser | Your spot is saved: Full per-profile fingerprint control | Unique WebGL, Canvas/Audio seeds, Geo Identities, cookies & AI automation. |
-| **L3** | Abandoned Checkout Nudge | Ready to build your first custom anti-detect config? | 3 quick answers before you unlock Hollow | Unlimited anti-detect profiles for US\$9.99/mo — no caps | Every fingerprint, proxy, and cookie control unlocked from day one. |
+| **L3 (HOLD)** | Abandoned Checkout Nudge | Ready to build your first custom anti-detect config? | 3 quick answers before you unlock Hollow | Unlimited anti-detect profiles for US\$9.99/mo — no caps | Every fingerprint, proxy, and cookie control unlocked from day one. |
 | **L4** | Product Release Digest | New crowd-blending configs, Worker getter masking & route locks | Everything we just shipped to Hollow's anti-detect engine | Upgrade roundup: Deeper custom configs & refreshed UI | Service Worker overrides, native `toString` masking, and `Proxy Required` guards. |
-| **T1** | Post-Purchase Thank You | Thank you for your Hollow order (#{{order_id}}) | Order confirmed — your anti-detect workspace is reserved | Receipt for Hollow Anti-Detect Browser | Payment confirmed. Your personal Access Key arrives in the next email. |
-| **T2** | Post-Purchase Access Key | Your Hollow Access Key is ready (Order #{{order_id}}) | Unlock unlimited custom anti-detect configs now | License Key + 3-Minute Custom Config Guide | Copy your key, download Hollow, and engineer your first custom profile. |
+| **T1 (HOLD)** | Post-Purchase Thank You | Thank you for your Hollow order (#{{order_id}}) | Order confirmed — your anti-detect workspace is reserved | Receipt for Hollow Anti-Detect Browser | Payment confirmed. Your personal Access Key arrives in the next email. |
+| **T2 (HOLD)** | Post-Purchase Access Key | Your Hollow Access Key is ready (Order #{{order_id}}) | Unlock unlimited custom anti-detect configs now | License Key + 3-Minute Custom Config Guide | Copy your key, download Hollow, and engineer your first custom profile. |
 
 ---
 
@@ -69,7 +69,7 @@ CUSTOMISE EVERY LAYER OF EACH BROWSER IDENTITY:
 • AI & 63-Tool MCP Automation Included
   Drive your custom anti-detect profiles by hand in named windows, with built-in plain-English AI agents, or programmatically over HTTP & `hollow-mcp`.
 
-Unlimited local custom configs. One flat price: US$9.99 / month.
+Unlimited local custom configs. Free developer preview now; planned US$9.99 / month subscription once paid checkout opens.
 
 [ Build Your First Custom Config → {{cta_url}} ]
 
@@ -81,6 +81,8 @@ Unsubscribe: {{unsubscribe_url}}
 ---
 
 ### Email P2 — Founding Member Unlimited Configs Promo
+
+> **HOLD — not for sending until paid checkout is live.** The Founding Member Pass and its locked rate are not on the site or in the Terms. The live site says: "Paid checkout is not active yet. The planned subscription is US$9.99 per month."
 
 - **HTML Template:** `docs/marketing/templates/promo-offer-email.html`
 - **Subject:** `Unlimited custom anti-detect configs — US$9.99/mo (Founding Pass)`
@@ -117,6 +119,8 @@ Unsubscribe: {{unsubscribe_url}}
 ---
 
 ### Email P3 — Annual Anti-Detect Bundle Promo
+
+> **HOLD — not for sending until paid checkout is live.** The annual plan, US$89/year, 3-months-free and 25% figures are not on the site or in the Terms; confirm them before any use. The live site says: "Paid checkout is not active yet. The planned subscription is US$9.99 per month."
 
 - **Subject:** `3 months free: Unlimited anti-detect profiles all year`
 - **Preheader:** `Full anti-detect workspace + 10 global Geo Identities + 15 AI automation recipes.`
@@ -159,7 +163,7 @@ Legacy anti-detect suites force two bad compromises:
 1. They ration how many custom configs you can create unless you pay $99–$149+/month.
 2. They upload your custom fingerprints, active session cookies, and proxy credentials to their cloud servers.
 
-Hollow gives you deeper customisation, faster native performance, and total local ownership for US$9.99/month:
+Hollow gives you deeper customisation, faster native performance, and total local ownership in a free developer preview (planned US$9.99/month subscription):
 
 ANTI-DETECT CAPABILITY          LEGACY CLOUD BROWSERS       HOLLOW WORKSPACE
 --------------------------------------------------------------------------------
@@ -169,11 +173,11 @@ Canvas / Audio / Rects Noise    Opaque toggle               Custom 64-bit seed +
 Cookie Onboarding               Manual after launch         Offline-staged + live jar
 Proxy Safety                    Silent fallback risk        Live route lock + Proxy Required
 Automation & API                $99+/mo enterprise tier     AI Agent + 63 MCP tools included
-Monthly Price                   $49 – $149+/mo              US$9.99/mo flat
+Monthly Price                   $49 – $149+/mo              Free preview; planned US$9.99/mo
 
 Switch in under 2 minutes: export your existing profiles' `cookies.txt` or JSON jars, drop them onto custom Hollow configs, bind your proxies, and launch.
 
-[ Switch to Hollow — US$9.99/mo → {{cta_url}} ]
+[ Download the free developer preview → {{cta_url}} ]
 
 — The Hollow Team
 
@@ -205,7 +209,7 @@ Hollow isolates every client account behind its own custom-engineered browser co
 • Leak-Proof `.zip` Profile Archives
   Export any stopped profile config + data directory as a portable archive for backup or handoff. Imported proxied profiles automatically enforce "Proxy Required" so nobody can launch them on a raw IP by mistake.
 
-[ Spin Up Unlimited Client Configs — US$9.99/mo → {{cta_url}} ]
+[ Download the free developer preview → {{cta_url}} ]
 
 — The Hollow Team
 
@@ -401,7 +405,7 @@ Hi {{first_name}},
 
 Quick question—is your team at {{company}} currently paying for Multilogin/GoLogin/AdsPower to keep client browser fingerprints separated, or managing Chrome profiles by hand?
 
-We built Hollow: a native macOS full anti-detect browser where every profile gets its own customisable config (custom UA + Client Hints, WebGL vendor/renderer, persistent 64-bit Canvas/Audio/ClientRects noise seed, Geo Identity, offline-staged `cookies.txt`, and locked SOCKS5h/HTTP proxy)—with unlimited local profiles for US$9.99/mo flat instead of $99–$149/mo.
+We built Hollow: a native macOS full anti-detect browser where every profile gets its own customisable config (custom UA + Client Hints, WebGL vendor/renderer, persistent 64-bit Canvas/Audio/ClientRects noise seed, Geo Identity, offline-staged `cookies.txt`, and locked SOCKS5h/HTTP proxy)—with unlimited local profiles, free in the current developer preview.
 
 Happy to send over a 60-second demo or a free workspace key if your team wants to test it. Worth a look?
 
@@ -421,7 +425,7 @@ Hi {{creator_name}},
 
 Big fan of your content on {{recent_topic}}.
 
-We built Hollow—a local-first anti-detect browser (SwiftUI + Rust) where users can customize every per-profile fingerprint vector (UA, Client Hints, WebGL GPU, CPU/RAM, 64-bit Canvas/Audio/ClientRects seeds, Geo Identities, staged cookies, and locked proxies) AND drive those profiles with built-in AI agents or 63 native MCP tools—for a flat US$9.99/mo with unlimited local configs.
+We built Hollow—a local-first anti-detect browser (SwiftUI + Rust) where users can customize every per-profile fingerprint vector (UA, Client Hints, WebGL GPU, CPU/RAM, 64-bit Canvas/Audio/ClientRects seeds, Geo Identities, staged cookies, and locked proxies) AND drive those profiles with built-in AI agents or 63 native MCP tools—free in the current developer preview, with unlimited local configs.
 
 I'd love to send you a complimentary lifetime workspace key to play with, plus a 40% recurring partner link if you ever want to feature it.
 
@@ -441,7 +445,7 @@ Hollow
 ```text
 Hi {{first_name}},
 
-Bumping this once in case it got buried—here's a quick look at how Hollow lets you customize WebGL, 64-bit noise seeds, proxies, and staged cookies per profile for US$9.99/mo with zero profile caps: {{site_url}}#inside
+Bumping this once in case it got buried—here's a quick look at how Hollow lets you customize WebGL, 64-bit noise seeds, proxies, and staged cookies per profile with zero profile caps, free in the developer preview: {{site_url}}#inside
 
 Happy to send a test key anytime if useful.
 
@@ -469,7 +473,7 @@ We're building the anti-detect browser we always wanted to use ourselves:
 • Unlimited customisable per-profile configs stored locally on your machine
 • Full control over User-Agent, Client Hints, WebGL GPU, CPU/RAM, viewport, and 64-bit Canvas/Audio/ClientRects noise seeds
 • Reusable Geo Identities, route-locked SOCKS5h/HTTP proxies, and offline `cookies.txt` staging
-• Built-in AI browser agents + 63 native MCP tools — flat US$9.99/month
+• Built-in AI browser agents + 63 native MCP tools — free developer preview now; planned US$9.99/month subscription
 
 Explore the custom config controls here: {{site_url}}#capabilities
 
@@ -481,6 +485,8 @@ Unsubscribe: {{unsubscribe_url}}
 ---
 
 ### Email L3 — Abandoned Checkout Nudge
+
+> **HOLD — not for sending until paid checkout is live.** There is no checkout to abandon yet. The live site says: "Paid checkout is not active yet. The planned subscription is US$9.99 per month."
 
 - **Subject:** `Ready to build your first custom anti-detect config?`
 - **Preheader:** `Every fingerprint, proxy, and cookie control unlocked from day one.`
@@ -540,6 +546,8 @@ Unsubscribe: {{unsubscribe_url}}
 
 ### Email T1 — Post-Purchase Thank You & Order Receipt
 
+> **HOLD — not for sending until paid checkout is live.** Transactional; only applies once purchases exist. The live site says: "Paid checkout is not active yet. The planned subscription is US$9.99 per month."
+
 - **HTML Template:** `docs/marketing/templates/thank-you-email.html`
 - **Subject:** `Thank you — Your Hollow Anti-Detect Workspace Order (#{{order_id}})`
 - **Preheader:** `Order confirmed! Your Hollow Anti-Detect Browser subscription is active—your Access Key arrives next.`
@@ -577,6 +585,8 @@ View your order history anytime: {{orders_url}}
 ---
 
 ### Email T2 — Post-Purchase Access Key Delivery & Custom Config Quickstart
+
+> **HOLD — not for sending until paid checkout is live.** Transactional; only applies once purchases exist. The live site says: "Paid checkout is not active yet. The planned subscription is US$9.99 per month."
 
 - **HTML Template:** `docs/marketing/templates/access-key-email.html`
 - **Subject:** `Your Hollow Access Key — Unlock Unlimited Custom Anti-Detect Configs (#{{order_id}})`

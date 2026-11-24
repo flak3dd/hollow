@@ -18,9 +18,9 @@
   - *Visual:* Click **Run coherence audit** → 10-gate score → click **Quick Fix Config** → jump to `READY`.
   - *VO:* "Before you even launch, Hollow audits 10 coherence gates—IP collisions, stale WAF cookies, geo drift, GPU mismatches—and fixes broken config settings in one click."
 - **28–38s (CTA):**
-  - *Visual:* End slate (`story-reel-cover-9x16.png`) showing `US\$9.99/mo · Unlimited Profiles · hollowbrowser.com`.
-  - *VO:* "Oh—and it includes 63 MCP tools for AI agents. Unlimited local profiles for \$9.99 a month flat. Link in bio for early access."
-- **Pinned Comment:** `Early access is open now → hollowbrowser.com/#availability (US$9.99/mo flat, zero profile caps)`
+  - *Visual:* End slate (`story-reel-cover-9x16.png`) showing `free developer preview (planned US\$9.99/mo) · Unlimited Profiles · hollowbrowser.com`.
+  - *VO:* "Oh—and it includes 63 MCP tools for AI agents. Unlimited local profiles — free developer preview (planned \$9.99/mo). Link in bio for early access."
+- **Pinned Comment:** `Early access is open now → hollowbrowser.com/#availability (free developer preview, planned US$9.99/mo, zero profile caps)`
 
 ---
 
@@ -52,7 +52,7 @@
   - *Visual:* Show `ResultJson` completion proof + `awaiting_human` pause/resume card.
   - *VO:* "Better yet, add declarative completion proofs so the agent verifies its own work—and Human Gates so it pauses cleanly for 2FA without killing your browser."
 - **34–45s (CTA):**
-  - *VO:* "All local, unlimited profiles, \$9.99 a month. Link in bio."
+  - *VO:* "All local, unlimited profiles, free developer preview (planned \$9.99/mo). Link in bio."
 
 ---
 
@@ -104,7 +104,7 @@
   - *Visual:* Highlight `enforce_unique_egress_ip: true`, `stagger_ms`, `concurrency`, and recurring schedule cron cards.
   - *VO:* "Hollow's Fleet Batch engine checks unique egress IPs pre-flight, staggers launches with jitter, streams live progress, and shuts browsers down cleanly when done—or puts any task on a recurring cron schedule."
 - **28–42s (CTA):**
-  - *VO:* "Built in Rust for speed, \$9.99 a month flat. Link in bio."
+  - *VO:* "Built in Rust for speed, free developer preview (planned \$9.99/mo). Link in bio."
 
 ---
 
