@@ -2393,6 +2393,65 @@ mod proxy_lifetime_tests {
         );
     }
 
+    /// Regression (P1-1): a proxy that rejected its stored credentials still
+    /// launched successfully (no expectations, so only a TCP probe ran), and
+    /// every page then failed with a generic error. The launch must refuse with
+    /// an auth error, which the HTTP layer turns into `proxy_credential_unlock`,
+    /// and Chrome must never be started.
+    #[tokio::test]
+    async fn a_proxy_that_rejects_its_credentials_fails_the_launch() {
+        use hollow_proxy::socks5;
+        let r = root("proxy-auth-rejected");
+        let log = r.join("args.log");
+        let binary = stub_engine(&r.join("src"), &log);
+        pin(&r, &binary);
+
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                let _ = socks5::read_greeting(&mut c);
+                let _ = socks5::write_method(&mut c, socks5::METHOD_USERPASS);
+                let _ = std::io::Read::read(&mut c, &mut [0u8; 512]);
+                let _ = std::io::Write::write_all(&mut c, &[socks5::AUTH_VERSION, 1]);
+            }
+        });
+        let mut upstream = hollow_core::ProxyConfig::new(
+            "gateway",
+            hollow_core::ProxyKind::Socks5,
+            "127.0.0.1",
+            port,
+        );
+        upstream.credentials = Some(hollow_core::ProxyCredentials {
+            username: "someone".into(),
+            password: "stale".into(),
+        });
+        assert!(
+            !verifies_egress(&upstream),
+            "the unverified path is the one under test"
+        );
+
+        let launcher = Launcher::new(&r);
+        let profile = Profile::new("auth-rejected".into()).unwrap();
+        let err = launcher
+            .launch(&profile, Some(&upstream), None, false)
+            .await
+            .unwrap_err();
+        let LaunchError::Proxy(msg) = &err else {
+            panic!("expected a proxy error, got {err:?}")
+        };
+        assert!(
+            is_proxy_auth_failure(msg),
+            "not recognised as an auth failure: {msg}"
+        );
+        assert_eq!(launcher.is_running(&profile.id).await, None);
+        assert!(
+            !log.exists(),
+            "Chrome was started despite the rejected credentials"
+        );
+    }
+
     /// Collects formatted log output so a test can read what the server log
     /// would have said.
     #[derive(Clone, Default)]
