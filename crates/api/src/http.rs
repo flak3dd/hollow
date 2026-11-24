@@ -4766,6 +4766,22 @@ mod delete_profile_tests {
         )
         .await;
         assert_eq!(minted_resp.0, 201, "{}", minted_resp.1);
+
+        // A capability name that doesn't exist is refused, not silently
+        // replaced by the default grants.
+        let unknown_cap = send(
+            addr,
+            "POST",
+            "/auth/tokens",
+            &root_auth,
+            Some(&serde_json::json!({
+                "name": "typo",
+                "capabilities": { "read_profiles": true }
+            })),
+        )
+        .await;
+        assert_eq!(unknown_cap.0, 400, "{}", unknown_cap.1);
+        assert!(unknown_cap.1.contains("read_profiles"), "{}", unknown_cap.1);
         let minted_json: serde_json::Value = serde_json::from_str(&minted_resp.1).unwrap();
         let scoped_raw = minted_json["token"].as_str().unwrap();
         let token_id = minted_json["record"]["id"].as_str().unwrap();
