@@ -528,7 +528,7 @@ struct ProfileDetailView: View {
                     PillBadge(text: "NO HARDWARE OVERRIDES", tint: Palette.textDim)
                 }
             }
-            Text("These are draft settings, not a measurement of the running browser. Use Fingerprint to inspect a live browser.")
+            Text("These are draft settings, not a measurement of the running browser. Use the Checks tab to inspect a live browser.")
                 .font(Typo.small)
                 .foregroundStyle(Palette.textDim)
                 .fixedSize(horizontal: false, vertical: true)
