@@ -3,6 +3,8 @@ import path from "node:path";
 import { createServer } from "vite";
 import { robotsTxt, sitemapXml } from "../shared/seo";
 
+process.env.HOLLOW_PRERENDER = "1";
+
 const websiteRoot = path.resolve(import.meta.dirname, "..");
 const distDir = path.join(websiteRoot, "dist", "public");
 const publicDir = path.join(websiteRoot, "client", "public");
@@ -20,12 +22,32 @@ try {
     renderRouteMarkup: (path: string) => string;
     applyDocumentShell: (shell: string, path: string, markup: string) => string;
   };
-  const shell = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
+  const shellPath = path.join(websiteRoot, "dist/document-shell.html");
+  const fallbackShellPath = path.join(distDir, "index.html");
+  const shell = fs.readFileSync(
+    fs.existsSync(shellPath) ? shellPath : fallbackShellPath,
+    "utf8"
+  );
+  if (!shell.includes('class="fallback"') || shell.includes('class="site"')) {
+    throw new Error(
+      "Document shell looks already prerendered; run `vite build` before scripts/prerender.ts"
+    );
+  }
   for (const route of mod.PRERENDER_OUTPUTS) {
     const markup = mod.renderRouteMarkup(route.path);
     if (!markup.trim())
       throw new Error(`Prerender produced empty markup for ${route.path}`);
+    if (route.path !== "/" && markup.includes("Your identity.")) {
+      throw new Error(
+        `Prerendered ${route.path} unexpectedly rendered the homepage`
+      );
+    }
     const html = mod.applyDocumentShell(shell, route.path, markup);
+    if (route.path !== "/" && html.includes("Your identity.")) {
+      throw new Error(
+        `applyDocumentShell left the homepage hero in ${route.path}`
+      );
+    }
     const outfile = path.join(distDir, route.outfile);
     fs.mkdirSync(path.dirname(outfile), { recursive: true });
     fs.writeFileSync(outfile, html);

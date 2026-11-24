@@ -135,6 +135,33 @@ describe("prerendered route HTML", () => {
     expect(privacyLd.url).not.toBe(termsLd.url);
   });
 
+  it("replaces the entire #root even when the shell already has nested divs", () => {
+    const nestedShell = `<!doctype html>
+<html lang="en">
+  <head>
+    <title>Hollow — Isolated Browser Profiles for macOS</title>
+  </head>
+  <body>
+    <div id="root"><div id="top" class="site"><h1>Your browser.</h1></div></div>
+    <script type="module" src="/assets/index-test.js"></script>
+  </body>
+</html>
+`;
+    const terms = renderRouteMarkup("/terms");
+    const termsDoc = applyDocumentShell(nestedShell, "/terms", terms);
+    expect(termsDoc).toContain("Terms of Service");
+    expect(termsDoc).not.toContain("Your browser.");
+    expect(termsDoc).toContain("/assets/index-test.js");
+    const mac = renderRouteMarkup("/antidetect-browser-for-mac");
+    const macDoc = applyDocumentShell(
+      nestedShell,
+      "/antidetect-browser-for-mac",
+      mac
+    );
+    expect(macDoc).toContain("Anti-detect browser for Mac");
+    expect(macDoc).not.toContain("Your browser.");
+  });
+
   it("keeps indexable titles and descriptions within the snippet limits", () => {
     for (const page of INDEXABLE_PAGES) {
       expect(page.title.length).toBeLessThanOrEqual(60);

@@ -33,7 +33,6 @@ const PAGES_BY_PATH: Record<string, PageMeta> = {
 };
 
 export const PRERENDER_OUTPUTS: { path: string; outfile: string }[] = [
-  { path: "/", outfile: "index.html" },
   { path: "/terms", outfile: "terms/index.html" },
   { path: "/privacy", outfile: "privacy/index.html" },
   {
@@ -42,6 +41,9 @@ export const PRERENDER_OUTPUTS: { path: string; outfile: string }[] = [
   },
   { path: "/orders", outfile: "orders/index.html" },
   { path: "/404", outfile: "404.html" },
+  // Write the homepage last so a leftover SSR of "/" cannot be used as the
+  // document shell for the other routes.
+  { path: "/", outfile: "index.html" },
 ];
 
 function pageFor(path: string): PageMeta {
@@ -166,6 +168,24 @@ function removeMetaName(html: string, name: string): string {
   );
 }
 
+function closeMatchingDiv(html: string, start: number): number {
+  const tagEnd = html.indexOf(">", start);
+  if (tagEnd === -1) return -1;
+  const re = /<\/div\b[^>]*>|<div\b[^>]*>/gi;
+  re.lastIndex = tagEnd + 1;
+  let depth = 1;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html))) {
+    if (match[0].startsWith("</")) {
+      depth -= 1;
+      if (depth === 0) return match.index;
+    } else {
+      depth += 1;
+    }
+  }
+  return -1;
+}
+
 export function applyDocumentShell(
   shell: string,
   path: string,
@@ -175,7 +195,7 @@ export function applyDocumentShell(
   const open = '<div id="root">';
   const start = shell.indexOf(open);
   if (start === -1) throw new Error('Built HTML is missing <div id="root">');
-  const close = shell.indexOf("</div>", start);
+  const close = closeMatchingDiv(shell, start);
   if (close === -1) throw new Error("Built HTML has an unclosed #root");
 
   let html = shell.slice(0, start + open.length) + markup + shell.slice(close);

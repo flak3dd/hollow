@@ -213,10 +213,20 @@ function vitePluginSeo(): Plugin {
       });
     },
     closeBundle() {
+      // scripts/prerender.ts starts a Vite server that would otherwise re-run
+      // this hook on close and overwrite SSR'd route HTML with the homepage.
+      if (process.env.HOLLOW_PRERENDER === "1") return;
       const outDir = path.resolve(PROJECT_ROOT, "dist/public");
       const indexPath = path.join(outDir, "index.html");
       if (!fs.existsSync(indexPath)) return;
       const shell = fs.readFileSync(indexPath, "utf8");
+      // Keep a copy outside public/ so scripts/prerender.ts never uses an
+      // already-SSR'd index.html as the document shell.
+      fs.mkdirSync(path.resolve(PROJECT_ROOT, "dist"), { recursive: true });
+      fs.writeFileSync(
+        path.resolve(PROJECT_ROOT, "dist/document-shell.html"),
+        shell
+      );
       for (const route of PRERENDER_PATHS) {
         const html = applyRouteHtml(shell, routeSeo(route));
         if (route === "/") {
@@ -237,7 +247,7 @@ const plugins = [
   vitePluginPublicPlatformConfig(),
   react(),
   tailwindcss(),
-  devOnlyJsxLoc,
+  ...(process.env.HOLLOW_PRERENDER === "1" ? [] : [devOnlyJsxLoc]),
   vitePluginManusDebugCollector(),
   vitePluginSeo(),
 ];
