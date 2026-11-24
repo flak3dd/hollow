@@ -46,7 +46,7 @@
 | **Day 17** | P4 | TikTok, Reels, Shorts | Video Script #5: "Purge Cloudflare/Akamai WAF Cookies Without Logging Out" | Live purge demo clip | Bio link |
 | **Day 18** | P1 | X, Reddit (`r/macapps`) | Native macOS SwiftUI + Rust Binary Post (`Community #3c`) | `email/create-profile-preview.png` | Early Access |
 | **Day 19** | P4 | LinkedIn, X | Geo Identities + SOCKS5h Remote DNS Lock (`LI #5` + Standalone #8–#10) | `email/identities-preview.png` | Early Access |
-| **Day 20** | P2 | TikTok, Reels, Shorts | Video Script #6: "Completion Proofs & Human-in-the-Loop 2FA Gates" | `story-reel-cover-9x16.png` | Bio link |
+| **Day 20** | P4 | TikTok, Reels, Shorts | Video Script #6: "How to Stage `cookies.txt` Without Sketchy Extensions" | `story-reel-cover-9x16.png` | Bio link |
 | **Day 21** | P3 | X, Discord | Week 3 Recap + Early Access Milestone Update + Standalone #11–#13 | `email/hollow-hero-orbit.jpg` | Join Discord |
 
 ---
