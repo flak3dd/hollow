@@ -86,18 +86,17 @@
   > Hollow is a native Rust + SwiftUI anti-detect browser workspace built for multi-account agencies, QA/geo-testing engineers, privacy researchers, and AI automation builders. Unlike cloud-metered suites that cap your profiles and upload session data to vendor servers, Hollow stores unlimited isolated browser profiles locally on your machine, seals proxy and vault credentials with XChaCha20-Poly1305 + macOS Keychain, audits cross-layer fingerprint and cookie coherence across 10 deterministic gates with one-click Quick Fix, and exposes 63 native MCP tools (`hollow-mcp`) for Claude Code, Cursor, and Codex.
 
 ### Instagram / Threads (`@hollowbrowser`)
-- **Bio:**
+- **Bio (149/150 chars):**
   ```
   Local-first anti-detect browser & AI workspace
   ⬡ 10-gate coherence audit + 1-click Quick Fix
-  ⬡ Unlimited local profiles · Keychain sealed
-  ⬡ 63 MCP tools · $9.99/mo flat
-  ↓ Join Early Access
+  ⬡ Unlimited local profiles · 63 MCP tools
+  ↓ Early access
   ```
 - **Link:** `https://hollowbrowser.com/?utm_source=instagram&utm_medium=bio&utm_campaign=launch#availability`
 
 ### TikTok / YouTube Shorts (`@hollowbrowser`)
-- **Bio:** `The $9.99/mo local-first anti-detect browser with built-in AI agents & 63 MCP tools. Zero profile caps. ↓ Early access`
+- **Bio (80/80 chars):** `Local-first anti-detect browser + AI agents for Mac. 63 MCP tools ↓ Early access`
 
 ### GitHub Org / Repo Description
 - **Description:** `Local-first anti-detect Chromium workspace in Rust & SwiftUI — 10-gate coherence auditor, offline cookie staging, Keychain vault, autonomous agents & 63 MCP tools.`
