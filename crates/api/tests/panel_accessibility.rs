@@ -36,18 +36,26 @@ fn every_form_control_has_a_label() {
     for t in ["input", "select", "textarea"] {
         controls.extend(opening_tags(PANEL, t));
     }
-    assert!(controls.len() >= 14, "expected the panel's form controls, found {}", controls.len());
+    assert!(
+        controls.len() >= 14,
+        "expected the panel's form controls, found {}",
+        controls.len()
+    );
     let mut missing = Vec::new();
     for c in controls {
         if attr(c, "type") == Some("hidden") || attr(c, "aria-label").is_some() {
             continue;
         }
-        let labelled = attr(c, "id").is_some_and(|id| PANEL.contains(&format!("<label for=\"{id}\"")));
+        let labelled =
+            attr(c, "id").is_some_and(|id| PANEL.contains(&format!("<label for=\"{id}\"")));
         if !labelled {
             missing.push(c.trim().to_string());
         }
     }
-    assert!(missing.is_empty(), "form controls without a <label for> or aria-label: {missing:#?}");
+    assert!(
+        missing.is_empty(),
+        "form controls without a <label for> or aria-label: {missing:#?}"
+    );
 }
 
 #[test]
@@ -58,8 +66,16 @@ fn status_messages_are_announced() {
         .collect();
     assert!(statuses.len() >= 5, "expected the panel's status lines");
     for s in statuses {
-        assert_eq!(attr(s, "aria-live"), Some("polite"), "status line not announced: {s}");
-        assert_eq!(attr(s, "role"), Some("status"), "status line lacks role=status: {s}");
+        assert_eq!(
+            attr(s, "aria-live"),
+            Some("polite"),
+            "status line not announced: {s}"
+        );
+        assert_eq!(
+            attr(s, "role"),
+            Some("status"),
+            "status line lacks role=status: {s}"
+        );
     }
 }
 
