@@ -422,17 +422,19 @@ struct ProfileDetailView: View {
         let coherence = model.coherenceReports[profileId]
         let fingerprint = model.fingerprints[profileId]
         let isChecking = model.checkingCoherence.contains(profileId)
+        let isFixing = model.fixingCoherence.contains(profileId)
+        let serverUp = model.serverState.isRunning
+        let hasUnsavedEdits = draft != nil && profile != nil && draft != ProfileDraft(profile: profile!)
         let tint: Color = switch coherence?.band {
         case .ready: Palette.live
         case .caution: Palette.starting
         case .veto: Palette.failed
         case nil: Palette.textDim
         }
-        let headline: String = coherence.map {
-            String(format: "%.0f / 100 · %@", $0.score, $0.band.label)
-        } ?? "Not checked yet"
+        let title = coherence?.band.label ?? "Not checked yet"
         var details: [String] = []
         if let coherence {
+            details.append(String(format: "%.0f / 100", coherence.score))
             let fixable = coherence.autoFixableCount
             details.append(fixable > 0 ? "\(fixable) can be fixed automatically" : "Nothing to fix automatically")
         } else {
@@ -443,17 +445,37 @@ struct ProfileDetailView: View {
                 ? "Live fingerprint coherent"
                 : "Live fingerprint: \(fingerprint.findings.count) findings")
         }
+        let findings = (coherence?.auditFindings ?? []).sorted {
+            Self.severityRank($0.severity) < Self.severityRank($1.severity)
+        }
+        let top = Array(findings.prefix(2))
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
         return VStack(alignment: .leading, spacing: 10) {
             SectionLabel(text: "Checks")
-            Card {
-                HStack(alignment: .center, spacing: 12) {
-                    StatusDot(color: tint, size: 10)
-                        .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 14) {
+                    ZStack {
+                        Circle().stroke(Palette.stroke, lineWidth: 5)
+                        if let coherence {
+                            Circle()
+                                .trim(from: 0, to: max(0.02, min(1, coherence.score / 100)))
+                                .stroke(tint, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                            Text(String(format: "%.0f", coherence.score))
+                                .font(Typo.value.monospacedDigit())
+                                .foregroundStyle(Palette.text)
+                        } else {
+                            Image(systemName: "checkmark.shield")
+                                .foregroundStyle(Palette.textDim)
+                        }
+                    }
+                    .frame(width: 52, height: 52)
+                    .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(headline)
-                            .font(Typo.value)
-                            .foregroundStyle(Palette.text)
+                        Text(title)
+                            .font(Typo.title)
+                            .foregroundStyle(coherence == nil ? Palette.text : tint)
                         Text(details.joined(separator: " · "))
                             .font(Typo.small)
                             .foregroundStyle(Palette.textDim)
@@ -461,17 +483,87 @@ struct ProfileDetailView: View {
                     }
                     .accessibilityElement(children: .combine)
                     Spacer(minLength: 12)
+                    if let coherence, coherence.autoFixableCount > 0 {
+                        Button {
+                            Task {
+                                if let fixed = await model.fixCoherence(profileId: profileId) {
+                                    draft = ProfileDraft(profile: fixed.profile)
+                                }
+                            }
+                        } label: {
+                            Label(isFixing ? "Fixing…" : "Fix \(coherence.autoFixableCount)", systemImage: "wand.and.stars")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+                        .disabled(isFixing || isChecking || !serverUp || hasUnsavedEdits)
+                        .help(hasUnsavedEdits
+                            ? "Save or discard your changes first; fixing replaces the profile's settings"
+                            : "Apply the automatic fixes to this profile's settings")
+                    }
                     Button(isChecking ? "Checking…" : (coherence == nil ? "Run checks" : "Check again")) {
                         Task { await model.auditCoherence(profileId: profileId) }
                     }
-                    .buttonStyle(SlabButtonStyle(compact: true))
-                    .disabled(isChecking || !model.serverState.isRunning)
-                    .help(model.serverState.isRunning ? "Run the coherence audit for this profile" : "Start the server to run checks")
-                    Button("Details") { tab = .fingerprint }
+                    .buttonStyle(SlabButtonStyle(tint: coherence == nil ? Palette.accent : Palette.text, filled: coherence == nil, compact: true))
+                    .disabled(isChecking || isFixing || !serverUp)
+                    .help(serverUp ? "Run the checks for this profile" : "Start the server to run checks")
+                    Button("Open Checks") { tab = .fingerprint }
                         .buttonStyle(SlabButtonStyle(compact: true))
-                        .help("Open the Checks tab")
+                        .help("Open the Checks tab for every finding")
+                }
+                if !top.isEmpty {
+                    Rectangle().fill(Palette.stroke).frame(height: 1)
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(top) { finding in
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                StatusDot(color: Self.severityColor(finding.severity), size: 7)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(finding.title)
+                                        .font(Typo.body.weight(.medium))
+                                        .foregroundStyle(Palette.text)
+                                    Text(finding.detail)
+                                        .font(Typo.small)
+                                        .foregroundStyle(Palette.textDim)
+                                        .lineLimit(2)
+                                }
+                                Spacer(minLength: 8)
+                                if finding.autoFixable {
+                                    Text("Fixable")
+                                        .font(Typo.small.weight(.medium))
+                                        .foregroundStyle(Palette.live)
+                                }
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+                        if findings.count > top.count {
+                            Text("\(findings.count - top.count) more in Checks")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textFaint)
+                        }
+                    }
                 }
             }
+            .padding(16)
+            .background(Palette.raised)
+            .background(tint.opacity(coherence == nil ? 0 : 0.08))
+            .overlay(shape.strokeBorder(coherence == nil ? Palette.stroke : tint.opacity(0.4), lineWidth: 1))
+            .clipShape(shape)
+        }
+    }
+
+    /// Fatal first, then warnings, then anything else.
+    private static func severityRank(_ severity: String) -> Int {
+        switch severity {
+        case "fatal": 0
+        case "warning": 1
+        default: 2
+        }
+    }
+
+    private static func severityColor(_ severity: String) -> Color {
+        switch severity {
+        case "fatal": Palette.failed
+        case "warning": Palette.starting
+        default: Palette.accent
         }
     }
 
@@ -699,15 +791,16 @@ struct ProfileDetailView: View {
                         .frame(maxWidth: 320)
                     }
                     if isRunning {
-                        Text("Proxy routing is bound at browser launch. Stop the profile before switching, detaching, or requiring a proxy so live traffic never continues on a stale route.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.starting)
-                            .fixedSize(horizontal: false, vertical: true)
+                        InfoHint(
+                            summary: "Stop the profile to change its proxy.",
+                            detail: "Proxy routing is bound at browser launch. Stop the profile before switching, detaching, or requiring a proxy so live traffic never continues on a stale route.",
+                            tint: Palette.starting
+                        )
                     } else {
-                        Text("Proxy routing is bound at launch and verified before Chrome starts when an expected country or IP is configured.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textDim)
-                            .fixedSize(horizontal: false, vertical: true)
+                        InfoHint(
+                            summary: "The proxy is applied when the browser launches.",
+                            detail: "Proxy routing is bound at launch and verified before Chrome starts when an expected country or IP is configured."
+                        )
                     }
 
                     Toggle("Require proxy (block direct launch when detached)", isOn: draft.proxyRequired)
@@ -754,15 +847,10 @@ struct ProfileDetailView: View {
                     if let identityId = draft.wrappedValue.identityId,
                        let identity = model.identities.first(where: { $0.id == identityId }) {
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: "info.circle.fill")
-                                    .font(.system(.footnote))
-                                    .foregroundStyle(Palette.accent)
-                                Text("Configured identity (\(identity.timezone) · \(identity.language) · \(identity.claimedOs.label) · \(String(format: "%.4f", identity.latitude)), \(String(format: "%.4f", identity.longitude))). Overrides free-form language, time zone, and unset hardware OS defaults at launch.")
-                                    .font(Typo.small)
-                                    .foregroundStyle(Palette.textDim)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+                            InfoHint(
+                                summary: "Identity \(identity.timezone) · \(identity.language) · \(identity.claimedOs.label) sets language, time zone and OS at launch.",
+                                detail: "Configured identity (\(identity.timezone) · \(identity.language) · \(identity.claimedOs.label) · \(String(format: "%.4f", identity.latitude)), \(String(format: "%.4f", identity.longitude))). Overrides free-form language, time zone, and unset hardware OS defaults at launch."
+                            )
                             Button("Sync \(identity.claimedOs.label) Blueprint") {
                                 let preset = HardwareFootprintPreset.defaultFor(claimedOs: identity.claimedOs)
                                 var updated = draft.wrappedValue
@@ -786,10 +874,11 @@ struct ProfileDetailView: View {
                             .accessibilityLabel("Time zone")
                     }
 
-                    Text("A proxied launch disables non-proxied WebRTC UDP and QUIC at launch, and refuses loopback/link-local destinations.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
-                        .fixedSize(horizontal: false, vertical: true)
+                    InfoHint(
+                        summary: "Proxied launches turn off connections that would skip the proxy.",
+                        detail: "A proxied launch disables non-proxied WebRTC UDP and QUIC at launch, and refuses loopback/link-local destinations.",
+                        tint: Palette.textFaint
+                    )
                 }
             }
         }

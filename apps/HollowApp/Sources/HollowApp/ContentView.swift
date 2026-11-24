@@ -601,7 +601,7 @@ private struct Sidebar: View {
 
                     group("System") {
                         row(.server, "Server", "server.rack")
-                        row(.appearance, "Appearance", "paintpalette")
+                        row(.appearance, "Panel & browser skin", "paintpalette")
                         row(.preferences, "Preferences", "gearshape")
                         row(.log, "Server log", "text.alignleft")
                         row(.help, "Help", "questionmark.circle")

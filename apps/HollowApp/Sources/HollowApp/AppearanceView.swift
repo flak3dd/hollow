@@ -16,10 +16,10 @@ struct AppearanceView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Appearance")
+                    Text("Panel & browser skin")
                         .font(.system(.title, weight: .semibold))
                         .foregroundStyle(Palette.text)
-                    Text("Choose a skin for the web panel and themed browser launches. Hollow’s workspace colors are controlled separately in Preferences.")
+                    Text("Choose a skin for the web panel and themed browser launches. Hollow’s own light and dark mode is under Preferences › Appearance.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)

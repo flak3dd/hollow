@@ -121,6 +121,48 @@ enum Typo {
     static let monoLarge = Font.system(.body, design: .monospaced, weight: .medium)
 }
 
+// MARK: - Info hint
+
+/// A one-line hint with the full explanation behind an info button.
+///
+/// Long helper paragraphs pushed the fields they explain below the fold. The
+/// short line says what matters; the popover (and the tooltip, and VoiceOver's
+/// hint) carries the rest, so nothing is lost.
+struct InfoHint: View {
+    let summary: String
+    let detail: String
+    var tint: Color = Palette.textDim
+    @State private var showing = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(summary)
+                .font(Typo.small)
+                .foregroundStyle(tint)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                showing.toggle()
+            } label: {
+                Image(systemName: "info.circle")
+                    .font(Typo.small)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Palette.textFaint)
+            .help(detail)
+            .accessibilityLabel("More about this")
+            .accessibilityHint(detail)
+            .popover(isPresented: $showing, arrowEdge: .bottom) {
+                Text(detail)
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 300, alignment: .leading)
+                    .padding(12)
+            }
+        }
+    }
+}
+
 // MARK: - Section label
 
 /// An uppercase, letter-spaced section heading.

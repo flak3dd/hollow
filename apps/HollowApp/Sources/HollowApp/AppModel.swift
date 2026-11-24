@@ -1416,7 +1416,7 @@ final class AppModel {
         }
         do {
             self.skin = try await api.setSkin(skin)
-            banner = Banner(level: .success, text: "Appearance saved.")
+            banner = Banner(level: .success, text: "Skin saved.")
         } catch {
             report(error, doing: "save the appearance")
         }

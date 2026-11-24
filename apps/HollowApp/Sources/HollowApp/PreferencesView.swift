@@ -118,7 +118,7 @@ struct PreferencesView: View {
                     Text("Preferences")
                         .font(.system(.title, weight: .semibold))
                         .foregroundStyle(Palette.text)
-                    Text("These settings apply to Hollow on this Mac. Appearance separately controls the web panel and themed browser skin.")
+                    Text("These settings apply to Hollow on this Mac.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
@@ -143,7 +143,7 @@ struct PreferencesView: View {
                                     .accessibilityLabel("Appearance")
                                     .frame(maxWidth: 150)
                                 }
-                                Text("Follow macOS switches between light and dark with the system setting. This does not change the panel or browser skin.")
+                                Text("Light or dark for Hollow’s own windows. Follow macOS switches with the system setting.")
                                     .font(Typo.small)
                                     .foregroundStyle(Palette.textDim)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -187,7 +187,7 @@ struct PreferencesView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     SectionLabel(text: "Browser launch")
                     Card {
-                        preferenceToggle("Launch themed by default", detail: "The default launch action uses the Appearance skin when enabled. A themed launch requires a compatible engine pinned in Hollow’s data root; you can still choose a launch mode from the menu.", value: $defaultLaunchThemed)
+                        preferenceToggle("Launch themed by default", detail: "The default launch action uses the panel & browser skin when enabled. A themed launch requires a compatible engine pinned in Hollow’s data root; you can still choose a launch mode from the menu.", value: $defaultLaunchThemed)
                     }
                 }
 
