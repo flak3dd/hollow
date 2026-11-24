@@ -23,7 +23,20 @@
       property="og:description"
       content="Custom user agents, fingerprint settings and cookie management in an isolated browser workspace for macOS. Windows coming later."
     />
-    <meta name="twitter:card" content="summary" />
+    <link rel="canonical" href="https://hollowbrowser.com/" />
+    <meta property="og:url" content="https://hollowbrowser.com/" />
+    <meta
+      property="og:image"
+      content="https://hollowbrowser.com/og-image.png"
+    />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:type" content="image/png" />
+    <meta
+      property="og:image:alt"
+      content="Hollow — Isolated Browser Profiles for macOS"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
     <meta
       name="twitter:title"
       content="Hollow — Isolated Browser Profiles for macOS"
@@ -32,13 +45,50 @@
       name="twitter:description"
       content="Custom user agents, fingerprint settings and cookie management in an isolated browser workspace for macOS. Windows coming later."
     />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    <meta
+      name="twitter:image"
+      content="https://hollowbrowser.com/og-image.png"
     />
-    <link rel="icon" href="/manus-storage/hollow-icon-master_e4d60f04.png" />
+    <meta
+      name="twitter:image:alt"
+      content="Hollow — Isolated Browser Profiles for macOS"
+    />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://hollowbrowser.com/#organization",
+            "name": "Hollow",
+            "url": "https://hollowbrowser.com/",
+            "logo": "https://hollowbrowser.com/icon-512.png"
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://hollowbrowser.com/#software",
+            "name": "Hollow",
+            "description": "Configure isolated browser profiles, user agents, fingerprint signals and cookies with Hollow. Unsigned developer preview for Apple silicon Macs; Windows coming later.",
+            "url": "https://hollowbrowser.com/",
+            "applicationCategory": "UtilitiesApplication",
+            "operatingSystem": "macOS",
+            "downloadUrl": "https://hollowbrowser.com/downloads/Hollow-macOS.zip",
+            "image": "https://hollowbrowser.com/og-image.png",
+            "publisher": { "@id": "https://hollowbrowser.com/#organization" }
+          }
+        ]
+      }
+    </script>
+    <link
+      rel="preload"
+      href="/fonts/plus-jakarta-sans-latin.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.json" />
     <style>
       body {
         margin: 0;
@@ -151,7 +201,7 @@
         </footer>
       </main>
     </div>
-    <script src="/api/platform/config.js"></script>
+    <script src="/api/platform/config.js" defer></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

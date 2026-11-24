@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowUpRight } from "lucide-react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { startLogin } from "@/const";
 import { trpc } from "@/lib/trpc";
+import { useDocumentMeta } from "@/lib/document-meta";
 
 function formatAmount(amount: number, currency: string) {
   const formatter = new Intl.NumberFormat(undefined, {
@@ -15,6 +16,7 @@ function formatAmount(amount: number, currency: string) {
 }
 
 export default function Orders() {
+  useDocumentMeta("/orders");
   const { user, loading } = useAuth();
   const history = trpc.purchase.history.useQuery(undefined, {
     enabled: !!user,
@@ -31,7 +33,7 @@ export default function Orders() {
       <header className="header">
         <div className="header-inner">
           <Link href="/" className="brand">
-            <img src="/manus-storage/hollow-icon-master_e4d60f04.png" alt="" />
+            <img src="/manus-storage/hollow-icon-128.webp" alt="" />
             <span>
               hollow<span className="brand-dot">.</span>
             </span>

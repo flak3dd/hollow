@@ -1,4 +1,14 @@
 import { COOKIE_NAME, UNAUTHED_ERR_MSG } from "../shared/const";
+import {
+  WELL_KNOWN_STATIC_PATHS,
+  applyRouteHtml,
+  isDocumentPath,
+  looksLikeHtmlDocument,
+  normalizePathname,
+  robotsTxt,
+  routeSeo,
+  sitemapXml,
+} from "../shared/seo";
 
 export interface AssetsBinding {
   fetch(input: Request | URL | string, init?: RequestInit): Promise<Response>;
@@ -75,6 +85,10 @@ const ASSET_CONTENT_TYPES: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
   ".txt": "text/plain; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".vtt": "text/vtt; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
 };
 
 const KNOWN_SPA_PATHS = new Set(["/", "/orders", "/terms", "/privacy"]);
@@ -82,8 +96,8 @@ const KNOWN_SPA_PATHS = new Set(["/", "/orders", "/terms", "/privacy"]);
 const CSP_POLICY = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com data:",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self'",
   "img-src 'self' data: blob:",
   "connect-src 'self' https://cloudflareinsights.com",
   "frame-ancestors 'none'",
@@ -661,6 +675,135 @@ async function handleDownload(
   );
 }
 
+function isHtmlResponse(response: Response): boolean {
+  const type = response.headers.get("Content-Type") ?? "";
+  return type.includes("text/html");
+}
+
+async function fetchFromAssets(
+  env: Env,
+  request: Request,
+  pathname: string
+): Promise<Response> {
+  const url = new URL(request.url);
+  url.pathname = pathname;
+  url.search = "";
+  const candidate = new Request(url, { method: "GET" });
+  if (env.ASSETS) return env.ASSETS.fetch(candidate);
+  if (env.SITE_ASSETS) return serveSiteAssetFromR2(candidate, env.SITE_ASSETS);
+  return new Response("Assets binding not configured.", { status: 503 });
+}
+
+async function followAssetRedirects(
+  env: Env,
+  request: Request,
+  response: Response,
+  hops = 0
+): Promise<Response> {
+  if (hops >= 3) return response;
+  if (response.status < 300 || response.status >= 400) return response;
+  const location = response.headers.get("Location");
+  if (!location) return response;
+  const next = await fetchFromAssets(
+    env,
+    request,
+    new URL(location, request.url).pathname
+  );
+  return followAssetRedirects(env, request, next, hops + 1);
+}
+
+async function loadDocumentShell(
+  request: Request,
+  env: Env,
+  pathname: string,
+  fallback: Response
+): Promise<Response> {
+  const normalized = normalizePathname(pathname);
+  const candidates = [pathname];
+  if (normalized !== "/") {
+    candidates.push(`${normalized}/`, `${normalized}/index.html`);
+  }
+  candidates.push("/index.html", "/");
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    const response = await followAssetRedirects(
+      env,
+      request,
+      await fetchFromAssets(env, request, candidate)
+    );
+    if (response.ok && isHtmlResponse(response)) return response;
+  }
+  return followAssetRedirects(env, request, fallback);
+}
+
+async function respondWithDocument(
+  request: Request,
+  env: Env,
+  assetResponse: Response,
+  pathname: string
+): Promise<Response> {
+  const meta = routeSeo(pathname);
+  const status = meta.kind === "notfound" ? 404 : 200;
+  const extra: Record<string, string> = {};
+  if (!meta.indexable) {
+    extra["X-Robots-Tag"] = "noindex, nofollow";
+  }
+
+  const shell = await loadDocumentShell(request, env, pathname, assetResponse);
+  const bytes = new Uint8Array(await shell.arrayBuffer());
+  const text = new TextDecoder().decode(bytes);
+  const redirect = shell.status >= 300 && shell.status < 400;
+  const hasDocument = looksLikeHtmlDocument(text);
+  const usableBody = bytes.byteLength > 0 && !redirect;
+
+  if (request.method === "HEAD") {
+    const headers = new Headers(shell.headers);
+    if (hasDocument || isHtmlResponse(shell)) {
+      headers.set("Content-Type", "text/html; charset=utf-8");
+      headers.set("Cache-Control", "no-cache");
+    }
+    headers.delete("Location");
+    return applySecurityHeaders(new Response(null, { status, headers }), extra);
+  }
+
+  if (hasDocument) {
+    const body = applyRouteHtml(text, meta);
+    const headers = new Headers(shell.headers);
+    headers.set("Content-Type", "text/html; charset=utf-8");
+    headers.set("Cache-Control", "no-cache");
+    headers.delete("Content-Length");
+    headers.delete("Location");
+    return applySecurityHeaders(new Response(body, { status, headers }), extra);
+  }
+
+  if (usableBody) {
+    const headers = new Headers(shell.headers);
+    headers.delete("Location");
+    return applySecurityHeaders(
+      new Response(bytes, { status, headers }),
+      extra
+    );
+  }
+
+  // Empty asset redirects should never be promoted to HTTP 200 with no body.
+  const generated = applyRouteHtml(
+    '<!doctype html><html lang="en"><head><meta charset="UTF-8" /><title></title></head><body><div id="root"></div></body></html>',
+    meta
+  );
+  return applySecurityHeaders(
+    new Response(generated, {
+      status,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-cache",
+      },
+    }),
+    extra
+  );
+}
+
 export default {
   async fetch(
     request: Request,
@@ -669,6 +812,32 @@ export default {
   ): Promise<Response> {
     try {
       const url = new URL(request.url);
+
+      if (url.pathname === "/robots.txt") {
+        const body = robotsTxt();
+        return applySecurityHeaders(
+          new Response(request.method === "HEAD" ? null : body, {
+            status: 200,
+            headers: {
+              "Content-Type": "text/plain; charset=utf-8",
+              "Cache-Control": "public, max-age=300",
+            },
+          })
+        );
+      }
+
+      if (url.pathname === "/sitemap.xml") {
+        const body = sitemapXml();
+        return applySecurityHeaders(
+          new Response(request.method === "HEAD" ? null : body, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/xml; charset=utf-8",
+              "Cache-Control": "public, max-age=300",
+            },
+          })
+        );
+      }
 
       if (url.pathname === "/api/health") {
         return applySecurityHeaders(
@@ -736,23 +905,25 @@ export default {
           ? await serveSiteAssetFromR2(request, env.SITE_ASSETS)
           : new Response("Assets binding not configured.", { status: 503 });
 
-      if (url.pathname === "/orders" || url.pathname.startsWith("/orders/")) {
-        return applySecurityHeaders(assetResponse, {
-          "X-Robots-Tag": "noindex, nofollow",
-        });
+      const pathname = normalizePathname(url.pathname);
+      if (WELL_KNOWN_STATIC_PATHS.has(pathname)) {
+        if (assetResponse.ok && isHtmlResponse(assetResponse)) {
+          return applySecurityHeaders(
+            new Response("Not Found", {
+              status: 404,
+              headers: { "Content-Type": "text/plain; charset=utf-8" },
+            })
+          );
+        }
+        return applySecurityHeaders(assetResponse);
       }
 
-      const hasFileExtension = /\.[a-z0-9]+$/i.test(url.pathname);
-      if (
-        env.ASSETS &&
-        !hasFileExtension &&
-        !isKnownSpaRoute(url.pathname) &&
-        assetResponse.status === 200
-      ) {
-        return applySecurityHeaders(
+      if (isDocumentPath(url.pathname)) {
+        return await respondWithDocument(
+          request,
+          env,
           assetResponse,
-          { "X-Robots-Tag": "noindex, nofollow" },
-          404
+          url.pathname
         );
       }
 

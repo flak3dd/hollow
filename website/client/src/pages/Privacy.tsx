@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useDocumentMeta } from "@/lib/document-meta";
 import { Link } from "wouter";
 import { ArrowLeft, FileText, Lock, Shield } from "lucide-react";
 
@@ -20,6 +21,7 @@ const SECTIONS = [
 ];
 
 export default function Privacy() {
+  useDocumentMeta("/privacy");
   useEffect(() => {
     const prevTitle = document.title;
     document.title = "Privacy Policy — Hollow";
@@ -34,7 +36,7 @@ export default function Privacy() {
       <header className="header">
         <div className="header-inner">
           <Link href="/" className="brand">
-            <img src="/manus-storage/hollow-icon-master_e4d60f04.png" alt="" />
+            <img src="/manus-storage/hollow-icon-128.webp" alt="" />
             <span>
               hollow<span className="brand-dot">.</span>
             </span>
@@ -431,10 +433,7 @@ export default function Privacy() {
           <div className="footer-top">
             <div>
               <Link href="/" className="brand">
-                <img
-                  src="/manus-storage/hollow-icon-master_e4d60f04.png"
-                  alt=""
-                />
+                <img src="/manus-storage/hollow-icon-128.webp" alt="" />
                 <span>
                   hollow<span className="brand-dot">.</span>
                 </span>

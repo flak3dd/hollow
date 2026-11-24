@@ -1,0 +1,509 @@
+export const SITE_ORIGIN = "https://hollowbrowser.com";
+export const OG_IMAGE_PATH = "/og-image.png";
+export const OG_IMAGE_WIDTH = 1200;
+export const OG_IMAGE_HEIGHT = 630;
+export const OG_IMAGE_TYPE = "image/png";
+export const OG_IMAGE_ALT = "Hollow — Isolated Browser Profiles for macOS";
+
+export type RouteKind = "home" | "terms" | "privacy" | "orders" | "notfound";
+
+export interface RouteSeo {
+  path: string;
+  kind: RouteKind;
+  title: string;
+  description: string;
+  h1: string;
+  canonical: string | null;
+  indexable: boolean;
+  jsonLd: unknown | null;
+  fallbackMain: string;
+}
+
+export const INDEXABLE_PATHS = ["/", "/terms", "/privacy"] as const;
+
+const HOME_TITLE = "Hollow — Isolated Browser Profiles for macOS";
+const HOME_DESCRIPTION =
+  "Configure isolated browser profiles, user agents, fingerprint signals and cookies with Hollow. Unsigned developer preview for Apple silicon Macs; Windows coming later.";
+
+export const homepageJsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": `${SITE_ORIGIN}/#organization`,
+      name: "Hollow",
+      url: `${SITE_ORIGIN}/`,
+      logo: `${SITE_ORIGIN}/icon-512.png`,
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": `${SITE_ORIGIN}/#software`,
+      name: "Hollow",
+      description: HOME_DESCRIPTION,
+      url: `${SITE_ORIGIN}/`,
+      applicationCategory: "UtilitiesApplication",
+      operatingSystem: "macOS",
+      downloadUrl: `${SITE_ORIGIN}/downloads/Hollow-macOS.zip`,
+      image: `${SITE_ORIGIN}${OG_IMAGE_PATH}`,
+      publisher: { "@id": `${SITE_ORIGIN}/#organization` },
+    },
+  ],
+};
+
+const HOME_FALLBACK = `<main class="fallback">
+        <a href="#inside">Hollow</a>
+        <h1>Your browser. Your identity.</h1>
+        <p>
+          Hollow brings isolated browser profiles, hardware &amp; WebGL
+          footprints, encrypted cookies, built-in AI agents and 63 MCP tools to
+          macOS. Windows is coming later.
+        </p>
+        <nav>
+          <a href="#inside">Inside Hollow</a> ·
+          <a href="#profile-settings">Profile settings</a> ·
+          <a href="#automation">Automation</a> ·
+          <a href="#availability">Downloads</a>
+        </nav>
+        <section id="inside">
+          <h2>A closer look at Hollow for macOS</h2>
+          <img
+            src="/manus-storage/screen-workspace-light.webp"
+            alt="Hollow macOS light-mode workspace overview in an offline test state"
+          />
+          <p>
+            Actual macOS light-mode interface, captured with an offline test
+            model.
+          </p>
+        </section>
+        <section id="profile-settings">
+          <h2>Browser-profile settings</h2>
+          <img
+            src="/manus-storage/screen-profile-browser.webp"
+            alt="Hollow macOS Browser tab showing Hardware and WebGL Footprint Studio"
+          />
+          <p>
+            Configure one-click device blueprints, CPU cores, RAM, WebGL
+            vendor/renderer, 64-bit noise seeds for Canvas, AudioContext,
+            ClientRects and MediaDevices, User-Agent with Sec-CH-UA alignment,
+            HTTP CONNECT/SOCKS5h proxy route locks, Geo Identities, encrypted
+            offline cookie staging, and a 27-check live Fingerprint Inspector.
+          </p>
+        </section>
+        <section id="automation">
+          <h2>Built-in AI agents, MCP &amp; local API</h2>
+          <img
+            src="/manus-storage/screen-profile-agent.webp"
+            alt="Hollow macOS Profile Agent tab with starter recipes and live step feed"
+          />
+          <p>
+            Run multi-step browser tasks inside any profile with local
+            Ollama/vLLM/LM Studio or hosted OpenRouter/OpenAI vision models,
+            connect Claude Desktop, Cursor or Codex via 63 native stdio MCP
+            tools (hollow-mcp), or drive the loopback REST API (127.0.0.1:8787)
+            with Hybrid Playbooks and Fleet Batches.
+          </p>
+        </section>
+        <section id="availability">
+          <h2>Availability</h2>
+          <p>
+            <a href="/downloads/Hollow-macOS.zip"
+              >Download the macOS preview (.zip)</a
+            >: an unsigned developer preview for Macs with Apple silicon. macOS
+            warns you the first time you open it; Control-click Hollow.app and
+            choose Open. Windows is coming later.
+          </p>
+          <p>
+            The planned subscription is US$9.99 per month, with an access key
+            intended after purchase.
+          </p>
+        </section>
+        <footer>
+          <p>
+            <a href="/terms">Terms of Service</a> ·
+            <a href="/privacy">Privacy Policy</a>
+          </p>
+        </footer>
+      </main>`;
+
+const TERMS_FALLBACK = `<main class="fallback">
+        <p><a href="/">Hollow</a></p>
+        <h1>Terms of Service.</h1>
+        <p>
+          These Terms of Service (&ldquo;Terms&rdquo;) govern your access to
+          <a href="https://hollowbrowser.com">hollowbrowser.com</a>, software
+          downloads, subscriptions, and the Hollow desktop application for
+          macOS and Windows (collectively, the &ldquo;Service&rdquo;).
+        </p>
+        <p>Effective: November 23, 2026.</p>
+        <nav aria-label="Terms sections">
+          <ul>
+            <li>Acceptance</li>
+            <li>The Service</li>
+            <li>Accounts &amp; Keys</li>
+            <li>Pricing &amp; Billing</li>
+            <li>License</li>
+            <li>Acceptable Use</li>
+            <li>Third-Party Services</li>
+            <li>Local Data</li>
+            <li>Intellectual Property</li>
+            <li>Disclaimers</li>
+            <li>Liability</li>
+            <li>Termination</li>
+            <li>Changes &amp; Contact</li>
+          </ul>
+        </nav>
+        <p>Questions: <a href="mailto:support@hollowbrowser.com">support@hollowbrowser.com</a>.</p>
+        <footer>
+          <p>
+            <a href="/">Home</a> ·
+            <a href="/privacy">Privacy Policy</a>
+          </p>
+        </footer>
+      </main>`;
+
+const PRIVACY_FALLBACK = `<main class="fallback">
+        <p><a href="/">Hollow</a></p>
+        <h1>Privacy Policy.</h1>
+        <p>
+          Hollow is built around a strict local-first architecture. This
+          Privacy Policy explains what stays on your device, what limited
+          information is processed when you visit
+          <a href="https://hollowbrowser.com">hollowbrowser.com</a> or
+          purchase a subscription, and the rights you have over your data.
+        </p>
+        <p>Effective: November 23, 2026.</p>
+        <nav aria-label="Privacy sections">
+          <ul>
+            <li>Scope</li>
+            <li>What Stays Local</li>
+            <li>Website Data</li>
+            <li>Third Parties</li>
+            <li>How We Use Data</li>
+            <li>Cookies</li>
+            <li>Data Sharing</li>
+            <li>Retention</li>
+            <li>Your Rights</li>
+            <li>Security</li>
+            <li>Children</li>
+            <li>Contact</li>
+          </ul>
+        </nav>
+        <p>Questions: <a href="mailto:privacy@hollowbrowser.com">privacy@hollowbrowser.com</a>.</p>
+        <footer>
+          <p>
+            <a href="/">Home</a> ·
+            <a href="/terms">Terms of Service</a>
+          </p>
+        </footer>
+      </main>`;
+
+const ORDERS_FALLBACK = `<main class="fallback">
+        <p><a href="/">Hollow</a></p>
+        <h1>Purchase history.</h1>
+        <p>
+          Your confirmed purchases will appear here. A checkout return is not
+          payment confirmation. Paid subscriptions and account sign-in are not
+          enabled yet.
+        </p>
+        <p><a href="/">Back to Hollow</a></p>
+      </main>`;
+
+const NOTFOUND_FALLBACK = `<main class="fallback">
+        <p><a href="/">Hollow</a></p>
+        <h1>Page not found.</h1>
+        <p>The page you are looking for doesn&rsquo;t exist. It may have been moved or deleted.</p>
+        <p><a href="/">Back to Hollow</a></p>
+      </main>`;
+
+const HOME_SEO: RouteSeo = {
+  path: "/",
+  kind: "home",
+  title: HOME_TITLE,
+  description: HOME_DESCRIPTION,
+  h1: "Your browser. Your identity.",
+  canonical: `${SITE_ORIGIN}/`,
+  indexable: true,
+  jsonLd: homepageJsonLd,
+  fallbackMain: HOME_FALLBACK,
+};
+
+const TERMS_SEO: RouteSeo = {
+  path: "/terms",
+  kind: "terms",
+  title: "Terms of Service — Hollow",
+  description:
+    "Terms of Service governing access to hollowbrowser.com, software downloads, subscriptions, and the Hollow desktop application.",
+  h1: "Terms of Service.",
+  canonical: `${SITE_ORIGIN}/terms`,
+  indexable: true,
+  jsonLd: null,
+  fallbackMain: TERMS_FALLBACK,
+};
+
+const PRIVACY_SEO: RouteSeo = {
+  path: "/privacy",
+  kind: "privacy",
+  title: "Privacy Policy — Hollow",
+  description:
+    "Hollow’s Privacy Policy explains what stays on your device, what limited information is processed when you visit hollowbrowser.com or purchase a subscription, and the rights you have over your data.",
+  h1: "Privacy Policy.",
+  canonical: `${SITE_ORIGIN}/privacy`,
+  indexable: true,
+  jsonLd: null,
+  fallbackMain: PRIVACY_FALLBACK,
+};
+
+const ORDERS_SEO: RouteSeo = {
+  path: "/orders",
+  kind: "orders",
+  title: "Purchase history — Hollow",
+  description:
+    "Purchase history for your Hollow account. Confirmed purchases will appear here. A checkout return is not payment confirmation.",
+  h1: "Purchase history.",
+  canonical: `${SITE_ORIGIN}/orders`,
+  indexable: false,
+  jsonLd: null,
+  fallbackMain: ORDERS_FALLBACK,
+};
+
+const NOTFOUND_SEO: RouteSeo = {
+  path: "/404",
+  kind: "notfound",
+  title: "Page not found — Hollow",
+  description: "This page was not found on hollowbrowser.com.",
+  h1: "Page not found.",
+  canonical: null,
+  indexable: false,
+  jsonLd: null,
+  fallbackMain: NOTFOUND_FALLBACK,
+};
+
+export function normalizePathname(pathname: string): string {
+  let path = pathname || "/";
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // keep the raw path if it is not valid URI encoding
+  }
+  const q = path.indexOf("?");
+  if (q !== -1) path = path.slice(0, q);
+  const h = path.indexOf("#");
+  if (h !== -1) path = path.slice(0, h);
+  if (path.length > 1) path = path.replace(/\/+$/, "");
+  return path === "" ? "/" : path;
+}
+
+export function absoluteUrl(path: string): string {
+  if (path.startsWith("http://") || path.startsWith("https://")) return path;
+  const suffix = path.startsWith("/") ? path : `/${path}`;
+  return `${SITE_ORIGIN}${suffix}`;
+}
+
+export function robotsTxt(): string {
+  return [
+    "User-agent: *",
+    "Allow: /",
+    "Disallow: /api/",
+    "Disallow: /orders",
+    "Disallow: /downloads/",
+    "",
+    `Sitemap: ${SITE_ORIGIN}/sitemap.xml`,
+    "",
+  ].join("\n");
+}
+
+export function sitemapXml(): string {
+  const urls = INDEXABLE_PATHS.map(path => {
+    const loc = path === "/" ? `${SITE_ORIGIN}/` : `${SITE_ORIGIN}${path}`;
+    return `  <url>\n    <loc>${loc}</loc>\n  </url>`;
+  });
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ...urls,
+    "</urlset>",
+    "",
+  ].join("\n");
+}
+
+export function routeSeo(pathname: string): RouteSeo {
+  const path = normalizePathname(pathname);
+  if (path === "/") return HOME_SEO;
+  if (path === "/terms") return TERMS_SEO;
+  if (path === "/privacy") return PRIVACY_SEO;
+  if (path === "/orders") return ORDERS_SEO;
+  return NOTFOUND_SEO;
+}
+
+export function isDocumentPath(pathname: string): boolean {
+  const path = normalizePathname(pathname);
+  if (path.startsWith("/api/") || path === "/api") return false;
+  if (path.startsWith("/downloads/") || path === "/downloads") return false;
+  if (/\.[a-z0-9]+$/i.test(path)) return false;
+  return true;
+}
+
+export const PRERENDER_PATHS = ["/", "/terms", "/privacy", "/orders"] as const;
+
+function escapeAttr(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function insertBeforeHeadClose(html: string, snippet: string): string {
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, `    ${snippet}\n  </head>`);
+  }
+  return snippet + html;
+}
+
+function upsertTitle(html: string, title: string): string {
+  const tag = `<title>${escapeHtml(title)}</title>`;
+  if (/<title\b[^>]*>[\s\S]*?<\/title>/i.test(html)) {
+    return html.replace(/<title\b[^>]*>[\s\S]*?<\/title>/i, tag);
+  }
+  return insertBeforeHeadClose(html, tag);
+}
+
+function metaTag(
+  attr: "name" | "property",
+  key: string,
+  content: string
+): string {
+  return `<meta ${attr}="${key}" content="${escapeAttr(content)}" />`;
+}
+
+function upsertMeta(
+  html: string,
+  attr: "name" | "property",
+  key: string,
+  content: string
+): string {
+  const keyRe = escapeRegExp(key);
+  const re = new RegExp(
+    `<meta\\s+[^>]*(?:${attr}=["']${keyRe}["'][^>]*content=["'][^"']*["']|content=["'][^"']*["'][^>]*${attr}=["']${keyRe}["'])[^>]*\\/?>`,
+    "i"
+  );
+  const tag = metaTag(attr, key, content);
+  if (re.test(html)) return html.replace(re, tag);
+  return insertBeforeHeadClose(html, tag);
+}
+
+function removeMeta(
+  html: string,
+  attr: "name" | "property",
+  key: string
+): string {
+  const keyRe = escapeRegExp(key);
+  const re = new RegExp(
+    `\\s*<meta\\s+[^>]*(?:${attr}=["']${keyRe}["'][^>]*|[^>]*${attr}=["']${keyRe}["'][^>]*)\\/?>`,
+    "gi"
+  );
+  return html.replace(re, "");
+}
+
+function upsertLink(
+  html: string,
+  rel: string,
+  href: string,
+  extras?: Record<string, string>
+): string {
+  const extra = extras
+    ? Object.entries(extras)
+        .map(([k, v]) => ` ${k}="${escapeAttr(v)}"`)
+        .join("")
+    : "";
+  const tag = `<link rel="${rel}" href="${escapeAttr(href)}"${extra} />`;
+  const re = new RegExp(
+    `<link\\s+[^>]*rel=["']${escapeRegExp(rel)}["'][^>]*\\/?>`,
+    "i"
+  );
+  if (re.test(html)) return html.replace(re, tag);
+  return insertBeforeHeadClose(html, tag);
+}
+
+function upsertJsonLd(html: string, data: unknown | null): string {
+  const re =
+    /<script\s+type=["']application\/ld\+json["']>\s*[\s\S]*?<\/script>/i;
+  if (data == null) {
+    return html.replace(re, "");
+  }
+  const json = JSON.stringify(data).replaceAll("<", "\\u003c");
+  const tag = `<script type="application/ld+json">${json}</script>`;
+  if (re.test(html)) return html.replace(re, tag);
+  return insertBeforeHeadClose(html, tag);
+}
+
+function replaceFallbackMain(html: string, main: string): string {
+  if (/<main class="fallback">[\s\S]*?<\/main>/i.test(html)) {
+    return html.replace(/<main class="fallback">[\s\S]*?<\/main>/i, main);
+  }
+  return html;
+}
+
+export function looksLikeHtmlDocument(html: string): boolean {
+  return /<html[\s>]/i.test(html) && /<head[\s>]/i.test(html);
+}
+
+export function applyRouteHtml(html: string, meta: RouteSeo): string {
+  if (!looksLikeHtmlDocument(html)) return html;
+
+  let out = html;
+  out = upsertTitle(out, meta.title);
+  out = upsertMeta(out, "name", "description", meta.description);
+  out = upsertMeta(out, "property", "og:type", "website");
+  out = upsertMeta(out, "property", "og:site_name", "Hollow");
+  out = upsertMeta(out, "property", "og:title", meta.title);
+  out = upsertMeta(out, "property", "og:description", meta.description);
+  out = upsertMeta(out, "property", "og:image", absoluteUrl(OG_IMAGE_PATH));
+  out = upsertMeta(out, "property", "og:image:width", String(OG_IMAGE_WIDTH));
+  out = upsertMeta(out, "property", "og:image:height", String(OG_IMAGE_HEIGHT));
+  out = upsertMeta(out, "property", "og:image:type", OG_IMAGE_TYPE);
+  out = upsertMeta(out, "property", "og:image:alt", OG_IMAGE_ALT);
+  out = upsertMeta(out, "name", "twitter:card", "summary_large_image");
+  out = upsertMeta(out, "name", "twitter:title", meta.title);
+  out = upsertMeta(out, "name", "twitter:description", meta.description);
+  out = upsertMeta(out, "name", "twitter:image", absoluteUrl(OG_IMAGE_PATH));
+  out = upsertMeta(out, "name", "twitter:image:alt", OG_IMAGE_ALT);
+
+  if (meta.canonical) {
+    out = upsertMeta(out, "property", "og:url", meta.canonical);
+    out = upsertLink(out, "canonical", meta.canonical);
+  } else {
+    out = removeMeta(out, "property", "og:url");
+    out = out.replace(/<link\s+[^>]*rel=["']canonical["'][^>]*\/?>/gi, "");
+  }
+
+  if (meta.indexable) {
+    out = removeMeta(out, "name", "robots");
+  } else {
+    out = upsertMeta(out, "name", "robots", "noindex, nofollow");
+  }
+
+  out = upsertJsonLd(out, meta.jsonLd);
+  out = replaceFallbackMain(out, meta.fallbackMain);
+  return out;
+}
+
+export const WELL_KNOWN_STATIC_PATHS = new Set([
+  "/favicon.ico",
+  "/apple-touch-icon.png",
+  "/manifest.json",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/og-image.png",
+]);

@@ -18,7 +18,11 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "html_handling": "auto-trailing-slash",
-    "run_worker_first": ["/api/*", "/downloads/*", "/orders", "/404"],
+    // Run the worker for every request so robots.txt, sitemap.xml, unknown
+    // routes, and per-route document heads are not swallowed by the SPA
+    // asset fallback. Static files are still served from ASSETS after the
+    // worker inspects the path.
+    "run_worker_first": true,
   },
   "r2_buckets": [
     {
