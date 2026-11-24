@@ -65,7 +65,7 @@
   > - **Completion Proofs + Human Gates:** Pass JSON/DOM/cookie proofs so smaller local models self-correct before finishing, and pause cleanly on 2FA (`awaiting_human`) so you can approve and resume.
   > - **63 native MCP tools (`hollow-mcp`)** over stdio.
   >
-  > Happy to share architecture details or test against whatever local inference stack you're running! Link: `https://hollowbrowser.com/early-access`
+  > Happy to share architecture details or test against whatever local inference stack you're running! Link: `https://hollowbrowser.com/#availability`
 
 ### 3b. `r/webscraping`
 - **Title:** `Why we replaced flat "stealth scores" with a 10-gate multiplicative coherence auditor + surgical WAF cookie purge`
@@ -93,7 +93,7 @@
   > - Built-in **Coherence & Hygiene Auditor** with a 1-click **Quick Fix Config** button
   > - Native **63-tool MCP server** (`hollow-mcp`) if you use Claude Code or Cursor on Mac
   >
-  > Early access is open now (`https://hollowbrowser.com/early-access`, flat US\$9.99/mo). Would love feedback from fellow macOS native app fans!
+  > Early access is open now (`https://hollowbrowser.com/#availability`, flat US\$9.99/mo). Would love feedback from fellow macOS native app fans!
 
 ### 3d. `r/SideProject`
 - **Title:** `Built a local-first anti-detect browser + 63-tool MCP agent workspace in Rust & SwiftUI ($9.99/mo vs $149/mo incumbents)`
@@ -107,7 +107,7 @@
   > - Offline `cookies.txt`/JSON staging + surgical WAF clearance token purge
   > - Built-in autonomous Profile Agents (Ollama/OpenAI-compatible) + 63 MCP tools
   >
-  > Just opened early access at `https://hollowbrowser.com/early-access`. Happy to answer any questions about building native Rust + SwiftUI desktop apps or pricing against enterprise incumbents!
+  > Just opened early access at `https://hollowbrowser.com/#availability`. Happy to answer any questions about building native Rust + SwiftUI desktop apps or pricing against enterprise incumbents!
 
 ### 3e. `r/affiliatemarketing`
 - **Title:** `Built a $9.99/mo local-first anti-detect browser with unlimited profiles, Geo Identities & 1-click WAF token purge`
@@ -118,7 +118,7 @@
   > - **Proxy Required Leak Guard:** Refuses to launch a proxied profile on a raw IP (even after `.zip` team handoffs)
   > - **Pre-Launch Coherence Audit + 1-Click Quick Fix:** Flags workspace exit-IP collisions, geo drift, GPU mismatches, and stale `cf_clearance`/`_abck` cookies before you launch
   >
-  > Early access link: `https://hollowbrowser.com/early-access` — happy to answer setup questions!
+  > Early access link: `https://hollowbrowser.com/#availability` — happy to answer setup questions!
 
 ---
 
@@ -137,7 +137,7 @@ Stop paying $99–$149/mo for capped cloud browser profiles.
 • **Zero-Extension Cookie Studio** (offline staging + surgical WAF clearance purge)
 • **Autonomous Profile Agents & 63 Native MCP Tools** (`hollow-mcp` for Claude Code, Cursor & local LLMs)
 
-→ Join Early Access: https://hollowbrowser.com/early-access
+→ Join Early Access: https://hollowbrowser.com/#availability
 ```
 
 ### Announcement B — Coherence & Quick Fix Feature Release
@@ -152,5 +152,5 @@ You can now run a 12-vector browser, geo, GPU, entropy, and SQLite storage audit
 ✓ Persistent 64-bit `noise_seed` + Canvas/Audio/ClientRects/MediaDevices noise
 ✓ Selective purge of stale cross-IP WAF tokens (`cf_clearance`, `_abck`, `datadome`, `_px3`)
 
-Try it in Early Access → https://hollowbrowser.com/early-access
+Try it in Early Access → https://hollowbrowser.com/#availability
 ```

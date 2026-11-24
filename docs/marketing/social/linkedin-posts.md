@@ -25,7 +25,7 @@ Hollow is a native Rust + SwiftUI browser workspace where every isolated profile
 Unlimited local profiles. One flat price: **US\$9.99/month**.
 
 Early access is open now (link in comments / below):
-https://hollowbrowser.com/early-access
+https://hollowbrowser.com/#availability
 
 #LocalFirst #BrowserAutomation #AIInfrastructure #MultiAccount
 
@@ -50,7 +50,7 @@ All for **US\$9.99/month flat**.
 
 Are you still paying per-profile cloud rent, or moving operations local-first?
 
-https://hollowbrowser.com/early-access
+https://hollowbrowser.com/#availability
 
 #DigitalAgencies #EcommerceOperations #LocalFirst #PrivacyEngineering
 
@@ -70,7 +70,7 @@ What we shipped for AI builders:
 2. **Bring-Your-Own-Model Agent Loop:** Point Hollow at local Ollama / vLLM / LM Studio or any OpenAI-compatible API, verified upfront by our `/agent/config/health` probe.
 3. **Completion Proofs + Human Gates:** Define deterministic world-truth assertions (`ResultJson`, DOM selectors, cookies, URLs) so agents self-correct—and pause cleanly on 2FA (`awaiting_human`) without killing the browser window.
 
-Early access is open: https://hollowbrowser.com/early-access
+Early access is open: https://hollowbrowser.com/#availability
 
 #AIAgents #MCP #ModelContextProtocol #DeveloperTools
 
@@ -92,7 +92,7 @@ What's live on day one:
 
 If you work in QA geo-testing, multi-account operations, privacy research, or AI browser automation, I'd love your honest technical feedback today.
 
-Check out Hollow here: https://hollowbrowser.com/early-access
+Check out Hollow here: https://hollowbrowser.com/#availability
 
 #ProductHunt #BuildInPublic #RustLang #SwiftUI
 
@@ -131,7 +131,7 @@ In Hollow, we built a **4-Pillar, 10-Gate Multiplicative Coherence Engine** (`L1
 
 We don't sell "100% undetectable" illusions. We give operators transparent diagnostics and clean fixes.
 
-https://hollowbrowser.com/early-access
+https://hollowbrowser.com/#availability
 
 #Engineering #RiskManagement #BrowserSecurity #SoftwareArchitecture
 
@@ -173,7 +173,7 @@ In Hollow's latest release, we eliminated that blind spot:
 
 Operational visibility turns brittle agents into tools teams actually trust.
 
-https://hollowbrowser.com/early-access
+https://hollowbrowser.com/#availability
 
 #LLMOps #AIAgents #Observability #DevTools
 
@@ -188,4 +188,4 @@ https://hollowbrowser.com/early-access
 - **Slide 4 (Signal 3 — Stale WAF Replay):** `03 · Stale Cross-IP WAF Tokens` — Rotating a proxy while keeping yesterday's `cf_clearance`, `_abck`, or `datadome` triggers instant challenge loops. Purge only WAF clearance tokens—keep authenticated login cookies intact.
 - **Slide 5 (Signal 4 — Geo & WebRTC Drift):** `04 · Timezone, Locale & WebRTC Leaks` — A European proxy paired with a US timezone, mismatched `Accept-Language`, or unmasked WebRTC UDP contradicts itself. Bind reusable Geo Identities + `socks5h` remote DNS + `Proxy Required` lock.
 - **Slide 6 (Signal 5 — Extension & Entropy Drift):** `05 · Cookie Extensions & Shared Canvas Hashes` — Third-party cookie extensions mutate your extension footprint, and identical Canvas/Audio hashes link sibling profiles on one Mac. Stage cookies offline via native CDP and assign a persistent 64-bit `noise_seed` per profile.
-- **Slide 7 (CTA):** `Audit All 10 Gates. Fix Configs in 1 Click.` — **Hollow Browser**: Local-first anti-detect workspace + Coherence Auditor + 63 MCP tools. Unlimited local profiles for **US\$9.99/mo**. → `hollowbrowser.com/early-access`
+- **Slide 7 (CTA):** `Audit All 10 Gates. Fix Configs in 1 Click.` — **Hollow Browser**: Local-first anti-detect workspace + Coherence Auditor + 63 MCP tools. Unlimited local profiles for **US\$9.99/mo**. → `hollowbrowser.com/#availability`

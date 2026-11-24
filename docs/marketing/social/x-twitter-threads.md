@@ -57,7 +57,7 @@ Your proxy and vault secrets are sealed with XChaCha20-Poly1305 + macOS Keychain
 Zero profile caps. Zero cloud tax.
 
 Early access is open now for US\$9.99/mo:
-https://hollowbrowser.com/early-access
+https://hollowbrowser.com/#availability
 
 ---
 
@@ -126,7 +126,7 @@ You get a **Short Audit Report** (copyable in one click) listing every fatal, wa
 Diagnostic clarity—not fake "100% stealth" promises.
 
 Try Hollow Early Access:
-https://hollowbrowser.com/early-access
+https://hollowbrowser.com/#availability
 
 ---
 
@@ -163,7 +163,7 @@ For real production reliability (not brittle demos):
 Unlimited local anti-detect profiles + 63 MCP tools for US\$9.99/mo.
 
 Grab early access:
-https://hollowbrowser.com/early-access
+https://hollowbrowser.com/#availability
 
 ---
 
@@ -199,7 +199,7 @@ Hollow's model is dead simple:
 Stop paying cloud rent for your own browser directories.
 
 Lock in early access:
-https://hollowbrowser.com/early-access
+https://hollowbrowser.com/#availability
 
 ---
 
@@ -228,7 +228,7 @@ Paired with Hollow's **Proxy Required** leak guard (which refuses to launch Chro
 Small hygiene primitives make a massive operational difference.
 
 Try Hollow Early Access:
-https://hollowbrowser.com/early-access
+https://hollowbrowser.com/#availability
 
 ---
 
@@ -253,4 +253,4 @@ https://hollowbrowser.com/early-access
 17. **Poll:** Biggest headache with your current anti-detect browser? `Monthly price / profile caps` / `Fingerprint leaks & bans` / `Weak API / AI automation` / `Cloud privacy concerns`.
 18. A German SOCKS5 proxy paired with an `Australia/Sydney` timezone and `en-AU` `Accept-Language` isn't stealth—it's a flare gun. Hollow's reusable Geo Identities lock timezone, GPS, locale, and proxy country together.
 19. Need to run the same task across 10 isolated profiles with staggered launch jitter and unique-egress-IP enforcement? One `POST /batches` call in Hollow handles the whole fleet.
-20. Early access for Hollow is open. Local-first Rust + SwiftUI anti-detect workspace. Unlimited profiles. 10-gate coherence auditor. 63 MCP tools. US\$9.99/mo. → `hollowbrowser.com/early-access`
+20. Early access for Hollow is open. Local-first Rust + SwiftUI anti-detect workspace. Unlimited profiles. 10-gate coherence auditor. 63 MCP tools. US\$9.99/mo. → `hollowbrowser.com/#availability`

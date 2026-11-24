@@ -1,7 +1,7 @@
 # Hollow Browser — Master Social Media Content Marketing Kit
 
 > **Product:** Hollow — Local-First Anti-Detect Browser & Autonomous AI Workspace (macOS & Windows)
-> **Website:** https://hollowbrowser.com · **Early Access:** https://hollowbrowser.com/early-access
+> **Website:** https://hollowbrowser.com · **Early Access:** https://hollowbrowser.com/#availability
 > **Public CDN Container:** `https://assets.hollowbrowser.com` (Cloudflare R2 `hollow-media`)
 > **Pricing:** US\$9.99/month flat — unlimited local profiles, 63 native MCP tools, Keychain-sealed secrets
 
@@ -94,7 +94,7 @@
   ⬡ 63 MCP tools · $9.99/mo flat
   ↓ Join Early Access
   ```
-- **Link:** `https://hollowbrowser.com/early-access?utm_source=instagram&utm_medium=bio&utm_campaign=launch`
+- **Link:** `https://hollowbrowser.com/?utm_source=instagram&utm_medium=bio&utm_campaign=launch#availability`
 
 ### TikTok / YouTube Shorts (`@hollowbrowser`)
 - **Bio:** `The $9.99/mo local-first anti-detect browser with built-in AI agents & 63 MCP tools. Zero profile caps. ↓ Early access`
@@ -119,10 +119,10 @@
 | Channel | Campaign URL |
 | --- | --- |
 | X/Twitter Bio | `https://hollowbrowser.com/?utm_source=x&utm_medium=social&utm_campaign=bio` |
-| X/Twitter Launch Thread | `https://hollowbrowser.com/early-access?utm_source=x&utm_medium=thread&utm_campaign=launch_2026` |
-| LinkedIn Feed / Carousel | `https://hollowbrowser.com/early-access?utm_source=linkedin&utm_medium=organic&utm_campaign=launch_2026` |
-| Instagram / Reels | `https://hollowbrowser.com/early-access?utm_source=instagram&utm_medium=reels&utm_campaign=launch_2026` |
-| TikTok / Shorts | `https://hollowbrowser.com/early-access?utm_source=tiktok&utm_medium=short&utm_campaign=launch_2026` |
-| Product Hunt | `https://hollowbrowser.com/early-access?utm_source=producthunt&utm_medium=launch&utm_campaign=ph_day` |
+| X/Twitter Launch Thread | `https://hollowbrowser.com/?utm_source=x&utm_medium=thread&utm_campaign=launch_2026#availability` |
+| LinkedIn Feed / Carousel | `https://hollowbrowser.com/?utm_source=linkedin&utm_medium=organic&utm_campaign=launch_2026#availability` |
+| Instagram / Reels | `https://hollowbrowser.com/?utm_source=instagram&utm_medium=reels&utm_campaign=launch_2026#availability` |
+| TikTok / Shorts | `https://hollowbrowser.com/?utm_source=tiktok&utm_medium=short&utm_campaign=launch_2026#availability` |
+| Product Hunt | `https://hollowbrowser.com/?utm_source=producthunt&utm_medium=launch&utm_campaign=ph_day#availability` |
 | Hacker News | `https://hollowbrowser.com/?utm_source=hackernews&utm_medium=showhn&utm_campaign=launch_2026` |
-| Reddit | `https://hollowbrowser.com/early-access?utm_source=reddit&utm_medium=community&utm_campaign=launch_2026` |
+| Reddit | `https://hollowbrowser.com/?utm_source=reddit&utm_medium=community&utm_campaign=launch_2026#availability` |

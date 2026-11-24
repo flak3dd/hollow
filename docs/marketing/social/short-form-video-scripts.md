@@ -20,7 +20,7 @@
 - **28–38s (CTA):**
   - *Visual:* End slate (`story-reel-cover-9x16.png`) showing `US\$9.99/mo · Unlimited Profiles · hollowbrowser.com`.
   - *VO:* "Oh—and it includes 63 MCP tools for AI agents. Unlimited local profiles for \$9.99 a month flat. Link in bio for early access."
-- **Pinned Comment:** `Early access is open now → hollowbrowser.com/early-access (US$9.99/mo flat, zero profile caps)`
+- **Pinned Comment:** `Early access is open now → hollowbrowser.com/#availability (US$9.99/mo flat, zero profile caps)`
 
 ---
 
