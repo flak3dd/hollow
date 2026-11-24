@@ -527,7 +527,7 @@ const faqs = [
   },
   {
     q: "When can I purchase a subscription?",
-    a: "Paid checkout is not active yet. The planned subscription is US$9.99 per month, with an access key intended after purchase.",
+    a: "Hollow is available now at US$9.99 per month (plus applicable tax calculated automatically at Stripe Checkout). Your Access Key is issued immediately on your confirmation page once payment settles, and you can manage invoices or cancel anytime through the Stripe Billing Portal.",
   },
   {
     q: "Does Hollow guarantee anonymity or bypass detection?",
@@ -1042,6 +1042,53 @@ function Availability() {
   // Only macOS has a build, so the card shows macOS and notes Windows rather
   // than offering a toggle for a platform with nothing to download.
   const selected = DOWNLOADS.macOS;
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+
+  async function startCheckout() {
+    if (checkoutBusy) return;
+    setCheckoutBusy(true);
+    setCheckoutError(null);
+    try {
+      const win = window as unknown as {
+        dataLayer?: Array<Record<string, unknown>>;
+        fbq?: (...args: unknown[]) => void;
+      };
+      win.dataLayer?.push({
+        event: "hollow_begin_checkout",
+        currency: "USD",
+        value: 9.99,
+      });
+      win.fbq?.("track", "InitiateCheckout", {
+        currency: "USD",
+        value: 9.99,
+      });
+
+      const response = await fetch("/api/billing/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        url?: string;
+        error?: string;
+      };
+      if (!response.ok || !payload.url) {
+        setCheckoutError(
+          payload.error ||
+            "Checkout is temporarily unavailable. Please try again shortly."
+        );
+        return;
+      }
+      window.location.assign(payload.url);
+    } catch {
+      setCheckoutError(
+        "Could not reach checkout right now. Check your connection and try again."
+      );
+    } finally {
+      setCheckoutBusy(false);
+    }
+  }
 
   return (
     <section id="availability" className="availability">
@@ -1056,8 +1103,9 @@ function Availability() {
             <span>workspace.</span>
           </h2>
           <p>
-            Hollow is in early access. An unsigned developer preview is
-            available for Macs with Apple silicon. Windows is coming later.
+            Hollow is available now for Macs with Apple silicon at US$9.99 per
+            month via Stripe Checkout, with an unsigned developer preview
+            download. Windows is coming later.
           </p>
           <a className="text-link bright" href="#questions">
             Read the details <ArrowUpRight size={16} />
@@ -1084,21 +1132,43 @@ function Availability() {
             <strong>{selected.packageLabel}</strong>
           </div>
           <div className="purchase-line">
-            <span>Planned subscription</span>
+            <span>Subscription</span>
             <strong>US$9.99 / month</strong>
           </div>
           <div className="purchase-line">
-            <span>Planned access</span>
+            <span>Access</span>
             <strong>Access key</strong>
           </div>
-          <a
+          <button
+            type="button"
             className="button primary purchase-download"
+            onClick={startCheckout}
+            disabled={checkoutBusy}
+          >
+            <span>
+              {checkoutBusy
+                ? "Opening Stripe Checkout…"
+                : "Subscribe — US$9.99 / mo"}
+            </span>
+            <ArrowUpRight size={17} />
+          </button>
+          <a
+            className="button secondary purchase-download purchase-download-secondary"
             href={DOWNLOADS.macOS.href}
             download={DOWNLOADS.macOS.filename}
           >
             <span>{DOWNLOADS.macOS.label}</span>
             <Download size={17} />
           </a>
+          {checkoutError ? (
+            <p className="purchase-checkout-error" role="alert">
+              {checkoutError}
+            </p>
+          ) : null}
+          <p className="purchase-note">
+            Checkout powered by Stripe. Applicable tax (including GST) is
+            calculated automatically at checkout; cancel anytime.
+          </p>
           <details className="gatekeeper-steps" id="open-unsigned">
             <summary>How to open an unsigned app on macOS</summary>
             <ol>

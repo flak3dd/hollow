@@ -1,5 +1,16 @@
 import { COOKIE_NAME, UNAUTHED_ERR_MSG } from "../shared/const";
 import {
+  type BillingEnv,
+  type D1DatabaseBinding,
+  handleBillingConfig,
+  handleCheckoutStatus,
+  handleCreateCheckout,
+  handleCreatePortal,
+  handleStripeWebhook,
+  handleVerifyLicense,
+  isBillingConfigured,
+} from "./billing";
+import {
   CANONICAL_HOST,
   CANONICAL_ORIGIN,
   WELL_KNOWN_STATIC_PATHS,
@@ -50,7 +61,9 @@ export interface WorkerExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
 }
 
-export interface Env {
+export type { D1DatabaseBinding } from "./billing";
+
+export interface Env extends BillingEnv {
   ASSETS?: AssetsBinding;
   SITE_ASSETS?: R2BucketBinding;
   DOWNLOADS?: R2BucketBinding;
@@ -59,8 +72,6 @@ export interface Env {
   MANUS_API_URL?: string;
   MANUS_API_BROWSER_KEY?: string;
 }
-
-const SALES_RELEASE_READY = false;
 
 // Only builds that run on the stated platform are served. The Windows client
 // has no Hollow service yet, so its archive is deliberately not routed (404).
@@ -317,7 +328,11 @@ function unwrapSuperjson(raw: unknown): unknown {
   return raw;
 }
 
-async function handleTrpc(request: Request, url: URL): Promise<Response> {
+async function handleTrpc(
+  request: Request,
+  url: URL,
+  env: Env
+): Promise<Response> {
   const procPath = url.pathname.replace(/^\/api\/trpc\/?/, "");
   const isBatch = url.searchParams.get("batch") === "1";
   const procedures = procPath ? procPath.split(",") : [];
@@ -444,7 +459,7 @@ async function handleTrpc(request: Request, url: URL): Promise<Response> {
         outcomes.push(trpcOk({ success: true }));
       }
     } else if (proc === "purchase.availability") {
-      outcomes.push(trpcOk({ available: SALES_RELEASE_READY }));
+      outcomes.push(trpcOk({ available: isBillingConfigured(env) }));
     } else if (proc === "purchase.history") {
       outcomes.push(
         trpcErr(401, "UNAUTHORIZED", -32001, UNAUTHED_ERR_MSG, proc)
@@ -1012,17 +1027,48 @@ export default {
         );
       }
 
+      if (url.pathname === "/api/billing/config") {
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          return applySecurityHeaders(
+            new Response("Method Not Allowed", {
+              status: 405,
+              headers: { Allow: "GET, HEAD" },
+            })
+          );
+        }
+        return applySecurityHeaders(handleBillingConfig(env));
+      }
+
+      if (url.pathname === "/api/billing/checkout") {
+        return applySecurityHeaders(await handleCreateCheckout(request, env));
+      }
+
+      if (url.pathname === "/api/billing/checkout-status") {
+        if (request.method !== "GET") {
+          return applySecurityHeaders(
+            new Response("Method Not Allowed", {
+              status: 405,
+              headers: { Allow: "GET" },
+            })
+          );
+        }
+        return applySecurityHeaders(await handleCheckoutStatus(url, env));
+      }
+
+      if (url.pathname === "/api/billing/portal") {
+        return applySecurityHeaders(await handleCreatePortal(request, env));
+      }
+
+      if (url.pathname === "/api/license/verify") {
+        return applySecurityHeaders(await handleVerifyLicense(request, env));
+      }
+
       if (url.pathname === "/api/stripe/webhook") {
-        return applySecurityHeaders(
-          new Response("Webhook not configured.", {
-            status: 503,
-            headers: { "Content-Type": "text/plain; charset=utf-8" },
-          })
-        );
+        return applySecurityHeaders(await handleStripeWebhook(request, env));
       }
 
       if (url.pathname.startsWith("/api/trpc")) {
-        return await handleTrpc(request, url);
+        return await handleTrpc(request, url, env);
       }
 
       const assetResponse = env.ASSETS

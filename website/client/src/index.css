@@ -1002,6 +1002,21 @@ summary:focus-visible {
   margin-top: 22px;
 }
 
+.purchase-download-secondary {
+  margin-top: 10px;
+}
+
+.purchase-checkout-error {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 130, 130, 0.35);
+  background: rgba(255, 90, 90, 0.08);
+  color: #ffb5b5;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .purchase-unavailable {
   margin-top: 22px;
   padding: 13px 14px;
@@ -1267,6 +1282,156 @@ details[open] .faq-plus:after {
 
 .orders-error {
   color: #ffb5b5 !important;
+}
+
+.orders-notice {
+  margin-bottom: 24px;
+}
+
+.orders-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.orders-actions .button,
+.orders-actions button {
+  margin-top: 0;
+}
+
+.orders-loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.orders-spinner {
+  animation: hollow-spin 1s linear infinite;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+@keyframes hollow-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.orders-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.orders-header-row h2 {
+  margin: 10px 0 0;
+}
+
+.orders-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(114, 214, 152, 0.14);
+  border: 1px solid rgba(114, 214, 152, 0.35);
+  color: #9be8ba;
+  font:
+    10px "DM Mono",
+    monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.orders-price {
+  font-size: 24px;
+  color: #edf0ff;
+}
+
+.orders-price span {
+  font-size: 13px;
+  font-weight: 400;
+  color: #9da5bc;
+}
+
+.orders-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 14px;
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid #2b3248;
+}
+
+.orders-summary-grid span {
+  display: block;
+  font-size: 11px;
+  color: #8f99b2;
+  margin-bottom: 4px;
+}
+
+.orders-summary-grid strong {
+  font-size: 13px;
+  color: #e4e8f7;
+}
+
+.access-key-box {
+  margin-top: 22px;
+  padding: 18px;
+  border-radius: 7px;
+  border: 1px solid #3c4566;
+  background: var(--night-raised);
+}
+
+.access-key-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: #c6ccef;
+  margin-bottom: 12px;
+}
+
+.access-key-header span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+}
+
+.access-key-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.access-key-value {
+  font:
+    600 15px "DM Mono",
+    monospace;
+  letter-spacing: 0.05em;
+  color: #ffffff;
+  background: var(--night);
+  border: 1px solid #303752;
+  padding: 10px 14px;
+  border-radius: 5px;
+  user-select: all;
+}
+
+.access-key-copy {
+  margin-top: 0 !important;
+}
+
+.access-key-warning {
+  margin: 12px 0 0;
+  font-size: 11px;
+  color: #9da5bc;
 }
 
 @media (max-width: 1000px) {

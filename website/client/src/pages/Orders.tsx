@@ -1,10 +1,39 @@
+import { useEffect, useState } from "react";
 import { Link } from "wouter";
-import { ArrowLeft, ArrowUpRight } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  Check,
+  Copy,
+  CreditCard,
+  Download,
+  KeyRound,
+  Loader2,
+} from "lucide-react";
 import { ORDERS_PAGE } from "@shared/seo";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { startLogin } from "@/const";
 import { trpc } from "@/lib/trpc";
 import { usePageMeta } from "@/usePageMeta";
+
+interface CheckoutStatusResponse {
+  state: "pending" | "confirmed";
+  productKey?: string;
+  subscriptionStatus?: string;
+  customerEmailMasked?: string;
+  amountTotal?: number | null;
+  taxAmount?: number | null;
+  currency?: string;
+  currentPeriodEnd?: number | null;
+  cancelAtPeriodEnd?: boolean;
+  keyPrefix?: string | null;
+  keyStatus?: string | null;
+  accessKey?: string | null;
+  revealExpired?: boolean;
+  revealExpiresAt?: number | null;
+  portalAvailable?: boolean;
+  error?: string;
+}
 
 function formatAmount(amount: number, currency: string) {
   const formatter = new Intl.NumberFormat(undefined, {
@@ -16,6 +45,32 @@ function formatAmount(amount: number, currency: string) {
   );
 }
 
+function formatUnixDate(unixSeconds: number | null | undefined): string | null {
+  if (!unixSeconds || !Number.isFinite(unixSeconds)) return null;
+  return new Date(unixSeconds * 1000).toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function statusLabel(status: string | undefined): string {
+  switch (status) {
+    case "active":
+      return "Active";
+    case "trialing":
+      return "Trialing";
+    case "past_due":
+      return "Past due";
+    case "canceled":
+      return "Canceled";
+    case "unpaid":
+      return "Unpaid";
+    default:
+      return status ? status.replaceAll("_", " ") : "Confirmed";
+  }
+}
+
 export default function Orders() {
   usePageMeta(ORDERS_PAGE);
   const { user, loading } = useAuth();
@@ -23,16 +78,148 @@ export default function Orders() {
     enabled: !!user,
     retry: false,
   });
-  const checkout =
+
+  const params =
     typeof window === "undefined"
       ? null
-      : new URLSearchParams(window.location.search).get("checkout");
+      : new URLSearchParams(window.location.search);
+  const checkout = params?.get("checkout") ?? null;
+  const sessionId = params?.get("session_id")?.trim() ?? "";
+  const hasSessionId = /^cs_(live|test)_[A-Za-z0-9]+$/.test(sessionId);
+
   const authConfigured =
     typeof window !== "undefined" &&
     Boolean(
       window.__MANUS_CONFIG__?.oauthPortalUrl &&
         window.__MANUS_CONFIG__?.projectId
     );
+
+  const [sessionStatus, setSessionStatus] =
+    useState<CheckoutStatusResponse | null>(null);
+  const [statusLoading, setStatusLoading] = useState(hasSessionId);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState(false);
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [portalError, setPortalError] = useState<string | null>(null);
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!hasSessionId) return;
+    let cancelled = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    async function pollStatus() {
+      attempts += 1;
+      try {
+        const res = await fetch(
+          `/api/billing/checkout-status?session_id=${encodeURIComponent(sessionId)}`,
+          { cache: "no-store" }
+        );
+        const data = (await res.json().catch(() => ({}))) as CheckoutStatusResponse;
+        if (cancelled) return;
+        if (!res.ok) {
+          setStatusError(
+            data.error || "Could not verify checkout confirmation right now."
+          );
+          setStatusLoading(false);
+          return;
+        }
+        setSessionStatus(data);
+        if (data.state === "confirmed") {
+          setStatusLoading(false);
+          return;
+        }
+        if (attempts < 8) {
+          timer = setTimeout(pollStatus, 2000);
+        } else {
+          setStatusLoading(false);
+        }
+      } catch {
+        if (!cancelled) {
+          setStatusError(
+            "Unable to contact the billing server. Refresh this page to check again."
+          );
+          setStatusLoading(false);
+        }
+      }
+    }
+
+    pollStatus();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [hasSessionId, sessionId]);
+
+  async function copyAccessKey(key: string) {
+    try {
+      await navigator.clipboard.writeText(key);
+      setCopiedKey(true);
+      setTimeout(() => setCopiedKey(false), 2500);
+    } catch {
+      // Clipboard API unavailable; user can still select the code block.
+    }
+  }
+
+  async function openBillingPortal() {
+    if (!hasSessionId || portalBusy) return;
+    setPortalBusy(true);
+    setPortalError(null);
+    try {
+      const res = await fetch("/api/billing/portal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        url?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.url) {
+        setPortalError(
+          data.error || "Could not open the Stripe Billing Portal right now."
+        );
+        return;
+      }
+      window.location.assign(data.url);
+    } catch {
+      setPortalError("Could not reach the Stripe Billing Portal right now.");
+    } finally {
+      setPortalBusy(false);
+    }
+  }
+
+  async function startCheckout() {
+    if (checkoutBusy) return;
+    setCheckoutBusy(true);
+    setCheckoutError(null);
+    try {
+      const res = await fetch("/api/billing/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        url?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.url) {
+        setCheckoutError(
+          data.error || "Checkout is temporarily unavailable right now."
+        );
+        return;
+      }
+      window.location.assign(data.url);
+    } catch {
+      setCheckoutError("Could not start Stripe Checkout right now.");
+    } finally {
+      setCheckoutBusy(false);
+    }
+  }
+
+  const renewalDate = formatUnixDate(sessionStatus?.currentPeriodEnd);
 
   return (
     <div className="orders-page">
@@ -56,92 +243,311 @@ export default function Orders() {
       </header>
       <main className="orders-main">
         <span className="eyebrow">
-          <span className="eyebrow-dot" /> YOUR ACCOUNT
+          <span className="eyebrow-dot" /> SUBSCRIPTION &amp; ACCESS
         </span>
         <h1>
           Purchase history<span className="brand-dot">.</span>
         </h1>
         <p className="orders-lead">
-          Your confirmed purchases will appear here. A checkout return is not
-          payment confirmation.
+          Your confirmed Hollow subscription and Access Key appear here once
+          payment is verified by Stripe. A browser redirect alone is not payment
+          confirmation.
         </p>
-        {checkout === "processing" && (
-          <p className="orders-lead">
-            Checkout has returned. A purchase appears only after payment is
-            independently confirmed.
-          </p>
-        )}
+
         {checkout === "cancelled" && (
-          <p className="orders-lead">
-            Checkout was cancelled. No purchase has been confirmed by this
-            return.
-          </p>
+          <div className="orders-card orders-notice">
+            <h2>Checkout cancelled</h2>
+            <p>
+              No payment was processed and no subscription was created. You can
+              start a US$9.99 / month subscription anytime below.
+            </p>
+            <div className="orders-actions">
+              <button
+                type="button"
+                className="button primary"
+                onClick={startCheckout}
+                disabled={checkoutBusy}
+              >
+                {checkoutBusy
+                  ? "Opening Stripe Checkout…"
+                  : "Subscribe — US$9.99 / mo"}{" "}
+                <ArrowUpRight size={16} />
+              </button>
+              <a
+                href="/downloads/Hollow-macOS.zip"
+                download="Hollow-macOS.zip"
+                className="button secondary"
+              >
+                <Download size={16} /> Download macOS preview
+              </a>
+            </div>
+            {checkoutError ? (
+              <p className="orders-error" role="alert">
+                {checkoutError}
+              </p>
+            ) : null}
+          </div>
         )}
-        <div className="orders-card">
-          {loading ? (
-            <p>Checking your account…</p>
-          ) : !user ? (
-            authConfigured ? (
+
+        {hasSessionId ? (
+          <div className="orders-card">
+            {statusLoading ? (
+              <div className="orders-loading">
+                <Loader2 size={18} className="orders-spinner" />
+                <p>Verifying payment with Stripe and preparing your Access Key…</p>
+              </div>
+            ) : statusError ? (
               <>
-                <h2>Sign in to view purchases</h2>
-                <p>Purchase history is private to your account.</p>
-                <button
-                  type="button"
-                  className="button primary"
-                  onClick={() => startLogin()}
-                >
-                  Sign in <ArrowUpRight size={16} />
-                </button>
+                <h2>Verification error</h2>
+                <p className="orders-error" role="alert">
+                  {statusError}
+                </p>
+              </>
+            ) : sessionStatus?.state === "confirmed" ? (
+              <>
+                <div className="orders-header-row">
+                  <div>
+                    <span className="orders-badge">
+                      <Check size={14} />{" "}
+                      {statusLabel(sessionStatus.subscriptionStatus)}
+                    </span>
+                    <h2>Hollow Browser for macOS</h2>
+                  </div>
+                  {sessionStatus.amountTotal != null && sessionStatus.currency ? (
+                    <strong className="orders-price">
+                      {formatAmount(
+                        sessionStatus.amountTotal,
+                        sessionStatus.currency
+                      )}
+                      <span> / mo</span>
+                    </strong>
+                  ) : null}
+                </div>
+
+                <div className="orders-summary-grid">
+                  {sessionStatus.customerEmailMasked ? (
+                    <div>
+                      <span>Billing email</span>
+                      <strong>{sessionStatus.customerEmailMasked}</strong>
+                    </div>
+                  ) : null}
+                  {sessionStatus.taxAmount != null &&
+                  sessionStatus.taxAmount > 0 &&
+                  sessionStatus.currency ? (
+                    <div>
+                      <span>Tax included</span>
+                      <strong>
+                        {formatAmount(
+                          sessionStatus.taxAmount,
+                          sessionStatus.currency
+                        )}
+                      </strong>
+                    </div>
+                  ) : null}
+                  {renewalDate ? (
+                    <div>
+                      <span>
+                        {sessionStatus.cancelAtPeriodEnd
+                          ? "Access ends"
+                          : "Next renewal"}
+                      </span>
+                      <strong>{renewalDate}</strong>
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="access-key-box">
+                  <div className="access-key-header">
+                    <span>
+                      <KeyRound size={15} /> Hollow Access Key
+                    </span>
+                    {sessionStatus.keyPrefix ? (
+                      <code>{sessionStatus.keyPrefix}…</code>
+                    ) : null}
+                  </div>
+                  {sessionStatus.accessKey ? (
+                    <>
+                      <div className="access-key-row">
+                        <code className="access-key-value">
+                          {sessionStatus.accessKey}
+                        </code>
+                        <button
+                          type="button"
+                          className="button secondary access-key-copy"
+                          onClick={() =>
+                            copyAccessKey(sessionStatus.accessKey!)
+                          }
+                        >
+                          {copiedKey ? (
+                            <>
+                              <Check size={15} /> Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={15} /> Copy key
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <p className="access-key-warning">
+                        Save this Access Key in a password manager now. For
+                        security, plaintext display expires 30 minutes after
+                        checkout confirmation; Hollow stores only a one-way
+                        cryptographic hash.
+                      </p>
+                    </>
+                  ) : sessionStatus.keyStatus === "revoked" ? (
+                    <p className="orders-error">
+                      This Access Key has been revoked because the subscription
+                      is no longer active.
+                    </p>
+                  ) : (
+                    <p className="orders-small">
+                      The 30-minute key reveal window for this checkout session
+                      has closed. If you misplaced your key, email{" "}
+                      <a href="mailto:support@hollowbrowser.com">
+                        support@hollowbrowser.com
+                      </a>{" "}
+                      from your billing email with your key prefix.
+                    </p>
+                  )}
+                </div>
+
+                <div className="orders-actions">
+                  <a
+                    href="/downloads/Hollow-macOS.zip"
+                    download="Hollow-macOS.zip"
+                    className="button primary"
+                  >
+                    <Download size={16} /> Download Hollow for macOS
+                  </a>
+                  {sessionStatus.portalAvailable ? (
+                    <button
+                      type="button"
+                      className="button secondary"
+                      onClick={openBillingPortal}
+                      disabled={portalBusy}
+                    >
+                      <CreditCard size={16} />{" "}
+                      {portalBusy
+                        ? "Opening Billing Portal…"
+                        : "Manage subscription & invoices"}
+                    </button>
+                  ) : null}
+                </div>
+                {portalError ? (
+                  <p className="orders-error" role="alert">
+                    {portalError}
+                  </p>
+                ) : null}
               </>
             ) : (
               <>
-                <h2>Account sign-in not yet active</h2>
+                <h2>Payment verification pending</h2>
                 <p>
-                  Paid subscriptions and account sign-in are not enabled on this
-                  deployment yet. You can download Hollow directly from the home
-                  page.
+                  Stripe has not confirmed this checkout session yet. If you
+                  just completed payment, refresh this page in a few seconds.
                 </p>
-                <Link href="/" className="button primary">
-                  <ArrowLeft size={16} /> Back to downloads
-                </Link>
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() => window.location.reload()}
+                >
+                  Check status again
+                </button>
               </>
-            )
-          ) : history.isLoading ? (
-            <p>Loading purchase history…</p>
-          ) : history.isError ? (
-            <p className="orders-error">
-              Purchase history is temporarily unavailable. Please try again
-              later.
-            </p>
-          ) : history.data?.length ? (
-            <ul className="orders-list">
-              {history.data.map(order => (
-                <li key={order.id}>
-                  <div>
-                    <strong>Hollow Workspace</strong>
-                    <p className="orders-small">
-                      {new Date(order.date).toLocaleDateString()} · Payment
-                      confirmed at checkout · Fulfilment pending
-                    </p>
+            )}
+          </div>
+        ) : checkout === "cancelled" ? null : (
+          <div className="orders-card">
+            {loading ? (
+              <p>Checking your account…</p>
+            ) : !user ? (
+              authConfigured ? (
+                <>
+                  <h2>Sign in to view purchases</h2>
+                  <p>Purchase history is private to your account.</p>
+                  <button
+                    type="button"
+                    className="button primary"
+                    onClick={() => startLogin()}
+                  >
+                    Sign in <ArrowUpRight size={16} />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <h2>Subscribe or check your confirmation link</h2>
+                  <p>
+                    Account sign-in is not enabled on this deployment yet. After
+                    subscribing via Stripe Checkout, Stripe redirects straight
+                    back here with your verified Access Key and Billing Portal
+                    controls, and emails your official receipt.
+                  </p>
+                  <div className="orders-actions">
+                    <button
+                      type="button"
+                      className="button primary"
+                      onClick={startCheckout}
+                      disabled={checkoutBusy}
+                    >
+                      {checkoutBusy
+                        ? "Opening Stripe Checkout…"
+                        : "Subscribe — US$9.99 / mo"}{" "}
+                      <ArrowUpRight size={16} />
+                    </button>
+                    <a
+                      href="/downloads/Hollow-macOS.zip"
+                      download="Hollow-macOS.zip"
+                      className="button secondary"
+                    >
+                      <Download size={16} /> Download macOS preview
+                    </a>
                   </div>
-                  <strong>
-                    {order.amount != null && order.currency
-                      ? formatAmount(order.amount, order.currency)
-                      : "Amount unavailable"}
-                  </strong>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <>
-              <h2>No confirmed purchases</h2>
-              <p>
-                Hollow is not available for purchase yet. Confirmed orders will
-                be shown here when the product becomes available.
+                  {checkoutError ? (
+                    <p className="orders-error" role="alert">
+                      {checkoutError}
+                    </p>
+                  ) : null}
+                </>
+              )
+            ) : history.isLoading ? (
+              <p>Loading purchase history…</p>
+            ) : history.isError ? (
+              <p className="orders-error">
+                Purchase history is temporarily unavailable. Please try again
+                later.
               </p>
-            </>
-          )}
-        </div>
+            ) : history.data?.length ? (
+              <ul className="orders-list">
+                {history.data.map(order => (
+                  <li key={order.id}>
+                    <div>
+                      <strong>Hollow Workspace</strong>
+                      <p className="orders-small">
+                        {new Date(order.date).toLocaleDateString()} · Payment
+                        confirmed at checkout
+                      </p>
+                    </div>
+                    <strong>
+                      {order.amount != null && order.currency
+                        ? formatAmount(order.amount, order.currency)
+                        : "Amount unavailable"}
+                    </strong>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <>
+                <h2>No confirmed purchases</h2>
+                <p>
+                  Your confirmed Hollow subscriptions will appear here after
+                  Stripe Checkout completes.
+                </p>
+              </>
+            )}
+          </div>
+        )}
       </main>
     </div>
   );

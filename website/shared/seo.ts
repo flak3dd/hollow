@@ -143,8 +143,9 @@ const HOME_FALLBACK = `<main class="fallback">
             choose Open. Windows is coming later.
           </p>
           <p>
-            The planned subscription is US$9.99 per month, with an access key
-            intended after purchase.
+            Hollow is US$9.99 per month via Stripe Checkout (plus applicable tax
+            calculated at checkout), with an access key issued after payment
+            confirmation.
           </p>
         </section>
         <footer>
@@ -233,9 +234,9 @@ const ORDERS_FALLBACK = `<main class="fallback">
         <p><a href="/">Hollow</a></p>
         <h1>Purchase history.</h1>
         <p>
-          Your confirmed purchases will appear here. A checkout return is not
-          payment confirmation. Paid subscriptions and account sign-in are not
-          enabled yet.
+          Your confirmed Hollow subscription and Access Key appear here once
+          payment is verified by Stripe. A browser redirect alone is not payment
+          confirmation. Account sign-in is not enabled yet.
         </p>
         <p><a href="/">Back to Hollow</a></p>
       </main>`;

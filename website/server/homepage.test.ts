@@ -27,10 +27,11 @@ describe("homepage release information", () => {
     expect(markup).not.toContain("Direct download");
   });
 
-  it("keeps planned subscription details visible", () => {
-    expect(markup).toContain("Planned subscription");
+  it("keeps live subscription details and Stripe checkout CTA visible", () => {
+    expect(markup).toContain("Subscription");
     expect(markup).toContain("US$9.99 / month");
     expect(markup).toContain("Access key");
+    expect(markup).toContain("Subscribe — US$9.99 / mo");
   });
 
   it("includes browser-profile settings and automation showcases with screenshots", () => {

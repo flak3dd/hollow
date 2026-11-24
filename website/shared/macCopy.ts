@@ -30,7 +30,7 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
   },
   {
     q: "How much does Hollow cost?",
-    a: "Paid checkout is not active yet. The planned subscription is US$9.99 per month, with an access key intended after purchase.",
+    a: "Hollow is US$9.99 per month via Stripe Checkout (plus applicable tax calculated at checkout), with an access key issued after payment confirmation.",
   },
   {
     q: "Can I use Hollow with Claude, Cursor or Codex?",
@@ -66,11 +66,11 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
   },
   {
     q: "Can I download Hollow today?",
-    a: "Yes. The macOS package is Hollow.app inside Hollow-macOS.zip. A Windows app download is not available yet. Paid checkout is not active yet.",
+    a: "Yes. The macOS package is Hollow.app inside Hollow-macOS.zip, and subscriptions are available via Stripe Checkout. A Windows app download is not available yet.",
   },
   {
     q: "When can I purchase a subscription?",
-    a: "Paid checkout is not active yet. The planned subscription is US$9.99 per month, with an access key intended after purchase.",
+    a: "Subscriptions are available now at US$9.99 per month via Stripe Checkout (plus applicable tax calculated at checkout), with an access key issued immediately after payment confirmation.",
   },
   {
     q: "What do the product images show?",

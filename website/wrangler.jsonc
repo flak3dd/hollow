@@ -41,6 +41,19 @@
       "bucket_name": "hollow-media",
     },
   ],
+  "d1_databases": [
+    {
+      "binding": "BILLING_DB",
+      "database_name": "hollow-billing",
+      "database_id": "71845c9a-6fd9-4ea9-a664-65b80df1a7d3",
+    },
+  ],
+  "vars": {
+    "HOLLOW_PUBLIC_ORIGIN": "https://hollowbrowser.com",
+    "HOLLOW_STRIPE_PRICE_ID": "price_1UfRuaLsKXnQofxZAjwf2DKP",
+    "HOLLOW_STRIPE_PORTAL_CONFIG_ID": "bpc_1UfSidLsKXnQofxZDy01gtDX",
+    "HOLLOW_AUTOMATIC_TAX": "true",
+  },
   "observability": {
     "enabled": true,
     "head_sampling_rate": 0.1,

@@ -33,8 +33,9 @@ export default function Mac() {
             is <code>Hollow.app</code> inside <code>Hollow-macOS.zip</code>.
             Hardware presets include macOS M1, M2, M3 and M4 Pro, along with
             Windows, Linux and Android presets. A Windows app download is not
-            available yet. Paid checkout is not active. The planned subscription
-            is US$9.99 per month, with an access key intended after purchase.
+            available yet. Subscriptions are US$9.99 per month via Stripe
+            Checkout (plus applicable tax calculated at checkout), with an
+            access key issued after payment confirmation.
           </p>
           <div className="legal-actions">
             <a className="button primary" href={downloadHref}>
@@ -44,7 +45,7 @@ export default function Mac() {
               How to open it
             </a>
             <a className="text-link bright" href="/#availability">
-              See planned pricing
+              Subscribe — US$9.99 / mo
             </a>
           </div>
         </div>
@@ -62,8 +63,9 @@ export default function Mac() {
             </p>
             <p>
               A Windows app download is not available yet. This page stays on
-              the Mac app. Paid checkout is not active, and the product is not
-              sold from this URL.
+              the Mac app. Monthly subscriptions are handled through Stripe
+              Checkout from the{" "}
+              <a href="/#availability">homepage availability section</a>.
             </p>
             <figure>
               <img
@@ -227,11 +229,11 @@ export default function Mac() {
           </section>
 
           <section id="pricing" className="legal-section">
-            <h2>Planned pricing</h2>
+            <h2>Subscription pricing</h2>
             <p>
-              Paid checkout is not active yet. The planned subscription is
-              US$9.99 per month, with an access key intended after purchase. The
-              same figures are on the{" "}
+              Hollow is US$9.99 per month via Stripe Checkout (plus applicable
+              tax calculated automatically at checkout), with an access key
+              issued immediately after payment confirmation. Subscribe from the{" "}
               <a href="/#availability">homepage download section</a>. This site
               does not publish a price comparison with other browsers.
             </p>
