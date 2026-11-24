@@ -75,7 +75,9 @@ Unlimited local custom configs. Free developer preview now; planned US$9.99 / mo
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -113,7 +115,9 @@ Instant Access Key delivered after checkout. Cancel anytime.
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -145,7 +149,9 @@ Prefer monthly flexibility? Unlock everything for US$9.99/mo anytime: {{monthly_
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -181,7 +187,9 @@ Switch in under 2 minutes: export your existing profiles' `cookies.txt` or JSON 
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -213,7 +221,9 @@ Hollow isolates every client account behind its own custom-engineered browser co
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -243,7 +253,9 @@ Hollow gives your scripts and AI agents full programmatic control over custom an
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -273,7 +285,9 @@ Hollow locks your network config and browser fingerprint into a single coherent 
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -303,7 +317,9 @@ Hollow is 100% local-first by design:
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -338,7 +354,9 @@ Here's how Hollow's Config Studio solves both:
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -365,7 +383,9 @@ Hollow builds Netscape `cookies.txt` and JSON cookie management directly into th
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -389,7 +409,9 @@ Open any profile's Agent tab in Hollow:
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -412,6 +434,12 @@ Happy to send over a 60-second demo or a free workspace key if your team wants t
 Best,
 {{sender_name}}
 Hollow
+
+Why you're getting this: we found {{company}}'s published business contact details and think Hollow may be relevant to your team's browser work. We'll send at most one follow-up, and none if you unsubscribe or reply "no thanks".
+
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -434,6 +462,12 @@ Want me to send your key over?
 Best,
 {{sender_name}}
 Hollow
+
+Why you're getting this: you publicly cover {{recent_topic}}, and we think Hollow may interest your audience. This is a one-off email; we won't follow up if you unsubscribe or reply "no thanks".
+
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -451,6 +485,12 @@ Happy to send a test key anytime if useful.
 
 Best,
 {{sender_name}}
+
+Why you're getting this: it's a single follow-up to our earlier email about isolating browser profiles at {{company}}. We won't contact you again if you unsubscribe or reply "no thanks".
+
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -479,7 +519,9 @@ Explore the custom config controls here: {{site_url}}#capabilities
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -508,7 +550,9 @@ Have a question about a specific fingerprint vector or proxy setup? Just reply t
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -537,7 +581,9 @@ Running browsers lock their active proxy route against mid-session drift, and ex
 
 — The Hollow Team
 
-Unsubscribe: {{unsubscribe_url}}
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -580,6 +626,10 @@ For security, your personal Hollow Access Key and download link arrive in a sepa
 View your order history anytime: {{orders_url}}
 
 — The Hollow Team
+
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
 
 ---
@@ -625,4 +675,8 @@ Keep your Access Key private. All of your custom anti-detect configs, cookie jar
 Need to rotate your key or want tips tuning custom WebGL/fingerprint configs? Reply directly to this email for priority engineering support.
 
 — The Hollow Team
+
+—
+Sent by Hollow (hollowbrowser.com) · {{SENDER_ADDRESS}}
+Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mailto:support@hollowbrowser.com?subject=Unsubscribe)
 ```
