@@ -66,7 +66,7 @@ struct WireContractTests {
         #expect(profile.geometry.minWidth == nil)
         #expect(profile.settings.userAgent == "Hollow/1.0")
         #expect(profile.settings.hideAutomation)
-        #expect(profile.settings.homepage == "https://amiunique.org/")
+        #expect(profile.settings.homepage == "about:blank")
         #expect(profile.settings.extraArgs.isEmpty)
         // The two that made a non-optional declaration wrong.
         #expect(profile.identityId == nil)
@@ -88,7 +88,7 @@ struct WireContractTests {
         let back = try decoder.decode(BrowserSettings.self, from: data)
         #expect(back == .default)
         #expect(!back.autoAdjustFromProxyGeo)
-        #expect(back.homepage == "https://amiunique.org/")
+        #expect(back.homepage == "about:blank")
         #expect(json.contains("\"homepage\""))
         #expect(json.contains("\"auto_adjust_from_proxy_geo\""))
     }
@@ -100,7 +100,7 @@ struct WireContractTests {
         """
         let back = try decoder.decode(BrowserSettings.self, from: Data(json.utf8))
         #expect(!back.autoAdjustFromProxyGeo)
-        #expect(back.homepage == "https://amiunique.org/")
+        #expect(back.homepage == "about:blank")
     }
 
 
@@ -964,9 +964,9 @@ struct WireContractTests {
         let decoded = try decoder.decode(BrowserSettings.self, from: encoded)
         #expect(decoded.homepage == nil)
 
-        // Legacy payload omitting `homepage` still defaults to amiunique.org.
+        // Legacy payload omitting `homepage` still defaults to about:blank.
         let legacy = try decoder.decode(BrowserSettings.self, from: Data(#"{}"#.utf8))
-        #expect(legacy.homepage == "https://amiunique.org/")
+        #expect(legacy.homepage == "about:blank")
         #expect(!legacy.hideAutomation)
     }
 

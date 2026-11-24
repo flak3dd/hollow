@@ -715,7 +715,7 @@ mod tests {
         let settings = hollow_core::BrowserSettings::default();
         assert_eq!(
             settings_args(&settings),
-            vec!["--homepage=https://amiunique.org/"]
+            vec!["--homepage=about:blank"]
         );
     }
 
@@ -727,7 +727,7 @@ mod tests {
         };
         assert_eq!(
             settings_args(&settings),
-            vec!["--headless=new", "--homepage=https://amiunique.org/"]
+            vec!["--headless=new", "--homepage=about:blank"]
         );
     }
 
@@ -788,7 +788,7 @@ mod tests {
         };
         assert_eq!(
             settings_args(&settings),
-            vec!["--homepage=https://amiunique.org/"]
+            vec!["--homepage=about:blank"]
         );
         assert_eq!(
             settings.post_launch_overrides().accept_languages.as_deref(),
@@ -808,7 +808,7 @@ mod tests {
         };
         assert_eq!(
             settings_args(&settings),
-            vec!["--homepage=https://amiunique.org/"]
+            vec!["--homepage=about:blank"]
         );
         assert_eq!(
             settings.post_launch_overrides().timezone.as_deref(),
@@ -832,7 +832,7 @@ mod tests {
         };
         assert_eq!(
             settings_args(&settings),
-            vec!["--homepage=https://amiunique.org/", "--mute-audio"]
+            vec!["--homepage=about:blank", "--mute-audio"]
         );
     }
 
@@ -853,7 +853,7 @@ mod tests {
         let args = settings_args(&settings);
         assert_eq!(
             args,
-            vec!["--homepage=https://amiunique.org/", "--mute-audio"],
+            vec!["--homepage=about:blank", "--mute-audio"],
             "a reserved flag got through"
         );
     }
@@ -867,7 +867,7 @@ mod tests {
         assert_eq!(
             settings_args(&settings),
             vec![
-                "--homepage=https://amiunique.org/",
+                "--homepage=about:blank",
                 "--user-data-directory-cache"
             ]
         );

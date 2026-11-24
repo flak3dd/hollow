@@ -570,7 +570,7 @@ struct ProfileDetailView: View {
                         }
                     }
                     FieldRow(label: "Homepage") {
-                        MonoField(placeholder: "https://amiunique.org/", text: optionalBinding(draft, \.homepage))
+                        MonoField(placeholder: "about:blank", text: optionalBinding(draft, \.homepage))
                             .frame(maxWidth: 320)
                             .accessibilityLabel("Homepage")
                     }

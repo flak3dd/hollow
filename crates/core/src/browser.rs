@@ -259,9 +259,12 @@ pub struct BrowserSettings {
     pub extensions: Vec<String>,
 }
 
-/// The default homepage for newly created profiles and settings blobs that
-/// predate the per-profile homepage field.
-pub const DEFAULT_HOMEPAGE: &str = "https://amiunique.org/";
+/// The default homepage for newly created profiles.
+///
+/// `about:blank` on purpose: a new profile must not contact any third-party
+/// site (from the user's real IP, before a proxy is chosen) just by launching.
+/// Users who want a fingerprint check can set a homepage or open one by hand.
+pub const DEFAULT_HOMEPAGE: &str = "about:blank";
 
 impl Default for BrowserSettings {
     fn default() -> Self {
@@ -742,7 +745,7 @@ mod tests {
     fn the_empty_object_fills_field_defaults_not_new_profile_defaults() {
         // Container `serde(default)` fills most fields from `Default`, but
         // `homepage` has a field-level default of `None` so an older stored
-        // blob that omits the key is not redirected to amiunique on upgrade.
+        // blob that omits the key is not redirected to a homepage on upgrade.
         // New profiles still get `DEFAULT_HOMEPAGE` via `BrowserSettings::default()`.
         let s: BrowserSettings = serde_json::from_str("{}").unwrap();
         assert!(!s.headless);

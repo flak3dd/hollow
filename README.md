@@ -359,8 +359,9 @@ When set, launch:
   `Default/Preferences` before spawn, and
 - opens the URL as the first window (positional launch URL).
 
-New profiles default to `https://amiunique.org/` (fingerprint check). Clear the
-field for Chrome’s new-tab page. Older settings blobs that omit `homepage` keep
+New profiles default to `about:blank`, so launching a new profile contacts no
+third-party site. Set a URL (for example a fingerprint-check page) if you want
+one opened on launch, or clear the field for Chrome’s new-tab page. Older settings blobs that omit `homepage` keep
 `None` on upgrade (no surprise redirect). HollowApp → Profile → Browser (and
 Create Profile) expose the field.
 

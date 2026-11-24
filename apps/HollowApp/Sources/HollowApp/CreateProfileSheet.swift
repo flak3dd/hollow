@@ -16,7 +16,7 @@ struct CreateProfileSheet: View {
 
     @State private var name = ""
     @State private var color = "#4f8ef7"
-    @State private var homepage = "https://amiunique.org/"
+    @State private var homepage = "about:blank"
     @State private var proxyId: String? = nil
     @State private var identityId: String? = nil
     @State private var blueprintSelection: String = "random"
@@ -112,7 +112,7 @@ struct CreateProfileSheet: View {
                                     .foregroundStyle(Palette.textDim)
 
                                 FieldRow(label: "Homepage") {
-                                    MonoField(placeholder: "https://amiunique.org/", text: $homepage)
+                                    MonoField(placeholder: "about:blank", text: $homepage)
                                         .accessibilityLabel("Homepage")
                                         .accessibilityHint("Leave blank for no custom homepage.")
                                 }
