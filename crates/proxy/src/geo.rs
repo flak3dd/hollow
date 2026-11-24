@@ -72,16 +72,72 @@ impl Expectations {
 }
 
 /// A response from an ip-geo service.
+///
+/// Separate optional fields avoid serde duplicate-field failures on providers
+/// (such as `api.ip.sb` and `ifconfig.co`) that return both a full `"country"`
+/// name and a two-letter ISO `"country_code"` / `"country_iso"`.
 #[derive(Debug, Deserialize)]
 struct GeoReply {
     #[serde(alias = "ip", alias = "query")]
     ip: String,
-    #[serde(alias = "country", alias = "country_code", alias = "countryCode")]
+    country_code: Option<String>,
+    #[serde(rename = "countryCode")]
+    country_code_camel: Option<String>,
+    country_iso: Option<String>,
     country: Option<String>,
     #[serde(alias = "city")]
     city: Option<String>,
-    #[serde(alias = "asn", alias = "as")]
     asn: Option<StringOrNum>,
+    #[serde(rename = "as")]
+    as_field: Option<StringOrNum>,
+    org: Option<String>,
+}
+
+impl GeoReply {
+    fn resolved_country(&self) -> Option<String> {
+        let candidate = self
+            .country_code
+            .as_deref()
+            .or(self.country_code_camel.as_deref())
+            .or(self.country_iso.as_deref())
+            .or(self.country.as_deref())?;
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_uppercase())
+        }
+    }
+
+    fn resolved_asn(&self) -> Option<String> {
+        if let Some(a) = &self.as_field {
+            let s = a.to_string();
+            let t = s.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+        if let Some(org) = &self.org {
+            let t = org.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+        if let Some(a) = &self.asn {
+            return match a {
+                StringOrNum::Num(n) => Some(format!("AS{n}")),
+                StringOrNum::Text(s) => {
+                    let t = s.trim();
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(t.to_string())
+                    }
+                }
+            };
+        }
+        None
+    }
 }
 
 /// Some services return the ASN as a string, others as a number.
@@ -103,6 +159,16 @@ impl std::fmt::Display for StringOrNum {
 
 /// The default endpoint used to ask "where am I".
 pub const DEFAULT_GEO_URL: &str = "https://ipinfo.io/json";
+
+/// Ordered fallback geo endpoints tried when a provider rate-limits (`429`) or
+/// returns an unparseable reply. Upstream proxy/auth/tunnel errors fail fast
+/// without falling through the list.
+pub const FALLBACK_GEO_URLS: &[&str] = &[
+    DEFAULT_GEO_URL,
+    "https://api.ip.sb/geoip",
+    "https://ifconfig.co/json",
+    "http://ip-api.com/json/?fields=status,query,countryCode,city,as",
+];
 
 /// How long to allow for the whole resolve.
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -188,12 +254,27 @@ pub fn resolve_through(
     };
     let reply: GeoReply = serde_json::from_str(body.trim())
         .map_err(|e| ProxyError::Geo(format!("could not parse geo reply: {e}")))?;
+    let ip = reply.ip.trim().to_string();
+    if ip.is_empty() {
+        return Err(ProxyError::Geo("geo endpoint returned an empty IP".into()));
+    }
+
+    let country = reply.resolved_country();
+    let asn = reply.resolved_asn();
+    let city = reply.city.and_then(|c| {
+        let t = c.trim();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t.to_string())
+        }
+    });
 
     Ok(Egress {
-        ip: reply.ip,
-        country: reply.country.map(|c| c.to_uppercase()),
-        city: reply.city,
-        asn: reply.asn.map(|a| a.to_string()),
+        ip,
+        country,
+        city,
+        asn,
     })
 }
 
@@ -261,9 +342,33 @@ fn decode_chunked(mut input: &str) -> Option<String> {
     }
 }
 
-/// Resolves through [`DEFAULT_GEO_URL`].
+/// Resolves through [`FALLBACK_GEO_URLS`] using `timeout` per attempt.
+///
+/// Upstream proxy errors (TCP, auth, SOCKS5/CONNECT refusal) fail fast on the
+/// first attempt rather than retrying against secondary geo hosts. Only
+/// geo-endpoint errors (e.g. HTTP 429 rate limits or unparseable provider
+/// responses) fall back to the next provider.
+pub fn resolve_with_timeout(
+    upstream: &ProxyConfig,
+    timeout: Duration,
+) -> Result<Egress, ProxyError> {
+    let mut last_geo_err: Option<ProxyError> = None;
+    for url in FALLBACK_GEO_URLS {
+        match resolve_through(upstream, url, timeout) {
+            Ok(egress) => return Ok(egress),
+            Err(err @ ProxyError::Geo(_)) => {
+                tracing::debug!(url, error = %err, "geo provider failed; trying next fallback");
+                last_geo_err = Some(err);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_geo_err.unwrap_or_else(|| ProxyError::Geo("no geo endpoints configured".into())))
+}
+
+/// Resolves through [`FALLBACK_GEO_URLS`] with [`RESOLVE_TIMEOUT`].
 pub fn resolve(upstream: &ProxyConfig) -> Result<Egress, ProxyError> {
-    resolve_through(upstream, DEFAULT_GEO_URL, RESOLVE_TIMEOUT)
+    resolve_with_timeout(upstream, RESOLVE_TIMEOUT)
 }
 
 /// Resolves and enforces the expectations, returning the observed egress.
@@ -491,27 +596,46 @@ mod tests {
 
     #[test]
     fn the_reply_parses_from_every_alias_shape() {
-        // ipinfo-style
+        // ipinfo-style (uses `org` for ASN)
         let r: GeoReply = serde_json::from_str(
-            r#"{"ip":"1.2.3.4","city":"Sydney","region":"NSW","country":"AU","org":"AS123"}"#,
+            r#"{"ip":"1.2.3.4","city":"Sydney","region":"NSW","country":"AU","org":"AS123 Example ISP"}"#,
         )
         .unwrap();
         assert_eq!(r.ip, "1.2.3.4");
         assert_eq!(r.city.as_deref(), Some("Sydney"));
-        assert_eq!(r.country.as_deref(), Some("AU"));
+        assert_eq!(r.resolved_country().as_deref(), Some("AU"));
+        assert_eq!(r.resolved_asn().as_deref(), Some("AS123 Example ISP"));
 
-        // ipapi-style, numeric asn
-        let r: GeoReply =
-            serde_json::from_str(r#"{"query":"5.6.7.8","country_code":"DE","asn":64500}"#).unwrap();
+        // api.ip.sb-style: carries BOTH full `"country"` name and ISO `"country_code"`
+        let r: GeoReply = serde_json::from_str(
+            r#"{"ip":"5.6.7.8","country":"Australia","country_code":"AU","city":"Melbourne","asn":4804}"#,
+        )
+        .unwrap();
         assert_eq!(r.ip, "5.6.7.8");
-        assert_eq!(r.asn.unwrap().to_string(), "64500");
+        assert_eq!(r.resolved_country().as_deref(), Some("AU"));
+        assert_eq!(r.resolved_asn().as_deref(), Some("AS4804"));
+
+        // ifconfig.co-style: carries BOTH `"country"` and `"country_iso"`
+        let r: GeoReply = serde_json::from_str(
+            r#"{"ip":"9.9.9.9","country":"Germany","country_iso":"de","city":"Frankfurt"}"#,
+        )
+        .unwrap();
+        assert_eq!(r.resolved_country().as_deref(), Some("DE"));
+
+        // ip-api-style: uses `"query"`, `"countryCode"`, and `"as"`
+        let r: GeoReply = serde_json::from_str(
+            r#"{"status":"success","query":"8.8.8.8","countryCode":"US","city":"Ashburn","as":"AS15169 Google LLC"}"#,
+        )
+        .unwrap();
+        assert_eq!(r.ip, "8.8.8.8");
+        assert_eq!(r.resolved_country().as_deref(), Some("US"));
+        assert_eq!(r.resolved_asn().as_deref(), Some("AS15169 Google LLC"));
     }
 
     #[test]
     fn country_is_upper_cased_on_parse() {
         let r: GeoReply = serde_json::from_str(r#"{"ip":"1.2.3.4","country":"au"}"#).unwrap();
-        assert_eq!(r.country.as_deref(), Some("au"));
-        // Resolution upper-cases it, so the final value is "AU".
+        assert_eq!(r.resolved_country().as_deref(), Some("AU"));
     }
 
     #[test]

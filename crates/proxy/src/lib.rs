@@ -36,6 +36,7 @@ pub mod error;
 pub mod geo;
 pub mod local;
 pub mod manager;
+pub mod probe;
 pub mod socks5;
 pub mod upstream;
 
@@ -43,4 +44,5 @@ pub use error::ProxyError;
 pub use geo::{check, resolve, verify, Egress, Expectations};
 pub use local::{start, LocalEndpoint};
 pub use manager::{ProxyHandle, ProxyManager, StartOptions};
+pub use probe::{test_proxy, test_proxy_with_geo_url, ProxyTestReport};
 pub use upstream::{Destination, CONNECT_TIMEOUT};

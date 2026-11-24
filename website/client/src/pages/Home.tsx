@@ -24,7 +24,10 @@ import {
   X,
 } from "lucide-react";
 import { Link } from "wouter";
-import { EARLY_ACCESS_FORM_ENABLED, EarlyAccessForm } from "@/components/EarlyAccessForm";
+import {
+  EARLY_ACCESS_FORM_ENABLED,
+  EarlyAccessForm,
+} from "@/components/EarlyAccessForm";
 import { useDocumentMeta } from "@/lib/document-meta";
 
 const logo = "/manus-storage/hollow-icon-128.webp";
@@ -48,7 +51,8 @@ const DOWNLOADS = {
     href: null,
     filename: null,
     label: "Windows: coming later",
-    subtitle: "The Windows version isn’t ready yet. There’s nothing to download for Windows today.",
+    subtitle:
+      "The Windows version isn’t ready yet. There’s nothing to download for Windows today.",
     packageLabel: "Not available yet",
   },
 } as const;
@@ -65,7 +69,8 @@ const gallery = [
     number: "01",
     name: "Workspace",
     title: "A little more room to think.",
-    description: "An overview of profiles, proxies and identity settings in one native workspace.",
+    description:
+      "An overview of profiles, proxies and identity settings in one native workspace.",
     image: "/manus-storage/screen-workspace-light.webp",
     alt: "Hollow's macOS light-mode workspace overview, shown in an offline test state",
     label: "MACOS WORKSPACE · LIGHT MODE CAPTURE",
@@ -75,7 +80,8 @@ const gallery = [
     number: "02",
     name: "Profiles",
     title: "Set the stage for each profile.",
-    description: "Bring profile, network and identity settings together when creating a workspace.",
+    description:
+      "Bring profile, network and identity settings together when creating a workspace.",
     image: "/manus-storage/screen-create-profile-light.webp",
     alt: "Hollow's macOS light-mode new profile form, shown in an offline test state",
     label: "MACOS PROFILE SETUP · LIGHT MODE CAPTURE",
@@ -85,7 +91,8 @@ const gallery = [
     number: "03",
     name: "Identities",
     title: "Keep a sense of place.",
-    description: "Create reusable geo identities for the profiles that need them.",
+    description:
+      "Create reusable geo identities for the profiles that need them.",
     image: "/manus-storage/screen-identities-light.webp",
     alt: "Hollow's macOS light-mode identity library, shown in an offline test state",
     label: "MACOS IDENTITY LIBRARY · LIGHT MODE CAPTURE",
@@ -103,7 +110,12 @@ const profileSettingScreens = [
     image: "/manus-storage/screen-profile-browser.webp",
     alt: "Hollow macOS Browser tab showing Hardware and WebGL Footprint Studio, device blueprints, noise toggles, and 64-bit seed",
     label: "PROFILE → BROWSER TAB · OFFLINE PREVIEW CAPTURE",
-    chips: ["30 Crowd Presets", "PCI-ID ANGLE WebGL", "Font & Keyboard Alignment", "64-bit Noise Seed"],
+    chips: [
+      "30 Crowd Presets",
+      "PCI-ID ANGLE WebGL",
+      "Font & Keyboard Alignment",
+      "64-bit Noise Seed",
+    ],
   },
   {
     id: "overview",
@@ -115,7 +127,12 @@ const profileSettingScreens = [
     image: "/manus-storage/screen-profile-overview.webp",
     alt: "Hollow macOS Overview tab showing configured footprint summary, SOCKS5 proxy attachment, route lock, and Berlin geo identity",
     label: "PROFILE → OVERVIEW TAB · OFFLINE PREVIEW CAPTURE",
-    chips: ["HTTP CONNECT / SOCKS5h", "Verified Egress IP", "Require Proxy Lock", "Geo Identity Sync"],
+    chips: [
+      "HTTP CONNECT / SOCKS5h",
+      "Verified Egress IP",
+      "Require Proxy Lock",
+      "Geo Identity Sync",
+    ],
   },
   {
     id: "fingerprint",
@@ -127,7 +144,12 @@ const profileSettingScreens = [
     image: "/manus-storage/screen-profile-fingerprint.webp",
     alt: "Hollow macOS Fingerprint Inspector showing live browser snapshot, zero inconsistencies reported, and 27-check catalog",
     label: "PROFILE → FINGERPRINT TAB · OFFLINE PREVIEW CAPTURE",
-    chips: ["4-Pillar · 7-Gate Audit", "Selective WAF Purge", "27 Live CDP Checks", "IP Collision Guard"],
+    chips: [
+      "4-Pillar · 7-Gate Audit",
+      "Selective WAF Purge",
+      "27 Live CDP Checks",
+      "IP Collision Guard",
+    ],
   },
 ];
 
@@ -137,28 +159,48 @@ const profileSettingSpecs = [
     kicker: "DEVICE BLUEPRINTS",
     title: "16 blueprints & 30 crowd-blending presets",
     text: "Pick across 16 curated blueprints and 30 Chrome 157/158 & Edge 157/158 presets (macOS M1–M4 Pro, Windows RTX 3060/4060/4070 / RX 7600 / Intel UHD / Iris Xe, Linux Mesa, Android Pixel 9 & Galaxy S25) or set hardwareConcurrency (1–128), deviceMemory, PCI-ID WebGL strings, and viewport dimensions manually.",
-    tags: ["16 Blueprints", "30 Crowd Presets", "Chrome 157/158 & Edge", "200–16384 px"],
+    tags: [
+      "16 Blueprints",
+      "30 Crowd Presets",
+      "Chrome 157/158 & Edge",
+      "200–16384 px",
+    ],
   },
   {
     icon: Fingerprint,
     kicker: "DETERMINISTIC ENTROPY",
     title: "64-bit noise seeds, WebGL isolation & native cloaking",
     text: "Each profile carries a repeatable 64-bit noiseSeed driving optional Canvas 2D, AudioContext, DOM ClientRects, and MediaDevices controls—injected across main documents, iframes, and Web Workers with WebGL canvas isolation so 2D perturbations never corrupt WebGL outputs.",
-    tags: ["Canvas 2D Isolation", "AudioContext", "ClientRects", "Workers & Iframes"],
+    tags: [
+      "Canvas 2D Isolation",
+      "AudioContext",
+      "ClientRects",
+      "Workers & Iframes",
+    ],
   },
   {
     icon: UserRound,
     kicker: "IDENTITY CONSISTENCY",
     title: "Navigator, JS font, keyboard & Client Hints alignment",
     text: "Align high-entropy Sec-CH-UA headers, Navigator properties, OS-matched JS font probe allowlists, and a 48-key Keyboard.getLayoutMap surface alongside stable Chrome 157/158 & Edge 157/158 presets, with automatic warnings if your User-Agent conflicts with an attached Geo Identity.",
-    tags: ["Sec-CH-UA", "JS Font Allowlist", "Keyboard Layout Map", "OS Mismatch Alerts"],
+    tags: [
+      "Sec-CH-UA",
+      "JS Font Allowlist",
+      "Keyboard Layout Map",
+      "OS Mismatch Alerts",
+    ],
   },
   {
     icon: ShieldCheck,
     kicker: "NETWORK ISOLATION",
     title: "Proxy route lock, verified egress IP & leak suppression",
     text: "Route profiles through HTTP CONNECT or SOCKS5h (remote DNS) with XChaCha20-Poly1305 encrypted credentials and fast retry on transient rotating-proxy drops. Launch persists the verified egress IP onto the profile, enforces Require proxy locks, and suppresses non-proxied WebRTC UDP & QUIC.",
-    tags: ["Verified Egress IP", "SOCKS5h", "XChaCha20-Poly1305", "No WebRTC UDP"],
+    tags: [
+      "Verified Egress IP",
+      "SOCKS5h",
+      "XChaCha20-Poly1305",
+      "No WebRTC UDP",
+    ],
   },
   {
     icon: Globe2,
@@ -211,7 +253,12 @@ const automationScreens = [
     image: "/manus-storage/hollow-agent-demo-poster.webp",
     alt: "Split-screen walkthrough of Hollow's built-in Profile Agent driving an isolated Chromium session to verify Berlin SOCKS5h egress IP and WebGL signals",
     label: "PROFILE → AGENT · 18S SPLIT-SCREEN WALKTHROUGH",
-    chips: ["18s Split-Screen Demo", "Live Vision Extraction", "4-Step Execution", "Completion Proof"],
+    chips: [
+      "18s Split-Screen Demo",
+      "Live Vision Extraction",
+      "4-Step Execution",
+      "Completion Proof",
+    ],
   },
   {
     id: "login-automation",
@@ -226,7 +273,12 @@ const automationScreens = [
     image: "/manus-storage/hollow-login-demo-poster.webp",
     alt: "Split-screen walkthrough of Hollow automating a website login with origin-pinned Vault secrets, pausing for 2FA human handoff, and verifying the authenticated dashboard",
     label: "VAULT LOGIN & 2FA · 20S SPLIT-SCREEN WALKTHROUGH",
-    chips: ["20s Login Demo", "Origin-Pinned Vault", "Human 2FA Resume", "Isolated Cookie Jar"],
+    chips: [
+      "20s Login Demo",
+      "Origin-Pinned Vault",
+      "Human 2FA Resume",
+      "Isolated Cookie Jar",
+    ],
   },
   {
     id: "profile-agent",
@@ -241,7 +293,12 @@ const automationScreens = [
     image: "/manus-storage/hollow-profile-agent-demo-poster.webp",
     alt: "Video walkthrough of Hollow's Profile Agent running an Extract links recipe, surviving a tab switch, and outputting structured JSON",
     label: "PROFILE → AGENT · 14S WORKFLOW WALKTHROUGH",
-    chips: ["Live SSE step_started", "Starter Recipes", "Non-JSON Diagnostics", "Prompt History"],
+    chips: [
+      "Live SSE step_started",
+      "Starter Recipes",
+      "Non-JSON Diagnostics",
+      "Prompt History",
+    ],
   },
   {
     id: "agents-hub",
@@ -256,7 +313,12 @@ const automationScreens = [
     image: "/manus-storage/hollow-model-hub-demo-poster.webp",
     alt: "Video walkthrough of Hollow's Model and Provider Hub adding an LM Studio local vision endpoint, switching to OpenRouter Sonnet, and showing Browser Use Cloud V4",
     label: "AGENTS HUB · 14S PROVIDER WALKTHROUGH",
-    chips: ["Endpoint Health Probe", "Ollama / vLLM / LM Studio", "Write-Only Keys", "Browser Use Cloud"],
+    chips: [
+      "Endpoint Health Probe",
+      "Ollama / vLLM / LM Studio",
+      "Write-Only Keys",
+      "Browser Use Cloud",
+    ],
   },
 ];
 
@@ -278,7 +340,7 @@ const automationLayers = [
   {
     n: "03",
     icon: Workflow,
-    title: "65 Native MCP Tools (hollow-mcp)",
+    title: "63 Native MCP Tools (hollow-mcp)",
     text: "Expose Hollow over stdio MCP to Claude Desktop, Cursor, Codex, or custom AI agents. Create and launch profiles, configure proxies and geo identities, stage cookies, inspect fingerprints, fill vault secrets, and drive browser tabs natively.",
     meta: "STDIO MCP · CLAUDE / CURSOR / CODEX",
   },
@@ -308,39 +370,132 @@ const automationLayers = [
 const mcpSnippet = `{
   "mcpServers": {
     "hollow": {
-      "command": "/Applications/Hollow.app/Contents/MacOS/hollow-mcp",
+      "command": "/Applications/Hollow.app/Contents/Resources/hollow-mcp",
       "env": { "HOLLOW_API_URL": "http://127.0.0.1:8787" }
     }
   }
 }`;
 
 const capabilities = [
-  { n: "01", icon: Layers3, title: "Separate profiles.", text: "Give each browser profile its own settings, color badge, window geometry, and dedicated browser data directory." },
-  { n: "02", icon: Cpu, title: "30 crowd presets.", text: "Apply 16 hardware blueprints and 30 Chrome 157/158 & Edge 157/158 presets across macOS, Windows, Linux, and Android." },
-  { n: "03", icon: Fingerprint, title: "Signal alignment.", text: "Align Navigator properties, PCI-ID WebGL renderers, OS JS font allowlists, 48-key keyboard layout, and 64-bit noise seeds." },
-  { n: "04", icon: Cookie, title: "Cookie Studio.", text: "Import and export Netscape or JSON jars, stage encrypted cookies offline, and search, delete, or clear cookies live." },
-  { n: "05", icon: ScanSearch, title: "Coherence & WAF purge.", text: "Run the 4-Pillar, 7-Gate Coherence Audit, detect IP collisions, and purge stale WAF clearance tokens while keeping logins." },
-  { n: "06", icon: Globe2, title: "Geo identities.", text: "Bundle timezone, Accept-Language, GPS coordinates, and claimed OS—with optional sync to verified proxy egress country." },
-  { n: "07", icon: Cable, title: "Proxy route locks.", text: "Attach HTTP CONNECT or SOCKS5h proxies with encrypted write-only credentials, Require proxy locks, and verified egress IP capture." },
-  { n: "08", icon: Archive, title: "Portable archives.", text: "Export stopped profiles (with settings, staged cookies, and route locks) to archives, inspect manifests, and import cleanly." },
-  { n: "09", icon: KeyRound, title: "Origin-pinned Vault.", text: "Store encrypted credentials and TOTP secrets injected locally only on matching origins—never exposed to LLM prompts." },
-  { n: "10", icon: Activity, title: "Agent & health probe.", text: "Run local Profile Agents with live SSE step_started/task_finished streams, non-JSON diagnostics, and /agent/config/health checks." },
-  { n: "11", icon: Radio, title: "Sessions & Playbooks.", text: "Use 14 typed CDP verbs, filtered JSON/HTTP Network Taps, and record-and-replay Hybrid Playbooks with quarantined selector heals." },
-  { n: "12", icon: TerminalSquare, title: "65 MCP tools & Fleets.", text: "Connect Claude Desktop, Cursor, or Codex over stdio MCP, orchestrate Fleet Batches, and mint profile-scoped hlw_tok_ API tokens." },
+  {
+    n: "01",
+    icon: Layers3,
+    title: "Separate profiles.",
+    text: "Give each browser profile its own settings, color badge, window geometry, and dedicated browser data directory.",
+  },
+  {
+    n: "02",
+    icon: Cpu,
+    title: "30 crowd presets.",
+    text: "Apply 16 hardware blueprints and 30 Chrome 157/158 & Edge 157/158 presets across macOS, Windows, Linux, and Android.",
+  },
+  {
+    n: "03",
+    icon: Fingerprint,
+    title: "Signal alignment.",
+    text: "Align Navigator properties, PCI-ID WebGL renderers, OS JS font allowlists, 48-key keyboard layout, and 64-bit noise seeds.",
+  },
+  {
+    n: "04",
+    icon: Cookie,
+    title: "Cookie Studio.",
+    text: "Import and export Netscape or JSON jars, stage encrypted cookies offline, and search, delete, or clear cookies live.",
+  },
+  {
+    n: "05",
+    icon: ScanSearch,
+    title: "Coherence & WAF purge.",
+    text: "Run the 4-Pillar, 10-Gate Coherence Audit with 1-click Quick Fix, detect IP collisions, and purge stale WAF clearance tokens while keeping logins.",
+  },
+  {
+    n: "06",
+    icon: Globe2,
+    title: "Geo identities.",
+    text: "Bundle timezone, Accept-Language, GPS coordinates, and claimed OS—with optional sync to verified proxy egress country.",
+  },
+  {
+    n: "07",
+    icon: Cable,
+    title: "Proxy route locks.",
+    text: "Attach HTTP CONNECT or SOCKS5h proxies with encrypted write-only credentials, Require proxy locks, and verified egress IP capture.",
+  },
+  {
+    n: "08",
+    icon: Archive,
+    title: "Portable archives.",
+    text: "Export stopped profiles (with settings, staged cookies, and route locks) to archives, inspect manifests, and import cleanly.",
+  },
+  {
+    n: "09",
+    icon: KeyRound,
+    title: "Origin-pinned Vault.",
+    text: "Store encrypted credentials and TOTP secrets injected locally only on matching origins—never exposed to LLM prompts.",
+  },
+  {
+    n: "10",
+    icon: Activity,
+    title: "Agent & health probe.",
+    text: "Run local Profile Agents with live SSE step_started/task_finished streams, non-JSON diagnostics, and /agent/config/health checks.",
+  },
+  {
+    n: "11",
+    icon: Radio,
+    title: "Sessions & Playbooks.",
+    text: "Use 14 typed CDP verbs, filtered JSON/HTTP Network Taps, and record-and-replay Hybrid Playbooks with quarantined selector heals.",
+  },
+  {
+    n: "12",
+    icon: TerminalSquare,
+    title: "63 MCP tools & Fleets.",
+    text: "Connect Claude Desktop, Cursor, or Codex over stdio MCP, orchestrate Fleet Batches, and mint profile-scoped hlw_tok_ API tokens.",
+  },
 ];
 
 const faqs = [
-  { q: "What is Hollow?", a: "Hollow is a browser workspace with anti-detect-oriented profile controls, user-agent and fingerprint settings, 4-Pillar Coherence Audits, selective WAF token purging, encrypted cookies, portable archives, proxies, an origin-pinned Secret Vault, and AI/MCP automation tools for macOS and Windows." },
-  { q: "Can I customise user agents and fingerprint signals?", a: "Profiles support 16 curated hardware blueprints and 30 crowd-blending Chrome 157/158 & Edge 157/158 presets, custom user-agent strings with Sec-CH-UA alignment, Navigator, JS font allowlist, and 48-key keyboard layout alignment, CPU/RAM/PCI-ID WebGL/screen settings, and deterministic 64-bit noise controls. The 27-check fingerprint inspector checks a running profile for inconsistencies; it does not certify stealth." },
-  { q: "What is the 4-Pillar Coherence Audit and selective WAF token purge?", a: "Hollow evaluates each profile offline or live via CDP across four pillars—IP & Network, Transport Wire, Browser & Hardware, and Storage Maturity—using 7 multiplicative gates plus workspace IP-collision checks. Selective WAF purge clears stale third-party clearance tokens (such as Cloudflare, DataDome, or Akamai) while preserving your site login cookies." },
-  { q: "How do proxies, route locks and geo identities work?", a: "Each profile supports HTTP CONNECT and SOCKS5h proxies with encrypted write-only credentials and automatic retry on transient upstream drops. Launch persists the verified egress IP onto the profile, Require proxy prevents accidental direct launches, non-proxied WebRTC UDP and QUIC are suppressed automatically, and Geo Identities bundle timezone, language and GPS coordinates." },
-  { q: "How do Portable Profile Archives and the Origin-Pinned Secret Vault work?", a: "Stopped profiles can be exported to portable archives (preserving settings, fingerprint seeds, geo identities, staged cookies, and Require proxy locks) and inspected before import. The Secret Vault encrypts usernames, passwords, TOTP secrets, and tokens pinned to allowed origins so automation injects them locally without exposing plaintext to vision models." },
-  { q: "How does cookie management work?", a: "You can import Netscape or JSON cookie files. In a running profile, you can inspect, delete, clear or export cookies. Imports made while the profile is stopped are encrypted in offline staging and hydrated via CDP before the next launch." },
-  { q: "What automation tools are included?", a: "Hollow ships with a built-in Profile Agent (with live step_started/task_finished SSE streaming, non-JSON HTTP diagnostic capture, and one-click /agent/config/health endpoint probes for Ollama, vLLM, LM Studio, OpenRouter, OpenAI and Browser Use Cloud), stateful CDP sessions with 14 typed verbs and filtered Network Taps, record-and-replay Hybrid Playbooks with quarantined selector heals, Fleet Batches, a 65-tool stdio MCP server (hollow-mcp), a built-in localhost web panel, and a loopback REST API (127.0.0.1:8787) with scoped hlw_tok_ tokens." },
-  { q: "Can I download Hollow today?", a: "There is an unsigned developer preview for Macs with Apple silicon (M1 or later). It isn’t notarised by Apple, so macOS warns you the first time you open it: Control-click Hollow.app and choose Open. A Windows version is planned but isn’t available yet." },
-  { q: "When can I purchase a subscription?", a: "Paid checkout is not active yet. The planned subscription is US$9.99 per month, with an access key intended after purchase." },
-  { q: "Does Hollow guarantee anonymity or bypass detection?", a: "No. Hollow is designed for profile separation and configuration visibility; it does not guarantee anonymity or bypass of third-party detection. Always verify the behavior of your own setup." },
-  { q: "What do the product images show?", a: "These are captures of the macOS Hollow interface rendered with an offline preview model." },
+  {
+    q: "What is Hollow?",
+    a: "Hollow is a local-first isolated browser workspace with per-profile user-agent and fingerprint controls, 4-Pillar, 10-Gate Coherence Audits with 1-click Quick Fix, selective WAF token purging, encrypted cookies, portable archives, proxies, an origin-pinned Secret Vault, and AI/MCP automation tools for macOS and Windows.",
+  },
+  {
+    q: "Can I customise user agents and fingerprint signals?",
+    a: "Profiles support 16 curated hardware blueprints and 30 crowd-blending Chrome 157/158 & Edge 157/158 presets, custom user-agent strings with Sec-CH-UA alignment, Navigator, JS font allowlist, and 48-key keyboard layout alignment, CPU/RAM/PCI-ID WebGL/screen settings, and deterministic 64-bit noise controls. The 27-check fingerprint inspector checks a running profile for inconsistencies; it does not certify stealth.",
+  },
+  {
+    q: "What is the 4-Pillar Coherence Audit and selective WAF token purge?",
+    a: "Hollow evaluates each profile offline or live via CDP across four pillars—IP & Network, Transport Wire, Browser & Hardware, and Storage Maturity—using 10 multiplicative gates plus workspace IP-collision checks, a Short Audit Report, and one-click Quick Fix Config. Selective WAF purge clears stale third-party clearance tokens (such as Cloudflare, DataDome, or Akamai) while preserving your site login cookies.",
+  },
+  {
+    q: "How do proxies, route locks and geo identities work?",
+    a: "Each profile supports HTTP CONNECT and SOCKS5h proxies with encrypted write-only credentials and automatic retry on transient upstream drops. Launch persists the verified egress IP onto the profile, Require proxy prevents accidental direct launches, non-proxied WebRTC UDP and QUIC are suppressed automatically, and Geo Identities bundle timezone, language and GPS coordinates.",
+  },
+  {
+    q: "How do Portable Profile Archives and the Origin-Pinned Secret Vault work?",
+    a: "Stopped profiles can be exported to portable archives (preserving settings, fingerprint seeds, geo identities, staged cookies, and Require proxy locks) and inspected before import. The Secret Vault encrypts usernames, passwords, TOTP secrets, and tokens pinned to allowed origins so automation injects them locally without exposing plaintext to vision models.",
+  },
+  {
+    q: "How does cookie management work?",
+    a: "You can import Netscape or JSON cookie files. In a running profile, you can inspect, delete, clear or export cookies. Imports made while the profile is stopped are encrypted in offline staging and hydrated via CDP before the next launch.",
+  },
+  {
+    q: "What automation tools are included?",
+    a: "Hollow ships with a built-in Profile Agent (with live step_started/task_finished SSE streaming, non-JSON HTTP diagnostic capture, and one-click /agent/config/health endpoint probes for Ollama, vLLM, LM Studio, OpenRouter, OpenAI and Browser Use Cloud), stateful CDP sessions with 14 typed verbs and filtered Network Taps, record-and-replay Hybrid Playbooks with quarantined selector heals, Fleet Batches, a 63-tool stdio MCP server (hollow-mcp), a built-in localhost web panel, and a loopback REST API (127.0.0.1:8787) with scoped hlw_tok_ tokens.",
+  },
+  {
+    q: "Can I download Hollow today?",
+    a: "There is an unsigned developer preview for Macs with Apple silicon (M1 or later). It isn’t notarised by Apple, so macOS warns you the first time you open it: Control-click Hollow.app and choose Open. A Windows version is planned but isn’t available yet.",
+  },
+  {
+    q: "When can I purchase a subscription?",
+    a: "Paid checkout is not active yet. The planned subscription is US$9.99 per month, with an access key intended after purchase.",
+  },
+  {
+    q: "Does Hollow guarantee anonymity or bypass detection?",
+    a: "No. Hollow is designed for profile separation and configuration visibility; it does not guarantee anonymity or bypass of third-party detection. Always verify the behavior of your own setup.",
+  },
+  {
+    q: "What do the product images show?",
+    a: "These are captures of the macOS Hollow interface rendered with an offline preview model.",
+  },
 ];
 
 function Brand() {
@@ -380,7 +535,12 @@ function Header() {
         </button>
       </div>
       {open && (
-        <nav id="mobile-nav" className="mobile-nav" aria-label="Mobile navigation" onClick={() => setOpen(false)}>
+        <nav
+          id="mobile-nav"
+          className="mobile-nav"
+          aria-label="Mobile navigation"
+          onClick={() => setOpen(false)}
+        >
           <a href="#inside">Inside Hollow</a>
           <a href="#profile-settings">Profile settings</a>
           <a href="#automation">Automation</a>
@@ -410,11 +570,18 @@ function ProductGallery() {
             <span>new perspective.</span>
           </h2>
         </div>
-        <p>Thoughtful tools, less noise. Explore the desktop interface that brings your browser profiles together.</p>
+        <p>
+          Thoughtful tools, less noise. Explore the desktop interface that
+          brings your browser profiles together.
+        </p>
       </div>
       <div className="gallery-layout">
         <div className="gallery-copy">
-          <div className="gallery-tabs" role="group" aria-label="Choose an app screenshot">
+          <div
+            className="gallery-tabs"
+            role="group"
+            aria-label="Choose an app screenshot"
+          >
             {gallery.map((g, i) => (
               <button
                 key={g.id}
@@ -433,7 +600,9 @@ function ProductGallery() {
             <span className="tiny-label">A CLOSER LOOK / {item.number}</span>
             <h3>{item.title}</h3>
             <p>{item.description}</p>
-            <span className="gallery-disclaimer">macOS light mode · captured offline</span>
+            <span className="gallery-disclaimer">
+              macOS light mode · captured offline
+            </span>
           </div>
         </div>
         <div className="gallery-frame">
@@ -446,7 +615,13 @@ function ProductGallery() {
             <span>HOLLOW / {item.name.toUpperCase()}</span>
             <span>MACOS LIGHT</span>
           </div>
-          <div className={active === 0 ? "gallery-image wide light-surface" : "gallery-image contained light-surface"}>
+          <div
+            className={
+              active === 0
+                ? "gallery-image wide light-surface"
+                : "gallery-image contained light-surface"
+            }
+          >
             <img src={item.image} alt={item.alt} />
           </div>
           <div className="frame-bottom">
@@ -477,14 +652,19 @@ function ProfileSettingsShowcase() {
           </h2>
         </div>
         <p>
-          Each profile gets five dedicated tabs—Overview, Agent, Browser, Cookies, and Fingerprint—so hardware footprints,
-          proxy route locks, geo identities, and diagnostics stay transparent and repeatable.
+          Each profile gets five dedicated tabs—Overview, Agent, Browser,
+          Cookies, and Fingerprint—so hardware footprints, proxy route locks,
+          geo identities, and diagnostics stay transparent and repeatable.
         </p>
       </div>
 
       <div className="gallery-layout">
         <div className="gallery-copy">
-          <div className="gallery-tabs" role="group" aria-label="Choose a browser-profile settings view">
+          <div
+            className="gallery-tabs"
+            role="group"
+            aria-label="Choose a browser-profile settings view"
+          >
             {profileSettingScreens.map((screen, i) => (
               <button
                 key={screen.id}
@@ -504,13 +684,15 @@ function ProfileSettingsShowcase() {
             <h3>{item.title}</h3>
             <p>{item.description}</p>
             <div className="chip-row">
-              {item.chips.map((chip) => (
+              {item.chips.map(chip => (
                 <span className="spec-chip" key={chip}>
                   {chip}
                 </span>
               ))}
             </div>
-            <span className="gallery-disclaimer">macOS HollowApp · real UI rendered with offline preview data</span>
+            <span className="gallery-disclaimer">
+              macOS HollowApp · real UI rendered with offline preview data
+            </span>
           </div>
         </div>
 
@@ -525,7 +707,12 @@ function ProfileSettingsShowcase() {
             <span>RETINA 2X</span>
           </div>
           <div className="gallery-image showcase-image">
-            <img src={item.image} alt={item.alt} loading="lazy" decoding="async" />
+            <img
+              src={item.image}
+              alt={item.alt}
+              loading="lazy"
+              decoding="async"
+            />
           </div>
           <div className="frame-bottom">
             <span>{item.label}</span>
@@ -541,7 +728,10 @@ function ProfileSettingsShowcase() {
 
 function ProfileSettingsSpecsSection() {
   return (
-    <section className="deep-section specs-bottom-section section-wrap" id="profile-specs">
+    <section
+      className="deep-section specs-bottom-section section-wrap"
+      id="profile-specs"
+    >
       <div className="section-heading">
         <div>
           <span className="eyebrow">
@@ -553,43 +743,41 @@ function ProfileSettingsSpecsSection() {
             <span>every browser profile.</span>
           </h2>
         </div>
-            <p>
-              Hardware blueprints, deterministic 64-bit noise seeds, Sec-CH-UA &amp; JS font alignment, proxy leak locks,
-              4-Pillar Coherence Audits with selective WAF purge, portable encrypted archives, and origin-pinned Vault
-              secrets—documented clearly.
-            </p>
+        <p>
+          Hardware blueprints, deterministic 64-bit noise seeds, Sec-CH-UA &amp;
+          JS font alignment, proxy leak locks, 4-Pillar Coherence Audits with
+          selective WAF purge, portable encrypted archives, and origin-pinned
+          Vault secrets—documented clearly.
+        </p>
       </div>
       <div className="spec-grid">
-        {profileSettingSpecs.map(({ icon: Icon, kicker, title, text, tags }) => (
-          <article className="spec-card" key={kicker}>
-            <div className="spec-card-top">
-              <span className="cap-icon">
-                <Icon size={19} strokeWidth={1.5} />
-              </span>
-              <span className="tiny-label">{kicker}</span>
-            </div>
-            <h3>{title}</h3>
-            <p>{text}</p>
-            <div className="chip-row">
-              {tags.map((tag) => (
-                <span className="spec-chip subtle" key={tag}>
-                  {tag}
+        {profileSettingSpecs.map(
+          ({ icon: Icon, kicker, title, text, tags }) => (
+            <article className="spec-card" key={kicker}>
+              <div className="spec-card-top">
+                <span className="cap-icon">
+                  <Icon size={19} strokeWidth={1.5} />
                 </span>
-              ))}
-            </div>
-          </article>
-        ))}
+                <span className="tiny-label">{kicker}</span>
+              </div>
+              <h3>{title}</h3>
+              <p>{text}</p>
+              <div className="chip-row">
+                {tags.map(tag => (
+                  <span className="spec-chip subtle" key={tag}>
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            </article>
+          )
+        )}
       </div>
     </section>
   );
 }
 
-
-function ShowcaseVideo({
-  item,
-}: {
-  item: (typeof automationScreens)[number];
-}) {
+function ShowcaseVideo({ item }: { item: (typeof automationScreens)[number] }) {
   const ref = useRef<HTMLVideoElement>(null);
   const [started, setStarted] = useState(false);
 
@@ -618,7 +806,12 @@ function ShowcaseVideo({
         onPlay={() => setStarted(true)}
       >
         {"captions" in item && item.captions ? (
-          <track kind="captions" srcLang="en" label="English" src={item.captions} />
+          <track
+            kind="captions"
+            srcLang="en"
+            label="English"
+            src={item.captions}
+          />
         ) : null}
       </video>
       {started ? null : (
@@ -655,19 +848,26 @@ function AutomationShowcase() {
             </h2>
           </div>
           <p>
-            Automate inside the same isolated browser profiles you inspect by hand—from plain-English vision agents and
-            63 native MCP tools to Hybrid Playbooks and Fleet Batches.
+            Automate inside the same isolated browser profiles you inspect by
+            hand—from plain-English vision agents and 63 native MCP tools to
+            Hybrid Playbooks and Fleet Batches.
           </p>
         </div>
 
         <div className="gallery-layout">
           <div className="gallery-copy">
-            <div className="gallery-tabs" role="group" aria-label="Choose an automation view">
+            <div
+              className="gallery-tabs"
+              role="group"
+              aria-label="Choose an automation view"
+            >
               {automationScreens.map((screen, i) => (
                 <button
                   key={screen.id}
                   type="button"
-                  className={i === active ? "gallery-tab active" : "gallery-tab"}
+                  className={
+                    i === active ? "gallery-tab active" : "gallery-tab"
+                  }
                   onClick={() => setActive(i)}
                   aria-pressed={i === active}
                 >
@@ -682,13 +882,15 @@ function AutomationShowcase() {
               <h3>{item.title}</h3>
               <p id={`${item.id}-walkthrough`}>{item.description}</p>
               <div className="chip-row">
-                {item.chips.map((chip) => (
+                {item.chips.map(chip => (
                   <span className="spec-chip" key={chip}>
                     {chip}
                   </span>
                 ))}
               </div>
-              <span className="gallery-disclaimer">macOS HollowApp · real UI rendered with offline preview data</span>
+              <span className="gallery-disclaimer">
+                macOS HollowApp · real UI rendered with offline preview data
+              </span>
             </div>
           </div>
 
@@ -700,13 +902,20 @@ function AutomationShowcase() {
                 <i />
               </span>
               <span>AUTOMATION / {item.name.toUpperCase()}</span>
-              <span>{"video" in item && item.video ? "HD VIDEO" : "RETINA 2X"}</span>
+              <span>
+                {"video" in item && item.video ? "HD VIDEO" : "RETINA 2X"}
+              </span>
             </div>
             <div className="gallery-image showcase-image">
               {"video" in item && item.video ? (
                 <ShowcaseVideo item={item} />
               ) : (
-                <img src={item.image} alt={item.alt} loading="lazy" decoding="async" />
+                <img
+                  src={item.image}
+                  alt={item.alt}
+                  loading="lazy"
+                  decoding="async"
+                />
               )}
             </div>
             <div className="frame-bottom">
@@ -741,9 +950,11 @@ function AutomationShowcase() {
             </span>
             <h3>Connect Claude Desktop, Cursor, or Codex in seconds.</h3>
             <p>
-              Point any MCP client at <code>hollow-mcp</code> to unlock 63 native tools over stdio, or call{" "}
-              <code>http://127.0.0.1:8787</code> directly with revocable profile-scoped bearer tokens (
-              <code>hlw_tok_…</code>) and origin-pinned Vault secrets.
+              Point any MCP client at <code>hollow-mcp</code> to unlock 63
+              native tools over stdio, or call{" "}
+              <code>http://127.0.0.1:8787</code> directly with revocable
+              profile-scoped bearer tokens (<code>hlw_tok_…</code>) and
+              origin-pinned Vault secrets.
             </p>
             <div className="chip-row">
               <span className="spec-chip">63 MCP Tools</span>
@@ -752,7 +963,11 @@ function AutomationShowcase() {
               <span className="spec-chip">Fleet Batches</span>
             </div>
           </div>
-          <div className="code-panel" role="region" aria-label="hollow-mcp stdio configuration">
+          <div
+            className="code-panel"
+            role="region"
+            aria-label="hollow-mcp stdio configuration"
+          >
             <div className="code-panel-bar">
               <span>mcp_config.json</span>
               <span>STDIO · LOOPBACK ONLY</span>
@@ -784,8 +999,8 @@ function Availability() {
             <span>workspace.</span>
           </h2>
           <p>
-            Hollow is in early access. An unsigned developer preview is available for Macs with Apple silicon. Windows
-            is coming later.
+            Hollow is in early access. An unsigned developer preview is
+            available for Macs with Apple silicon. Windows is coming later.
           </p>
           <a className="text-link bright" href="#questions">
             Read the details <ArrowUpRight size={16} />
@@ -801,12 +1016,20 @@ function Availability() {
             </span>
           </div>
           <p className="purchase-kicker">THE HOLLOW WORKSPACE</p>
-          <div className="platform-selector" role="group" aria-label="Choose a platform">
-            {(["macOS", "Windows"] as const).map((option) => (
+          <div
+            className="platform-selector"
+            role="group"
+            aria-label="Choose a platform"
+          >
+            {(["macOS", "Windows"] as const).map(option => (
               <button
                 key={option}
                 type="button"
-                className={platform === option ? "platform-option active" : "platform-option"}
+                className={
+                  platform === option
+                    ? "platform-option active"
+                    : "platform-option"
+                }
                 aria-pressed={platform === option}
                 onClick={() => setPlatform(option)}
               >
@@ -833,14 +1056,18 @@ function Availability() {
           </div>
           {DOWNLOADS[platform].href ? (
             <>
-              <a className="button primary purchase-download" href={DOWNLOADS.macOS.href} download={DOWNLOADS.macOS.filename}>
+              <a
+                className="button primary purchase-download"
+                href={DOWNLOADS.macOS.href}
+                download={DOWNLOADS.macOS.filename}
+              >
                 <span>{DOWNLOADS.macOS.label}</span>
                 <Download size={17} />
               </a>
               <details className="gatekeeper-steps">
                 <summary>How to open an unsigned app on macOS</summary>
                 <ol>
-                  {GATEKEEPER_STEPS.map((step) => (
+                  {GATEKEEPER_STEPS.map(step => (
                     <li key={step}>{step}</li>
                   ))}
                 </ol>
@@ -855,7 +1082,9 @@ function Availability() {
             <EarlyAccessForm
               onSubmit={async () => {
                 // TODO(early-access backend): send the sign-up to the chosen backend.
-                throw new Error("Early-access sign-up is not wired to a backend yet");
+                throw new Error(
+                  "Early-access sign-up is not wired to a backend yet"
+                );
               }}
             />
           ) : null}
@@ -876,12 +1105,15 @@ function Home() {
       <main id="main">
         <section
           className="hero"
-          style={{ backgroundImage: `linear-gradient(90deg, rgba(8,11,23,.34), rgba(8,11,23,.06)), url(${hero})` }}
+          style={{
+            backgroundImage: `linear-gradient(90deg, rgba(8,11,23,.34), rgba(8,11,23,.06)), url(${hero})`,
+          }}
         >
           <div className="hero-inner section-wrap">
             <div className="hero-copy">
               <span className="eyebrow">
-                <span className="eyebrow-dot" /> COMPLETE ANTI-DETECT BROWSER WITH AI INTEGRATION FOR AUTOMATION
+                <span className="eyebrow-dot" /> ISOLATED BROWSER WORKSPACE ·
+                COHERENCE DIAGNOSTICS &amp; AI AUTOMATION
               </span>
               <h1>
                 Your browser.
@@ -889,23 +1121,32 @@ function Home() {
                 <span>Your identity.</span>
               </h1>
               <p>
-                Shape your browser profiles with custom user agents, hardware &amp; WebGL footprints, encrypted cookies,
-                built-in AI agents and 65 MCP tools—all in one native workspace.
+                Shape isolated browser profiles with custom user agents,
+                hardware &amp; WebGL footprints, 10-gate coherence diagnostics,
+                encrypted cookies, built-in AI agents and 63 MCP tools—all in
+                one local-first workspace.
               </p>
               <div className="hero-actions">
-                <a href={DOWNLOADS.macOS.href} download={DOWNLOADS.macOS.filename} className="button primary">
+                <a
+                  href={DOWNLOADS.macOS.href}
+                  download={DOWNLOADS.macOS.filename}
+                  className="button primary"
+                >
                   <Download size={16} /> {DOWNLOADS.macOS.label}
                 </a>
                 <a href="#availability" className="button secondary">
-                  {EARLY_ACCESS_FORM_ENABLED ? "Join early access" : "Availability"}
+                  {EARLY_ACCESS_FORM_ENABLED
+                    ? "Join early access"
+                    : "Availability"}
                 </a>
                 <a href="#profile-settings" className="text-link">
                   Explore profile settings <ArrowUpRight size={16} />
                 </a>
               </div>
               <div className="hero-note">
-                <span className="status-dot" /> Unsigned preview <span className="note-separator" /> macOS, Apple
-                silicon <span className="note-separator" /> Windows coming later
+                <span className="status-dot" /> Unsigned preview{" "}
+                <span className="note-separator" /> macOS, Apple silicon{" "}
+                <span className="note-separator" /> Windows coming later
               </div>
             </div>
             <div className="hero-index" aria-hidden="true">
@@ -917,10 +1158,11 @@ function Home() {
         <div className="signal-strip">
           <div className="section-wrap signal-inner">
             <span>
-              <CircleDot size={15} /> ANTI-DETECT PROFILE CONTROLS &amp; AI AUTOMATION
+              <CircleDot size={15} /> PROFILE ISOLATION, SIGNAL ALIGNMENT &amp;
+              AI AUTOMATION
             </span>
             <span className="signal-right">
-              FINGERPRINTS <i /> PROXIES <i /> PROFILE AGENTS <i /> 65 MCP TOOLS
+              FINGERPRINTS <i /> PROXIES <i /> PROFILE AGENTS <i /> 63 MCP TOOLS
             </span>
           </div>
         </div>
@@ -938,7 +1180,7 @@ function Home() {
               <div className="cap-heading">
                 <div>
                   <span className="eyebrow">
-                    <span className="eyebrow-dot" /> ANTI-DETECT, MADE VISIBLE
+                    <span className="eyebrow-dot" /> COHERENCE, MADE VISIBLE
                   </span>
                   <h2>
                     Your profile.
@@ -947,8 +1189,8 @@ function Home() {
                   </h2>
                 </div>
                 <p>
-                  Explore Hollow’s browser-profile settings, from user agents and fingerprint signals to cookies,
-                  proxies and automation.
+                  Explore Hollow’s browser-profile settings, from user agents
+                  and fingerprint signals to cookies, proxies and automation.
                 </p>
               </div>
               <div className="cap-grid">
@@ -970,7 +1212,8 @@ function Home() {
               </div>
               <div className="cap-foot">
                 <span>
-                  <Sparkles size={16} /> Diagnostic tools, not a guarantee of evasion or anonymity.
+                  <Sparkles size={16} /> Diagnostic tools, not a guarantee of
+                  evasion or anonymity.
                 </span>
                 <span>MADE FOR THE WAY YOU WORK</span>
               </div>
@@ -993,9 +1236,10 @@ function Home() {
                   <span>Understand the limits.</span>
                 </h2>
                 <p>
-                  Hollow puts anti-detect-oriented profile controls and diagnostic checks in your hands. Configuring
-                  browser signals does not guarantee anonymity or bypass of third-party detection; verify each setup
-                  before relying on it.
+                  Hollow puts granular profile-isolation controls and diagnostic
+                  coherence checks in your hands. Configuring browser signals
+                  does not guarantee anonymity or bypass of third-party
+                  detection; verify each setup before relying on it.
                 </p>
                 <a href="#questions" className="text-link bright">
                   A little more about Hollow <ArrowUpRight size={16} />
@@ -1020,7 +1264,9 @@ function Home() {
             {faqs.map(({ q, a }, i) => (
               <details key={q}>
                 <summary>
-                  <span className="faq-number">{String(i + 1).padStart(2, "0")}</span>
+                  <span className="faq-number">
+                    {String(i + 1).padStart(2, "0")}
+                  </span>
                   <span>{q}</span>
                   <span className="faq-plus" aria-hidden="true" />
                 </summary>
@@ -1036,7 +1282,10 @@ function Home() {
           <div className="footer-top">
             <div>
               <Brand />
-              <p>Browser profile control &amp; AI automation for macOS. Windows coming later.</p>
+              <p>
+                Browser profile control &amp; AI automation for macOS. Windows
+                coming later.
+              </p>
             </div>
             <div className="footer-links">
               <a href="#inside">Inside Hollow</a>

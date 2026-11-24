@@ -245,6 +245,29 @@ struct APIClient: Sendable {
         _ = try await raw(path: "/proxies/\(id)", method: "DELETE", body: nil)
     }
 
+    /// Probes a saved proxy (using its sealed credentials, or an optional draft
+    /// override) through TCP, proxy handshake/auth, tunnel, live egress geo, and
+    /// expectation matching.
+    func testProxy(id: String, draft: ProxyInput? = nil) async throws -> ProxyTestReport {
+        let body: Data? = try draft.map { try encoder.encode($0) }
+        return try await send(
+            path: "/proxies/\(id)/test",
+            method: "POST",
+            body: body,
+            longRunning: true
+        )
+    }
+
+    /// Probes an unsaved proxy draft without storing it on the server.
+    func testProxyDraft(_ input: ProxyInput) async throws -> ProxyTestReport {
+        try await send(
+            path: "/proxies/test",
+            method: "POST",
+            body: try encoder.encode(input),
+            longRunning: true
+        )
+    }
+
     func getSkin() async throws -> Skin {
         try await send(path: "/appearance", method: "GET", body: Optional<Data>.none)
     }

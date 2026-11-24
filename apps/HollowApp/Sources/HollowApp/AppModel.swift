@@ -75,6 +75,7 @@ final class AppModel {
     private(set) var fixingCoherence: Set<String> = []
     private(set) var lastCoherenceFixes: [String: CoherenceFixResult] = [:]
     private(set) var purgingWafTokens: Set<String> = []
+    private(set) var proxyTestReports: [String: ProxyTestReport] = [:]
 
     /// Cookies loaded from a running profile, and which profiles have a load
     /// or import in flight.
@@ -112,6 +113,9 @@ final class AppModel {
     /// Latest valid unsaved spec for `dirtyProfileDraftId`, auto-saved before
     /// launching from any entry point (sidebar, context menu, cookies tab).
     private(set) var dirtyProfileDraftSpec: ProfileSpec?
+    /// True while ProxiesView or IdentitiesView holds unsaved draft edits.
+    private(set) var hasDirtyProxyDraft = false
+    private(set) var hasDirtyIdentityDraft = false
 
     /// Injection keeps previews and UI tests away from the user's real data
     /// directory while preserving the normal application default.
@@ -301,7 +305,16 @@ final class AppModel {
         }
     }
 
+    func noteProxyDraftDirty(_ dirty: Bool) {
+        hasDirtyProxyDraft = dirty
+    }
+
+    func noteIdentityDraftDirty(_ dirty: Bool) {
+        hasDirtyIdentityDraft = dirty
+    }
+
     var hasDirtyProfileDraft: Bool { dirtyProfileDraftId != nil }
+    var hasAnyDirtyDraft: Bool { hasDirtyProfileDraft || hasDirtyProxyDraft || hasDirtyIdentityDraft }
 
     /// Stops every live browser without stopping the API server.
     func stopAllLiveBrowsers() async {
@@ -614,35 +627,86 @@ final class AppModel {
     }
 
 
-    /// TCP reachability check against the proxy host:port (not a full CONNECT/auth probe).
-    /// WireGuard rows still get a TCP check on the configured endpoint only.
-    func testProxy(id: String) async {
-        guard let proxy = proxies.first(where: { $0.id == id }) else { return }
-        await testProxyEndpoint(name: proxy.name, host: proxy.host, port: proxy.port, kind: proxy.kind)
-    }
-
-    func testProxyEndpoint(name: String, host: String, port: Int, kind: ProxyKind) async {
+    /// Probes a saved proxy through the local server: verifies TCP reachability,
+    /// stored credentials, HTTP CONNECT / SOCKS5 handshake, live exit IP/geo,
+    /// and configured country/IP expectations.
+    @discardableResult
+    func testProxy(id: String) async -> ProxyTestReport? {
+        guard let proxy = proxies.first(where: { $0.id == id }) else { return nil }
+        guard let api = server.api else {
+            banner = Banner(
+                level: .failure,
+                text: "Start the local server to test \(proxy.name) (credentials, tunnel & exit IP)."
+            )
+            return nil
+        }
         let key = "proxy-test"
         busy.insert(key)
         defer { busy.remove(key) }
-        banner = Banner(level: .info, text: "Testing \(name)…")
-        let result = await ProxyReachability.checkTCP(host: host, port: port)
-        switch result {
-        case let .success(ms):
-            let kindNote = kind == .wireGuard
-                ? " TCP to endpoint only — not a tunnel check."
-                : " Reachable over TCP (does not verify credentials or CONNECT)."
+        banner = Banner(level: .info, text: "Testing \(proxy.name) (auth, tunnel & exit IP)…")
+        do {
+            let report = try await api.testProxy(id: id)
+            proxyTestReports[id] = report
             banner = Banner(
-                level: .success,
-                text: "\(name) answered in \(ms) ms.\(kindNote)"
+                level: report.ok ? .success : .failure,
+                text: "\(proxy.name): \(report.message)",
+                action: report.ok ? nil : Banner.Action(title: "Edit", id: "openProxies")
             )
-        case let .failure(reason):
+            return report
+        } catch {
+            report(error, doing: "test \(proxy.name)")
+            return nil
+        }
+    }
+
+    /// Probes the current proxy editor draft (saved with edits or brand-new)
+    /// through the local server, preserving sealed credentials when editing an
+    /// existing proxy with `preserveStoredCredentials` enabled.
+    @discardableResult
+    func testProxy(draft: ProxyDraft) async -> ProxyTestReport? {
+        let displayName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (draft.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "draft proxy" : draft.host.trimmingCharacters(in: .whitespacesAndNewlines))
+            : draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let api = server.api else {
             banner = Banner(
                 level: .failure,
-                text: "Could not reach \(name) (\(host):\(port)): \(reason)",
-                action: Banner.Action(title: "Edit", id: "openProxies")
+                text: "Start the local server to test \(displayName) (credentials, tunnel & exit IP)."
             )
+            return nil
         }
+        guard let input = draft.testInput else {
+            banner = Banner(
+                level: .failure,
+                text: draft.testValidationMessage ?? "Proxy draft is incomplete."
+            )
+            return nil
+        }
+        let reportKey = draft.id ?? "draft"
+        let key = "proxy-test"
+        busy.insert(key)
+        defer { busy.remove(key) }
+        banner = Banner(level: .info, text: "Testing \(displayName) (auth, tunnel & exit IP)…")
+        do {
+            let report: ProxyTestReport
+            if let id = draft.id {
+                report = try await api.testProxy(id: id, draft: input)
+            } else {
+                report = try await api.testProxyDraft(input)
+            }
+            proxyTestReports[reportKey] = report
+            banner = Banner(
+                level: report.ok ? .success : .failure,
+                text: "\(displayName): \(report.message)"
+            )
+            return report
+        } catch {
+            report(error, doing: "test \(displayName)")
+            return nil
+        }
+    }
+
+    func clearProxyTestReport(forKey key: String) {
+        proxyTestReports.removeValue(forKey: key)
     }
 
     // MARK: - Identities
@@ -1635,6 +1699,12 @@ struct ProxyDraft: Equatable {
     /// value itself is not available, so the field cannot be prefilled.
     var hadStoredCredentials: Bool = false
 
+    /// When `true` on an existing credentialed proxy and both credential fields
+    /// are left blank, saving (or testing) instructs the server to preserve its
+    /// sealed credentials rather than clearing them. Defaults to `false` in the
+    /// empty initializer and `true` in `init(proxy:)` when `proxy.hasCredentials`.
+    var preserveStoredCredentials: Bool = false
+
     init() {}
 
     init(proxy: ProxyView) {
@@ -1647,6 +1717,7 @@ struct ProxyDraft: Equatable {
         expectedCountry = proxy.expectedCountry ?? ""
         expectedIp = proxy.expectedIp ?? ""
         hadStoredCredentials = proxy.hasCredentials
+        preserveStoredCredentials = proxy.hasCredentials
     }
 
     var isNew: Bool { id == nil }
@@ -1661,7 +1732,7 @@ struct ProxyDraft: Equatable {
     /// True when saving this draft as it stands would destroy a sealed password
     /// the user cannot see. The editor gates the save on confirming it.
     var clearsStoredCredentials: Bool {
-        !isNew && hadStoredCredentials && password.isEmpty && input != nil
+        !isNew && hadStoredCredentials && !preserveStoredCredentials && password.isEmpty && input != nil
     }
 
     private var hostHasInvalidCharacters: Bool {
@@ -1689,6 +1760,8 @@ struct ProxyDraft: Equatable {
         // rejects either half, so there is no point building the request.
         guard trimmedUser.isEmpty == password.isEmpty else { return nil }
 
+        let keepExisting = !isNew && hadStoredCredentials && preserveStoredCredentials && trimmedUser.isEmpty && password.isEmpty
+
         return ProxyInput(
             name: trimmedName,
             kind: kind,
@@ -1698,8 +1771,49 @@ struct ProxyDraft: Equatable {
             password: password.isEmpty ? nil : password,
             socksRemoteDns: kind == .socks5 ? socksRemoteDns : false,
             expectedCountry: optional(expectedCountry),
-            expectedIp: optional(expectedIp)
+            expectedIp: optional(expectedIp),
+            preserveCredentials: keepExisting
         )
+    }
+
+    /// Payload suitable for probing a draft even before the user has typed a
+    /// display name.
+    var testInput: ProxyInput? {
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedHost.isEmpty,
+              !hostHasInvalidCharacters,
+              let port = parsedPort
+        else {
+            return nil
+        }
+        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedUser.isEmpty == password.isEmpty else { return nil }
+
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keepExisting = !isNew && hadStoredCredentials && preserveStoredCredentials && trimmedUser.isEmpty && password.isEmpty
+
+        return ProxyInput(
+            name: trimmedName.isEmpty ? trimmedHost : trimmedName,
+            kind: kind,
+            host: trimmedHost,
+            port: port,
+            username: trimmedUser.isEmpty ? nil : trimmedUser,
+            password: password.isEmpty ? nil : password,
+            socksRemoteDns: kind == .socks5 ? socksRemoteDns : false,
+            expectedCountry: optional(expectedCountry),
+            expectedIp: optional(expectedIp),
+            preserveCredentials: keepExisting
+        )
+    }
+
+    var testValidationMessage: String? {
+        if host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "A proxy needs a host." }
+        if hostHasInvalidCharacters { return "Host cannot contain whitespace or control characters." }
+        if parsedPort == nil { return "The port must be between 1 and 65535." }
+        let hasUser = !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !password.isEmpty && !hasUser { return "A password needs a username to go with it." }
+        if password.isEmpty && hasUser { return "A username needs a password to go with it." }
+        return nil
     }
 
     /// Why the draft cannot be sent, for display next to the disabled button.

@@ -14,10 +14,40 @@ import SwiftUI
 struct IdentitiesView: View {
     @Bindable var model: AppModel
 
+    private enum PendingDraftSwitch { case newDraft, select(GeoIdentity) }
     @State private var draft: IdentityDraft?
     @State private var isNew = false
+    @State private var pendingDraftSwitch: PendingDraftSwitch?
     @State private var confirmingDelete: GeoIdentity?
     @State private var query = ""
+
+    private var isDirty: Bool {
+        guard let draft else { return false }
+        if isNew { return draft != IdentityDraft() }
+        guard let saved = model.identities.first(where: { $0.id == draft.id }) else { return false }
+        return draft != IdentityDraft(identity: saved)
+    }
+
+    private func requestDraftSwitch(_ target: PendingDraftSwitch) {
+        if case let .select(identity) = target, !isNew, draft?.id == identity.id { return }
+        if isDirty {
+            pendingDraftSwitch = target
+        } else {
+            applyDraftSwitch(target)
+        }
+    }
+
+    private func applyDraftSwitch(_ target: PendingDraftSwitch) {
+        switch target {
+        case .newDraft:
+            draft = IdentityDraft()
+            isNew = true
+        case let .select(identity):
+            draft = IdentityDraft(identity: identity)
+            isNew = false
+        }
+        confirmingDelete = nil
+    }
 
     init(model: AppModel, initialIdentity: GeoIdentity? = nil) {
         self.model = model
@@ -37,6 +67,27 @@ struct IdentitiesView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task { if model.serverState.isRunning { await model.refresh() } }
+        .onAppear { model.noteIdentityDraftDirty(isDirty) }
+        .onDisappear { model.noteIdentityDraftDirty(false) }
+        .onChange(of: isDirty) { _, dirty in model.noteIdentityDraftDirty(dirty) }
+        .confirmationDialog(
+            "Discard unsaved identity edits?",
+            isPresented: Binding(
+                get: { pendingDraftSwitch != nil },
+                set: { if !$0 { pendingDraftSwitch = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Discard edits", role: .destructive) {
+                if let pending = pendingDraftSwitch {
+                    applyDraftSwitch(pending)
+                }
+                pendingDraftSwitch = nil
+            }
+            Button("Cancel", role: .cancel) { pendingDraftSwitch = nil }
+        } message: {
+            Text("You have unsaved changes in the identity editor. Switching now drops them.")
+        }
         .confirmationDialog(
             "Delete this identity?",
             isPresented: Binding(
@@ -86,9 +137,7 @@ struct IdentitiesView: View {
                              ? "\(model.identities.count)" : "\(filteredIdentities.count)/\(model.identities.count)")
                 Spacer(minLength: 4)
                 Button {
-                    draft = IdentityDraft()
-                    isNew = true
-                    confirmingDelete = nil
+                    requestDraftSwitch(.newDraft)
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -158,9 +207,7 @@ struct IdentitiesView: View {
         let isSelected = draft?.id == identity.id
         let users = model.identityInUse(identity.id)
         return Button {
-            draft = IdentityDraft(identity: identity)
-            isNew = false
-            confirmingDelete = nil
+            requestDraftSwitch(.select(identity))
         } label: {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "globe")
@@ -194,9 +241,7 @@ struct IdentitiesView: View {
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .contextMenu {
             Button("Edit", systemImage: "pencil") {
-                draft = IdentityDraft(identity: identity)
-                isNew = false
-                confirmingDelete = nil
+                requestDraftSwitch(.select(identity))
             }
             Button("New Profile from Identity", systemImage: "person.crop.circle.badge.plus") {
                 Task {
