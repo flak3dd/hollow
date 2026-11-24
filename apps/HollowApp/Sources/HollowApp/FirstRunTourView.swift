@@ -64,7 +64,7 @@ struct FirstRunTourView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Image(systemName: current.icon)
-                        .font(.system(.largeTitle, weight: .medium))
+                        .font(.system(size: 24, weight: .medium))
                         .foregroundStyle(Palette.accent)
                         .frame(width: 44, height: 44)
                         .background(Palette.inset)
