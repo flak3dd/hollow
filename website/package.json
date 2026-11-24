@@ -5,7 +5,7 @@
   "license": "MIT",
   "scripts": {
     "dev": "NODE_ENV=development tsx watch server/_core/index.ts",
-    "build": "vite build && esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist",
+    "build": "vite build && tsx scripts/prerender.ts && esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist",
     "start": "NODE_ENV=production node dist/index.js",
     "check": "tsc --noEmit",
     "format": "prettier --write .",
@@ -13,10 +13,10 @@
     "db:push": "drizzle-kit generate && drizzle-kit migrate",
     "db:migrate": "drizzle-kit migrate",
     "dev:static": "vite --host 0.0.0.0 --port ${PORT:-3000} --strictPort",
-    "build:static": "vite build",
-    "cf:dev": "vite build && wrangler dev",
-    "cf:dry-run": "vite build && wrangler deploy --dry-run",
-    "cf:deploy": "vite build && wrangler deploy"
+    "build:static": "vite build && tsx scripts/prerender.ts",
+    "cf:dev": "vite build && tsx scripts/prerender.ts && wrangler dev",
+    "cf:dry-run": "vite build && tsx scripts/prerender.ts && wrangler deploy --dry-run",
+    "cf:deploy": "vite build && tsx scripts/prerender.ts && wrangler deploy"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1164.0",

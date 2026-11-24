@@ -1,0 +1,144 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import express from "express";
+import { describe, expect, it } from "vitest";
+import { applyDocumentShell, renderRouteMarkup } from "../client/src/prerender";
+import { serveStatic } from "./_core/vite";
+import {
+  ORDERS_PAGE,
+  PRIVACY_PAGE,
+  TERMS_PAGE,
+  canonicalUrl,
+} from "../shared/seo";
+
+const SHELL = `<!doctype html>
+<html lang="en">
+  <head>
+    <title>Hollow — Browser Profiles for macOS &amp; Windows</title>
+    <meta name="description" content="Configure browser profiles, user agents, fingerprint signals and cookies with Hollow for macOS and Windows." />
+    <meta property="og:title" content="Hollow — Browser Profiles for macOS &amp; Windows" />
+    <meta property="og:description" content="Custom user agents." />
+    <meta name="twitter:title" content="Hollow — Browser Profiles for macOS &amp; Windows" />
+    <meta name="twitter:description" content="Custom user agents." />
+    <link rel="canonical" href="https://hollowbrowser.com/" />
+  </head>
+  <body>
+    <div id="root"><main class="fallback"><h1>Your browser. Your identity.</h1></main></div>
+    <script type="module" src="/assets/index-test.js"></script>
+  </body>
+</html>
+`;
+
+describe("prerendered route HTML", () => {
+  const home = renderRouteMarkup("/");
+  const terms = renderRouteMarkup("/terms");
+  const privacy = renderRouteMarkup("/privacy");
+  const orders = renderRouteMarkup("/orders");
+  const missing = renderRouteMarkup("/404");
+
+  it("gives each real route unique body copy without executing JavaScript", () => {
+    expect(home).toContain("Your browser.");
+    expect(home).toContain("Your identity.");
+    expect(terms).toContain("Terms of Service");
+    expect(terms).toContain("Acceptable Use");
+    expect(terms).not.toContain("Your identity.");
+    expect(privacy).toContain("Privacy Policy");
+    expect(privacy).toContain("Zero cloud profile harvesting");
+    expect(privacy).not.toContain("Your identity.");
+    expect(orders).toContain("Purchase history");
+    expect(orders).toContain("not enabled");
+    expect(orders).not.toContain("Your identity.");
+    expect(missing).toContain("Page not found.");
+    expect(missing).not.toContain("Your identity.");
+  });
+
+  it("writes a unique title, description, and self-referencing canonical into the shell", () => {
+    const termsDoc = applyDocumentShell(SHELL, "/terms", terms);
+    expect(termsDoc).toContain(`<title>${TERMS_PAGE.title}</title>`);
+    expect(termsDoc).toContain(`content="${TERMS_PAGE.description}"`);
+    expect(termsDoc).toContain(
+      `rel="canonical" href="${canonicalUrl("/terms")}"`
+    );
+    expect(termsDoc).toContain("Acceptable Use");
+    expect(termsDoc).not.toContain("Your identity.");
+    expect(termsDoc).toContain("/assets/index-test.js");
+    expect(termsDoc).not.toContain('name="robots"');
+
+    const privacyDoc = applyDocumentShell(SHELL, "/privacy", privacy);
+    expect(privacyDoc).toContain(`<title>${PRIVACY_PAGE.title}</title>`);
+    expect(privacyDoc).toContain(`href="${canonicalUrl("/privacy")}"`);
+    expect(privacyDoc).not.toContain(canonicalUrl("/terms"));
+
+    const ordersDoc = applyDocumentShell(SHELL, "/orders", orders);
+    expect(ordersDoc).toContain(`<title>${ORDERS_PAGE.title}</title>`);
+    expect(ordersDoc).toContain('name="robots" content="noindex, nofollow"');
+    expect(ordersDoc).toContain(`href="${canonicalUrl("/orders")}"`);
+
+    const missingDoc = applyDocumentShell(SHELL, "/404", missing);
+    expect(missingDoc).toContain("<title>Page not found — Hollow</title>");
+    expect(missingDoc).toContain('name="robots" content="noindex, nofollow"');
+    expect(missingDoc).not.toContain('rel="canonical"');
+
+    const homeDoc = applyDocumentShell(SHELL, "/", home);
+    expect(homeDoc).toContain(
+      'rel="canonical" href="https://hollowbrowser.com/"'
+    );
+    expect(homeDoc).toContain("Your identity.");
+  });
+});
+
+describe("static server routes", () => {
+  it("serves prerendered HTML and returns 404 for unknown paths", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hollow-site-"));
+    fs.writeFileSync(
+      path.join(dir, "index.html"),
+      "<title>Home</title><h1>Home</h1>"
+    );
+    fs.mkdirSync(path.join(dir, "terms"));
+    fs.writeFileSync(
+      path.join(dir, "terms", "index.html"),
+      "<title>Terms</title>"
+    );
+    fs.writeFileSync(path.join(dir, "404.html"), "<title>Missing</title>");
+    fs.writeFileSync(path.join(dir, "robots.txt"), "User-agent: *\n");
+    fs.writeFileSync(
+      path.join(dir, "_headers"),
+      "/*\n  X-Frame-Options: DENY\n"
+    );
+
+    const app = express();
+    serveStatic(app, dir);
+    const server = app.listen(0);
+    await new Promise<void>(resolve => server.once("listening", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const home = await fetch(`http://127.0.0.1:${port}/`);
+      expect(home.status).toBe(200);
+      expect(await home.text()).toContain("<title>Home</title>");
+
+      const terms = await fetch(`http://127.0.0.1:${port}/terms`);
+      expect(terms.status).toBe(200);
+      expect(await terms.text()).toContain("<title>Terms</title>");
+
+      const blog = await fetch(`http://127.0.0.1:${port}/blog`);
+      expect(blog.status).toBe(404);
+      expect(blog.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+      expect(await blog.text()).toContain("<title>Missing</title>");
+
+      const literal = await fetch(`http://127.0.0.1:${port}/404`);
+      expect(literal.status).toBe(404);
+
+      const robots = await fetch(`http://127.0.0.1:${port}/robots.txt`);
+      expect(robots.status).toBe(200);
+      expect(robots.headers.get("content-type")).toContain("text/plain");
+
+      const hidden = await fetch(`http://127.0.0.1:${port}/_headers`);
+      expect(hidden.status).toBe(404);
+      expect(await hidden.text()).toBe("Not Found");
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
