@@ -159,6 +159,7 @@ final class AppModel {
         agentTasks: [AgentTaskView] = [],
         fingerprints: [String: FingerprintReport] = [:],
         coherenceReports: [String: CoherenceReport] = [:],
+        cookies: [String: [CookieItem]] = [:],
         simulateRunningServer: Bool = false
     ) {
         self.profiles = profiles
@@ -169,6 +170,7 @@ final class AppModel {
         self.agentTasks = agentTasks
         self.fingerprints = fingerprints
         self.coherenceReports = coherenceReports
+        self.cookies = cookies
         self.workspaceDataState = .loaded
         self.selectedProfileId = profiles.first?.id
         if simulateRunningServer {
