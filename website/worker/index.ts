@@ -46,12 +46,17 @@ export interface Env {
 
 const SALES_RELEASE_READY = false;
 
+// Only builds that run on the stated platform are served. The Windows client
+// has no Hollow service yet, so its archive is deliberately not routed (404).
+// Re-add "/downloads/Hollow-Windows-x64.zip" once a working Windows build exists.
 const DOWNLOAD_TARGETS: Record<string, string> = {
   "/downloads/Hollow-macOS.zip": "Hollow-macOS.zip",
   "/downloads/mac": "Hollow-macOS.zip",
-  "/downloads/Hollow-Windows-x64.zip": "Hollow-Windows-x64.zip",
-  "/downloads/windows": "Hollow-Windows-x64.zip",
 };
+
+// Download paths that used to be published and must now answer 404 instead of
+// falling through to the single-page app.
+const RETIRED_DOWNLOADS = new Set(["/downloads/Hollow-Windows-x64.zip", "/downloads/windows"]);
 
 const ASSET_CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -568,6 +573,15 @@ export default {
               },
             }
           )
+        );
+      }
+
+      if (RETIRED_DOWNLOADS.has(url.pathname)) {
+        return applySecurityHeaders(
+          new Response("This download isn't available yet. Windows is coming later.", {
+            status: 404,
+            headers: { "Content-Type": "text/plain; charset=utf-8", "X-Robots-Tag": "noindex" },
+          })
         );
       }
 

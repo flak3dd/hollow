@@ -153,7 +153,7 @@ describe("cloudflare worker handler", () => {
     expect(historyRes.status).toBe(401);
   });
 
-  it("serves macOS and Windows download archives from R2 with suffix ranges, 416, and HEAD support", async () => {
+  it("serves the macOS archive from R2 with suffix ranges, 416, and HEAD support, and does not serve Windows", async () => {
     const macRes = await worker.fetch(
       new Request("https://hollow.example/downloads/Hollow-macOS.zip"),
       createTestEnv(),
@@ -165,7 +165,7 @@ describe("cloudflare worker handler", () => {
     expect(await macRes.text()).toBe("MACZIPBYTES");
 
     const winHead = await worker.fetch(
-      new Request("https://hollow.example/downloads/Hollow-Windows-x64.zip", { method: "HEAD" }),
+      new Request("https://hollow.example/downloads/Hollow-macOS.zip", { method: "HEAD" }),
       createTestEnv(),
       dummyCtx
     );
@@ -174,7 +174,7 @@ describe("cloudflare worker handler", () => {
     expect(winHead.headers.get("Accept-Ranges")).toBe("bytes");
 
     const rangeRes = await worker.fetch(
-      new Request("https://hollow.example/downloads/Hollow-Windows-x64.zip", {
+      new Request("https://hollow.example/downloads/Hollow-macOS.zip", {
         headers: { Range: "bytes=0-2" },
       }),
       createTestEnv(),
@@ -182,10 +182,10 @@ describe("cloudflare worker handler", () => {
     );
     expect(rangeRes.status).toBe(206);
     expect(rangeRes.headers.get("Content-Range")).toBe("bytes 0-2/11");
-    expect(await rangeRes.text()).toBe("WIN");
+    expect(await rangeRes.text()).toBe("MAC");
 
     const suffixRes = await worker.fetch(
-      new Request("https://hollow.example/downloads/Hollow-Windows-x64.zip", {
+      new Request("https://hollow.example/downloads/Hollow-macOS.zip", {
         headers: { Range: "bytes=-5" },
       }),
       createTestEnv(),
@@ -196,7 +196,7 @@ describe("cloudflare worker handler", () => {
     expect(await suffixRes.text()).toBe("BYTES");
 
     const badRange = await worker.fetch(
-      new Request("https://hollow.example/downloads/Hollow-Windows-x64.zip", {
+      new Request("https://hollow.example/downloads/Hollow-macOS.zip", {
         headers: { Range: "bytes=999-1000" },
       }),
       createTestEnv(),
@@ -211,6 +211,12 @@ describe("cloudflare worker handler", () => {
       dummyCtx
     );
     expect(missingRes.status).toBe(404);
+
+    for (const path of ["/downloads/Hollow-Windows-x64.zip", "/downloads/windows"]) {
+      const winRes = await worker.fetch(new Request(`https://hollow.example${path}`), createTestEnv(), dummyCtx);
+      expect(winRes.status).toBe(404);
+      expect(winRes.headers.get("Content-Type") ?? "").not.toContain("application/zip");
+    }
   });
 
   it("returns HTTP 404 with noindex on unknown SPA routes and /404", async () => {
