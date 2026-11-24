@@ -580,15 +580,22 @@ struct SubnavTabItem<Tab: Hashable> {
 struct SubnavTabBar<Tab: Hashable>: View {
     let items: [SubnavTabItem<Tab>]
     @Binding var selection: Tab
+    /// Rich accessibility description per item (e.g. "Cookies, 12").
+    var accessibilityLabel: (SubnavTabItem<Tab>) -> String = { $0.title }
 
     init(tabs: [(Tab, String)], selection: Binding<Tab>) {
         self.items = tabs.map { SubnavTabItem(tab: $0.0, title: $0.1) }
         self._selection = selection
     }
 
-    init(items: [SubnavTabItem<Tab>], selection: Binding<Tab>) {
+    init(
+        items: [SubnavTabItem<Tab>],
+        selection: Binding<Tab>,
+        accessibilityLabel: @escaping (SubnavTabItem<Tab>) -> String = { $0.title }
+    ) {
         self.items = items
         self._selection = selection
+        self.accessibilityLabel = accessibilityLabel
     }
 
     var body: some View {
@@ -633,8 +640,9 @@ struct SubnavTabBar<Tab: Hashable>: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(item.title)
+                .accessibilityLabel(accessibilityLabel(item))
                 .accessibilityAddTraits(isOn ? [.isSelected] : [])
+                .help(item.title)
             }
             Spacer(minLength: 0)
         }

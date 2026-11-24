@@ -339,6 +339,59 @@ struct UIRenderTests {
         #expect(model.coherenceReports[profileId]?.auditFindings.filter(\.autoFixable).count == 2)
     }
 
+    @Test("Profile tabs are all visible and the Cookies tab renders its cookies")
+    func cookiesTabIsReachableAndRenders() async throws {
+        // The tab bar must offer every tab directly; Cookies was hidden in a menu.
+        #expect(ProfileDetailTab.allCases.map(\.title) == ["Overview", "Agent", "Browser", "Cookies", "Checks"])
+
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "hollow-cookies-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let model = AppModel(server: ServerController(dataRoot: root))
+        let profileId = "prof-cookies-01"
+        let profile = Profile(
+            id: profileId,
+            name: "Cookies demo",
+            identityId: nil,
+            proxyId: nil,
+            proxyRequired: false,
+            color: "#7496FF",
+            geometry: WindowGeometry(maxWidth: 1440, maxHeight: 900, minWidth: 1024, minHeight: 700),
+            settings: BrowserSettings(
+                headless: false, userAgent: nil, acceptLanguages: nil, timezone: nil, homepage: nil,
+                autoAdjustFromProxyGeo: false, hideAutomation: true, hardwareConcurrency: nil,
+                deviceMemory: nil, webglVendor: nil, webglRenderer: nil, canvasNoise: false,
+                audioNoise: false, clientRectsNoise: false, mediaDevicesSpoof: false, noiseSeed: nil,
+                screenWidth: nil, screenHeight: nil, extraArgs: [], extensions: []
+            ),
+            observedEgressIp: nil,
+            createdAt: "2026-11-25T00:00:00Z",
+            updatedAt: "2026-11-25T00:00:00Z"
+        )
+        // Made-up cookies for the render only.
+        let cookies = [
+            CookieItem(name: "session_demo", value: "abc123", domain: "example.com", path: "/", expirationDate: 1_830_000_000, session: false, hostOnly: false, httpOnly: true, secure: true, sameSite: .lax),
+            CookieItem(name: "prefs_demo", value: "dark", domain: "example.com", path: "/", expirationDate: nil, session: true, hostOnly: true, httpOnly: false, secure: false, sameSite: .unspecified),
+            CookieItem(name: "cf_clearance", value: "demo", domain: "example.org", path: "/", expirationDate: 1_830_000_000, session: false, hostOnly: false, httpOnly: true, secure: true, sameSite: .noRestriction),
+        ]
+        model.seedPreviewState(
+            profiles: [profile],
+            running: [profileId: 9222],
+            cookies: [profileId: cookies],
+            simulateRunningServer: true
+        )
+        for (name, tab) in [("screen-profile-cookies.png", ProfileDetailTab.cookies), ("screen-profile-tabs-overview.png", .overview)] {
+            let view = ProfileDetailView(model: model, profileId: profileId, initialTab: tab)
+            let image = try capture(view.background(Palette.void).environment(\.colorScheme, .dark), width: 1080, height: 760)
+            #expect(try sampledColorCount(image) > 40, "\(name) should draw real UI")
+            try saveIfRequested(image, name: name)
+            await Task.yield()
+        }
+        #expect(model.cookies[profileId]?.count == 3)
+    }
+
     @Test("Light mode gallery and AI agent demo keyframes render")
     func lightModeAndAgentDemoRender() async throws {
         let root = FileManager.default.temporaryDirectory
