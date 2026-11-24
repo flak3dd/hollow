@@ -160,6 +160,7 @@ final class AppModel {
         fingerprints: [String: FingerprintReport] = [:],
         coherenceReports: [String: CoherenceReport] = [:],
         cookies: [String: [CookieItem]] = [:],
+        proxyTestReports: [String: ProxyTestReport] = [:],
         simulateRunningServer: Bool = false
     ) {
         self.profiles = profiles
@@ -171,6 +172,7 @@ final class AppModel {
         self.fingerprints = fingerprints
         self.coherenceReports = coherenceReports
         self.cookies = cookies
+        self.proxyTestReports = proxyTestReports
         self.workspaceDataState = .loaded
         self.selectedProfileId = profiles.first?.id
         if simulateRunningServer {

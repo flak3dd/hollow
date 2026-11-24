@@ -38,6 +38,15 @@ struct ProxiesView: View {
     private enum Field { case username, password }
     @FocusState private var focusedField: Field?
 
+    /// `initialProxyId` opens that proxy in the editor straight away (used by
+    /// render tests; the app opens the list with the editor closed).
+    init(model: AppModel, initialProxyId: String? = nil) {
+        _model = Bindable(model)
+        if let id = initialProxyId, let proxy = model.proxies.first(where: { $0.id == id }) {
+            _draft = State(initialValue: ProxyDraft(proxy: proxy))
+        }
+    }
+
     private var isDirty: Bool {
         guard let draft else { return false }
         if isNew { return draft != ProxyDraft() }
