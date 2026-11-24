@@ -3,6 +3,10 @@ import { MAC_FAQS } from "./macCopy";
 export const SITE_ORIGIN = "https://hollowbrowser.com";
 export const META_PIXEL_ID = "2185965598683269";
 export const FACEBOOK_DOMAIN_VERIFICATION = "jwm1nnehlo3f94e3zsneq61mj2d8bg";
+/** Google Tag Manager container for hollowbrowser.com (Google Ads / gtag). */
+export const GTM_CONTAINER_ID = "GTM-KDWF33G2";
+/** dataLayer event fired when a Hollow-macOS.zip download link is clicked. */
+export const MAC_DOWNLOAD_EVENT = "hollow_download";
 
 export const CANONICAL_ORIGIN = SITE_ORIGIN;
 export const CANONICAL_HOST = "hollowbrowser.com";
@@ -555,6 +559,78 @@ export function ensureFacebookTags(html: string): string {
   return out;
 }
 
+/**
+ * gtag stub first, then the official GTM bootstrap (gtm.start + gtm.js).
+ * The click listener queues the macOS download conversion before hydration,
+ * including clicks on the prerendered Hollow-macOS.zip links.
+ * Installed by ensureGoogleTag from the Vite HTML transform, prerender, and worker.
+ */
+export const GTM_HEAD_SNIPPET = `<!-- Google tag (gtag.js) -->
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+</script>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','${GTM_CONTAINER_ID}');</script>
+<!-- End Google Tag Manager -->
+<script>
+document.addEventListener("click", function (event) {
+  var node = event.target;
+  while (node && node !== document) {
+    if (node.tagName === "A") {
+      var href = node.getAttribute("href") || "";
+      var path = href.split("#")[0].split("?")[0];
+      if (
+        path === "/downloads/Hollow-macOS.zip" ||
+        path === "${SITE_ORIGIN}/downloads/Hollow-macOS.zip"
+      ) {
+        window.dataLayer = window.dataLayer || [];
+        window.dataLayer.push({ event: "${MAC_DOWNLOAD_EVENT}", platform: "macos" });
+      }
+      break;
+    }
+    node = node.parentNode;
+  }
+});
+</script>`;
+
+export const GTM_NOSCRIPT_SNIPPET = `<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=${GTM_CONTAINER_ID}"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->`;
+
+function insertHighInHead(html: string, snippet: string): string {
+  const charset = html.match(/<meta\s+charset\s*=\s*["'][^"']+["']\s*\/?>/i);
+  if (charset && charset.index !== undefined) {
+    const at = charset.index + charset[0].length;
+    return `${html.slice(0, at)}\n    ${snippet}\n${html.slice(at)}`;
+  }
+  return html.replace(/<head\b[^>]*>/i, match => `${match}\n    ${snippet}\n`);
+}
+
+function insertAfterBodyOpen(html: string, snippet: string): string {
+  if (!/<body\b[^>]*>/i.test(html)) return html;
+  return html.replace(/<body\b[^>]*>/i, match => `${match}\n    ${snippet}\n`);
+}
+
+/** Install GTM once, as high in <head> as the charset declaration allows. */
+export function ensureGoogleTag(html: string): string {
+  if (!looksLikeHtmlDocument(html)) return html;
+  let out = html;
+  if (!out.includes("googletagmanager.com/gtm.js")) {
+    out = insertHighInHead(out, GTM_HEAD_SNIPPET);
+  }
+  if (!out.includes("googletagmanager.com/ns.html")) {
+    out = insertAfterBodyOpen(out, GTM_NOSCRIPT_SNIPPET);
+  }
+  return out;
+}
+
 export function applyRouteHtml(html: string, meta: RouteSeo): string {
   if (!looksLikeHtmlDocument(html)) return html;
 
@@ -593,6 +669,7 @@ export function applyRouteHtml(html: string, meta: RouteSeo): string {
   out = upsertJsonLd(out, meta.jsonLd);
   out = replaceFallbackMain(out, meta.fallbackMain);
   out = ensureFacebookTags(out);
+  out = ensureGoogleTag(out);
   return out;
 }
 

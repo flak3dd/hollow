@@ -21,6 +21,7 @@ import {
   absoluteAssetUrl,
   canonicalUrl,
   ensureFacebookTags,
+  ensureGoogleTag,
   type PageMeta,
 } from "@shared/seo";
 
@@ -236,5 +237,5 @@ export function applyDocumentShell(
       ""
     );
   }
-  return ensureFacebookTags(html);
+  return ensureGoogleTag(ensureFacebookTags(html));
 }
