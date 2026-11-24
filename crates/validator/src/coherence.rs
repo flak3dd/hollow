@@ -193,6 +193,26 @@ pub enum GeoLocaleAlignment {
     MismatchOrLeak,
 }
 
+/// One concrete configuration or hygiene finding surfaced in the short audit report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CoherenceAuditFinding {
+    /// Stable finding identifier (e.g. `proxy_required_disabled`, `os_webgl_mismatch`).
+    pub id: String,
+    /// Domain category: `network`, `geo`, `browser`, `entropy`, `storage`.
+    pub category: String,
+    /// Severity level: `fatal`, `warning`, or `info`.
+    pub severity: String,
+    /// Short title for scannable audit reports.
+    pub title: String,
+    /// Concise explanation of what was observed.
+    pub detail: String,
+    /// True when Hollow's Quick Fix can automatically repair this setting safely.
+    pub auto_fixable: bool,
+    /// Human-readable description of the automatic fix that will be applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_action: Option<String>,
+}
+
 /// Complete input to the pure [`evaluate_coherence`] scorer.
 #[derive(Debug, Clone, Default)]
 pub struct CoherenceInput {
@@ -224,6 +244,8 @@ pub struct CoherenceInput {
     /// Card-term multiplier already resolved upstream (e.g. `0.0` if a red-banded
     /// card must not be submitted at all). `None` = derive internally from the gates.
     pub card_term_override: Option<f64>,
+    /// Structured static/hygiene findings gathered before scoring.
+    pub audit_findings: Vec<CoherenceAuditFinding>,
 }
 
 /// Complete output of the 4-Pillar, 10-Gate Multiplicative Coherence Engine.
@@ -245,6 +267,15 @@ pub struct CoherenceReport {
     pub live_cdp_included: bool,
     /// Explicit honest framing reminder for UIs and API consumers.
     pub disclaimer: String,
+    /// Structured hygiene & browser configuration findings (ordered worst-first).
+    #[serde(default)]
+    pub audit_findings: Vec<CoherenceAuditFinding>,
+    /// Count of findings that can be automatically repaired via Quick Fix.
+    #[serde(default)]
+    pub auto_fixable_count: usize,
+    /// Concise, human-readable executive audit report summarizing score, issues, and fixes.
+    #[serde(default)]
+    pub short_report: String,
 }
 
 /// Identifies whether a cookie name belongs to a known WAF / bot-management clearance system.
@@ -740,6 +771,90 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
     let score = round2((additive_baseline * gate_product * card_term).clamp(0.0, 100.0));
     let band = CoherenceBand::from_score(score);
 
+    // Combine caller-provided static findings with storage/workspace/live findings.
+    let mut audit_findings = input.audit_findings.clone();
+    let mut seen_ids: HashSet<String> = audit_findings.iter().map(|f| f.id.clone()).collect();
+
+    if stale_waf > 0 && seen_ids.insert("stale_waf_tokens".into()) {
+        audit_findings.push(CoherenceAuditFinding {
+            id: "stale_waf_tokens".into(),
+            category: "storage".into(),
+            severity: "fatal".into(),
+            title: "Stale cross-IP WAF clearance tokens".into(),
+            detail: format!(
+                "{stale_waf} WAF clearance cookie(s) appear bound to a prior egress IP and risk replay blocks."
+            ),
+            auto_fixable: true,
+            fix_action: Some(
+                "Selectively purge stale WAF clearance tokens while preserving site login cookies."
+                    .into(),
+            ),
+        });
+    }
+    if input.workspace_collision.has_collision() && seen_ids.insert("workspace_ip_collision".into())
+    {
+        let ep = input
+            .workspace_collision
+            .shared_endpoint
+            .as_deref()
+            .unwrap_or("shared exit");
+        let others = input.workspace_collision.colliding_profiles.join(", ");
+        audit_findings.push(CoherenceAuditFinding {
+            id: "workspace_ip_collision".into(),
+            category: "network".into(),
+            severity: "fatal".into(),
+            title: "Workspace exit IP collision".into(),
+            detail: format!("Exit ({ep}) is shared with: {others}."),
+            auto_fixable: false,
+            fix_action: None,
+        });
+    }
+    if let Some(rep) = &input.live_report {
+        for f in &rep.findings {
+            let fid = format!("live_{}", f.check);
+            if matches!(f.severity, Severity::Fatal | Severity::Warning)
+                && seen_ids.insert(fid.clone())
+            {
+                audit_findings.push(CoherenceAuditFinding {
+                    id: fid,
+                    category: "browser".into(),
+                    severity: match f.severity {
+                        Severity::Fatal => "fatal".into(),
+                        Severity::Warning => "warning".into(),
+                        Severity::Info => "info".into(),
+                    },
+                    title: format!("Live CDP: {}", f.check.replace(['_', '.'], " ")),
+                    detail: f.summary.clone(),
+                    auto_fixable: matches!(
+                        f.check.as_str(),
+                        "webdriver"
+                            | "headless_ua"
+                            | "webgl_software"
+                            | "webgl_os_mismatch"
+                            | "platform_ua_mismatch"
+                    ),
+                    fix_action: f.remedy.clone(),
+                });
+            }
+        }
+    }
+
+    audit_findings.sort_by_key(|f| match f.severity.as_str() {
+        "fatal" => 0u8,
+        "warning" => 1u8,
+        _ => 2u8,
+    });
+
+    let auto_fixable_count = audit_findings.iter().filter(|f| f.auto_fixable).count();
+    let short_report = build_short_report(
+        score,
+        band,
+        &gates,
+        &audit_findings,
+        auto_fixable_count,
+        input.live_report.is_some(),
+    );
+
     CoherenceReport {
         score,
         band,
@@ -759,7 +874,60 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
         disclaimer:
             "Diagnostic coherence and hygiene score only—not a guarantee of anonymity or evasion."
                 .into(),
+        audit_findings,
+        auto_fixable_count,
+        short_report,
     }
+}
+
+fn build_short_report(
+    score: f64,
+    band: CoherenceBand,
+    gates: &[CoherenceGate],
+    findings: &[CoherenceAuditFinding],
+    auto_fixable_count: usize,
+    live_cdp: bool,
+) -> String {
+    let band_label = match band {
+        CoherenceBand::Ready => "READY",
+        CoherenceBand::Caution => "CAUTION",
+        CoherenceBand::Veto => "VETO",
+    };
+    let mode = if live_cdp {
+        "Live CDP + Offline"
+    } else {
+        "Offline Pre-Launch"
+    };
+    let veto_gates = gates
+        .iter()
+        .filter(|g| g.status == GateStatus::Veto)
+        .count();
+    let caution_gates = gates
+        .iter()
+        .filter(|g| g.status == GateStatus::Caution)
+        .count();
+    let fatal_count = findings.iter().filter(|f| f.severity == "fatal").count();
+    let warn_count = findings.iter().filter(|f| f.severity == "warning").count();
+
+    if findings.is_empty() && veto_gates == 0 && caution_gates == 0 {
+        return format!(
+            "{score:.1}/100 ({band_label} · {mode}) — All 10 coherence gates passed with no configuration or hygiene contradictions detected."
+        );
+    }
+
+    let mut summary = format!(
+        "{score:.1}/100 ({band_label} · {mode}) — {fatal_count} fatal, {warn_count} warning(s) across {veto_gates} veto / {caution_gates} caution gate(s)."
+    );
+    let top_titles: Vec<&str> = findings.iter().take(3).map(|f| f.title.as_str()).collect();
+    if !top_titles.is_empty() {
+        summary.push_str(&format!(" Top issues: {}.", top_titles.join("; ")));
+    }
+    if auto_fixable_count > 0 {
+        summary.push_str(&format!(
+            " {auto_fixable_count} issue(s) can be repaired automatically with Quick Fix."
+        ));
+    }
+    summary
 }
 
 /// Locates Chromium's `Cookies` SQLite database inside a profile's `user_data_dir`.

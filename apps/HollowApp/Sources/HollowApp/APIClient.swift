@@ -199,11 +199,20 @@ struct APIClient: Sendable {
         )
     }
 
-    /// Runs the 4-Pillar, 7-Gate Multiplicative Coherence & Hygiene Audit (works offline & live).
+    /// Runs the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit (works offline & live).
     func coherenceAudit(profileId: String) async throws -> CoherenceReport {
         try await send(
             path: "/profiles/\(profileId)/coherence",
             method: "GET",
+            body: Optional<Data>.none
+        )
+    }
+
+    /// Automatically repairs auto-fixable browser coherence & hygiene settings and returns the refreshed report.
+    func fixCoherence(profileId: String) async throws -> CoherenceFixResult {
+        try await send(
+            path: "/profiles/\(profileId)/coherence/fix",
+            method: "POST",
             body: Optional<Data>.none
         )
     }

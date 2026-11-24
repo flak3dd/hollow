@@ -72,6 +72,8 @@ final class AppModel {
     private(set) var checkingFingerprint: Set<String> = []
     private(set) var coherenceReports: [String: CoherenceReport] = [:]
     private(set) var checkingCoherence: Set<String> = []
+    private(set) var fixingCoherence: Set<String> = []
+    private(set) var lastCoherenceFixes: [String: CoherenceFixResult] = [:]
     private(set) var purgingWafTokens: Set<String> = []
 
     /// Cookies loaded from a running profile, and which profiles have a load
@@ -864,7 +866,7 @@ final class AppModel {
         }
     }
 
-    /// Runs the 4-Pillar, 7-Gate Multiplicative Coherence & Hygiene Audit (works offline & live).
+    /// Runs the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit (works offline & live).
     func auditCoherence(profileId: String) async {
         guard let api = server.api else { return }
         checkingCoherence.insert(profileId)
@@ -874,6 +876,35 @@ final class AppModel {
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             banner = Banner(level: .failure, text: "Could not run coherence audit: \(message)")
+        }
+    }
+
+    /// Automatically updates browser config settings to repair auto-fixable coherence & hygiene findings.
+    @discardableResult
+    func fixCoherence(profileId: String) async -> CoherenceFixResult? {
+        guard let api = server.api else { return nil }
+        fixingCoherence.insert(profileId)
+        defer { fixingCoherence.remove(profileId) }
+        do {
+            let result = try await api.fixCoherence(profileId: profileId)
+            if let idx = profiles.firstIndex(where: { $0.id == result.profile.id }) {
+                profiles[idx] = result.profile
+            }
+            coherenceReports[profileId] = result.report
+            lastCoherenceFixes[profileId] = result
+            let count = result.appliedFixes.count
+            let restartHint = running[profileId] != nil ? " Restart the browser to apply launch settings." : ""
+            banner = Banner(
+                level: .success,
+                text: count == 0
+                    ? "No auto-fixable browser config changes needed (\(String(format: "%.1f", result.afterScore))/100)."
+                    : "Quick Fix applied \(count) update(s): score \(String(format: "%.1f", result.beforeScore)) → \(String(format: "%.1f", result.afterScore)).\(restartHint)"
+            )
+            return result
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            banner = Banner(level: .failure, text: "Could not apply Quick Fix: \(message)")
+            return nil
         }
     }
 

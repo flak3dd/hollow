@@ -231,50 +231,16 @@ struct ProfileDetailView: View {
     }
 
     private func profileTabs(draft: ProfileDraft) -> some View {
-        ScrollViewReader { reader in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(subnavItems(draft: draft), id: \.tab) { item in
-                        let selected = tab == item.tab
-                        Button {
-                            tab = item.tab
-                        } label: {
-                            HStack(spacing: 6) {
-                                if let icon = item.icon {
-                                    Image(systemName: icon)
-                                        .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                                        .foregroundStyle(selected ? Palette.accent : Palette.textDim)
-                                }
-                                Text(item.title)
-                                    .font(Typo.small.weight(selected ? .semibold : .medium))
-                                    .foregroundStyle(selected ? Palette.text : Palette.textDim)
-                                if let badge = item.badge {
-                                    PillBadge(text: badge, tint: item.badgeTint)
-                                }
-                            }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 8)
-                            .background(selected ? Palette.elevated : Color.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(alignment: .bottom) {
-                                Rectangle()
-                                    .fill(Palette.accent)
-                                    .frame(height: 2)
-                                    .opacity(selected ? 1 : 0)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(tabAccessibilityLabel(item))
-                        .accessibilityAddTraits(selected ? [.isSelected] : [])
-                        .id(item.tab)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-            }
-            .onChange(of: tab) { _, selected in reader.scrollTo(selected, anchor: .center) }
+        HStack(spacing: 10) {
+            DropdownTabSelector(
+                items: subnavItems(draft: draft),
+                selection: $tab,
+                accessibilityLabel: tabAccessibilityLabel
+            )
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
         .background(Palette.panel)
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
     }
@@ -320,18 +286,30 @@ struct ProfileDetailView: View {
                     switch tab {
                     case .overview:
                         footprintSummaryCard(draft: draft)
-                        identityCard(draft: draft)
-                        attachmentsAndNetworkCard(draft: draft)
-                        advancedCard(profile: profile)
-                        identifiersCard(profile: profile)
+                        TwoColumnRow {
+                            identityCard(draft: draft)
+                        } trailing: {
+                            attachmentsAndNetworkCard(draft: draft)
+                        }
+                        TwoColumnRow {
+                            advancedCard(profile: profile)
+                        } trailing: {
+                            identifiersCard(profile: profile)
+                        }
                     case .agent:
                         ProfileAgentPane(model: model, profileId: profileId)
                     case .browser:
                         hardwareFootprintCard(draft: draft)
-                        userAgentCard(draft: draft)
-                        windowCard(draft: draft)
-                        browserCard(draft: draft)
-                        extensionsCard(draft: draft)
+                        TwoColumnRow {
+                            userAgentCard(draft: draft)
+                        } trailing: {
+                            windowCard(draft: draft)
+                        }
+                        TwoColumnRow {
+                            browserCard(draft: draft)
+                        } trailing: {
+                            extensionsCard(draft: draft)
+                        }
                     case .cookies:
                         // Closures remain gated on CookiesBackend.ready so a
                         // temporary flip to false cannot fire network calls.
@@ -383,8 +361,17 @@ struct ProfileDetailView: View {
                             onOpenBrowserSettings: { tab = .browser },
                             coherence: model.coherenceReports[profileId],
                             isCheckingCoherence: model.checkingCoherence.contains(profileId),
+                            isFixingCoherence: model.fixingCoherence.contains(profileId),
+                            lastCoherenceFix: model.lastCoherenceFixes[profileId],
                             isPurgingWaf: model.purgingWafTokens.contains(profileId),
                             onAuditCoherence: { Task { await model.auditCoherence(profileId: profileId) } },
+                            onFixCoherence: {
+                                Task {
+                                    if let fixed = await model.fixCoherence(profileId: profileId) {
+                                        draft.wrappedValue = ProfileDraft(profile: fixed.profile)
+                                    }
+                                }
+                            },
                             onPurgeWafTokens: { Task { await model.purgeWafTokens(profileId: profileId) } }
                         )
                     }
@@ -951,62 +938,52 @@ struct ProfileDetailView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("DEVICE BLUEPRINTS")
+                        Text("DEVICE BLUEPRINT")
                             .font(Typo.monoSmall)
                             .foregroundStyle(Palette.textFaint)
 
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(HardwareFootprintPreset.all) { preset in
-                                    let isSelected = s.userAgent == preset.userAgent
-                                        && s.webglRenderer == preset.webglRenderer
-                                        && s.hardwareConcurrency == preset.hardwareConcurrency
-                                    Button {
-                                        var updated = draft.wrappedValue
-                                        preset.apply(
-                                            to: &updated.settings,
-                                            geometry: &updated.geometry
-                                        )
-                                        draft.wrappedValue = updated
-                                    } label: {
-                                        HStack(spacing: 6) {
-                                            Image(systemName: preset.icon)
-                                                .font(.system(size: 11))
-                                            Text("\(preset.platform) · \(preset.name)")
-                                                .font(Typo.small)
-                                            if isSelected {
-                                                Image(systemName: "checkmark")
-                                                    .font(.system(size: 9, weight: .bold))
-                                            }
-                                        }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                    }
-                                    .buttonStyle(SlabButtonStyle(
-                                        tint: isSelected ? Palette.accent : Palette.textDim
-                                    ))
+                        Picker(
+                            "Device blueprint",
+                            selection: Binding(
+                                get: {
+                                    let s = draft.wrappedValue.settings
+                                    return HardwareFootprintPreset.all.first { preset in
+                                        s.userAgent == preset.userAgent
+                                            && s.webglRenderer == preset.webglRenderer
+                                            && s.hardwareConcurrency == preset.hardwareConcurrency
+                                    }?.id ?? "__custom"
+                                },
+                                set: { next in
+                                    guard let preset = HardwareFootprintPreset.all.first(where: { $0.id == next }) else { return }
+                                    var updated = draft.wrappedValue
+                                    preset.apply(
+                                        to: &updated.settings,
+                                        geometry: &updated.geometry
+                                    )
+                                    draft.wrappedValue = updated
                                 }
+                            )
+                        ) {
+                            ForEach(HardwareFootprintPreset.all) { preset in
+                                Text("\(preset.platform) · \(preset.name)").tag(preset.id)
                             }
-                            .padding(.vertical, 2)
+                            Text("Custom").tag("__custom")
                         }
+                        .labelsHidden()
+                        .tint(Palette.accent)
+                        .frame(maxWidth: 340)
+                        .accessibilityLabel("Device blueprint")
                     }
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
-                    HStack(spacing: 18) {
+                    TwoColumnRow(spacing: 18) {
                         let coreChoices: [Int?] = {
                             if let cur = draft.wrappedValue.settings.hardwareConcurrency,
                                !Self.cpuCoreOptions.contains(where: { $0 == cur }) {
                                 return Self.cpuCoreOptions + [cur]
                             }
                             return Self.cpuCoreOptions
-                        }()
-                        let ramChoices: [Int?] = {
-                            if let cur = draft.wrappedValue.settings.deviceMemory,
-                               !Self.deviceMemoryOptions.contains(where: { $0 == cur }) {
-                                return Self.deviceMemoryOptions + [cur]
-                            }
-                            return Self.deviceMemoryOptions
                         }()
                         FieldRow(label: "CPU cores") {
                             Picker("CPU cores", selection: draft.settings.hardwareConcurrency) {
@@ -1022,6 +999,14 @@ struct ProfileDetailView: View {
                             .tint(Palette.accent)
                             .frame(width: 150)
                         }
+                    } trailing: {
+                        let ramChoices: [Int?] = {
+                            if let cur = draft.wrappedValue.settings.deviceMemory,
+                               !Self.deviceMemoryOptions.contains(where: { $0 == cur }) {
+                                return Self.deviceMemoryOptions + [cur]
+                            }
+                            return Self.deviceMemoryOptions
+                        }()
                         FieldRow(label: "Device RAM") {
                             Picker("Device RAM", selection: draft.settings.deviceMemory) {
                                 ForEach(ramChoices, id: \.self) { mem in
@@ -1038,12 +1023,13 @@ struct ProfileDetailView: View {
                         }
                     }
 
-                    HStack(spacing: 18) {
+                    TwoColumnRow(spacing: 18) {
                         FieldRow(label: "Screen width") {
                             IntField(value: draft.settings.screenWidth)
                                 .frame(width: 96)
                                 .accessibilityLabel("Screen width")
                         }
+                    } trailing: {
                         FieldRow(label: "Screen height") {
                             IntField(value: draft.settings.screenHeight)
                                 .frame(width: 96)
@@ -1228,48 +1214,59 @@ struct ProfileDetailView: View {
             SectionLabel(text: "Window")
             Card {
                 VStack(alignment: .leading, spacing: 11) {
-                    HStack(spacing: 6) {
-                        Text("PRESETS")
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
-                            .padding(.trailing, 4)
-                        ForEach(Self.resolutionPresets, id: \.label) { preset in
-                            let isSelected = draft.wrappedValue.geometry.maxWidth == preset.width
-                                && draft.wrappedValue.geometry.maxHeight == preset.height
-                            Button(preset.label) {
-                                var updated = draft.wrappedValue
-                                updated.geometry.maxWidth = preset.width
-                                updated.geometry.maxHeight = preset.height
-                                if preset.width == nil {
-                                    updated.geometry.minWidth = nil
-                                    updated.geometry.minHeight = nil
+                    FieldRow(label: "Preset") {
+                        Picker(
+                            "Resolution preset",
+                            selection: Binding(
+                                get: {
+                                    Self.resolutionPresets.first { preset in
+                                        draft.wrappedValue.geometry.maxWidth == preset.width
+                                            && draft.wrappedValue.geometry.maxHeight == preset.height
+                                    }?.label ?? "Custom"
+                                },
+                                set: { next in
+                                    guard let preset = Self.resolutionPresets.first(where: { $0.label == next }) else { return }
+                                    var updated = draft.wrappedValue
+                                    updated.geometry.maxWidth = preset.width
+                                    updated.geometry.maxHeight = preset.height
+                                    if preset.width == nil {
+                                        updated.geometry.minWidth = nil
+                                        updated.geometry.minHeight = nil
+                                    }
+                                    draft.wrappedValue = updated
                                 }
-                                draft.wrappedValue = updated
+                            )
+                        ) {
+                            ForEach(Self.resolutionPresets, id: \.label) { preset in
+                                Text(preset.label).tag(preset.label)
                             }
-                            .buttonStyle(SlabButtonStyle(
-                                tint: isSelected ? Palette.accent : Palette.textDim,
-                                filled: isSelected
-                            ))
+                            Text("Custom").tag("Custom")
                         }
+                        .labelsHidden()
+                        .tint(Palette.accent)
+                        .frame(width: 190)
+                        .accessibilityLabel("Resolution preset")
                     }
-                    HStack(spacing: 18) {
+                    TwoColumnRow(spacing: 18) {
                         FieldRow(label: "Max width") {
                             IntField(value: draft.geometry.maxWidth)
                                 .frame(width: 96)
                                 .accessibilityLabel("Maximum window width")
                         }
+                    } trailing: {
                         FieldRow(label: "Max height") {
                             IntField(value: draft.geometry.maxHeight)
                                 .frame(width: 96)
                                 .accessibilityLabel("Maximum window height")
                         }
                     }
-                    HStack(spacing: 18) {
+                    TwoColumnRow(spacing: 18) {
                         FieldRow(label: "Min width") {
                             IntField(value: draft.geometry.minWidth)
                                 .frame(width: 96)
                                 .accessibilityLabel("Minimum window width")
                         }
+                    } trailing: {
                         FieldRow(label: "Min height") {
                             IntField(value: draft.geometry.minHeight)
                                 .frame(width: 96)

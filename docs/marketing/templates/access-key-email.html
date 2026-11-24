@@ -1,5 +1,6 @@
 <!doctype html>
 <html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -7,8 +8,20 @@
   <meta name="supported-color-schemes" content="dark light" />
   <title>{{subject | default: "Your Hollow Access Key — Unlock Unlimited Custom Anti-Detect Configs"}}</title>
   <style>
-    :root { color-scheme: dark light; supported-color-schemes: dark light; }
-    body, table, td, p, a { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+    :root {
+      color-scheme: dark light;
+      supported-color-schemes: dark light;
+    }
+
+    body,
+    table,
+    td,
+    p,
+    a {
+      -webkit-text-size-adjust: 100%;
+      -ms-text-size-adjust: 100%;
+    }
+
     body {
       margin: 0 !important;
       padding: 0 !important;
@@ -16,7 +29,13 @@
       color: #eef1ff;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif;
     }
-    .wrapper { width: 100%; background-color: #060913; padding: 36px 14px; }
+
+    .wrapper {
+      width: 100%;
+      background-color: #060913;
+      padding: 36px 14px;
+    }
+
     .container {
       width: 100%;
       max-width: 600px;
@@ -26,6 +45,7 @@
       border-radius: 18px;
       overflow: hidden;
     }
+
     .top-banner {
       background: linear-gradient(90deg, #1d2b5e 0%, #31448f 100%);
       border-bottom: 1px solid #3f55ad;
@@ -37,6 +57,7 @@
       text-transform: uppercase;
       color: #d0d7ff;
     }
+
     .eyebrow {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 11px;
@@ -44,6 +65,7 @@
       text-transform: uppercase;
       color: #8f9bff;
     }
+
     .h1 {
       margin: 14px 0 12px 0;
       font-size: 31px;
@@ -52,12 +74,14 @@
       letter-spacing: -0.02em;
       color: #ffffff;
     }
+
     .lead {
       margin: 0 0 22px 0;
       font-size: 15px;
       line-height: 1.62;
       color: #b8c2e3;
     }
+
     .key-vault {
       background-color: #080d1d;
       border: 1.5px solid #5b6cff;
@@ -65,6 +89,7 @@
       padding: 22px 22px 18px 22px;
       margin-bottom: 24px;
     }
+
     .key-box {
       background-color: #111a3a;
       border: 1px dashed #4d5fd1;
@@ -81,11 +106,13 @@
       -webkit-user-select: all;
       user-select: all;
     }
+
     .key-meta {
       font-size: 12px;
       line-height: 1.55;
       color: #96a2cc;
     }
+
     .cta-primary {
       display: inline-block;
       background-color: #5b6cff;
@@ -96,6 +123,7 @@
       padding: 14px 26px;
       border-radius: 999px;
     }
+
     .cta-secondary {
       display: inline-block;
       color: #a8b3ff !important;
@@ -104,6 +132,7 @@
       font-weight: 600;
       padding: 14px 16px;
     }
+
     .step-card {
       background-color: #111933;
       border: 1px solid #23325e;
@@ -111,6 +140,7 @@
       padding: 16px 18px;
       margin-bottom: 10px;
     }
+
     .step-num {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 11px;
@@ -118,18 +148,21 @@
       color: #7d8bff;
       letter-spacing: 0.08em;
     }
+
     .step-title {
       margin: 4px 0 4px 0;
       font-size: 15px;
       font-weight: 600;
       color: #f4f6ff;
     }
+
     .step-desc {
       margin: 0;
       font-size: 13px;
       line-height: 1.56;
       color: #aab5da;
     }
+
     .security-note {
       margin-top: 20px;
       padding: 14px 16px;
@@ -140,6 +173,7 @@
       line-height: 1.55;
       color: #9aa5cb;
     }
+
     .footer {
       background-color: #080c19;
       border-top: 1px solid #1b2442;
@@ -148,18 +182,38 @@
       line-height: 1.6;
       color: #7882a8;
     }
-    .footer a { color: #9ba6ff; text-decoration: underline; }
+
+    .footer a {
+      color: #9ba6ff;
+      text-decoration: underline;
+    }
+
     @media only screen and (max-width: 620px) {
-      .pad-main { padding: 24px 18px !important; }
-      .footer { padding-left: 18px !important; padding-right: 18px !important; }
-      .h1 { font-size: 25px !important; }
-      .key-box { font-size: 15px !important; padding: 14px 12px !important; }
+      .pad-main {
+        padding: 24px 18px !important;
+      }
+
+      .footer {
+        padding-left: 18px !important;
+        padding-right: 18px !important;
+      }
+
+      .h1 {
+        font-size: 25px !important;
+      }
+
+      .key-box {
+        font-size: 15px !important;
+        padding: 14px 12px !important;
+      }
     }
   </style>
 </head>
+
 <body>
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
-    {{preheader | default: "Your Hollow Access Key is inside. Activate your anti-detect workspace and craft your first custom browser config."}}&#8199;&#65279;&#847;
+    {{preheader | default: "Your Hollow Access Key is inside. Activate your anti-detect workspace and craft your first
+    custom browser config."}}&#8199;&#65279;&#847;
   </div>
 
   <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="wrapper">
@@ -176,7 +230,8 @@
           <!-- Main Body -->
           <tr>
             <td class="pad-main" style="padding: 28px 32px 28px 32px;">
-              <div style="font-size: 20px; font-weight: 700; color: #f7f9ff; letter-spacing: -0.03em; margin-bottom: 18px;">
+              <div
+                style="font-size: 20px; font-weight: 700; color: #f7f9ff; letter-spacing: -0.03em; margin-bottom: 18px;">
                 hollow<span style="color: #5b6cff;">.</span>
               </div>
 
@@ -184,7 +239,9 @@
               <h1 class="h1">Your Hollow Access Key is ready.</h1>
               <p class="lead">
                 Hello {{customer_name | default: "there"}},<br /><br />
-                Your <strong>{{product_name | default: "Hollow Anti-Detect Browser"}}</strong> license is active. Copy your access key below to unlock unlimited customisable browser configs, hardware/WebGL spoofing, seeded noise, cookie staging, and AI automation.
+                Your <strong>{{product_name | default: "Hollow Anti-Detect Browser"}}</strong> license is active. Copy
+                your access key below to unlock unlimited customisable browser configs, hardware/WebGL spoofing, seeded
+                noise, cookie staging, and AI automation.
               </p>
 
               <!-- Access Key Vault -->
@@ -192,7 +249,8 @@
                 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
                   <tr>
                     <td class="eyebrow">PERSONAL WORKSPACE ACCESS KEY</td>
-                    <td align="right" style="font-family: ui-monospace, Menlo, monospace; font-size: 11px; font-weight: 600; color: #5eead4;">
+                    <td align="right"
+                      style="font-family: ui-monospace, Menlo, monospace; font-size: 11px; font-weight: 600; color: #5eead4;">
                       &#9679; ACTIVE LICENSE
                     </td>
                   </tr>
@@ -201,8 +259,10 @@
                 <div class="key-box">{{access_key}}</div>
 
                 <div class="key-meta">
-                  Licensed to <strong>{{customer_email}}</strong> &middot; Plan: <strong>{{plan_label | default: "Unlimited Local Configs · US$9.99/mo"}}</strong><br />
-                  Save this key for your records and account portal. Current Hollow desktop builds launch directly without a license-key prompt while subscription gating is finalized.
+                  Licensed to <strong>{{customer_email}}</strong> &middot; Plan: <strong>{{plan_label | default:
+                    "Unlimited Local Configs · US$9.99/mo"}}</strong><br />
+                  Save this key for your records and account portal. Current Hollow desktop builds launch directly
+                  without a license-key prompt while subscription gating is finalized.
                 </div>
               </div>
 
@@ -219,13 +279,17 @@
               </table>
 
               <!-- 3-Minute Custom Config Quickstart -->
-              <div class="eyebrow" style="margin-bottom: 12px;">CRAFT YOUR FIRST CUSTOM ANTI-DETECT CONFIG IN 3 MINUTES</div>
+              <div class="eyebrow" style="margin-bottom: 12px;">CRAFT YOUR FIRST CUSTOM ANTI-DETECT CONFIG IN 3 MINUTES
+              </div>
 
               <div class="step-card">
                 <div class="step-num">STEP 01 / INSTALL YOUR WORKSPACE</div>
                 <p class="step-title">Install Hollow on macOS or Windows</p>
                 <p class="step-desc">
-                  On macOS, drag <strong>Hollow.app</strong> into Applications and verify the top bar shows <strong>Server Running</strong> (if macOS Gatekeeper asks on first open, right-click &rarr; Open). On Windows, extract the portable ZIP and run <code style="font-family: ui-monospace, Menlo, monospace; font-size: 0.92em; background: #182348; color: #dbe2ff; padding: 1px 5px; border-radius: 4px;">start-hollow.bat</code>.
+                  On macOS, drag <strong>Hollow.app</strong> into Applications and verify the top bar shows
+                  <strong>Server Running</strong> (if macOS Gatekeeper asks on first open, right-click &rarr; Open). On
+                  Windows, extract the portable ZIP and run <code
+                    style="font-family: ui-monospace, Menlo, monospace; font-size: 0.92em; background: #182348; color: #dbe2ff; padding: 1px 5px; border-radius: 4px;">start-hollow.bat</code>.
                 </p>
               </div>
 
@@ -233,7 +297,9 @@
                 <div class="step-num">STEP 02 / CUSTOMISE YOUR FINGERPRINT CONFIG</div>
                 <p class="step-title">Press &#8984;N to build a unique browser identity</p>
                 <p class="step-desc">
-                  Select a 1-click crowd-blending blueprint (Windows, macOS, Linux, or Android) or customize every parameter individually: User-Agent &amp; Client Hints, WebGL GPU vendor/renderer, CPU cores, RAM, screen dimensions, and a persistent 64-bit Canvas/Audio/ClientRects noise seed.
+                  Select a 1-click crowd-blending blueprint (Windows, macOS, Linux, or Android) or customize every
+                  parameter individually: User-Agent &amp; Client Hints, WebGL GPU vendor/renderer, CPU cores, RAM,
+                  screen dimensions, and a persistent 64-bit Canvas/Audio/ClientRects noise seed.
                 </p>
               </div>
 
@@ -241,13 +307,19 @@
                 <div class="step-num">STEP 03 / BIND PROXY, GEO &amp; COOKIES — THEN LAUNCH</div>
                 <p class="step-title">Lock your route, drop in cookies &amp; go live</p>
                 <p class="step-desc">
-                  Attach a dedicated HTTP or SOCKS5h proxy (with optional <strong>Require Proxy</strong> lock), pair a city Geo Identity, stage any Netscape <code style="font-family: ui-monospace, Menlo, monospace; font-size: 0.92em; background: #182348; color: #dbe2ff; padding: 1px 5px; border-radius: 4px;">cookies.txt</code> or JSON session file, and launch into a completely isolated window—or automate via AI &amp; 65 MCP tools.
+                  Attach a dedicated HTTP or SOCKS5h proxy (with optional <strong>Require Proxy</strong> lock), pair a
+                  city Geo Identity, stage any Netscape <code
+                    style="font-family: ui-monospace, Menlo, monospace; font-size: 0.92em; background: #182348; color: #dbe2ff; padding: 1px 5px; border-radius: 4px;">cookies.txt</code>
+                  or JSON session file, and launch into a completely isolated window—or automate via AI &amp; 63 MCP
+                  tools.
                 </p>
               </div>
 
               <!-- Key Security Notice -->
               <div class="security-note">
-                <strong style="color: #e2e8ff;">Local-First Security:</strong> Keep your Access Key private. All of your custom anti-detect configs, encrypted staged cookie jars, and Keychain-sealed proxy credentials stay strictly on your own disk—Hollow never uploads your profiles to the cloud.
+                <strong style="color: #e2e8ff;">Local-First Security:</strong> Keep your Access Key private. All of your
+                custom anti-detect configs, encrypted staged cookie jars, and Keychain-sealed proxy credentials stay
+                strictly on your own disk—Hollow never uploads your profiles to the cloud.
               </div>
             </td>
           </tr>
@@ -256,7 +328,8 @@
           <tr>
             <td class="footer">
               <p style="margin: 0 0 8px 0;">
-                Need to rotate your key or want tips tuning custom WebGL/fingerprint configs? Reply directly to this email for priority engineering support.
+                Need to rotate your key or want tips tuning custom WebGL/fingerprint configs? Reply directly to this
+                email for priority engineering support.
               </p>
               <p style="margin: 0 0 6px 0;">
                 License fulfilment for {{customer_email}} &middot; &copy; 2026 Hollow &middot;
@@ -270,4 +343,5 @@
     </tr>
   </table>
 </body>
+
 </html>

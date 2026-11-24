@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hollow Browser — Midnight Atlas Social Media Card Deck</title>
+  <style>
+    :root {
+      --bg: #050711;
+      --void: #060913;
+      --card: #0c1224;
+      --inset: #080d1b;
+      --border: #22305a;
+      --accent: #7c9cff;
+      --accent-strong: #5b79f2;
+      --mint: #7ef2d4;
+      --amber: #f5b971;
+      --coral: #f27474;
+      --text: #eef1ff;
+      --muted: #98a4cc;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 40px 28px 80px;
+      background: radial-gradient(circle at 18% 0%, #111b3a 0%, #050711 55%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    }
+    .toolbar {
+      max-width: 1240px;
+      margin: 0 auto 36px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 18px 22px;
+      background: rgba(12, 18, 36, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+    }
+    .toolbar h1 {
+      margin: 0;
+      font-size: 18px;
+      letter-spacing: -0.02em;
+    }
+    .toolbar p {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .badge-mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(124, 156, 255, 0.14);
+      border: 1px solid rgba(124, 156, 255, 0.35);
+      color: #b7c6ff;
+    }
+    .section-title {
+      max-width: 1240px;
+      margin: 44px auto 18px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+    .grid {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 28px;
+    }
+    .slide-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .slide-meta {
+      display: flex;
+      justify-content: space-between;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .card-square {
+      aspect-ratio: 1 / 1;
+      background:
+        radial-gradient(circle at 82% 14%, rgba(91, 121, 242, 0.24), transparent 46%),
+        radial-gradient(circle at 14% 88%, rgba(126, 242, 212, 0.10), transparent 42%),
+        var(--void);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 34px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      position: relative;
+      overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+    .card-wide {
+      grid-column: 1 / -1;
+      aspect-ratio: 1200 / 630;
+      max-height: 540px;
+      background:
+        radial-gradient(circle at 76% 30%, rgba(91, 121, 242, 0.28), transparent 48%),
+        radial-gradient(circle at 18% 85%, rgba(126, 242, 212, 0.10), transparent 45%),
+        var(--void);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 46px 52px;
+      display: grid;
+      grid-template-columns: 1.2fr 0.85fr;
+      gap: 36px;
+      align-items: center;
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.6);
+    }
+    .brand-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-left img {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+    }
+    .brand-name {
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .slide-num {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .headline {
+      font-size: 32px;
+      line-height: 1.12;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      margin: 14px 0 12px;
+      color: #ffffff;
+    }
+    .headline span { color: var(--accent); }
+    .headline .mint { color: var(--mint); }
+    .sub {
+      margin: 0;
+      font-size: 15px;
+      line-height: 1.55;
+      color: #b7c2e5;
+    }
+    .telemetry-box {
+      background: rgba(8, 13, 27, 0.92);
+      border: 1px solid #263768;
+      border-radius: 14px;
+      padding: 16px 18px;
+      margin-top: 18px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+    }
+    .t-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 0;
+      border-bottom: 1px solid #162140;
+    }
+    .t-row:last-child { border-bottom: none; }
+    .t-k { color: #7e8db8; }
+    .t-v { color: #eef2ff; font-weight: 600; }
+    .t-v.mint { color: var(--mint); }
+    .t-v.coral { color: var(--coral); }
+    .t-v.amber { color: var(--amber); }
+    .footer-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 14px;
+      border-top: 1px solid rgba(124, 156, 255, 0.16);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .pill-live {
+      background: rgba(126, 242, 212, 0.14);
+      border: 1px solid rgba(126, 242, 212, 0.42);
+      color: var(--mint);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+    }
+    .pill-coral {
+      background: rgba(242, 116, 116, 0.14);
+      border: 1px solid rgba(242, 116, 116, 0.42);
+      color: var(--coral);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+    }
+    .cta-pill {
+      display: inline-block;
+      margin-top: 18px;
+      background: linear-gradient(135deg, #6d89ff 0%, #4b68e6 100%);
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 14px;
+      padding: 12px 22px;
+      border-radius: 999px;
+      text-decoration: none;
+    }
+    .cmp-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 16px;
+    }
+    .cmp-col {
+      background: rgba(8, 13, 27, 0.9);
+      border: 1px solid #22305a;
+      border-radius: 12px;
+      padding: 14px;
+      font-size: 12px;
+    }
+    .cmp-col.win {
+      border-color: rgba(126, 242, 212, 0.45);
+      background: rgba(14, 24, 48, 0.95);
+    }
+    .cmp-col h4 {
+      margin: 0 0 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+    .cmp-col ul {
+      margin: 0;
+      padding-left: 16px;
+      line-height: 1.65;
+      color: #c2cceb;
+    }
+    .gen-gallery {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 20px;
+    }
+    .gen-item {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .gen-item img {
+      width: 100%;
+      height: 220px;
+      object-fit: cover;
+      display: block;
+      background: #060913;
+    }
+    .gen-item .cap {
+      padding: 12px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div>
+      <h1>Hollow Browser — Midnight Atlas Social Card &amp; Carousel Deck</h1>
+      <p>Pixel-crisp HTML/CSS cards for Instagram, LinkedIn PDF Carousels, X/Twitter, and OpenGraph shares. Open in Chrome &amp; capture any card at 2× DPR.</p>
+    </div>
+    <span class="badge-mono">CDN · assets.hollowbrowser.com</span>
+  </div>
+
+  <div class="section-title">01 · Flagship Widescreen Share Card (1200 × 630 · X / LinkedIn / Product Hunt)</div>
+  <div class="grid">
+    <div class="card-wide">
+      <div>
+        <div class="brand-left" style="margin-bottom:18px;">
+          <img src="https://assets.hollowbrowser.com/email/hollow-logo.png" alt="Hollow" />
+          <span class="brand-name">Hollow Browser</span>
+          <span class="pill-live">EARLY ACCESS</span>
+        </div>
+        <div class="headline" style="font-size:40px; margin-top:6px;">
+          Every signal agrees.<br /><span>Zero cloud tax.</span>
+        </div>
+        <p class="sub" style="max-width:500px;">
+          Local-first anti-detect Chromium workspace in Rust &amp; SwiftUI. 10-gate coherence auditor, 1-click Quick Fix, Keychain-sealed secrets, and 63 native MCP tools.
+        </p>
+        <a class="cta-pill" href="https://hollowbrowser.com/early-access">Unlimited Local Profiles · US$9.99/mo →</a>
+      </div>
+      <div class="telemetry-box" style="margin-top:0;">
+        <div class="t-row"><span class="t-k">COHERENCE SCORE</span><span class="t-v mint">94.8 / 100 · READY</span></div>
+        <div class="t-row"><span class="t-k">GATES PASSED</span><span class="t-v">G1..G10 (1.00×)</span></div>
+        <div class="t-row"><span class="t-k">PROXY ROUTE</span><span class="t-v mint">SOCKS5h · LOCKED</span></div>
+        <div class="t-row"><span class="t-k">ENTROPY SEED</span><span class="t-v">64-bit Deterministic</span></div>
+        <div class="t-row"><span class="t-k">SECRET VAULT</span><span class="t-v">XChaCha20 + Keychain</span></div>
+        <div class="t-row"><span class="t-k">AUTOMATION</span><span class="t-v mint">63 MCP Tools + Agents</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section-title">02 · 7-Slide LinkedIn / Instagram Carousel Deck (1:1 Square)</div>
+  <div class="grid">
+    <!-- Slide 1 -->
+    <div class="slide-wrap">
+      <div class="slide-meta"><span>SLIDE 01 · COVER</span><span>1080 × 1080</span></div>
+      <div class="card-square">
+        <div class="brand-row">
+          <div class="brand-left">
+            <img src="https://assets.hollowbrowser.com/email/hollow-logo.png" alt="Hollow" />
+            <span class="brand-name">Hollow</span>
+          </div>
+          <span class="slide-num">01 / 07</span>
+        </div>
+        <div>
+          <span class="badge-mono">ENGINEERING FIELD GUIDE</span>
+          <div class="headline">5 Signals That Quietly <span>Break Isolation</span></div>
+          <p class="sub">And how to audit all 10 coherence gates and fix browser configs in one click before Chrome opens.</p>
+        </div>
+        <div class="footer-bar">
+          <span>hollowbrowser.com</span>
+          <span>SWIPE →</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Slide 2 -->
+    <div class="slide-wrap">
+      <div class="slide-meta"><span>SLIDE 02 · OS ↔ GPU</span><span>1080 × 1080</span></div>
+      <div class="card-square">
+        <div class="brand-row">
+          <span class="pill-coral">GATE G4 · HARDWARE PARITY</span>
+          <span class="slide-num">02 / 07</span>
+        </div>
+        <div>
+          <div class="headline">01 · OS vs. WebGL <span>Contradictions</span></div>
+          <p class="sub">Swapping a Windows User-Agent while reporting an Apple Metal or SwiftShader GPU is an instant giveaway.</p>
+          <div class="telemetry-box">
+            <div class="t-row"><span class="t-k">User-Agent</span><span class="t-v">Windows NT 10.0</span></div>
+            <div class="t-row"><span class="t-k">WebGL Renderer</span><span class="t-v coral">Apple M2 Metal ✕</span></div>
+            <div class="t-row"><span class="t-k">Quick Fix</span><span class="t-v mint">ANGLE Intel D3D11 ✓</span></div>
+          </div>
+        </div>
+        <div class="footer-bar">
+          <span>30 Chrome &amp; Edge 158 Blueprints</span>
+          <span>hollowbrowser.com</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Slide 3 -->
+    <div class="slide-wrap">
+      <div class="slide-meta"><span>SLIDE 03 · IP COLLISION</span><span>1080 × 1080</span></div>
+      <div class="card-square">
+        <div class="brand-row">
+          <span class="pill-coral">GATE G6 · WORKSPACE ISOLATION</span>
+          <span class="slide-num">03 / 07</span>
+        </div>
+        <div>
+          <div class="headline">02 · Shared Exit IP <span>Collisions</span></div>
+          <p class="sub">Two "isolated" profiles routing through the same static exit IP link accounts faster than any cookie.</p>
+          <div class="telemetry-box">
+            <div class="t-row"><span class="t-k">Profile Alpha</span><span class="t-v">198.51.100.42</span></div>
+            <div class="t-row"><span class="t-k">Profile Beta</span><span class="t-v coral">198.51.100.42 (COLLISION)</span></div>
+            <div class="t-row"><span class="t-k">Gate G6 Verdict</span><span class="t-v coral">0.40× VETO Pre-Launch</span></div>
+          </div>
+        </div>
+        <div class="footer-bar">
+          <span>Offline Workspace Scan</span>
+          <span>hollowbrowser.com</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Slide 4 -->
+    <div class="slide-wrap">
+      <div class="slide-meta"><span>SLIDE 04 · STALE WAF PURGE</span><span>1080 × 1080</span></div>
+      <div class="card-square">
+        <div class="brand-row">
+          <span class="pill-live">GATE G5 · SURGICAL HYGIENE</span>
+          <span class="slide-num">04 / 07</span>
+        </div>
+        <div>
+          <div class="headline">03 · Stale Cross-IP <span class="mint">WAF Tokens</span></div>
+          <p class="sub">Rotated proxies? Don't wipe logins. Purge only IP-bound clearance cookies offline or live over CDP.</p>
+          <div class="telemetry-box">
+            <div class="t-row"><span class="t-k">cf_clearance / _abck</span><span class="t-v amber">PURGED (Stale IP)</span></div>
+            <div class="t-row"><span class="t-k">datadome / _px3</span><span class="t-v amber">PURGED (Stale IP)</span></div>
+            <div class="t-row"><span class="t-k">Site Login Cookies</span><span class="t-v mint">47 PRESERVED ✓</span></div>
+          </div>
+        </div>
+        <div class="footer-bar">
+          <span>Zero-Extension Cookie Studio</span>
+          <span>hollowbrowser.com</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Slide 5 -->
+    <div class="slide-wrap">
+      <div class="slide-meta"><span>SLIDE 05 · GEO &amp; LEAK LOCK</span><span>1080 × 1080</span></div>
+      <div class="card-square">
+        <div class="brand-row">
+          <span class="pill-live">GATE G3 · GEO COHERENCE</span>
+          <span class="slide-num">05 / 07</span>
+        </div>
+        <div>
+          <div class="headline">04 · Geo, Locale &amp; <span>Proxy Locks</span></div>
+          <p class="sub">Lock IANA timezone, weighted Accept-Language, GPS, SOCKS5h remote DNS, and WebRTC UDP suppression together.</p>
+          <div class="telemetry-box">
+            <div class="t-row"><span class="t-k">Exit Geo</span><span class="t-v">Frankfurt, DE</span></div>
+            <div class="t-row"><span class="t-k">Timezone / Lang</span><span class="t-v mint">Europe/Berlin · de-DE</span></div>
+            <div class="t-row"><span class="t-k">Proxy Required</span><span class="t-v mint">ENFORCED (No Raw Leak)</span></div>
+          </div>
+        </div>
+        <div class="footer-bar">
+          <span>Reusable Geo Identities</span>
+          <span>hollowbrowser.com</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Slide 6 -->
+    <div class="slide-wrap">
+      <div class="slide-meta"><span>SLIDE 06 · PRICING &amp; MCP</span><span>1080 × 1080</span></div>
+      <div class="card-square">
+        <div class="brand-row">
+          <span class="badge-mono">LOCAL-FIRST ARCHITECTURE</span>
+          <span class="slide-num">06 / 07</span>
+        </div>
+        <div>
+          <div class="headline">05 · Zero Cloud <span class="mint">Rent</span></div>
+          <div class="cmp-grid">
+            <div class="cmp-col">
+              <h4 style="color:var(--coral);">Legacy Cloud</h4>
+              <ul>
+                <li>$99–$149+/mo</li>
+                <li>10–100 profile caps</li>
+                <li>Cloud-stored cookies</li>
+                <li>Gated API access</li>
+              </ul>
+            </div>
+            <div class="cmp-col win">
+              <h4 style="color:var(--mint);">Hollow ($9.99/mo)</h4>
+              <ul>
+                <li>Unlimited local SSD</li>
+                <li>Keychain encrypted</li>
+                <li>10-Gate Quick Fix</li>
+                <li>63 MCP tools incl.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="footer-bar">
+          <span>Rust + SwiftUI Native</span>
+          <span>hollowbrowser.com</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Slide 7 -->
+    <div class="slide-wrap">
+      <div class="slide-meta"><span>SLIDE 07 · CTA</span><span>1080 × 1080</span></div>
+      <div class="card-square">
+        <div class="brand-row">
+          <div class="brand-left">
+            <img src="https://assets.hollowbrowser.com/email/hollow-logo.png" alt="Hollow" />
+            <span class="brand-name">Hollow Browser</span>
+          </div>
+          <span class="slide-num">07 / 07</span>
+        </div>
+        <div>
+          <span class="pill-live">EARLY ACCESS OPEN</span>
+          <div class="headline">Audit 10 Gates.<br />Fix Configs in <span class="mint">1 Click.</span></div>
+          <p class="sub">Unlimited local profiles, 10-gate Coherence Auditor, surgical WAF purge, and 63 native MCP tools for US$9.99/mo.</p>
+          <a class="cta-pill" href="https://hollowbrowser.com/early-access">hollowbrowser.com/early-access →</a>
+        </div>
+        <div class="footer-bar">
+          <span>macOS &amp; Windows</span>
+          <span>Diagnostic Hygiene · Local-First</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section-title">03 · Generated Bespoke Visual Assets (docs/marketing/social/assets/)</div>
+  <div class="gen-gallery">
+    <div class="gen-item"><img src="./assets/x-launch-hero-16x9.png" alt="X Launch Hero" /><div class="cap">x-launch-hero-16x9.png (16:9 Launch)</div></div>
+    <div class="gen-item"><img src="./assets/linkedin-comparison-4x5.png" alt="LinkedIn Comparison" /><div class="cap">linkedin-comparison-4x5.png (4:5 Feed)</div></div>
+    <div class="gen-item"><img src="./assets/ig-coherence-square-1x1.png" alt="Coherence Square" /><div class="cap">ig-coherence-square-1x1.png (1:1 Coherence)</div></div>
+    <div class="gen-item"><img src="./assets/ig-mcp-automation-square-1x1.png" alt="MCP Automation Square" /><div class="cap">ig-mcp-automation-square-1x1.png (1:1 MCP)</div></div>
+    <div class="gen-item"><img src="./assets/story-reel-cover-9x16.png" alt="Vertical Reel Cover" /><div class="cap">story-reel-cover-9x16.png (9:16 Reels/TikTok)</div></div>
+    <div class="gen-item"><img src="./assets/og-social-share-card.png" alt="OpenGraph Card" /><div class="cap">og-social-share-card.png (16:9 OpenGraph)</div></div>
+  </div>
+</body>
+</html>

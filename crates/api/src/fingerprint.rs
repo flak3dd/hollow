@@ -35,15 +35,16 @@
 //! The probe is read-only. It evaluates two expressions and changes nothing,
 //! so it is safe to run against a page the user is in the middle of using.
 
-use hollow_core::ProfileId;
+use hollow_core::{GeoIdentity, Profile, ProfileId, ProxyKind};
 use hollow_validator::coherence::{
-    evaluate_coherence, inspect_storage, waf_clearance_vendor, AnonymizerStatus, CoherenceInput,
-    CoherenceReport, GeoLocaleAlignment, TransportAlignment, WafTokenFinding, WorkspaceIpCollision,
+    evaluate_coherence, inspect_storage, waf_clearance_vendor, AnonymizerStatus,
+    CoherenceAuditFinding, CoherenceInput, CoherenceReport, GeoLocaleAlignment, TransportAlignment,
+    WafTokenFinding, WorkspaceIpCollision,
 };
 use hollow_validator::{collect::collect, Expectation, Report, Severity};
 
 use crate::launch::Launcher;
-use crate::service::{ApiError, Service};
+use crate::service::{ApiError, ProfileSpec, ProxyView, Service};
 
 /// Why a fingerprint report could not be produced.
 ///
@@ -202,11 +203,20 @@ pub async fn audit_coherence(
         is_cgnat: false,
     };
 
+    // --- Thorough Static Browser, Network, Geo & Entropy Hygiene Audit ---
+    let audit_findings =
+        collect_profile_audit_findings(&profile, proxy.as_ref(), identity.as_ref());
+    let static_fatal_count = audit_findings
+        .iter()
+        .filter(|f| f.category == "browser" && f.severity == "fatal")
+        .count();
+    let static_warning_count = audit_findings
+        .iter()
+        .filter(|f| (f.category == "browser" || f.category == "entropy") && f.severity == "warning")
+        .count();
+
     // --- Gate G3: Geo / Timezone / Locale Alignment ---
     let geo_locale_alignment = evaluate_geo_alignment(&profile, proxy.as_ref(), identity.as_ref());
-
-    // --- Static Browser/GPU/UA Coherence (pre-launch) ---
-    let (static_fatal_count, static_warning_count) = evaluate_static_browser(&profile);
 
     // --- Gate G5: Read-Only Offline SQLite/LevelDB & WAF Token Forensics ---
     let user_data_dir = launcher
@@ -271,15 +281,464 @@ pub async fn audit_coherence(
         recent_failed_attempts: None,
         human_cadence_or_3ds: None,
         card_term_override: None,
+        audit_findings,
     };
 
     Ok(evaluate_coherence(&input))
 }
 
+/// Result returned by `POST /profiles/{id}/coherence/fix`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CoherenceFixResult {
+    pub profile: Profile,
+    pub applied_fixes: Vec<String>,
+    pub purged_waf_tokens: usize,
+    pub before_score: f64,
+    pub after_score: f64,
+    pub report: CoherenceReport,
+}
+
+/// Automatically repairs all safe, deterministic browser coherence & hygiene
+/// issues on a profile (`proxy_required`, `hide_automation`, geo/locale sync,
+/// OS-matched UA/WebGL parity, hardware/screen normalization, deterministic
+/// 64-bit entropy seed + noise defenses, and stale WAF token cleanup).
+pub async fn auto_fix_coherence(
+    service: &Service,
+    launcher: &Launcher,
+    id: &ProfileId,
+) -> Result<CoherenceFixResult, ApiError> {
+    let before = audit_coherence(service, launcher, id).await?;
+    let mut profile = service.get_profile(id).await?;
+    let proxy = match profile.proxy_id {
+        Some(pid) => service.get_proxy(&pid).await.ok(),
+        None => None,
+    };
+    let identity = match profile.identity_id {
+        Some(iid) => service.get_identity(&iid).await.ok(),
+        None => None,
+    };
+
+    let mut applied_fixes = Vec::new();
+    let mut settings = profile.settings.clone();
+    let mut proxy_required = profile.proxy_required;
+
+    // 1. Proxy leak lock
+    if profile.proxy_id.is_some() && !proxy_required {
+        proxy_required = true;
+        applied_fixes.push("Enabled Proxy Required leak lock".into());
+    }
+
+    // 2. Automation concealment
+    if !settings.hide_automation {
+        settings.hide_automation = true;
+        applied_fixes.push("Enabled automation concealment (hide_automation)".into());
+    }
+
+    // 3. Geo / Timezone / Accept-Language alignment
+    if let Some(ident) = identity.as_ref() {
+        if settings.timezone.as_deref() != Some(ident.timezone.as_str()) {
+            settings.timezone = Some(ident.timezone.clone());
+            applied_fixes.push(format!(
+                "Aligned timezone to Geo Identity ({})",
+                ident.timezone
+            ));
+        }
+        let expected_accept = format_identity_accept_language(ident);
+        if settings.accept_languages.as_deref() != Some(expected_accept.as_str()) {
+            settings.accept_languages = Some(expected_accept.clone());
+            applied_fixes.push(format!(
+                "Aligned Accept-Language to Geo Identity ({expected_accept})"
+            ));
+        }
+    } else if proxy.is_some() && settings.timezone.is_none() && !settings.auto_adjust_from_proxy_geo
+    {
+        settings.auto_adjust_from_proxy_geo = true;
+        applied_fixes.push("Enabled automatic timezone & language sync from proxy country".into());
+    }
+
+    // Determine coherent target OS family ("macos", "windows", "linux")
+    let target_os = resolve_target_os(&profile, identity.as_ref());
+
+    // 4. Headless UA leak & OS <-> WebGL parity & software renderer
+    let ua_lower = settings
+        .user_agent
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let renderer_lower = settings
+        .webgl_renderer
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let vendor_lower = settings
+        .webgl_vendor
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    let headless_ua_leak = ua_lower.contains("headless") && !settings.headless;
+    let ua_os_mismatch = !ua_lower.is_empty() && detect_ua_os(&ua_lower) != Some(target_os);
+    let gpu_os_mismatch = is_gpu_contradicting_os(target_os, &vendor_lower, &renderer_lower);
+    let software_gpu = is_software_renderer(&renderer_lower);
+    let incomplete_webgl = settings.webgl_vendor.is_some() ^ settings.webgl_renderer.is_some();
+
+    let (default_ua, default_vendor, default_renderer, default_w, default_h) =
+        coherent_os_blueprint(target_os);
+
+    if headless_ua_leak || ua_os_mismatch {
+        settings.user_agent = Some(default_ua.into());
+        applied_fixes.push(format!(
+            "Updated User-Agent to coherent {target_os} Chrome 158 string"
+        ));
+    }
+    if gpu_os_mismatch || software_gpu || incomplete_webgl {
+        settings.webgl_vendor = Some(default_vendor.into());
+        settings.webgl_renderer = Some(default_renderer.into());
+        applied_fixes.push(format!(
+            "Aligned WebGL vendor/renderer to coherent {target_os} hardware ({default_vendor})"
+        ));
+    }
+
+    // 5. Hardware concurrency & device memory normalization
+    let valid_mem = matches!(settings.device_memory, Some(1 | 2 | 4 | 8));
+    let valid_cores = matches!(settings.hardware_concurrency, Some(2..=64));
+    if !valid_cores {
+        settings.hardware_concurrency = Some(8);
+        applied_fixes.push("Normalized hardware_concurrency to 8 logical cores".into());
+    }
+    if !valid_mem {
+        settings.device_memory = Some(8);
+        applied_fixes
+            .push("Normalized device_memory to 8 GB (Chromium power-of-two bucket)".into());
+    }
+
+    // 6. Screen geometry coherence
+    let min_w = profile.geometry.max_width.max(800);
+    let min_h = profile.geometry.max_height.max(600);
+    let screen_ok = match (settings.screen_width, settings.screen_height) {
+        (Some(w), Some(h)) => w >= min_w && h >= min_h,
+        _ => false,
+    };
+    if !screen_ok {
+        let fixed_w = default_w.max(min_w);
+        let fixed_h = default_h.max(min_h);
+        settings.screen_width = Some(fixed_w);
+        settings.screen_height = Some(fixed_h);
+        applied_fixes.push(format!(
+            "Aligned screen resolution to {fixed_w}×{fixed_h} (>= window bounds)"
+        ));
+    }
+
+    // 7. Per-profile deterministic 64-bit entropy seed & noise defenses
+    let any_noise = settings.canvas_noise
+        || settings.audio_noise
+        || settings.client_rects_noise
+        || settings.media_devices_spoof;
+    if !any_noise {
+        settings.canvas_noise = true;
+        settings.audio_noise = true;
+        settings.client_rects_noise = true;
+        settings.media_devices_spoof = true;
+        applied_fixes
+            .push("Enabled Canvas, Web Audio, ClientRects & MediaDevices entropy defenses".into());
+    }
+    if settings.noise_seed.is_none() {
+        let seed = derive_stable_noise_seed(id);
+        settings.noise_seed = Some(seed);
+        applied_fixes.push(format!(
+            "Assigned persistent 64-bit profile noise seed ({seed})"
+        ));
+    }
+
+    // Persist profile config updates if anything changed.
+    if settings != profile.settings || proxy_required != profile.proxy_required {
+        let spec = ProfileSpec {
+            name: profile.name.clone(),
+            color: Some(profile.color.as_str().to_string()),
+            geometry: Some(profile.geometry),
+            settings: Some(settings),
+            proxy_id: Some(profile.proxy_id),
+            identity_id: Some(profile.identity_id),
+            proxy_required: Some(proxy_required),
+        };
+        profile = service.update_profile(id, spec).await?;
+    }
+
+    // 8. Selectively purge stale cross-IP WAF clearance tokens if detected.
+    let mut purged_waf_tokens = 0usize;
+    if before.storage.stale_waf_token_count() > 0 {
+        if let Ok(purge) = crate::cookies::purge_waf_tokens(launcher, id).await {
+            purged_waf_tokens = purge.purged.len();
+            if purged_waf_tokens > 0 {
+                applied_fixes.push(format!(
+                    "Purged {purged_waf_tokens} stale WAF clearance token(s) (login cookies preserved)"
+                ));
+            }
+        }
+    }
+
+    let after = audit_coherence(service, launcher, id).await?;
+    Ok(CoherenceFixResult {
+        profile,
+        applied_fixes,
+        purged_waf_tokens,
+        before_score: before.score,
+        after_score: after.score,
+        report: after,
+    })
+}
+
+fn collect_profile_audit_findings(
+    profile: &Profile,
+    proxy: Option<&ProxyView>,
+    identity: Option<&GeoIdentity>,
+) -> Vec<CoherenceAuditFinding> {
+    let mut out = Vec::new();
+    let s = &profile.settings;
+
+    // 1. Proxy leak lock
+    if profile.proxy_id.is_some() && !profile.proxy_required {
+        out.push(CoherenceAuditFinding {
+            id: "proxy_required_disabled".into(),
+            category: "network".into(),
+            severity: "warning".into(),
+            title: "Proxy Required leak lock is off".into(),
+            detail: "A proxy is attached, but proxy_required is disabled; a detached proxy could silently fall back to your direct IP.".into(),
+            auto_fixable: true,
+            fix_action: Some("Enable proxy_required on this profile.".into()),
+        });
+    }
+
+    // 2. SOCKS5 remote DNS leak warning
+    if let Some(px) = proxy {
+        if px.kind == ProxyKind::Socks5 && !px.socks_remote_dns {
+            out.push(CoherenceAuditFinding {
+                id: "socks_remote_dns_disabled".into(),
+                category: "network".into(),
+                severity: "warning".into(),
+                title: "SOCKS5 remote DNS is disabled".into(),
+                detail: "DNS queries may resolve locally instead of through the SOCKS5h tunnel."
+                    .into(),
+                auto_fixable: false,
+                fix_action: None,
+            });
+        }
+    }
+
+    // 3. Geo Identity timezone / language coherence
+    if let Some(ident) = identity {
+        if let Some(prof_tz) = s.timezone.as_deref() {
+            if !prof_tz.trim().is_empty() && prof_tz != ident.timezone {
+                out.push(CoherenceAuditFinding {
+                    id: "geo_timezone_mismatch".into(),
+                    category: "geo".into(),
+                    severity: "fatal".into(),
+                    title: "Timezone contradicts Geo Identity".into(),
+                    detail: format!(
+                        "Browser timezone is '{prof_tz}' but attached Geo Identity specifies '{}'.",
+                        ident.timezone
+                    ),
+                    auto_fixable: true,
+                    fix_action: Some(format!("Sync browser timezone to '{}'.", ident.timezone)),
+                });
+            }
+        }
+        let expected_accept = format_identity_accept_language(ident);
+        if let Some(prof_lang) = s.accept_languages.as_deref() {
+            if !prof_lang.trim().is_empty()
+                && !prof_lang
+                    .to_ascii_lowercase()
+                    .starts_with(&ident.language.to_ascii_lowercase())
+            {
+                out.push(CoherenceAuditFinding {
+                    id: "geo_language_mismatch".into(),
+                    category: "geo".into(),
+                    severity: "warning".into(),
+                    title: "Accept-Language disagrees with Geo Identity".into(),
+                    detail: format!(
+                        "Accept-Language is '{prof_lang}' while Geo Identity primary language is '{}'.",
+                        ident.language
+                    ),
+                    auto_fixable: true,
+                    fix_action: Some(format!("Sync Accept-Language to '{expected_accept}'.")),
+                });
+            }
+        }
+    } else if proxy.is_some() && s.timezone.is_none() && !s.auto_adjust_from_proxy_geo {
+        out.push(CoherenceAuditFinding {
+            id: "proxy_geo_sync_disabled".into(),
+            category: "geo".into(),
+            severity: "warning".into(),
+            title: "No timezone or proxy geo-sync configured".into(),
+            detail: "Proxy is attached without a Geo Identity, explicit timezone, or auto_adjust_from_proxy_geo.".into(),
+            auto_fixable: true,
+            fix_action: Some("Enable auto_adjust_from_proxy_geo to sync timezone & locale from proxy country.".into()),
+        });
+    }
+
+    // 4. Automation concealment
+    if !s.hide_automation {
+        out.push(CoherenceAuditFinding {
+            id: "hide_automation_disabled".into(),
+            category: "browser".into(),
+            severity: "warning".into(),
+            title: "Automation concealment is disabled".into(),
+            detail: "navigator.webdriver and Chromium AutomationControlled flags remain exposed."
+                .into(),
+            auto_fixable: true,
+            fix_action: Some("Enable hide_automation.".into()),
+        });
+    }
+
+    // 5. Headless UA leak
+    let ua_lower = s
+        .user_agent
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if ua_lower.contains("headless") && !s.headless {
+        out.push(CoherenceAuditFinding {
+            id: "headless_ua_leak".into(),
+            category: "browser".into(),
+            severity: "fatal".into(),
+            title: "Headless token in User-Agent".into(),
+            detail: "User-Agent contains 'Headless' on a headful profile.".into(),
+            auto_fixable: true,
+            fix_action: Some("Replace with a coherent non-headless Chrome 158 User-Agent.".into()),
+        });
+    }
+
+    // 6. OS <-> WebGL GPU parity & software renderer
+    let target_os = resolve_target_os(profile, identity);
+    let vendor_lower = s
+        .webgl_vendor
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let renderer_lower = s
+        .webgl_renderer
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    if !ua_lower.is_empty() && detect_ua_os(&ua_lower) != Some(target_os) {
+        out.push(CoherenceAuditFinding {
+            id: "ua_os_mismatch".into(),
+            category: "browser".into(),
+            severity: "fatal".into(),
+            title: "User-Agent OS contradicts Geo Identity".into(),
+            detail: format!("User-Agent OS disagrees with target OS '{target_os}'."),
+            auto_fixable: true,
+            fix_action: Some(format!(
+                "Update User-Agent to a coherent {target_os} Chrome 158 string."
+            )),
+        });
+    }
+    if is_gpu_contradicting_os(target_os, &vendor_lower, &renderer_lower) {
+        out.push(CoherenceAuditFinding {
+            id: "os_webgl_mismatch".into(),
+            category: "browser".into(),
+            severity: "fatal".into(),
+            title: "WebGL GPU contradicts profile OS".into(),
+            detail: format!(
+                "WebGL renderer '{}' is impossible on '{target_os}'.",
+                s.webgl_renderer.as_deref().unwrap_or_default()
+            ),
+            auto_fixable: true,
+            fix_action: Some(format!(
+                "Align WebGL vendor/renderer to a coherent {target_os} hardware GPU."
+            )),
+        });
+    }
+    if is_software_renderer(&renderer_lower) {
+        out.push(CoherenceAuditFinding {
+            id: "software_webgl_renderer".into(),
+            category: "browser".into(),
+            severity: "fatal".into(),
+            title: "Software WebGL renderer configured".into(),
+            detail: "SwiftShader / llvmpipe / Basic Render Driver is a high-confidence automation signal.".into(),
+            auto_fixable: true,
+            fix_action: Some(format!("Replace with a hardware ANGLE renderer for {target_os}.")),
+        });
+    }
+    if s.webgl_vendor.is_some() ^ s.webgl_renderer.is_some() {
+        out.push(CoherenceAuditFinding {
+            id: "incomplete_webgl_pair".into(),
+            category: "browser".into(),
+            severity: "warning".into(),
+            title: "Incomplete WebGL vendor/renderer pair".into(),
+            detail:
+                "Only one of webgl_vendor or webgl_renderer is set, risking mismatched GPU strings."
+                    .into(),
+            auto_fixable: true,
+            fix_action: Some("Populate matching WebGL vendor and renderer strings.".into()),
+        });
+    }
+
+    // 7. Hardware cores & Chromium power-of-two memory bucket
+    if !matches!(s.hardware_concurrency, Some(2..=64))
+        || !matches!(s.device_memory, Some(1 | 2 | 4 | 8))
+    {
+        out.push(CoherenceAuditFinding {
+            id: "invalid_hardware_specs".into(),
+            category: "browser".into(),
+            severity: "warning".into(),
+            title: "Unset or non-standard CPU / RAM spec".into(),
+            detail: format!(
+                "hardware_concurrency={:?}, device_memory={:?} (Chromium reports 2..64 cores and 1/2/4/8 GB buckets).",
+                s.hardware_concurrency, s.device_memory
+            ),
+            auto_fixable: true,
+            fix_action: Some("Normalize hardware_concurrency to 8 cores and device_memory to 8 GB.".into()),
+        });
+    }
+
+    // 8. Screen geometry coherence
+    let min_w = profile.geometry.max_width.max(800);
+    let min_h = profile.geometry.max_height.max(600);
+    let screen_ok = match (s.screen_width, s.screen_height) {
+        (Some(w), Some(h)) => w >= min_w && h >= min_h,
+        _ => false,
+    };
+    if !screen_ok {
+        out.push(CoherenceAuditFinding {
+            id: "screen_bounds_incoherent".into(),
+            category: "browser".into(),
+            severity: "warning".into(),
+            title: "Screen dimensions missing or smaller than window".into(),
+            detail: format!(
+                "screen={:?}×{:?} while window geometry requires at least {min_w}×{min_h}.",
+                s.screen_width, s.screen_height
+            ),
+            auto_fixable: true,
+            fix_action: Some(
+                "Align screen_width and screen_height to coherent OS desktop dimensions.".into(),
+            ),
+        });
+    }
+
+    // 9. Deterministic 64-bit entropy seed & noise defenses
+    let any_noise =
+        s.canvas_noise || s.audio_noise || s.client_rects_noise || s.media_devices_spoof;
+    if !any_noise || s.noise_seed.is_none() {
+        out.push(CoherenceAuditFinding {
+            id: "entropy_defenses_incomplete".into(),
+            category: "entropy".into(),
+            severity: "info".into(),
+            title: "Per-profile entropy noise seed not configured".into(),
+            detail: "Enabling Canvas, Audio, ClientRects, and MediaDevices noise with a persistent 64-bit seed isolates this profile from sibling profiles on the same host.".into(),
+            auto_fixable: true,
+            fix_action: Some("Assign a persistent 64-bit noise_seed and enable Canvas/Audio/ClientRects/MediaDevices noise.".into()),
+        });
+    }
+
+    out
+}
+
 fn evaluate_geo_alignment(
-    profile: &hollow_core::Profile,
-    proxy: Option<&crate::service::ProxyView>,
-    identity: Option<&hollow_core::GeoIdentity>,
+    profile: &Profile,
+    proxy: Option<&ProxyView>,
+    identity: Option<&GeoIdentity>,
 ) -> GeoLocaleAlignment {
     let tz = profile
         .settings
@@ -291,42 +750,136 @@ fn evaluate_geo_alignment(
             return GeoLocaleAlignment::MismatchOrLeak;
         }
     }
+    if let (Some(ident), Some(prof_lang)) = (identity, profile.settings.accept_languages.as_deref())
+    {
+        if !prof_lang.trim().is_empty()
+            && !prof_lang
+                .to_ascii_lowercase()
+                .starts_with(&ident.language.to_ascii_lowercase())
+        {
+            return GeoLocaleAlignment::MinorDrift;
+        }
+    }
     if proxy.is_some() && tz.is_none() && !profile.settings.auto_adjust_from_proxy_geo {
         return GeoLocaleAlignment::MinorDrift;
     }
     GeoLocaleAlignment::Aligned
 }
 
-fn evaluate_static_browser(profile: &hollow_core::Profile) -> (usize, usize) {
-    let mut fatal = 0usize;
-    let mut warning = 0usize;
-    let ua = profile
-        .settings
-        .user_agent
-        .as_deref()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let renderer = profile
-        .settings
-        .webgl_renderer
-        .as_deref()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-
-    if !ua.is_empty() && !renderer.is_empty() {
-        let ua_win = ua.contains("windows");
-        let ua_mac = ua.contains("mac os x") || ua.contains("macintosh");
-        let gpu_apple = renderer.contains("apple") || renderer.contains("metal");
-        let gpu_d3d = renderer.contains("direct3d") || renderer.contains("d3d11");
-        if (ua_win && gpu_apple) || (ua_mac && gpu_d3d) {
-            fatal += 1;
+fn format_identity_accept_language(ident: &GeoIdentity) -> String {
+    if ident.languages.is_empty() {
+        return ident.language.clone();
+    }
+    let mut parts = Vec::with_capacity(ident.languages.len());
+    for (idx, lang) in ident.languages.iter().enumerate() {
+        if idx == 0 {
+            parts.push(lang.clone());
+        } else {
+            let q = (10usize.saturating_sub(idx)).max(1);
+            parts.push(format!("{lang};q=0.{q}"));
         }
     }
-    if ua.contains("headless") && !profile.settings.headless {
-        fatal += 1;
+    parts.join(",")
+}
+
+fn detect_ua_os(ua_lower: &str) -> Option<&'static str> {
+    if ua_lower.contains("windows") {
+        Some("windows")
+    } else if ua_lower.contains("mac os x") || ua_lower.contains("macintosh") {
+        Some("macos")
+    } else if ua_lower.contains("linux") || ua_lower.contains("x11") {
+        Some("linux")
+    } else {
+        None
     }
-    if profile.settings.hardware_concurrency == Some(0) {
-        warning += 1;
+}
+
+fn resolve_target_os(profile: &Profile, identity: Option<&GeoIdentity>) -> &'static str {
+    if let Some(ident) = identity {
+        let lower = format!("{:?}", ident.claimed_os).to_ascii_lowercase();
+        if lower.contains("win") {
+            return "windows";
+        }
+        if lower.contains("mac") || lower.contains("darwin") {
+            return "macos";
+        }
+        if lower.contains("linux") {
+            return "linux";
+        }
     }
-    (fatal, warning)
+    if let Some(ua) = profile.settings.user_agent.as_deref() {
+        if let Some(os) = detect_ua_os(&ua.to_ascii_lowercase()) {
+            return os;
+        }
+    }
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+fn is_gpu_contradicting_os(target_os: &str, vendor_lower: &str, renderer_lower: &str) -> bool {
+    if vendor_lower.is_empty() && renderer_lower.is_empty() {
+        return false;
+    }
+    let gpu_apple = vendor_lower.contains("apple")
+        || renderer_lower.contains("apple")
+        || renderer_lower.contains("metal");
+    let gpu_d3d = renderer_lower.contains("direct3d") || renderer_lower.contains("d3d11");
+    match target_os {
+        "windows" => gpu_apple,
+        "macos" => gpu_d3d,
+        "linux" => gpu_apple || gpu_d3d,
+        _ => false,
+    }
+}
+
+fn is_software_renderer(renderer_lower: &str) -> bool {
+    renderer_lower.contains("swiftshader")
+        || renderer_lower.contains("llvmpipe")
+        || renderer_lower.contains("basic render driver")
+}
+
+fn coherent_os_blueprint(target_os: &str) -> (&'static str, &'static str, &'static str, u32, u32) {
+    match target_os {
+        "windows" => (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            "Google Inc. (Intel)",
+            "ANGLE (Intel, Intel(R) UHD Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            1920,
+            1080,
+        ),
+        "linux" => (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            "Google Inc. (Intel)",
+            "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)",
+            1920,
+            1080,
+        ),
+        _ => (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            "Google Inc. (Apple)",
+            "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+            1512,
+            982,
+        ),
+    }
+}
+
+fn derive_stable_noise_seed(id: &ProfileId) -> u64 {
+    // FNV-1a 64-bit hash of the profile UUID so each profile gets a unique,
+    // deterministic, non-zero seed without needing extra RNG dependencies.
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in id.as_uuid().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    if hash == 0 {
+        0x9e3779b97f4a7c15
+    } else {
+        hash
+    }
 }

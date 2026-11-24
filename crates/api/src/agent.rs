@@ -3118,8 +3118,12 @@ impl AgentRunner {
         }
 
         let url = format!("{base_url}/chat/completions");
+        // The probe timeout must comfortably exceed a cold provider round trip
+        // (model load, queueing, reasoning-token generation): some routers take
+        // 10s+ to answer even a 1-token ping, and a probe that times out before
+        // the provider can answer reports a healthy endpoint as unreachable.
         let client = match reqwest::Client::builder()
-            .timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(30))
             .build()
         {
             Ok(c) => c,

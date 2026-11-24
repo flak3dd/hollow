@@ -1196,6 +1196,88 @@ struct WireContractTests {
         #expect(report.gates.last?.id == "G10")
         #expect(report.cardTerm == 1.0)
         #expect(report.liveCdpIncluded == true)
+        #expect(report.auditFindings.isEmpty)
+        #expect(report.autoFixableCount == 0)
+    }
+
+    @Test("CoherenceFixResult decodes short_report, audit_findings, and before/after scores")
+    func coherenceFixResultDecodesSnakeCase() throws {
+        let json = Data(#"""
+        {
+          "profile": {
+            "id": "a96ec6ce-0d44-46cb-ba44-5bf05aac9747",
+            "name": "Alpha",
+            "identity_id": null,
+            "proxy_id": null,
+            "proxy_required": true,
+            "color": "#4f8ef7",
+            "geometry": { "max_width": 1512, "max_height": 982 },
+            "settings": { "hide_automation": true, "hardware_concurrency": 8, "device_memory": 8 },
+            "created_at": "2026-11-24T00:00:00Z",
+            "updated_at": "2026-11-24T00:00:01Z"
+          },
+          "applied_fixes": ["Enabled automation concealment (hide_automation)"],
+          "purged_waf_tokens": 0,
+          "before_score": 48.2,
+          "after_score": 89.5,
+          "report": {
+            "score": 89.5,
+            "band": "ready",
+            "pillars": {
+              "ip_network": 80.0,
+              "transport_wire": 88.0,
+              "browser_hardware": 96.0,
+              "storage_maturity": 78.0,
+              "additive_baseline": 89.5
+            },
+            "gate_product": 1.0,
+            "gates": [],
+            "card_term": 1.0,
+            "storage": {
+              "cookies_db_found": false,
+              "total_cookies": 0,
+              "distinct_hosts": 0,
+              "cookie_age_span_hours": 0.0,
+              "updated_cookie_count": 0,
+              "partitioned_cookie_count": 0,
+              "v20_abe_cookie_count": 0,
+              "cookie_robot_burst_detected": false,
+              "local_storage_present": false,
+              "indexed_db_present": false,
+              "storage_decoupled": false,
+              "waf_tokens": [],
+              "is_day_zero_cold": true
+            },
+            "workspace_collision": {
+              "shared_endpoint": null,
+              "colliding_profiles": [],
+              "is_cgnat": false
+            },
+            "live_cdp_included": false,
+            "disclaimer": "Diagnostic only.",
+            "audit_findings": [
+              {
+                "id": "hide_automation_disabled",
+                "category": "browser",
+                "severity": "warning",
+                "title": "Automation concealment is disabled",
+                "detail": "navigator.webdriver remains exposed.",
+                "auto_fixable": true,
+                "fix_action": "Enable hide_automation."
+              }
+            ],
+            "auto_fixable_count": 1,
+            "short_report": "89.5/100 (READY · Offline Pre-Launch) — 0 fatal, 1 warning(s)."
+          }
+        }
+        """#.utf8)
+        let fix = try decoder.decode(CoherenceFixResult.self, from: json)
+        #expect(fix.beforeScore == 48.2)
+        #expect(fix.afterScore == 89.5)
+        #expect(fix.appliedFixes.count == 1)
+        #expect(fix.report.auditFindings.count == 1)
+        #expect(fix.report.autoFixableCount == 1)
+        #expect(fix.report.shortReport.contains("89.5/100"))
     }
 
 }

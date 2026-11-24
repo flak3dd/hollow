@@ -633,6 +633,112 @@ struct SubnavTabBar<Tab: Hashable>: View {
         .zIndex(1)
     }
 }
+// MARK: - Two column layout
+
+/// Two equal-width, top-aligned columns for settings cards.
+///
+/// Used to pair related cards side-by-side so a tab doesn't become an endless
+/// scroll. Each column keeps its natural height; the leading column is
+/// left-aligned so cards stay flush with the pane edge.
+struct TwoColumnRow<Leading: View, Trailing: View>: View {
+    var spacing: CGFloat = 14
+    @ViewBuilder var leading: Leading
+    @ViewBuilder var trailing: Trailing
+
+    init(
+        spacing: CGFloat = 14,
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.spacing = spacing
+        self.leading = leading()
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: spacing) {
+            leading
+                .frame(maxWidth: .infinity, alignment: .leading)
+            trailing
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+// MARK: - Dropdown tab selector
+
+/// A dropdown (menu) tab selector — the compact alternative to a long
+/// segmented subnav. The closed control shows the active tab (icon, title and
+/// its status badge); the open menu lists every tab with icon and badge.
+struct DropdownTabSelector<Tab: Hashable>: View {
+    let items: [SubnavTabItem<Tab>]
+    @Binding var selection: Tab
+    /// Rich accessibility description per item, mirroring the old subnav.
+    var accessibilityLabel: (SubnavTabItem<Tab>) -> String = { $0.title }
+
+    private var current: SubnavTabItem<Tab> {
+        items.first(where: { $0.tab == selection }) ?? items.first!
+    }
+
+    var body: some View {
+        Menu {
+            ForEach(items, id: \.tab) { item in
+                Button {
+                    selection = item.tab
+                } label: {
+                    HStack(spacing: 6) {
+                        if let icon = item.icon {
+                            Image(systemName: icon)
+                        }
+                        Text(menuTitle(item))
+                    }
+                }
+                .disabled(item.tab == selection)
+            }
+        } label: {
+            HStack(spacing: 7) {
+                if let icon = current.icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Palette.accent)
+                }
+                Text(current.title)
+                    .font(Typo.small.weight(.semibold))
+                    .foregroundStyle(Palette.text)
+                if let badge = current.badge {
+                    PillBadge(text: badge, tint: current.badgeTint)
+                }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(Palette.textFaint)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Palette.elevated.opacity(0.85))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(accessibilityLabel(current))
+        .accessibilityAddTraits([.isSelected])
+        .help("Switch section")
+    }
+
+    /// Menu rows render plain text only, so badges ride along in the title.
+    private func menuTitle(_ item: SubnavTabItem<Tab>) -> String {
+        guard let badge = item.badge else { return item.title }
+        return "\(item.title)   —   \(badge)"
+    }
+}
+
 
 // MARK: - Inline error
 

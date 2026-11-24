@@ -28,6 +28,10 @@
     {
       "binding": "SITE_ASSETS",
       "bucket_name": "hollow-website-assets"
+    },
+    {
+      "binding": "MEDIA",
+      "bucket_name": "hollow-media"
     }
   ],
   "observability": {

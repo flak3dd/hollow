@@ -11,6 +11,7 @@
 //  could put on screen.
 //
 
+import AppKit
 import SwiftUI
 
 /// One entry in the consistency-check catalog shown to the user.
@@ -171,11 +172,16 @@ struct FingerprintView: View {
     var onOpenBrowserSettings: (() -> Void)? = nil
     var coherence: CoherenceReport? = nil
     var isCheckingCoherence: Bool = false
+    var isFixingCoherence: Bool = false
+    var lastCoherenceFix: CoherenceFixResult? = nil
     var isPurgingWaf: Bool = false
     var onAuditCoherence: (() -> Void)? = nil
+    var onFixCoherence: (() -> Void)? = nil
     var onPurgeWafTokens: (() -> Void)? = nil
 
     @State private var showAllChecks = false
+    @State private var showAllGates = false
+    @State private var copiedShortReport = false
 
     // Hide cached results while stopped or during a new probe. A completed
     // report is the most recent response, not a guarantee about future behavior.
@@ -263,18 +269,69 @@ struct FingerprintView: View {
                             .foregroundStyle(Palette.textDim)
                         }
                         Spacer(minLength: 8)
-                        if let onAuditCoherence {
-                            Button {
-                                onAuditCoherence()
-                            } label: {
-                                Label(isCheckingCoherence ? "Auditing…" : "Run coherence audit", systemImage: "shield.lefthalf.filled")
+                        HStack(spacing: 8) {
+                            if let c = coherence, c.autoFixableCount > 0, let onFixCoherence {
+                                Button {
+                                    onFixCoherence()
+                                } label: {
+                                    Label(
+                                        isFixingCoherence
+                                            ? "Fixing…"
+                                            : "Quick Fix Config (\(c.autoFixableCount))",
+                                        systemImage: "wand.and.stars"
+                                    )
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+                                .disabled(isFixingCoherence || isCheckingCoherence)
                             }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: false))
-                            .disabled(isCheckingCoherence)
+                            if let onAuditCoherence {
+                                Button {
+                                    onAuditCoherence()
+                                } label: {
+                                    Label(isCheckingCoherence ? "Auditing…" : "Run coherence audit", systemImage: "shield.lefthalf.filled")
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: false))
+                                .disabled(isCheckingCoherence || isFixingCoherence)
+                            }
                         }
                     }
 
+                    if let fix = lastCoherenceFix, !fix.appliedFixes.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark.seal.fill")
+                                    .foregroundStyle(Palette.live)
+                                Text(
+                                    String(
+                                        format: "Quick Fix applied %d update(s) · %.1f → %.1f / 100",
+                                        fix.appliedFixes.count,
+                                        fix.beforeScore,
+                                        fix.afterScore
+                                    )
+                                )
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Palette.live)
+                                Spacer()
+                            }
+                            ForEach(fix.appliedFixes, id: \.self) { item in
+                                Text("• \(item)")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                            }
+                        }
+                        .padding(10)
+                        .background(Palette.live.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(Palette.live.opacity(0.28), lineWidth: 1)
+                        )
+                    }
+
                     if let c = coherence {
+                        if !c.shortReport.isEmpty || !c.auditFindings.isEmpty {
+                            shortAuditReportBox(c)
+                        }
+
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 8) {
                             pillarTile("L1 · IP & Network", score: c.pillars.ipNetwork)
                             pillarTile("L2 · Transport", score: c.pillars.transportWire)
@@ -282,8 +339,23 @@ struct FingerprintView: View {
                             pillarTile("L4 · Storage", score: c.pillars.storageMaturity)
                         }
 
+                        let visibleGates = showAllGates
+                            ? c.gates
+                            : c.gates.filter { $0.status != .pass }
                         VStack(alignment: .leading, spacing: 6) {
-                            ForEach(c.gates) { gate in
+                            HStack {
+                                Text(showAllGates ? "All coherence gates (\(c.gates.count))" : "Flagged gates (\(visibleGates.count) of \(c.gates.count))")
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(Palette.textDim)
+                                Spacer()
+                                Button(showAllGates ? "Hide passing gates" : "Show all \(c.gates.count) gates") {
+                                    showAllGates.toggle()
+                                }
+                                .buttonStyle(.plain)
+                                .font(Typo.small.weight(.medium))
+                                .foregroundStyle(Palette.accent)
+                            }
+                            ForEach(visibleGates) { gate in
                                 let gc: Color = switch gate.status {
                                 case .pass: Palette.live
                                 case .caution: Palette.starting
@@ -292,7 +364,7 @@ struct FingerprintView: View {
                                 HStack(alignment: .top, spacing: 8) {
                                     Text(gate.id)
                                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                        .frame(width: 24, alignment: .leading)
+                                        .frame(width: 26, alignment: .leading)
                                         .foregroundStyle(gc)
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 6) {
@@ -341,6 +413,89 @@ struct FingerprintView: View {
                 }
             }
         }
+    }
+
+    private func shortAuditReportBox(_ c: CoherenceReport) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Label("Short Audit Report", systemImage: "doc.text.magnifyingglass")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Palette.text)
+                Spacer()
+                Button {
+                    let lines = [c.shortReport] + c.auditFindings.map { f in
+                        "[\(f.severity.uppercased())] \(f.title): \(f.detail)"
+                    }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+                    copiedShortReport = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copiedShortReport = false
+                    }
+                } label: {
+                    Label(copiedShortReport ? "Copied" : "Copy report", systemImage: copiedShortReport ? "checkmark" : "doc.on.doc")
+                        .font(Typo.small)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Palette.accent)
+            }
+
+            if !c.shortReport.isEmpty {
+                Text(c.shortReport)
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !c.auditFindings.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(c.auditFindings) { finding in
+                        let sc: Color = switch finding.severity {
+                        case "fatal": Palette.failed
+                        case "warning": Palette.starting
+                        default: Palette.accent
+                        }
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(finding.severity.uppercased())
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(sc.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                                .foregroundStyle(sc)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(finding.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(Palette.text)
+                                    if finding.autoFixable {
+                                        Text("AUTO-FIX")
+                                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Palette.live.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(Palette.live)
+                                    }
+                                }
+                                Text(finding.detail)
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 4)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(Palette.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Palette.textDim.opacity(0.18), lineWidth: 1)
+        )
     }
 
     private func pillarTile(_ title: String, score: Double) -> some View {

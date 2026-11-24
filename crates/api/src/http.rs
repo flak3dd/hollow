@@ -144,6 +144,7 @@ fn router_with_schedules(
             "/profiles/{id}/coherence",
             get(coherence_profile).post(coherence_profile),
         )
+        .route("/profiles/{id}/coherence/fix", post(fix_coherence_profile))
         .route(
             "/profiles/{id}/cookies",
             get(list_cookies).delete(clear_cookies),
@@ -376,6 +377,7 @@ async fn authorize_scoped_request(
                 ["launch"] | ["stop"] => caps.session_act || caps.run_tasks || caps.run_playbooks,
                 ["fingerprint"] => caps.fingerprint,
                 ["coherence"] => caps.fingerprint || caps.observe,
+                ["coherence", "fix"] => caps.manage_profiles || caps.fingerprint,
                 ["cookies", ..] => caps.manage_cookies,
                 ["export"] => caps.manage_profiles,
                 ["sessions"] => caps.observe || caps.session_act,
@@ -970,6 +972,21 @@ async fn coherence_profile(State(s): State<AppState>, Path(id): Path<String>) ->
     };
     match crate::fingerprint::audit_coherence(&s.service, &s.launcher, &id).await {
         Ok(report) => (StatusCode::OK, Json(report)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Automatically repairs auto-fixable browser coherence & hygiene settings
+/// (proxy leak lock, automation concealment, geo/locale alignment, OS-GPU
+/// parity, hardware/screen normalization, entropy noise seeds, and stale WAF
+/// clearance tokens) and returns the updated profile plus refreshed report.
+async fn fix_coherence_profile(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    match crate::fingerprint::auto_fix_coherence(&s.service, &s.launcher, &id).await {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -4771,6 +4788,91 @@ mod delete_profile_tests {
         assert_eq!(purge_json["mode"], "offline_db");
         assert_eq!(purge_json["purged"].as_array().unwrap().len(), 2);
         assert_eq!(purge_json["preservedCookieCount"], 1);
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn coherence_quick_fix_repairs_browser_settings_and_improves_score() {
+        let (handle, token, _dir) = boot().await;
+        let addr = handle.local_addr();
+        let auth = format!("Bearer {token}");
+
+        // Create a profile with multiple browser/hygiene contradictions:
+        // Windows UA + Apple Metal GPU, hide_automation=false, invalid device_memory=3,
+        // no screen dimensions, no noise_seed.
+        let created = send(
+            addr,
+            "POST",
+            "/profiles",
+            &auth,
+            Some(&serde_json::json!({
+                "name": "BrokenConfig",
+                "settings": {
+                    "hide_automation": false,
+                    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+                    "webgl_vendor": "Google Inc. (Apple)",
+                    "webgl_renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+                    "hardware_concurrency": 1,
+                    "device_memory": 3
+                }
+            })),
+        )
+        .await;
+        assert_eq!(created.0, 201, "{}", created.1);
+        let pid = serde_json::from_str::<serde_json::Value>(&created.1).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Pre-fix audit should report fatal contradictions, short_report, and auto_fixable_count > 0.
+        let before = get(
+            addr,
+            &[("authorization", &auth)],
+            &format!("/profiles/{pid}/coherence"),
+        )
+        .await;
+        assert_eq!(before.0, 200, "{}", before.1);
+        let before_json: serde_json::Value = serde_json::from_str(&before.1).unwrap();
+        assert_eq!(before_json["band"], "veto");
+        assert!(
+            before_json["auto_fixable_count"].as_u64().unwrap_or(0) >= 4,
+            "expected multiple auto-fixable findings: {before_json}"
+        );
+        assert!(
+            !before_json["short_report"]
+                .as_str()
+                .unwrap_or("")
+                .is_empty(),
+            "short_report must be populated"
+        );
+
+        // Quick Fix automatically repairs browser config settings and lifts score.
+        let fixed = send(
+            addr,
+            "POST",
+            &format!("/profiles/{pid}/coherence/fix"),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(fixed.0, 200, "{}", fixed.1);
+        let fixed_json: serde_json::Value = serde_json::from_str(&fixed.1).unwrap();
+        let before_score = fixed_json["before_score"].as_f64().unwrap();
+        let after_score = fixed_json["after_score"].as_f64().unwrap();
+        assert!(
+            after_score > before_score,
+            "expected after_score ({after_score}) > before_score ({before_score})"
+        );
+        assert_eq!(fixed_json["report"]["auto_fixable_count"].as_u64(), Some(0));
+        assert_eq!(fixed_json["profile"]["settings"]["hide_automation"], true);
+        assert_eq!(fixed_json["profile"]["settings"]["device_memory"], 8);
+        assert_eq!(fixed_json["profile"]["settings"]["hardware_concurrency"], 8);
+        assert!(fixed_json["profile"]["settings"]["noise_seed"].is_u64());
+        assert!(
+            !fixed_json["applied_fixes"].as_array().unwrap().is_empty(),
+            "applied_fixes should list concrete updates"
+        );
 
         handle.shutdown().await;
     }

@@ -1680,6 +1680,16 @@ struct WorkspaceIpCollision: Decodable, Equatable, Sendable {
     let isCgnat: Bool
 }
 
+struct CoherenceAuditFinding: Decodable, Identifiable, Equatable, Sendable {
+    let id: String
+    let category: String
+    let severity: String
+    let title: String
+    let detail: String
+    let autoFixable: Bool
+    let fixAction: String?
+}
+
 struct CoherenceReport: Decodable, Equatable, Sendable {
     let score: Double
     let band: CoherenceBand
@@ -1691,6 +1701,41 @@ struct CoherenceReport: Decodable, Equatable, Sendable {
     let workspaceCollision: WorkspaceIpCollision
     let liveCdpIncluded: Bool
     let disclaimer: String
+    let auditFindings: [CoherenceAuditFinding]
+    let autoFixableCount: Int
+    let shortReport: String
+
+    private enum CodingKeys: String, CodingKey {
+        case score, band, pillars, gateProduct, gates, cardTerm, storage
+        case workspaceCollision, liveCdpIncluded, disclaimer
+        case auditFindings, autoFixableCount, shortReport
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        score = try c.decode(Double.self, forKey: .score)
+        band = try c.decode(CoherenceBand.self, forKey: .band)
+        pillars = try c.decode(PillarScores.self, forKey: .pillars)
+        gateProduct = try c.decode(Double.self, forKey: .gateProduct)
+        gates = try c.decode([CoherenceGate].self, forKey: .gates)
+        cardTerm = try c.decodeIfPresent(Double.self, forKey: .cardTerm) ?? 1.0
+        storage = try c.decode(StorageForensics.self, forKey: .storage)
+        workspaceCollision = try c.decode(WorkspaceIpCollision.self, forKey: .workspaceCollision)
+        liveCdpIncluded = try c.decode(Bool.self, forKey: .liveCdpIncluded)
+        disclaimer = try c.decode(String.self, forKey: .disclaimer)
+        auditFindings = try c.decodeIfPresent([CoherenceAuditFinding].self, forKey: .auditFindings) ?? []
+        autoFixableCount = try c.decodeIfPresent(Int.self, forKey: .autoFixableCount) ?? 0
+        shortReport = try c.decodeIfPresent(String.self, forKey: .shortReport) ?? ""
+    }
+}
+
+struct CoherenceFixResult: Decodable, Equatable, Sendable {
+    let profile: Profile
+    let appliedFixes: [String]
+    let purgedWafTokens: Int
+    let beforeScore: Double
+    let afterScore: Double
+    let report: CoherenceReport
 }
 
 struct PurgedWafToken: Decodable, Equatable, Sendable {
