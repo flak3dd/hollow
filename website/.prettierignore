@@ -11,6 +11,8 @@ build/
 *.tsbuildinfo
 # Written by design/generate.mjs; checked with --check instead
 client/src/design-tokens.css
+# Search Console verification file: its exact bytes are what Google checks
+client/public/google*.html
 coverage/
 
 # Package files
