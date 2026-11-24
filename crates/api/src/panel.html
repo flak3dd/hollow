@@ -53,10 +53,58 @@ section {
 }
 .sec-head h2 { padding: 0; }
 h2 {
-  font-size: .75rem; font-weight: 600; text-transform: uppercase;
-  letter-spacing: .08em; color: var(--dim);
+  font-size: .95rem; font-weight: 600; letter-spacing: -.005em; color: var(--text);
   margin: 0; padding: .85rem var(--pad) .5rem;
 }
+.sec-head + .sec-desc, h2 + .sec-desc { margin-top: -.35rem; }
+.sec-desc { margin: 0; padding: 0 var(--pad) .7rem; color: var(--dim); font-size: .85rem; }
+/* Section navigation: plain anchors, so it works without script; the
+   observer at the bottom only marks which section is in view. */
+.sec-nav {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; gap: .25rem; flex-wrap: wrap;
+  padding: .5rem 0; margin: -.5rem 0 1rem;
+  background: var(--bg);
+}
+.sec-nav a {
+  color: var(--dim); text-decoration: none; font-size: .85rem;
+  padding: .3rem .7rem; border-radius: 999px;
+}
+.sec-nav a:hover, .sec-nav a[aria-current="true"] {
+  color: var(--text); background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+section[id] { scroll-margin-top: 3.5rem; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+/* Create forms stay folded until asked for, so lists come first. */
+details.create { border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent); }
+details.create > summary {
+  cursor: pointer; list-style: none;
+  padding: .7rem var(--pad); color: var(--accent); font-weight: 500;
+}
+details.create > summary::-webkit-details-marker { display: none; }
+details.create > summary::before { content: "+"; display: inline-block; width: 1.1em; }
+details.create[open] > summary::before { content: "\2212"; }
+/* Row overflow menu: destructive actions live one click further away. */
+details.more { position: relative; }
+details.more > summary {
+  list-style: none; cursor: pointer;
+  padding: .3rem .55rem; font-size: .8rem; color: var(--dim);
+  border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+  border-radius: calc(var(--radius) * .6);
+}
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > .more-menu { display: none; }
+details.more[open] > .more-menu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 10;
+  display: flex; flex-direction: column; gap: .25rem; min-width: 10rem;
+  padding: .35rem;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--text) 16%, transparent);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .35);
+}
+.more-menu button { width: 100%; text-align: left; }
 .row {
   display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
   padding: var(--pad);
@@ -241,14 +289,24 @@ dialog.confirm-modal .modal-actions {
   </section>
 
   <div id="app-body" style="display:none">
-  <section>
+  <nav class="sec-nav" aria-label="Panel sections">
+    <a href="#sec-profiles">Profiles</a>
+    <a href="#sec-agent-model">Agent model</a>
+    <a href="#sec-agent-tasks">Agent tasks</a>
+    <a href="#sec-proxies">Proxies</a>
+    <a href="#sec-appearance">Appearance</a>
+  </nav>
+  <section id="sec-profiles" aria-labelledby="h-profiles">
     <div class="sec-head">
-      <h2>Profiles</h2>
+      <h2 id="h-profiles">Profiles</h2>
       <span class="badge" id="profiles-count">0</span>
       <span class="grow"></span>
     </div>
+    <p class="sec-desc">Each profile is a separate browser. Launch one, change its settings, or hand it to an agent.</p>
     <div id="profiles"><p class="empty">Loading&hellip;</p></div>
-    <form id="new-profile" class="pad" style="border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
+    <details class="create" id="new-profile-details">
+    <summary>New profile</summary>
+    <form id="new-profile" class="pad">
       <div class="inline">
         <label for="new-profile-name" class="sr-only">New profile name</label>
         <input name="name" id="new-profile-name" placeholder="New profile name" maxlength="128" autocomplete="off" required>
@@ -265,22 +323,26 @@ dialog.confirm-modal .modal-actions {
         </div>
       </div>
     </form>
+    </details>
     <p class="status" id="profile-status" role="status" aria-live="polite"></p>
   </section>
 
-  <section>
+  <section id="sec-agent-model" aria-labelledby="h-agent-model">
     <div class="sec-head">
-      <h2>Agent Model Provider &amp; Health</h2>
+      <h2 id="h-agent-model">Agent model</h2>
       <span class="badge" id="agent-health-badge" style="display:none"></span>
       <span class="grow"></span>
       <button type="button" class="ghost sm" id="test-endpoint-btn">Test endpoint</button>
     </div>
+    <p class="sec-desc">The model a profile agent talks to. Test endpoint checks that it answers.</p>
     <div id="agent-endpoints"><p class="empty">Loading endpoints&hellip;</p></div>
     <div id="agent-health-detail" style="display:none; padding: 0 var(--pad) var(--pad)"></div>
-    <form id="agent-endpoint-form" class="pad" style="border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
+    <details class="create" id="agent-endpoint-details">
+    <summary>Add or edit an endpoint</summary>
+    <form id="agent-endpoint-form" class="pad">
       <div class="inline" style="justify-content: space-between">
         <span class="meta" id="endpoint-form-mode">New endpoint</span>
-        <button type="button" class="ghost sm" id="endpoint-reset-btn">New / Reset</button>
+        <button type="button" class="ghost sm" id="endpoint-reset-btn">Clear form</button>
       </div>
       <div class="grid-2">
         <div class="field">
@@ -296,7 +358,7 @@ dialog.confirm-modal .modal-actions {
           <input id="ep-base-url" name="base_url" class="mono" placeholder="http://127.0.0.1:11434/v1" autocomplete="off" required>
         </div>
         <div class="field">
-          <label for="ep-api-key">API Key (write-only)</label>
+          <label for="ep-api-key">API key (write-only)</label>
           <input id="ep-api-key" name="api_key" type="password" class="mono" placeholder="Leave blank to keep stored key" autocomplete="new-password">
         </div>
       </div>
@@ -305,15 +367,17 @@ dialog.confirm-modal .modal-actions {
         <span class="meta">Keys are stored write-only in agent.json (mode 0600) and never echoed back.</span>
       </div>
     </form>
+    </details>
     <p class="status" id="agent-config-status" role="status" aria-live="polite"></p>
   </section>
 
-  <section>
+  <section id="sec-agent-tasks" aria-labelledby="h-agent-tasks">
     <div class="sec-head">
-      <h2>Agent Tasks &amp; Live SSE Stream</h2>
+      <h2 id="h-agent-tasks">Agent tasks</h2>
       <span class="badge" id="tasks-count">0</span>
       <span class="grow"></span>
     </div>
+    <p class="sec-desc">Give an agent a job in one profile and follow its steps live.</p>
     <form id="new-task-form" class="pad">
       <div class="grid-2">
         <div class="field">
@@ -353,13 +417,16 @@ dialog.confirm-modal .modal-actions {
     <p class="status" id="task-status" role="status" aria-live="polite"></p>
   </section>
 
-  <section>
+  <section id="sec-proxies" aria-labelledby="h-proxies">
     <div class="sec-head">
-      <h2>Proxies</h2>
+      <h2 id="h-proxies">Proxies</h2>
       <span class="badge" id="proxies-count">0</span>
     </div>
+    <p class="sec-desc">Saved proxies that profiles can use. Test checks that a proxy answers.</p>
     <div id="proxies"><p class="empty">Loading&hellip;</p></div>
-    <form class="inline" id="new-proxy" style="padding: var(--pad); border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
+    <details class="create" id="new-proxy-details">
+    <summary>New proxy</summary>
+    <form class="inline" id="new-proxy" style="padding: var(--pad)">
       <label for="new-proxy-name" class="sr-only">Proxy name</label>
       <input name="name" id="new-proxy-name" placeholder="Name" autocomplete="off" required>
       <label for="new-proxy-host" class="sr-only">Proxy host</label>
@@ -375,13 +442,15 @@ dialog.confirm-modal .modal-actions {
       <input name="username" id="new-proxy-username" placeholder="Username (optional)" autocomplete="off" style="flex:0 0 9rem">
       <label for="new-proxy-password" class="sr-only">Proxy password (optional)</label>
       <input name="password" id="new-proxy-password" placeholder="Password (optional)" type="password" autocomplete="new-password" style="flex:0 0 9rem">
-      <button type="submit">Create</button>
+      <button type="submit">Create proxy</button>
     </form>
+    </details>
     <p class="status" id="proxy-status" role="status" aria-live="polite"></p>
   </section>
 
-  <section>
-    <h2>Appearance</h2>
+  <section id="sec-appearance" aria-labelledby="h-appearance">
+    <h2 id="h-appearance">Appearance</h2>
+    <p class="sec-desc">How this panel looks. Themed browser launches use the same accent.</p>
     <div class="skins" id="skins"></div>
     <p class="status" id="skin-status" role="status" aria-live="polite">Changes apply on save. The panel reloads so the whole page re-renders.</p>
   </section>
@@ -543,6 +612,15 @@ function currentSkin() {
   };
 }
 
+// A row's overflow menu. Destructive actions go here so they are never the
+// nearest button to a routine one; the confirm dialog still guards them.
+function moreMenu(items) {
+  const menu = el("div", { class: "more-menu" }, items);
+  const d = el("details", { class: "more" }, [el("summary", {}, ["More"]), menu]);
+  menu.addEventListener("click", () => { d.open = false; });
+  return d;
+}
+
 function el(tag, props, children) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
@@ -645,7 +723,8 @@ function renderProfiles(profiles) {
   const host = document.getElementById("profiles");
   host.textContent = "";
   if (!profiles.length) {
-    host.append(el("p", { class: "empty" }, ["No profiles yet. Name one below and choose Create profile."]));
+    host.append(el("p", { class: "empty" }, ["No profiles yet. Choose New profile below to create one."]));
+    document.getElementById("new-profile-details").open = true;
     return;
   }
 
@@ -773,7 +852,7 @@ function renderProfiles(profiles) {
       drawer.style.display = drawer.style.display === "none" ? "flex" : "none";
     });
 
-    const agentBtn = el("button", { class: "ghost sm", type: "button" }, ["Run Agent"]);
+    const agentBtn = el("button", { class: "ghost sm", type: "button" }, ["Run agent"]);
     agentBtn.addEventListener("click", () => {
       document.getElementById("task-profile").value = p.id;
       document.getElementById("task-prompt").focus();
@@ -800,7 +879,7 @@ function renderProfiles(profiles) {
       }
     });
 
-    row.append(launchBtn, agentBtn, cfgBtn, del);
+    row.append(launchBtn, agentBtn, cfgBtn, moreMenu([del]));
     host.append(row, drawer);
   }
 }
@@ -842,6 +921,7 @@ function renderAgentConfig(cfg) {
     const editBtn = el("button", { class: "ghost sm", type: "button" }, ["Edit"]);
     editBtn.addEventListener("click", () => {
       editingEndpointId = ep.id;
+      document.getElementById("agent-endpoint-details").open = true;
       document.getElementById("ep-name").value = ep.name;
       document.getElementById("ep-model").value = ep.model;
       document.getElementById("ep-base-url").value = ep.base_url;
@@ -1105,7 +1185,7 @@ function renderProxies(proxies) {
   const host = document.getElementById("proxies");
   host.textContent = "";
   if (!proxies.length) {
-    host.append(el("p", { class: "empty" }, ["No proxies yet. Add one below to route a profile through it."]));
+    host.append(el("p", { class: "empty" }, ["No proxies yet. Choose New proxy below to add one."]));
     return;
   }
   for (const p of proxies) {
@@ -1146,7 +1226,7 @@ function renderProxies(proxies) {
         el("div", { class: "meta" }, [p.kind + "://" + p.host + ":" + p.port + auth]),
       ]),
       testBtn,
-      del,
+      moreMenu([del]),
     ]));
   }
 }
@@ -1390,6 +1470,25 @@ document.getElementById("new-proxy").addEventListener("submit", async (e) => {
 
 document.getElementById("endpoint").textContent = location.origin;
 renderSkins();
+
+// Mark the section in view in the section nav.
+(function trackSections() {
+  const links = Array.from(document.querySelectorAll(".sec-nav a"));
+  if (!("IntersectionObserver" in window) || !links.length) return;
+  const byId = new Map(links.map((a) => [a.getAttribute("href").slice(1), a]));
+  const io = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      for (const a of links) a.removeAttribute("aria-current");
+      const link = byId.get(entry.target.id);
+      if (link) link.setAttribute("aria-current", "true");
+    }
+  }, { rootMargin: "-20% 0px -70% 0px" });
+  for (const id of byId.keys()) {
+    const sec = document.getElementById(id);
+    if (sec) io.observe(sec);
+  }
+})();
 
 document.getElementById("refresh-btn").addEventListener("click", () => { refresh(); });
 
