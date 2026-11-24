@@ -1,10 +1,9 @@
 import { AlertCircle, Home } from "lucide-react";
-import { useDocumentMeta } from "@/lib/document-meta";
-import { useLocation } from "wouter";
+import { NOT_FOUND_PAGE } from "@shared/seo";
+import { usePageMeta } from "@/usePageMeta";
 
 export default function NotFound() {
-  const [location] = useLocation();
-  useDocumentMeta(location);
+  usePageMeta(NOT_FOUND_PAGE);
 
   return (
     <div className="nf-page">

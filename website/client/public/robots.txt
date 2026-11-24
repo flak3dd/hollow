@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /orders
+Disallow: /downloads/
+
+Sitemap: https://hollowbrowser.com/sitemap.xml

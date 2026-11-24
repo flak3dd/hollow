@@ -27,8 +27,10 @@ async function startServer() {
       .type("application/javascript")
       .send(publicPlatformScript());
   });
-  app.get("/orders", (_req, res, next) => {
-    res.set("X-Robots-Tag", "noindex, nofollow");
+  app.use((req, res, next) => {
+    const pathOnly =
+      req.path.length > 1 ? req.path.replace(/\/+$/, "") : req.path;
+    if (pathOnly === "/orders") res.set("X-Robots-Tag", "noindex, nofollow");
     next();
   });
   // Desktop Preview reaches the local server directly; published and Cloud

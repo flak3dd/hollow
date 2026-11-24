@@ -1,8 +1,12 @@
 import { COOKIE_NAME, UNAUTHED_ERR_MSG } from "../shared/const";
 import {
+  CANONICAL_HOST,
+  CANONICAL_ORIGIN,
   WELL_KNOWN_STATIC_PATHS,
   applyRouteHtml,
   isDocumentPath,
+  isKnownHtmlRoute,
+  isMacAlias,
   looksLikeHtmlDocument,
   normalizePathname,
   robotsTxt,
@@ -91,13 +95,11 @@ const ASSET_CONTENT_TYPES: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
-const KNOWN_SPA_PATHS = new Set(["/", "/orders", "/terms", "/privacy"]);
-
-const CSP_POLICY = [
+export const CSP_POLICY = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
   "style-src 'self' 'unsafe-inline'",
-  "font-src 'self'",
+  "font-src 'self' data:",
   "img-src 'self' data: blob:",
   "connect-src 'self' https://cloudflareinsights.com",
   "frame-ancestors 'none'",
@@ -154,9 +156,110 @@ function guessContentType(key: string): string {
 }
 
 function isKnownSpaRoute(pathname: string): boolean {
-  const normalized =
-    pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
-  return KNOWN_SPA_PATHS.has(normalized);
+  return isKnownHtmlRoute(pathname);
+}
+
+const NOT_FOUND_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Page not found — Hollow</title>
+  <meta name="robots" content="noindex, nofollow" />
+</head>
+<body>
+  <main>
+    <h1>Page not found.</h1>
+    <p>The page you are looking for doesn&rsquo;t exist.</p>
+    <p><a href="/">Back to Hollow</a></p>
+  </main>
+</body>
+</html>
+`;
+
+function notFoundDocument(): Response {
+  return new Response(NOT_FOUND_HTML, {
+    status: 404,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+function isHtmlResponse(response: Response): boolean {
+  const type = (response.headers.get("content-type") ?? "").toLowerCase();
+  return type.includes("text/html") || type.includes("application/xhtml+xml");
+}
+
+function originalScheme(request: Request, url: URL): "http" | "https" {
+  const visitor = request.headers.get("CF-Visitor");
+  if (visitor) {
+    try {
+      const parsed = JSON.parse(visitor) as { scheme?: unknown };
+      if (parsed.scheme === "http" || parsed.scheme === "https")
+        return parsed.scheme;
+    } catch {
+      // Ignore malformed edge metadata and fall through.
+    }
+  }
+  const forwarded = request.headers
+    .get("X-Forwarded-Proto")
+    ?.split(",")[0]
+    ?.trim()
+    .toLowerCase();
+  if (forwarded === "http" || forwarded === "https") return forwarded;
+  return url.protocol === "http:" ? "http" : "https";
+}
+
+function redirectTo(location: string): Response {
+  return applySecurityHeaders(
+    new Response(null, {
+      status: 301,
+      headers: {
+        Location: location,
+        "Cache-Control": "public, max-age=86400",
+      },
+    })
+  );
+}
+
+/** 301 www, observed HTTP, and /mac|/macos onto https://hollowbrowser.com. */
+function canonicalRedirect(request: Request, url: URL): Response | null {
+  if (isMacAlias(url.pathname)) {
+    return redirectTo(
+      `${CANONICAL_ORIGIN}/antidetect-browser-for-mac${url.search}`
+    );
+  }
+  const host = url.hostname.toLowerCase().replace(/\.+$/, "");
+  if (host !== CANONICAL_HOST && host !== `www.${CANONICAL_HOST}`) return null;
+  const scheme = originalScheme(request, url);
+  if (scheme === "https" && host === CANONICAL_HOST) return null;
+  return redirectTo(`${CANONICAL_ORIGIN}${url.pathname}${url.search}`);
+}
+
+function discoveryResponse(
+  request: Request,
+  body: string,
+  contentType: string
+): Response {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return applySecurityHeaders(
+      new Response("Method Not Allowed", {
+        status: 405,
+        headers: { Allow: "GET, HEAD" },
+      })
+    );
+  }
+  return applySecurityHeaders(
+    new Response(request.method === "HEAD" ? null : body, {
+      status: 200,
+      headers: {
+        "Content-Type": contentType,
+        "Cache-Control": "public, max-age=3600",
+      },
+    })
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -391,6 +494,9 @@ async function serveSiteAssetFromR2(
 
   const cleanPath = decodedPath.replace(/^\/+/, "");
   const hasFileExtension = /\.[a-z0-9]+$/i.test(cleanPath);
+  const normalizedPath =
+    decodedPath.length > 1 ? decodedPath.replace(/\/+$/, "") : decodedPath;
+  const knownRoute = isKnownSpaRoute(normalizedPath);
 
   const candidateKeys: string[] = [];
   if (!cleanPath) {
@@ -398,8 +504,11 @@ async function serveSiteAssetFromR2(
   } else {
     candidateKeys.push(cleanPath);
     if (!hasFileExtension) {
-      candidateKeys.push(`${cleanPath.replace(/\/+$/, "")}/index.html`);
-      candidateKeys.push("index.html");
+      const stem = cleanPath.replace(/\/+$/, "");
+      candidateKeys.push(`${stem}.html`);
+      candidateKeys.push(`${stem}/index.html`);
+      // Unknown routes must not fall through to the homepage document.
+      candidateKeys.push(knownRoute ? "index.html" : "404.html");
     }
   }
 
@@ -468,10 +577,11 @@ async function serveSiteAssetFromR2(
       headers.set("Cache-Control", "public, max-age=300");
     }
 
-    const isSpaNotFound = key === "index.html" && !isKnownSpaRoute(decodedPath);
-    const status = isSpaNotFound ? 404 : 200;
-    if (isSpaNotFound) {
+    const isNotFoundDocument = key === "404.html";
+    const status = isNotFoundDocument ? 404 : 200;
+    if (isNotFoundDocument) {
       headers.set("X-Robots-Tag", "noindex, nofollow");
+      headers.set("Cache-Control", "no-store");
     }
 
     if (request.method === "HEAD") {
@@ -675,11 +785,6 @@ async function handleDownload(
   );
 }
 
-function isHtmlResponse(response: Response): boolean {
-  const type = response.headers.get("Content-Type") ?? "";
-  return type.includes("text/html");
-}
-
 async function fetchFromAssets(
   env: Env,
   request: Request,
@@ -778,6 +883,12 @@ async function respondWithDocument(
     return applySecurityHeaders(new Response(body, { status, headers }), extra);
   }
 
+  // Unknown routes must not reuse a 200 SPA shell or test stub body.
+  // A genuine asset 404 is passed through by the fetch handler.
+  if (meta.kind === "notfound") {
+    return applySecurityHeaders(notFoundDocument(), extra);
+  }
+
   if (usableBody) {
     const headers = new Headers(shell.headers);
     headers.delete("Location");
@@ -813,6 +924,9 @@ export default {
     try {
       const url = new URL(request.url);
 
+      const redirect = canonicalRedirect(request, url);
+      if (redirect) return redirect;
+
       if (url.pathname === "/google0c977c446dda27b3.html") {
         const body = "google-site-verification: google0c977c446dda27b3.html";
         return applySecurityHeaders(
@@ -827,28 +941,17 @@ export default {
       }
 
       if (url.pathname === "/robots.txt") {
-        const body = robotsTxt();
-        return applySecurityHeaders(
-          new Response(request.method === "HEAD" ? null : body, {
-            status: 200,
-            headers: {
-              "Content-Type": "text/plain; charset=utf-8",
-              "Cache-Control": "public, max-age=300",
-            },
-          })
+        return discoveryResponse(
+          request,
+          robotsTxt(),
+          "text/plain; charset=utf-8"
         );
       }
-
       if (url.pathname === "/sitemap.xml") {
-        const body = sitemapXml();
-        return applySecurityHeaders(
-          new Response(request.method === "HEAD" ? null : body, {
-            status: 200,
-            headers: {
-              "Content-Type": "application/xml; charset=utf-8",
-              "Cache-Control": "public, max-age=300",
-            },
-          })
+        return discoveryResponse(
+          request,
+          sitemapXml(),
+          "application/xml; charset=utf-8"
         );
       }
 
@@ -921,23 +1024,45 @@ export default {
       const pathname = normalizePathname(url.pathname);
       if (WELL_KNOWN_STATIC_PATHS.has(pathname)) {
         if (assetResponse.ok && isHtmlResponse(assetResponse)) {
-          return applySecurityHeaders(
-            new Response("Not Found", {
-              status: 404,
-              headers: { "Content-Type": "text/plain; charset=utf-8" },
-            })
-          );
+          return applySecurityHeaders(notFoundDocument(), {
+            "X-Robots-Tag": "noindex, nofollow",
+          });
+        }
+        if (pathname === "/manifest.json" && assetResponse.ok) {
+          return applySecurityHeaders(assetResponse, {
+            "Content-Type": "application/manifest+json",
+          });
         }
         return applySecurityHeaders(assetResponse);
       }
 
       if (isDocumentPath(url.pathname)) {
+        const meta = routeSeo(url.pathname);
+        if (meta.kind === "notfound" && assetResponse.status === 404) {
+          return applySecurityHeaders(assetResponse, {
+            "X-Robots-Tag": "noindex, nofollow",
+            "Cache-Control": "no-store",
+          });
+        }
         return await respondWithDocument(
           request,
           env,
           assetResponse,
           url.pathname
         );
+      }
+
+      const hasFileExtension = /\.[a-z0-9]+$/i.test(url.pathname);
+      // A missing image, icon, or manifest must not come back as the HTML shell.
+      if (
+        hasFileExtension &&
+        !/\.html?$/i.test(url.pathname) &&
+        assetResponse.status === 200 &&
+        isHtmlResponse(assetResponse)
+      ) {
+        return applySecurityHeaders(notFoundDocument(), {
+          "X-Robots-Tag": "noindex, nofollow",
+        });
       }
 
       return applySecurityHeaders(assetResponse);

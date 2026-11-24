@@ -1,6 +1,7 @@
 import { useEffect } from "react";
-import { useDocumentMeta } from "@/lib/document-meta";
 import { Link } from "wouter";
+import { TERMS_PAGE } from "@shared/seo";
+import { usePageMeta } from "@/usePageMeta";
 import { ArrowLeft, FileText, Shield } from "lucide-react";
 
 const LAST_UPDATED = "November 23, 2026";
@@ -22,14 +23,9 @@ const SECTIONS = [
 ];
 
 export default function Terms() {
-  useDocumentMeta("/terms");
+  usePageMeta(TERMS_PAGE);
   useEffect(() => {
-    const prevTitle = document.title;
-    document.title = "Terms of Service — Hollow";
     window.scrollTo(0, 0);
-    return () => {
-      document.title = prevTitle;
-    };
   }, []);
 
   return (
@@ -37,7 +33,12 @@ export default function Terms() {
       <header className="header">
         <div className="header-inner">
           <Link href="/" className="brand">
-            <img src="/manus-storage/hollow-icon-128.webp" alt="" />
+            <img
+              src="/manus-storage/hollow-icon-128.webp"
+              alt=""
+              width={34}
+              height={34}
+            />
             <span>
               hollow<span className="brand-dot">.</span>
             </span>
@@ -417,7 +418,12 @@ export default function Terms() {
           <div className="footer-top">
             <div>
               <Link href="/" className="brand">
-                <img src="/manus-storage/hollow-icon-128.webp" alt="" />
+                <img
+                  src="/manus-storage/hollow-icon-128.webp"
+                  alt=""
+                  width={34}
+                  height={34}
+                />
                 <span>
                   hollow<span className="brand-dot">.</span>
                 </span>
@@ -429,6 +435,7 @@ export default function Terms() {
             </div>
             <div className="footer-links">
               <Link href="/">Home</Link>
+              <Link href="/antidetect-browser-for-mac">Mac</Link>
               <Link href="/orders">Purchase history</Link>
               <Link href="/terms">Terms of Service</Link>
               <Link href="/privacy">Privacy Policy</Link>

@@ -1,5 +1,9 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { robotsTxt, sitemapXml } from "../shared/seo";
 import worker, {
+  CSP_POLICY,
   type Env,
   type R2BucketBinding,
   type WorkerExecutionContext,
@@ -255,7 +259,7 @@ describe("cloudflare worker handler", () => {
     }
   });
 
-  it("returns HTTP 404 with noindex on unknown SPA routes and /404", async () => {
+  it("returns HTTP 404 with noindex on unknown routes and does not reuse the homepage", async () => {
     const nfAssets = await worker.fetch(
       new Request("https://hollow.example/404"),
       createTestEnv(),
@@ -263,6 +267,19 @@ describe("cloudflare worker handler", () => {
     );
     expect(nfAssets.status).toBe(404);
     expect(nfAssets.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
+
+    for (const path of ["/blog", "/pricing", "/docs", "/features", "/faq"]) {
+      const res = await worker.fetch(
+        new Request(`https://hollow.example${path}`),
+        createTestEnv(),
+        dummyCtx
+      );
+      expect(res.status).toBe(404);
+      expect(res.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
+      const body = await res.text();
+      expect(body).toContain("Page not found");
+      expect(body).not.toContain(`asset:${path}`);
+    }
 
     const siteR2 = createTestR2({
       "index.html": new TextEncoder().encode("<html>Hollow</html>"),
@@ -274,7 +291,28 @@ describe("cloudflare worker handler", () => {
     );
     expect(nfR2.status).toBe(404);
     expect(nfR2.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
-    expect(await nfR2.text()).toBe("<html>Hollow</html>");
+    expect(await nfR2.text()).toBe("Not Found");
+
+    const styled = createTestR2({
+      "index.html": new TextEncoder().encode("<html>Hollow</html>"),
+      "404.html": new TextEncoder().encode("<html>Missing</html>"),
+      "terms/index.html": new TextEncoder().encode("<html>Terms page</html>"),
+    });
+    const pricing = await worker.fetch(
+      new Request("https://hollow.example/pricing"),
+      { SITE_ASSETS: styled },
+      dummyCtx
+    );
+    expect(pricing.status).toBe(404);
+    expect(await pricing.text()).toBe("<html>Missing</html>");
+
+    const terms = await worker.fetch(
+      new Request("https://hollow.example/terms"),
+      { SITE_ASSETS: styled },
+      dummyCtx
+    );
+    expect(terms.status).toBe(200);
+    expect(await terms.text()).toBe("<html>Terms page</html>");
   });
 
   it("marks /orders noindex via ASSETS fallback and returns 503 on unconfigured Stripe webhook", async () => {
@@ -330,6 +368,226 @@ describe("cloudflare worker handler", () => {
       dummyCtx
     );
     expect(missingImg.status).toBe(404);
+  });
+
+  it("serves robots.txt and sitemap.xml as discovery files, not the HTML shell", async () => {
+    const robots = await worker.fetch(
+      new Request("https://hollow.example/robots.txt"),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(robots.status).toBe(200);
+    expect(robots.headers.get("Content-Type")).toContain("text/plain");
+    const robotsBody = await robots.text();
+    expect(robotsBody).toBe(robotsTxt());
+    expect(robotsBody).toContain(
+      "Sitemap: https://hollowbrowser.com/sitemap.xml"
+    );
+    expect(robotsBody).not.toContain("<html");
+
+    const sitemap = await worker.fetch(
+      new Request("https://hollowbrowser.com/sitemap.xml"),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(sitemap.status).toBe(200);
+    expect(sitemap.headers.get("Content-Type")).toContain("application/xml");
+    const xml = await sitemap.text();
+    expect(xml).toBe(sitemapXml());
+    expect(xml).toContain("https://hollowbrowser.com/</loc>");
+    expect(xml).toContain("https://hollowbrowser.com/terms</loc>");
+    expect(xml).toContain("https://hollowbrowser.com/privacy</loc>");
+    expect(xml).toContain(
+      "https://hollowbrowser.com/antidetect-browser-for-mac</loc>"
+    );
+    expect(xml).not.toContain("/orders");
+    expect(xml).not.toContain("/blog");
+    expect(xml).not.toContain("/pricing");
+    expect(xml).not.toContain("/docs");
+
+    const head = await worker.fetch(
+      new Request("https://hollowbrowser.com/robots.txt", { method: "HEAD" }),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe("");
+  });
+
+  it("301s www and http onto the https apex and sends HSTS", async () => {
+    const www = await worker.fetch(
+      new Request("https://www.hollowbrowser.com/terms?ref=nav"),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(www.status).toBe(301);
+    expect(www.headers.get("Location")).toBe(
+      "https://hollowbrowser.com/terms?ref=nav"
+    );
+    expect(www.headers.get("Strict-Transport-Security")).toBe(
+      "max-age=31536000; includeSubDomains"
+    );
+
+    const http = await worker.fetch(
+      new Request("http://hollowbrowser.com/privacy"),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(http.status).toBe(301);
+    expect(http.headers.get("Location")).toBe(
+      "https://hollowbrowser.com/privacy"
+    );
+
+    const both = await worker.fetch(
+      new Request("http://www.hollowbrowser.com/docs"),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(both.status).toBe(301);
+    expect(both.headers.get("Location")).toBe("https://hollowbrowser.com/docs");
+
+    const visitor = await worker.fetch(
+      new Request("https://hollowbrowser.com/", {
+        headers: { "CF-Visitor": '{"scheme":"http"}' },
+      }),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(visitor.status).toBe(301);
+    expect(visitor.headers.get("Location")).toBe("https://hollowbrowser.com/");
+
+    const forwarded = await worker.fetch(
+      new Request("https://hollowbrowser.com/terms", {
+        headers: { "X-Forwarded-Proto": "http" },
+      }),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(forwarded.status).toBe(301);
+
+    const mac = await worker.fetch(
+      new Request("https://hollowbrowser.com/mac"),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(mac.status).toBe(301);
+    expect(mac.headers.get("Location")).toBe(
+      "https://hollowbrowser.com/antidetect-browser-for-mac"
+    );
+
+    const macos = await worker.fetch(
+      new Request("https://www.hollowbrowser.com/macos/?ref=old"),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(macos.status).toBe(301);
+    expect(macos.headers.get("Location")).toBe(
+      "https://hollowbrowser.com/antidetect-browser-for-mac?ref=old"
+    );
+
+    const apex = await worker.fetch(
+      new Request("https://hollowbrowser.com/"),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(apex.status).toBe(200);
+    expect(apex.headers.get("Strict-Transport-Security")).toContain(
+      "includeSubDomains"
+    );
+
+    const localHttp = await worker.fetch(
+      new Request("https://hollow.example/terms", {
+        headers: { "X-Forwarded-Proto": "http" },
+      }),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(localHttp.status).toBe(200);
+  });
+
+  it("serves real icon and manifest bytes and 404s when those paths are the HTML shell", async () => {
+    const shell = await worker.fetch(
+      new Request("https://hollow.example/favicon.ico"),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(shell.status).toBe(404);
+    expect(await shell.text()).not.toContain("asset:/favicon.ico");
+
+    const env = createTestEnv();
+    env.ASSETS = {
+      async fetch(input) {
+        const raw =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        const pathname = new URL(raw).pathname;
+        if (pathname === "/apple-touch-icon.png") {
+          return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+            status: 200,
+            headers: { "Content-Type": "image/png" },
+          });
+        }
+        if (pathname === "/manifest.json") {
+          return new Response(JSON.stringify({ name: "Hollow" }), {
+            status: 200,
+            headers: { "Content-Type": "application/manifest+json" },
+          });
+        }
+        return new Response("<html>shell</html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        });
+      },
+    };
+
+    const icon = await worker.fetch(
+      new Request("https://hollow.example/apple-touch-icon.png"),
+      env,
+      dummyCtx
+    );
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get("Content-Type")).toBe("image/png");
+
+    const manifest = await worker.fetch(
+      new Request("https://hollow.example/manifest.json"),
+      env,
+      dummyCtx
+    );
+    expect(manifest.status).toBe(200);
+    expect(manifest.headers.get("Content-Type")).toContain("manifest+json");
+    expect(await manifest.text()).toContain("Hollow");
+  });
+
+  it("publishes robots, sitemap, icons, and the same security headers as the worker", () => {
+    const pub = path.resolve(import.meta.dirname, "../client/public");
+    expect(fs.readFileSync(path.join(pub, "robots.txt"), "utf8")).toBe(
+      robotsTxt()
+    );
+    const sitemap = fs.readFileSync(path.join(pub, "sitemap.xml"), "utf8");
+    expect(sitemap).toBe(sitemapXml());
+    const ico = fs.readFileSync(path.join(pub, "favicon.ico"));
+    expect(Buffer.compare(ico.subarray(0, 4), Buffer.from([0, 0, 1, 0]))).toBe(
+      0
+    );
+    const png = fs.readFileSync(path.join(pub, "apple-touch-icon.png"));
+    expect(
+      Buffer.compare(png.subarray(0, 4), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    ).toBe(0);
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(pub, "manifest.json"), "utf8")
+    ) as {
+      icons?: unknown[];
+    };
+    expect(manifest.icons?.length).toBeGreaterThan(0);
+    const headers = fs.readFileSync(path.join(pub, "_headers"), "utf8");
+    expect(headers).toContain(
+      "Strict-Transport-Security: max-age=31536000; includeSubDomains"
+    );
+    expect(headers).toContain(CSP_POLICY);
+    expect(headers).toContain("X-Robots-Tag: noindex, nofollow");
   });
 
   it("serves /terms and /privacy with HTTP 200 and indexable headers", async () => {

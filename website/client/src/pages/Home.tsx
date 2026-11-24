@@ -1,4 +1,6 @@
 import { useRef, useState } from "react";
+import { HOME_PAGE } from "@shared/seo";
+import { usePageMeta } from "@/usePageMeta";
 import {
   Activity,
   Archive,
@@ -28,7 +30,6 @@ import {
   EARLY_ACCESS_FORM_ENABLED,
   EarlyAccessForm,
 } from "@/components/EarlyAccessForm";
-import { useDocumentMeta } from "@/lib/document-meta";
 
 const logo = "/manus-storage/hollow-icon-128.webp";
 const hero = "/manus-storage/hollow-promo-hero.webp";
@@ -541,7 +542,7 @@ const faqs = [
 function Brand() {
   return (
     <a className="brand" href="#top" aria-label="Hollow home">
-      <img src={logo} alt="" />
+      <img src={logo} alt="" width={34} height={34} />
       <span>
         hollow<span className="brand-dot">.</span>
       </span>
@@ -559,6 +560,7 @@ function Header() {
           <a href="#inside">Inside Hollow</a>
           <a href="#profile-settings">Profile settings</a>
           <a href="#automation">Automation</a>
+          <Link href="/antidetect-browser-for-mac">Mac</Link>
           <a href="#questions">Questions</a>
         </nav>
         <a href="#availability" className="header-cta">
@@ -584,6 +586,7 @@ function Header() {
           <a href="#inside">Inside Hollow</a>
           <a href="#profile-settings">Profile settings</a>
           <a href="#automation">Automation</a>
+          <Link href="/antidetect-browser-for-mac">Mac</Link>
           <a href="#questions">Questions</a>
           <a href="#availability">
             Availability <ArrowUpRight size={16} />
@@ -662,7 +665,14 @@ function ProductGallery() {
                 : "gallery-image contained light-surface"
             }
           >
-            <img src={item.image} alt={item.alt} />
+            <img
+              src={item.image}
+              alt={item.alt}
+              width={item.image.includes("create-profile") ? 1240 : 2160}
+              height={item.image.includes("create-profile") ? 1360 : 1480}
+              loading="lazy"
+              decoding="async"
+            />
           </div>
           <div className="frame-bottom">
             <span>{item.label}</span>
@@ -750,6 +760,8 @@ function ProfileSettingsShowcase() {
             <img
               src={item.image}
               alt={item.alt}
+              width={2160}
+              height={1520}
               loading="lazy"
               decoding="async"
             />
@@ -841,6 +853,8 @@ function ShowcaseVideo({ item }: { item: (typeof automationScreens)[number] }) {
         loop
         playsInline
         controls={started}
+        width={1600}
+        height={900}
         aria-label={item.alt}
         aria-describedby={`${item.id}-walkthrough`}
         onPlay={() => setStarted(true)}
@@ -953,6 +967,8 @@ function AutomationShowcase() {
                 <img
                   src={item.image}
                   alt={item.alt}
+                  width={1600}
+                  height={900}
                   loading="lazy"
                   decoding="async"
                 />
@@ -1046,11 +1062,14 @@ function Availability() {
           <a className="text-link bright" href="#questions">
             Read the details <ArrowUpRight size={16} />
           </a>
+          <Link className="text-link bright" href="/antidetect-browser-for-mac">
+            Anti-detect browser for Mac <ArrowUpRight size={16} />
+          </Link>
         </div>
         <div className="purchase-card">
           <div className="purchase-top">
             <div className="purchase-icon">
-              <img src={logo} alt="" />
+              <img src={logo} alt="" width={34} height={34} />
             </div>
             <span className="purchase-status">
               <span className="status-dot" /> EARLY ACCESS
@@ -1108,7 +1127,7 @@ function Availability() {
 }
 
 function Home() {
-  useDocumentMeta("/");
+  usePageMeta(HOME_PAGE);
   return (
     <div id="top" className="site">
       <a className="skip-link" href="#main">
@@ -1323,6 +1342,7 @@ function Home() {
               <a href="#inside">Inside Hollow</a>
               <a href="#profile-settings">Profile settings</a>
               <a href="#automation">Automation</a>
+              <Link href="/antidetect-browser-for-mac">Mac</Link>
               <a href="#availability">Availability</a>
               <Link href="/orders">Purchase history</Link>
               <Link href="/terms">Terms of Service</Link>

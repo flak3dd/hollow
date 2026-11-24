@@ -71,7 +71,12 @@ describe("route SEO helpers", () => {
     expect(xml).not.toContain("/orders");
     expect(xml).not.toContain("/downloads/");
     expect(xml).not.toContain("/blog");
-    expect(INDEXABLE_PATHS).toEqual(["/", "/terms", "/privacy"]);
+    expect(INDEXABLE_PATHS).toEqual([
+      "/",
+      "/terms",
+      "/privacy",
+      "/antidetect-browser-for-mac",
+    ]);
   });
 
   it("declares the sitemap from a plain-text robots.txt", () => {
@@ -104,7 +109,10 @@ describe("route SEO helpers", () => {
         expect(once).toContain("application/ld+json");
         expect(once).toContain("SoftwareApplication");
         expect(once).toContain("Organization");
+        expect(once).toContain("WebSite");
         expect(once).not.toContain('name="robots"');
+      } else if (meta.jsonLd) {
+        expect(once).toContain("application/ld+json");
       } else {
         expect(once).not.toContain("application/ld+json");
       }
@@ -181,6 +189,12 @@ describe("worker crawl and document responses", () => {
         h1: "Privacy Policy.",
         canonical: `${SITE_ORIGIN}/privacy`,
       },
+      {
+        path: "/antidetect-browser-for-mac",
+        title: "Anti-Detect Browser for Mac | Hollow",
+        h1: "Anti-detect browser for Mac",
+        canonical: `${SITE_ORIGIN}/antidetect-browser-for-mac`,
+      },
     ];
     for (const item of cases) {
       const res = await get(item.path);
@@ -200,7 +214,15 @@ describe("worker crawl and document responses", () => {
         expect(body).toContain("Organization");
       } else {
         expect(body).not.toContain("Your browser. Your identity.");
-        expect(body).not.toContain("application/ld+json");
+        if (item.path === "/antidetect-browser-for-mac") {
+          expect(body).toContain("application/ld+json");
+          expect(body).toContain("FAQPage");
+        } else if (item.path === "/terms" || item.path === "/privacy") {
+          expect(body).toContain("application/ld+json");
+          expect(body).toContain("WebPage");
+        } else {
+          expect(body).not.toContain("application/ld+json");
+        }
       }
     }
   });

@@ -1,11 +1,25 @@
+import { MAC_FAQS } from "./macCopy";
+
 export const SITE_ORIGIN = "https://hollowbrowser.com";
+export const CANONICAL_ORIGIN = SITE_ORIGIN;
+export const CANONICAL_HOST = "hollowbrowser.com";
+export const MAC_PATH = "/antidetect-browser-for-mac";
+/** `/mac` and `/macos` permanently redirect to the Mac landing page. */
+export const MAC_ALIAS_PATHS = ["/mac", "/macos"] as const;
+
 export const OG_IMAGE_PATH = "/og-image.png";
 export const OG_IMAGE_WIDTH = 1200;
 export const OG_IMAGE_HEIGHT = 630;
 export const OG_IMAGE_TYPE = "image/png";
 export const OG_IMAGE_ALT = "Hollow — Isolated Browser Profiles for macOS";
 
-export type RouteKind = "home" | "terms" | "privacy" | "orders" | "notfound";
+export type RouteKind =
+  | "home"
+  | "terms"
+  | "privacy"
+  | "orders"
+  | "mac"
+  | "notfound";
 
 export interface RouteSeo {
   path: string;
@@ -19,11 +33,11 @@ export interface RouteSeo {
   fallbackMain: string;
 }
 
-export const INDEXABLE_PATHS = ["/", "/terms", "/privacy"] as const;
+export const INDEXABLE_PATHS = ["/", "/terms", "/privacy", MAC_PATH] as const;
 
 const HOME_TITLE = "Hollow — Isolated Browser Profiles for macOS";
 const HOME_DESCRIPTION =
-  "Configure isolated browser profiles, user agents, fingerprint signals and cookies with Hollow. Unsigned developer preview for Apple silicon Macs; Windows coming later.";
+  "Configure isolated browser profiles, user agents, fingerprint signals and cookies with Hollow. Unsigned Apple silicon preview; Windows coming later.";
 
 export const homepageJsonLd = {
   "@context": "https://schema.org",
@@ -34,6 +48,14 @@ export const homepageJsonLd = {
       name: "Hollow",
       url: `${SITE_ORIGIN}/`,
       logo: `${SITE_ORIGIN}/icon-512.png`,
+    },
+    {
+      "@type": "WebSite",
+      "@id": `${SITE_ORIGIN}/#website`,
+      name: "Hollow",
+      url: `${SITE_ORIGIN}/`,
+      description: HOME_DESCRIPTION,
+      publisher: { "@id": `${SITE_ORIGIN}/#organization` },
     },
     {
       "@type": "SoftwareApplication",
@@ -62,6 +84,7 @@ const HOME_FALLBACK = `<main class="fallback">
           <a href="#inside">Inside Hollow</a> ·
           <a href="#profile-settings">Profile settings</a> ·
           <a href="#automation">Automation</a> ·
+          <a href="/antidetect-browser-for-mac">Mac</a> ·
           <a href="#availability">Downloads</a>
         </nav>
         <section id="inside">
@@ -215,6 +238,23 @@ const NOTFOUND_FALLBACK = `<main class="fallback">
         <p><a href="/">Back to Hollow</a></p>
       </main>`;
 
+const MAC_TITLE = "Anti-Detect Browser for Mac | Hollow";
+const MAC_DESCRIPTION =
+  "Hollow is a local-first anti-detect browser for Mac. Isolated profiles, fingerprint controls and 63 MCP tools for AI agents. Download the macOS app.";
+
+const MAC_FALLBACK = `<main class="fallback">
+        <p><a href="/">Hollow</a></p>
+        <h1>Anti-detect browser for Mac</h1>
+        <p>
+          Hollow is a local-first anti-detect browser for Mac, with isolated
+          profiles, fingerprint controls and 63 MCP tools for AI agents. The
+          macOS download is Hollow.app inside Hollow-macOS.zip. A Windows app
+          download is not available yet.
+        </p>
+        <p><a href="/downloads/Hollow-macOS.zip">Download for macOS</a></p>
+        <p><a href="/">Back to Hollow</a></p>
+      </main>`;
+
 const HOME_SEO: RouteSeo = {
   path: "/",
   kind: "home",
@@ -245,12 +285,24 @@ const PRIVACY_SEO: RouteSeo = {
   kind: "privacy",
   title: "Privacy Policy — Hollow",
   description:
-    "Hollow’s Privacy Policy explains what stays on your device, what limited information is processed when you visit hollowbrowser.com or purchase a subscription, and the rights you have over your data.",
+    "Hollow’s Privacy Policy explains what stays on your device, what the website processes when you visit or subscribe, and the rights you have over your data.",
   h1: "Privacy Policy.",
   canonical: `${SITE_ORIGIN}/privacy`,
   indexable: true,
   jsonLd: null,
   fallbackMain: PRIVACY_FALLBACK,
+};
+
+const MAC_SEO: RouteSeo = {
+  path: MAC_PATH,
+  kind: "mac",
+  title: MAC_TITLE,
+  description: MAC_DESCRIPTION,
+  h1: "Anti-detect browser for Mac",
+  canonical: `${SITE_ORIGIN}${MAC_PATH}`,
+  indexable: true,
+  jsonLd: null, // filled below after macJsonLd() is defined
+  fallbackMain: MAC_FALLBACK,
 };
 
 const ORDERS_SEO: RouteSeo = {
@@ -331,6 +383,7 @@ export function routeSeo(pathname: string): RouteSeo {
   if (path === "/") return HOME_SEO;
   if (path === "/terms") return TERMS_SEO;
   if (path === "/privacy") return PRIVACY_SEO;
+  if (path === MAC_PATH) return MAC_SEO;
   if (path === "/orders") return ORDERS_SEO;
   return NOTFOUND_SEO;
 }
@@ -343,7 +396,13 @@ export function isDocumentPath(pathname: string): boolean {
   return true;
 }
 
-export const PRERENDER_PATHS = ["/", "/terms", "/privacy", "/orders"] as const;
+export const PRERENDER_PATHS = [
+  "/",
+  "/terms",
+  "/privacy",
+  MAC_PATH,
+  "/orders",
+] as const;
 
 function escapeAttr(value: string): string {
   return value
@@ -507,3 +566,156 @@ export const WELL_KNOWN_STATIC_PATHS = new Set([
   "/icon-512.png",
   "/og-image.png",
 ]);
+
+export type PublicPath =
+  | "/"
+  | "/terms"
+  | "/privacy"
+  | "/orders"
+  | "/404"
+  | typeof MAC_PATH;
+
+export interface PageImage {
+  path: string;
+  alt: string;
+  width: number;
+  height: number;
+}
+
+export interface PageMeta {
+  path: PublicPath;
+  title: string;
+  description: string;
+  robots?: "noindex, nofollow";
+  /** Listed in sitemap.xml and safe for Google to index. */
+  indexable: boolean;
+  /** Emit a self-referencing canonical URL. */
+  canonical: boolean;
+  image: PageImage;
+  jsonLd?: unknown;
+}
+
+export const SOCIAL_IMAGE: PageImage = {
+  path: OG_IMAGE_PATH,
+  alt: OG_IMAGE_ALT,
+  width: OG_IMAGE_WIDTH,
+  height: OG_IMAGE_HEIGHT,
+};
+
+export function canonicalUrl(path: string): string {
+  return absoluteUrl(path === "/" ? "/" : path);
+}
+
+export function absoluteAssetUrl(path: string): string {
+  return absoluteUrl(path);
+}
+
+export function isMacAlias(pathname: string): boolean {
+  const path = normalizePathname(pathname);
+  return (MAC_ALIAS_PATHS as readonly string[]).includes(path);
+}
+
+export function isKnownHtmlRoute(pathname: string): boolean {
+  const path = normalizePathname(pathname);
+  return (
+    path === "/" ||
+    path === "/terms" ||
+    path === "/privacy" ||
+    path === "/orders" ||
+    path === MAC_PATH ||
+    path === "/404"
+  );
+}
+
+function webPageLd(name: string, description: string, path: string) {
+  return {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    name,
+    description,
+    url: canonicalUrl(path),
+    isPartOf: { "@id": `${SITE_ORIGIN}/#website` },
+  };
+}
+
+function macJsonLd() {
+  return {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        name: "Hollow",
+        applicationCategory: "BrowserApplication",
+        operatingSystem: "macOS",
+        description: MAC_DESCRIPTION,
+        url: canonicalUrl(MAC_PATH),
+        downloadUrl: `${SITE_ORIGIN}/downloads/Hollow-macOS.zip`,
+        image: `${SITE_ORIGIN}${OG_IMAGE_PATH}`,
+        featureList: [
+          "Isolated browser profiles",
+          "Hardware blueprints and crowd presets",
+          "27-check fingerprint inspector",
+          "4-pillar, 10-gate coherence audit",
+          "Cookie Studio",
+          "Proxy route locks and geo identities",
+          "63 native stdio MCP tools",
+          "Loopback API at 127.0.0.1:8787",
+        ],
+      },
+      {
+        "@type": "FAQPage",
+        url: canonicalUrl(MAC_PATH),
+        mainEntity: MAC_FAQS.map(item => ({
+          "@type": "Question",
+          name: item.q,
+          acceptedAnswer: {
+            "@type": "Answer",
+            text: item.a,
+          },
+        })),
+      },
+    ],
+  };
+}
+
+function toPageMeta(seo: RouteSeo, path: PublicPath): PageMeta {
+  return {
+    path,
+    title: seo.title,
+    description: seo.description,
+    robots: seo.indexable ? undefined : "noindex, nofollow",
+    indexable: seo.indexable,
+    canonical: seo.canonical != null,
+    image: SOCIAL_IMAGE,
+    jsonLd: seo.jsonLd ?? undefined,
+  };
+}
+
+// Attach JSON-LD that prerender.tsx reads from the PAGE constants.
+MAC_SEO.jsonLd = macJsonLd();
+TERMS_SEO.jsonLd = webPageLd(TERMS_SEO.title, TERMS_SEO.description, "/terms");
+PRIVACY_SEO.jsonLd = webPageLd(
+  PRIVACY_SEO.title,
+  PRIVACY_SEO.description,
+  "/privacy"
+);
+
+export const HOME_PAGE: PageMeta = toPageMeta(HOME_SEO, "/");
+export const TERMS_PAGE: PageMeta = toPageMeta(TERMS_SEO, "/terms");
+export const PRIVACY_PAGE: PageMeta = toPageMeta(PRIVACY_SEO, "/privacy");
+export const MAC_PAGE: PageMeta = toPageMeta(MAC_SEO, MAC_PATH);
+export const ORDERS_PAGE: PageMeta = toPageMeta(ORDERS_SEO, "/orders");
+export const NOT_FOUND_PAGE: PageMeta = toPageMeta(NOTFOUND_SEO, "/404");
+
+/** Routes that render a real document. `/404` is only the not-found template. */
+export const PUBLIC_PAGES: readonly PageMeta[] = [
+  HOME_PAGE,
+  TERMS_PAGE,
+  PRIVACY_PAGE,
+  MAC_PAGE,
+  ORDERS_PAGE,
+];
+
+export const INDEXABLE_PAGES: readonly PageMeta[] = PUBLIC_PAGES.filter(
+  page => page.indexable
+);

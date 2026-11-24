@@ -1,9 +1,10 @@
 import { Link } from "wouter";
 import { ArrowLeft, ArrowUpRight } from "lucide-react";
+import { ORDERS_PAGE } from "@shared/seo";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { startLogin } from "@/const";
 import { trpc } from "@/lib/trpc";
-import { useDocumentMeta } from "@/lib/document-meta";
+import { usePageMeta } from "@/usePageMeta";
 
 function formatAmount(amount: number, currency: string) {
   const formatter = new Intl.NumberFormat(undefined, {
@@ -16,24 +17,34 @@ function formatAmount(amount: number, currency: string) {
 }
 
 export default function Orders() {
-  useDocumentMeta("/orders");
+  usePageMeta(ORDERS_PAGE);
   const { user, loading } = useAuth();
   const history = trpc.purchase.history.useQuery(undefined, {
     enabled: !!user,
     retry: false,
   });
-  const checkout = new URLSearchParams(window.location.search).get("checkout");
-  const authConfigured = Boolean(
-    window.__MANUS_CONFIG__?.oauthPortalUrl &&
-      window.__MANUS_CONFIG__?.projectId
-  );
+  const checkout =
+    typeof window === "undefined"
+      ? null
+      : new URLSearchParams(window.location.search).get("checkout");
+  const authConfigured =
+    typeof window !== "undefined" &&
+    Boolean(
+      window.__MANUS_CONFIG__?.oauthPortalUrl &&
+        window.__MANUS_CONFIG__?.projectId
+    );
 
   return (
     <div className="orders-page">
       <header className="header">
         <div className="header-inner">
           <Link href="/" className="brand">
-            <img src="/manus-storage/hollow-icon-128.webp" alt="" />
+            <img
+              src="/manus-storage/hollow-icon-128.webp"
+              alt=""
+              width={34}
+              height={34}
+            />
             <span>
               hollow<span className="brand-dot">.</span>
             </span>
