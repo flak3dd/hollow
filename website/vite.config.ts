@@ -56,7 +56,7 @@ function writeToLogFile(source: LogSource, entries: unknown[]) {
   const logPath = path.join(LOG_DIR, `${source}.log`);
 
   // Format entries with timestamps
-  const lines = entries.map((entry) => {
+  const lines = entries.map(entry => {
     const ts = new Date().toISOString();
     return `[${ts}] ${JSON.stringify(entry)}`;
   });
@@ -131,7 +131,7 @@ function vitePluginManusDebugCollector(): Plugin {
         }
 
         let body = "";
-        req.on("data", (chunk) => {
+        req.on("data", chunk => {
           body += chunk.toString();
         });
 
@@ -163,7 +163,11 @@ function vitePluginPublicPlatformConfig(): Plugin {
       });
     },
     generateBundle() {
-      this.emitFile({ type: "asset", fileName: "api/platform/config.js", source: publicPlatformScript() });
+      this.emitFile({
+        type: "asset",
+        fileName: "api/platform/config.js",
+        source: publicPlatformScript(),
+      });
     },
   };
 }
@@ -172,7 +176,13 @@ function vitePluginPublicPlatformConfig(): Plugin {
 // apply it only to the dev server: production builds shouldn't expose file paths.
 const devOnlyJsxLoc: Plugin = { ...jsxLocPlugin(), apply: "serve" };
 
-const plugins = [vitePluginPublicPlatformConfig(), react(), tailwindcss(), devOnlyJsxLoc, vitePluginManusDebugCollector()];
+const plugins = [
+  vitePluginPublicPlatformConfig(),
+  react(),
+  tailwindcss(),
+  devOnlyJsxLoc,
+  vitePluginManusDebugCollector(),
+];
 
 export default defineConfig({
   plugins,
@@ -205,7 +215,14 @@ export default defineConfig({
       strict: true,
       // Setting deny replaces Vite's defaults, so they are repeated here first. Then dotfiles, and the
       // browser debug logs: they can hold request data of the people testing the Preview.
-      deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/.*", "**/.manus-logs/**"],
+      deny: [
+        ".env",
+        ".env.*",
+        "*.{crt,pem}",
+        "**/.git/**",
+        "**/.*",
+        "**/.manus-logs/**",
+      ],
     },
   },
 });

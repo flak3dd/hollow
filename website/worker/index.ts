@@ -56,7 +56,10 @@ const DOWNLOAD_TARGETS: Record<string, string> = {
 
 // Download paths that used to be published and must now answer 404 instead of
 // falling through to the single-page app.
-const RETIRED_DOWNLOADS = new Set(["/downloads/Hollow-Windows-x64.zip", "/downloads/windows"]);
+const RETIRED_DOWNLOADS = new Set([
+  "/downloads/Hollow-Windows-x64.zip",
+  "/downloads/windows",
+]);
 
 const ASSET_CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -108,7 +111,10 @@ function applySecurityHeaders(
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   headers.set("X-Frame-Options", "DENY");
-  headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  headers.set(
+    "Strict-Transport-Security",
+    "max-age=31536000; includeSubDomains"
+  );
   if (!headers.has("Content-Security-Policy")) {
     headers.set("Content-Security-Policy", CSP_POLICY);
   }
@@ -127,11 +133,15 @@ function applySecurityHeaders(
 function guessContentType(key: string): string {
   const dot = key.lastIndexOf(".");
   if (dot === -1) return "application/octet-stream";
-  return ASSET_CONTENT_TYPES[key.slice(dot).toLowerCase()] ?? "application/octet-stream";
+  return (
+    ASSET_CONTENT_TYPES[key.slice(dot).toLowerCase()] ??
+    "application/octet-stream"
+  );
 }
 
 function isKnownSpaRoute(pathname: string): boolean {
-  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  const normalized =
+    pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   return KNOWN_SPA_PATHS.has(normalized);
 }
 
@@ -170,7 +180,11 @@ function trpcErr(
 }
 
 function unwrapSuperjson(raw: unknown): unknown {
-  if (raw && typeof raw === "object" && "json" in (raw as Record<string, unknown>)) {
+  if (
+    raw &&
+    typeof raw === "object" &&
+    "json" in (raw as Record<string, unknown>)
+  ) {
     return (raw as Record<string, unknown>).json;
   }
   return raw;
@@ -182,10 +196,18 @@ async function handleTrpc(request: Request, url: URL): Promise<Response> {
   const procedures = procPath ? procPath.split(",") : [];
   if (procedures.length === 0) {
     return applySecurityHeaders(
-      new Response(JSON.stringify(trpcErr(404, "NOT_FOUND", -32004, "Missing procedure", "").payload), {
-        status: 404,
-        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
-      })
+      new Response(
+        JSON.stringify(
+          trpcErr(404, "NOT_FOUND", -32004, "Missing procedure", "").payload
+        ),
+        {
+          status: 404,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+          },
+        }
+      )
     );
   }
 
@@ -199,15 +221,27 @@ async function handleTrpc(request: Request, url: URL): Promise<Response> {
       if (text.trim().length > 0) parsedInput = JSON.parse(text);
     } else {
       return applySecurityHeaders(
-        new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, POST" } })
+        new Response("Method Not Allowed", {
+          status: 405,
+          headers: { Allow: "GET, POST" },
+        })
       );
     }
   } catch {
-    const err = trpcErr(400, "BAD_REQUEST", -32600, "Invalid JSON input", procPath);
+    const err = trpcErr(
+      400,
+      "BAD_REQUEST",
+      -32600,
+      "Invalid JSON input",
+      procPath
+    );
     return applySecurityHeaders(
       new Response(JSON.stringify(isBatch ? [err.payload] : err.payload), {
         status: 400,
-        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
       })
     );
   }
@@ -229,7 +263,15 @@ async function handleTrpc(request: Request, url: URL): Promise<Response> {
 
     if (proc === "system.health") {
       if (request.method !== "GET") {
-        outcomes.push(trpcErr(405, "METHOD_NOT_SUPPORTED", -32005, "Use GET for query", proc));
+        outcomes.push(
+          trpcErr(
+            405,
+            "METHOD_NOT_SUPPORTED",
+            -32005,
+            "Use GET for query",
+            proc
+          )
+        );
       } else {
         const ts =
           input && typeof input === "object"
@@ -237,7 +279,13 @@ async function handleTrpc(request: Request, url: URL): Promise<Response> {
             : undefined;
         if (typeof ts !== "number" || !Number.isFinite(ts) || ts < 0) {
           outcomes.push(
-            trpcErr(400, "BAD_REQUEST", -32600, "timestamp must be a non-negative number", proc)
+            trpcErr(
+              400,
+              "BAD_REQUEST",
+              -32600,
+              "timestamp must be a non-negative number",
+              proc
+            )
           );
         } else {
           outcomes.push(trpcOk({ ok: true }));
@@ -247,7 +295,15 @@ async function handleTrpc(request: Request, url: URL): Promise<Response> {
       outcomes.push(trpcOk(null));
     } else if (proc === "auth.logout") {
       if (request.method !== "POST") {
-        outcomes.push(trpcErr(405, "METHOD_NOT_SUPPORTED", -32005, "Use POST for mutation", proc));
+        outcomes.push(
+          trpcErr(
+            405,
+            "METHOD_NOT_SUPPORTED",
+            -32005,
+            "Use POST for mutation",
+            proc
+          )
+        );
       } else {
         const attrs = [
           `${COOKIE_NAME}=`,
@@ -263,23 +319,40 @@ async function handleTrpc(request: Request, url: URL): Promise<Response> {
     } else if (proc === "purchase.availability") {
       outcomes.push(trpcOk({ available: SALES_RELEASE_READY }));
     } else if (proc === "purchase.history") {
-      outcomes.push(trpcErr(401, "UNAUTHORIZED", -32001, UNAUTHED_ERR_MSG, proc));
+      outcomes.push(
+        trpcErr(401, "UNAUTHORIZED", -32001, UNAUTHED_ERR_MSG, proc)
+      );
     } else {
-      outcomes.push(trpcErr(404, "NOT_FOUND", -32004, `No procedure found on path "${proc}"`, proc));
+      outcomes.push(
+        trpcErr(
+          404,
+          "NOT_FOUND",
+          -32004,
+          `No procedure found on path "${proc}"`,
+          proc
+        )
+      );
     }
   }
 
-  const allSameStatus = outcomes.every(o => o.httpStatus === outcomes[0].httpStatus);
+  const allSameStatus = outcomes.every(
+    o => o.httpStatus === outcomes[0].httpStatus
+  );
   const status = allSameStatus ? outcomes[0].httpStatus : 207;
   const body = isBatch ? outcomes.map(o => o.payload) : outcomes[0].payload;
-  return applySecurityHeaders(new Response(JSON.stringify(body), { status, headers: resHeaders }));
+  return applySecurityHeaders(
+    new Response(JSON.stringify(body), { status, headers: resHeaders })
+  );
 }
 
 // ---------------------------------------------------------------------------
 // Static asset fallback from R2 (SITE_ASSETS)
 // ---------------------------------------------------------------------------
 
-async function serveSiteAssetFromR2(request: Request, bucket: R2BucketBinding): Promise<Response> {
+async function serveSiteAssetFromR2(
+  request: Request,
+  bucket: R2BucketBinding
+): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method Not Allowed", {
       status: 405,
@@ -317,7 +390,8 @@ async function serveSiteAssetFromR2(request: Request, bucket: R2BucketBinding): 
   }
 
   for (const key of candidateKeys) {
-    const rangeHeader = request.method === "GET" ? request.headers.get("range") : null;
+    const rangeHeader =
+      request.method === "GET" ? request.headers.get("range") : null;
     if (rangeHeader) {
       const meta = await bucket.head(key);
       if (!meta) continue;
@@ -333,7 +407,9 @@ async function serveSiteAssetFromR2(request: Request, bucket: R2BucketBinding): 
       }
       if (parsed.kind === "valid") {
         const ranged = await bucket.get(key, {
-          range: new Headers({ range: `bytes=${parsed.range.start}-${parsed.range.end}` }),
+          range: new Headers({
+            range: `bytes=${parsed.range.start}-${parsed.range.end}`,
+          }),
         });
         if (!ranged || !("body" in ranged)) continue;
         const headers = new Headers();
@@ -343,15 +419,23 @@ async function serveSiteAssetFromR2(request: Request, bucket: R2BucketBinding): 
         }
         headers.set("ETag", ranged.httpEtag);
         headers.set("Accept-Ranges", "bytes");
-        headers.set("Content-Range", `bytes ${parsed.range.start}-${parsed.range.end}/${ranged.size}`);
+        headers.set(
+          "Content-Range",
+          `bytes ${parsed.range.start}-${parsed.range.end}/${ranged.size}`
+        );
         headers.set("Content-Length", String(parsed.range.length));
         headers.set("Cache-Control", "public, max-age=300");
-        return new Response((ranged as R2ObjectBodyLike).body, { status: 206, headers });
+        return new Response((ranged as R2ObjectBodyLike).body, {
+          status: 206,
+          headers,
+        });
       }
     }
 
     const object =
-      request.method === "HEAD" ? await bucket.head(key) : await bucket.get(key);
+      request.method === "HEAD"
+        ? await bucket.head(key)
+        : await bucket.get(key);
     if (!object) continue;
 
     const headers = new Headers();
@@ -402,7 +486,10 @@ interface ParsedByteRange {
 function parseSingleByteRange(
   header: string,
   totalSize: number
-): { kind: "valid"; range: ParsedByteRange } | { kind: "unsatisfiable" } | { kind: "ignore" } {
+):
+  | { kind: "valid"; range: ParsedByteRange }
+  | { kind: "unsatisfiable" }
+  | { kind: "ignore" } {
   const trimmed = header.trim();
   if (!trimmed.toLowerCase().startsWith("bytes=")) return { kind: "ignore" };
   const spec = trimmed.slice(6).trim();
@@ -440,7 +527,11 @@ function parseSingleByteRange(
   return { kind: "valid", range: { start, end, length: end - start + 1 } };
 }
 
-async function handleDownload(request: Request, env: Env, objectKey: string): Promise<Response> {
+async function handleDownload(
+  request: Request,
+  env: Env,
+  objectKey: string
+): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return applySecurityHeaders(
       new Response("Method Not Allowed", {
@@ -462,11 +553,14 @@ async function handleDownload(request: Request, env: Env, objectKey: string): Pr
   if (request.method === "HEAD") {
     const object = await env.DOWNLOADS.head(objectKey);
     if (!object) {
-      return applySecurityHeaders(new Response("Download not found.", { status: 404 }));
+      return applySecurityHeaders(
+        new Response("Download not found.", { status: 404 })
+      );
     }
     const headers = new Headers();
     object.writeHttpMetadata(headers);
-    if (!headers.has("Content-Type")) headers.set("Content-Type", "application/zip");
+    if (!headers.has("Content-Type"))
+      headers.set("Content-Type", "application/zip");
     if (!headers.has("Content-Disposition")) {
       headers.set("Content-Disposition", `attachment; filename="${objectKey}"`);
     }
@@ -482,7 +576,9 @@ async function handleDownload(request: Request, env: Env, objectKey: string): Pr
   if (rangeHeader) {
     const meta = await env.DOWNLOADS.head(objectKey);
     if (!meta) {
-      return applySecurityHeaders(new Response("Download not found.", { status: 404 }));
+      return applySecurityHeaders(
+        new Response("Download not found.", { status: 404 })
+      );
     }
     const parsed = parseSingleByteRange(rangeHeader, meta.size);
     if (parsed.kind === "unsatisfiable") {
@@ -504,16 +600,21 @@ async function handleDownload(request: Request, env: Env, objectKey: string): Pr
   const object = await env.DOWNLOADS.get(objectKey, {
     onlyIf: request.headers,
     range: explicitRange
-      ? new Headers({ range: `bytes=${explicitRange.start}-${explicitRange.end}` })
+      ? new Headers({
+          range: `bytes=${explicitRange.start}-${explicitRange.end}`,
+        })
       : undefined,
   });
   if (!object) {
-    return applySecurityHeaders(new Response("Download not found.", { status: 404 }));
+    return applySecurityHeaders(
+      new Response("Download not found.", { status: 404 })
+    );
   }
 
   const headers = new Headers();
   object.writeHttpMetadata(headers);
-  if (!headers.has("Content-Type")) headers.set("Content-Type", "application/zip");
+  if (!headers.has("Content-Type"))
+    headers.set("Content-Type", "application/zip");
   if (!headers.has("Content-Disposition")) {
     headers.set("Content-Disposition", `attachment; filename="${objectKey}"`);
   }
@@ -523,7 +624,9 @@ async function handleDownload(request: Request, env: Env, objectKey: string): Pr
 
   const hasBody = "body" in object && object.body !== undefined;
   if (!hasBody) {
-    return applySecurityHeaders(new Response(undefined, { status: 412, headers }));
+    return applySecurityHeaders(
+      new Response(undefined, { status: 412, headers })
+    );
   }
 
   let status = 200;
@@ -537,10 +640,16 @@ async function handleDownload(request: Request, env: Env, objectKey: string): Pr
         start = Math.max(0, object.size - len);
       } else if (typeof r.offset === "number") {
         start = r.offset;
-        len = typeof r.length === "number" ? r.length : Math.max(0, object.size - start);
+        len =
+          typeof r.length === "number"
+            ? r.length
+            : Math.max(0, object.size - start);
       }
     }
-    headers.set("Content-Range", `bytes ${start}-${start + len - 1}/${object.size}`);
+    headers.set(
+      "Content-Range",
+      `bytes ${start}-${start + len - 1}/${object.size}`
+    );
     headers.set("Content-Length", String(len));
     status = 206;
   } else {
@@ -578,10 +687,16 @@ export default {
 
       if (RETIRED_DOWNLOADS.has(url.pathname)) {
         return applySecurityHeaders(
-          new Response("This download isn't available yet. Windows is coming later.", {
-            status: 404,
-            headers: { "Content-Type": "text/plain; charset=utf-8", "X-Robots-Tag": "noindex" },
-          })
+          new Response(
+            "This download isn't available yet. Windows is coming later.",
+            {
+              status: 404,
+              headers: {
+                "Content-Type": "text/plain; charset=utf-8",
+                "X-Robots-Tag": "noindex",
+              },
+            }
+          )
         );
       }
 

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import worker, { type Env, type R2BucketBinding, type WorkerExecutionContext } from "../worker/index";
+import worker, {
+  type Env,
+  type R2BucketBinding,
+  type WorkerExecutionContext,
+} from "../worker/index";
 
 function createTestR2(files: Record<string, Uint8Array>): R2BucketBinding {
   return {
@@ -26,7 +30,9 @@ function createTestR2(files: Record<string, Uint8Array>): R2BucketBinding {
         const match = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader);
         if (match) {
           const start = Number(match[1]);
-          const end = match[2] ? Math.min(Number(match[2]), data.byteLength - 1) : data.byteLength - 1;
+          const end = match[2]
+            ? Math.min(Number(match[2]), data.byteLength - 1)
+            : data.byteLength - 1;
           slice = data.subarray(start, end + 1);
           range = { offset: start, length: slice.byteLength };
         }
@@ -55,13 +61,20 @@ function createTestEnv(downloads?: R2BucketBinding): Env {
   return {
     MANUS_PROJECT_ID: "pub_project",
     MANUS_OAUTH_PORTAL_URL: "https://oauth.example",
-    DOWNLOADS: downloads ?? createTestR2({
-      "Hollow-macOS.zip": new TextEncoder().encode("MACZIPBYTES"),
-      "Hollow-Windows-x64.zip": new TextEncoder().encode("WINZIPBYTES"),
-    }),
+    DOWNLOADS:
+      downloads ??
+      createTestR2({
+        "Hollow-macOS.zip": new TextEncoder().encode("MACZIPBYTES"),
+        "Hollow-Windows-x64.zip": new TextEncoder().encode("WINZIPBYTES"),
+      }),
     ASSETS: {
       async fetch(input) {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
         return new Response(`asset:${new URL(url).pathname}`, {
           status: 200,
           headers: { "Content-Type": "text/html; charset=utf-8" },
@@ -118,8 +131,12 @@ describe("cloudflare worker handler", () => {
       dummyCtx
     );
     expect(availRes.status).toBe(200);
-    expect(availRes.headers.get("Strict-Transport-Security")).toContain("max-age=31536000");
-    expect(availRes.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+    expect(availRes.headers.get("Strict-Transport-Security")).toContain(
+      "max-age=31536000"
+    );
+    expect(availRes.headers.get("Content-Security-Policy")).toContain(
+      "frame-ancestors 'none'"
+    );
     const availJson = (await availRes.json()) as {
       result?: { data?: { json?: { available?: boolean } } };
     };
@@ -131,16 +148,22 @@ describe("cloudflare worker handler", () => {
       dummyCtx
     );
     expect(meRes.status).toBe(200);
-    const meJson = (await meRes.json()) as { result?: { data?: { json?: unknown } } };
+    const meJson = (await meRes.json()) as {
+      result?: { data?: { json?: unknown } };
+    };
     expect(meJson.result?.data?.json).toBeNull();
 
     const batchRes = await worker.fetch(
-      new Request("https://hollow.example/api/trpc/auth.me,purchase.availability?batch=1"),
+      new Request(
+        "https://hollow.example/api/trpc/auth.me,purchase.availability?batch=1"
+      ),
       createTestEnv(),
       dummyCtx
     );
     expect(batchRes.status).toBe(200);
-    const batchJson = (await batchRes.json()) as Array<{ result?: { data?: { json?: unknown } } }>;
+    const batchJson = (await batchRes.json()) as Array<{
+      result?: { data?: { json?: unknown } };
+    }>;
     expect(batchJson).toHaveLength(2);
     expect(batchJson[0].result?.data?.json).toBeNull();
     expect(batchJson[1].result?.data?.json).toEqual({ available: false });
@@ -161,11 +184,15 @@ describe("cloudflare worker handler", () => {
     );
     expect(macRes.status).toBe(200);
     expect(macRes.headers.get("Content-Type")).toBe("application/zip");
-    expect(macRes.headers.get("Content-Disposition")).toContain("Hollow-macOS.zip");
+    expect(macRes.headers.get("Content-Disposition")).toContain(
+      "Hollow-macOS.zip"
+    );
     expect(await macRes.text()).toBe("MACZIPBYTES");
 
     const winHead = await worker.fetch(
-      new Request("https://hollow.example/downloads/Hollow-macOS.zip", { method: "HEAD" }),
+      new Request("https://hollow.example/downloads/Hollow-macOS.zip", {
+        method: "HEAD",
+      }),
       createTestEnv(),
       dummyCtx
     );
@@ -212,10 +239,19 @@ describe("cloudflare worker handler", () => {
     );
     expect(missingRes.status).toBe(404);
 
-    for (const path of ["/downloads/Hollow-Windows-x64.zip", "/downloads/windows"]) {
-      const winRes = await worker.fetch(new Request(`https://hollow.example${path}`), createTestEnv(), dummyCtx);
+    for (const path of [
+      "/downloads/Hollow-Windows-x64.zip",
+      "/downloads/windows",
+    ]) {
+      const winRes = await worker.fetch(
+        new Request(`https://hollow.example${path}`),
+        createTestEnv(),
+        dummyCtx
+      );
       expect(winRes.status).toBe(404);
-      expect(winRes.headers.get("Content-Type") ?? "").not.toContain("application/zip");
+      expect(winRes.headers.get("Content-Type") ?? "").not.toContain(
+        "application/zip"
+      );
     }
   });
 
@@ -252,7 +288,9 @@ describe("cloudflare worker handler", () => {
     expect(await ordersRes.text()).toBe("asset:/orders");
 
     const webhookRes = await worker.fetch(
-      new Request("https://hollow.example/api/stripe/webhook", { method: "POST" }),
+      new Request("https://hollow.example/api/stripe/webhook", {
+        method: "POST",
+      }),
       createTestEnv(),
       dummyCtx
     );
