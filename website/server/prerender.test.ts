@@ -5,7 +5,10 @@ import express from "express";
 import { describe, expect, it } from "vitest";
 import { applyDocumentShell, renderRouteMarkup } from "../client/src/prerender";
 import { serveStatic } from "./_core/vite";
+import { MAC_FAQS } from "../shared/macCopy";
 import {
+  INDEXABLE_PAGES,
+  MAC_PAGE,
   ORDERS_PAGE,
   PRIVACY_PAGE,
   TERMS_PAGE,
@@ -85,8 +88,74 @@ describe("prerendered route HTML", () => {
       'rel="canonical" href="https://hollowbrowser.com/"'
     );
     expect(homeDoc).toContain("Your identity.");
+    expect(homeDoc).toContain('type="application/ld+json"');
+    expect(JSON.parse(jsonLd(homeDoc))["@graph"]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ "@type": "Organization" }),
+        expect.objectContaining({ "@type": "WebSite" }),
+        expect.objectContaining({ "@type": "SoftwareApplication" }),
+      ])
+    );
+
+    const mac = renderRouteMarkup("/antidetect-browser-for-mac");
+    expect(mac).toContain("Anti-detect browser for Mac");
+    expect(mac).toContain("does not guarantee anonymity");
+    expect(mac).toContain("does not certify stealth");
+    expect(mac.match(/<h1[\s>]/g)?.length).toBe(1);
+    for (const item of MAC_FAQS) {
+      expect(mac).toContain(escapeHtmlText(item.q));
+      expect(mac).toContain(escapeHtmlText(item.a));
+    }
+    const macDoc = applyDocumentShell(SHELL, "/antidetect-browser-for-mac", mac);
+    expect(macDoc).toContain(`<title>${MAC_PAGE.title}</title>`);
+    expect(macDoc).toContain(`content="${MAC_PAGE.description}"`);
+    expect(macDoc).toContain(
+      `rel="canonical" href="${canonicalUrl("/antidetect-browser-for-mac")}"`
+    );
+    expect(macDoc).not.toContain("<title>Isolated Browser Profiles");
+    const macLd = JSON.parse(jsonLd(macDoc));
+    const types = macLd["@graph"].map((node: { "@type": string }) => node["@type"]);
+    expect(types).toEqual(["SoftwareApplication", "FAQPage"]);
+    const faq = macLd["@graph"].find(
+      (node: { "@type": string }) => node["@type"] === "FAQPage"
+    );
+    expect(faq.mainEntity).toHaveLength(MAC_FAQS.length);
+    expect(faq.mainEntity[0].acceptedAnswer.text).toBe(MAC_FAQS[0].a);
+
+    const termsLd = JSON.parse(jsonLd(termsDoc));
+    expect(termsLd["@type"]).toBe("WebPage");
+    const privacyLd = JSON.parse(jsonLd(privacyDoc));
+    expect(privacyLd["@type"]).toBe("WebPage");
+    expect(privacyLd.url).not.toBe(termsLd.url);
+  });
+
+  it("keeps indexable titles and descriptions within the snippet limits", () => {
+    for (const page of INDEXABLE_PAGES) {
+      expect(page.title.length).toBeLessThanOrEqual(60);
+      expect(page.description.length).toBeLessThanOrEqual(155);
+      expect(page.title.length).toBeGreaterThan(10);
+      expect(page.description.length).toBeGreaterThan(50);
+    }
+    const titles = INDEXABLE_PAGES.map(page => page.title);
+    expect(new Set(titles).size).toBe(titles.length);
   });
 });
+
+function escapeHtmlText(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("'", "&#x27;");
+}
+
+function jsonLd(html: string): string {
+  const match = html.match(
+    /<script type="application\/ld\+json" id="hollow-jsonld">([\s\S]*?)<\/script>/
+  );
+  if (!match) throw new Error("missing JSON-LD");
+  return match[1];
+}
 
 describe("static server routes", () => {
   it("serves prerendered HTML and returns 404 for unknown paths", async () => {
@@ -120,6 +189,14 @@ describe("static server routes", () => {
       const terms = await fetch(`http://127.0.0.1:${port}/terms`);
       expect(terms.status).toBe(200);
       expect(await terms.text()).toContain("<title>Terms</title>");
+
+      const macAlias = await fetch(`http://127.0.0.1:${port}/mac?from=nav`, {
+        redirect: "manual",
+      });
+      expect(macAlias.status).toBe(301);
+      expect(macAlias.headers.get("location")).toContain(
+        "/antidetect-browser-for-mac?from=nav"
+      );
 
       const blog = await fetch(`http://127.0.0.1:${port}/blog`);
       expect(blog.status).toBe(404);

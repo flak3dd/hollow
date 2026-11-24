@@ -27,10 +27,10 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 
-const logo = "/manus-storage/hollow-icon-master_e4d60f04.png";
+const logo = "/icon-192.png";
 const hero = "/manus-storage/hollow-promo-hero.webp";
 const emblemBg = "/manus-storage/hollow-emblem-bg.webp";
-const midpageOrbit = "/hollow-midpage-orbit.jpg";
+const midpageOrbit = "/hollow-midpage-orbit.webp";
 
 const DOWNLOADS = {
   macOS: {
@@ -332,7 +332,7 @@ const faqs = [
 function Brand() {
   return (
     <a className="brand" href="#top" aria-label="Hollow home">
-      <img src={logo} alt="" />
+      <img src={logo} alt="" width={34} height={34} />
       <span>
         hollow<span className="brand-dot">.</span>
       </span>
@@ -350,6 +350,7 @@ function Header() {
           <a href="#inside">Inside Hollow</a>
           <a href="#profile-settings">Profile settings</a>
           <a href="#automation">Automation</a>
+          <Link href="/antidetect-browser-for-mac">Mac</Link>
           <a href="#questions">Questions</a>
         </nav>
         <a href="#availability" className="header-cta">
@@ -370,6 +371,7 @@ function Header() {
           <a href="#inside">Inside Hollow</a>
           <a href="#profile-settings">Profile settings</a>
           <a href="#automation">Automation</a>
+          <Link href="/antidetect-browser-for-mac">Mac</Link>
           <a href="#questions">Questions</a>
           <a href="#availability">
             Downloads <ArrowUpRight size={16} />
@@ -433,7 +435,14 @@ function ProductGallery() {
             <span>MACOS LIGHT</span>
           </div>
           <div className={active === 0 ? "gallery-image wide light-surface" : "gallery-image contained light-surface"}>
-            <img src={item.image} alt={item.alt} />
+            <img
+              src={item.image}
+              alt={item.alt}
+              width={item.image.includes("create-profile") ? 1240 : 2160}
+              height={item.image.includes("create-profile") ? 1360 : 1480}
+              loading="lazy"
+              decoding="async"
+            />
           </div>
           <div className="frame-bottom">
             <span>{item.label}</span>
@@ -511,7 +520,14 @@ function ProfileSettingsShowcase() {
             <span>RETINA 2X</span>
           </div>
           <div className="gallery-image showcase-image">
-            <img src={item.image} alt={item.alt} loading="lazy" decoding="async" />
+            <img
+              src={item.image}
+              alt={item.alt}
+              width={2160}
+              height={1520}
+              loading="lazy"
+              decoding="async"
+            />
           </div>
           <div className="frame-bottom">
             <span>{item.label}</span>
@@ -649,15 +665,24 @@ function AutomationShowcase() {
                   className="showcase-video"
                   src={item.video}
                   poster={item.poster}
-                  autoPlay
+                  preload="none"
                   muted
                   loop
                   playsInline
                   controls
+                  width={1600}
+                  height={900}
                   aria-label={item.alt}
                 />
               ) : (
-                <img src={item.image} alt={item.alt} loading="lazy" decoding="async" />
+                <img
+                  src={item.image}
+                  alt={item.alt}
+                  width={1600}
+                  height={900}
+                  loading="lazy"
+                  decoding="async"
+                />
               )}
             </div>
             <div className="frame-bottom">
@@ -740,11 +765,14 @@ function Availability() {
           <a className="text-link bright" href="#questions">
             Read the details <ArrowUpRight size={16} />
           </a>
+          <Link className="text-link bright" href="/antidetect-browser-for-mac">
+            Anti-detect browser for Mac <ArrowUpRight size={16} />
+          </Link>
         </div>
         <div className="purchase-card">
           <div className="purchase-top">
             <div className="purchase-icon">
-              <img src={logo} alt="" />
+              <img src={logo} alt="" width={34} height={34} />
             </div>
             <span className="purchase-status">
               <span className="status-dot" /> DIRECT DOWNLOAD
@@ -972,6 +1000,7 @@ function Home() {
               <a href="#inside">Inside Hollow</a>
               <a href="#profile-settings">Profile settings</a>
               <a href="#automation">Automation</a>
+              <Link href="/antidetect-browser-for-mac">Mac</Link>
               <a href="#availability">Downloads</a>
               <Link href="/orders">Purchase history</Link>
               <Link href="/terms">Terms of Service</Link>

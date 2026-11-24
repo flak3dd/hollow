@@ -1,6 +1,30 @@
 /* Hollow website — Midnight Atlas stylesheet (formatted from the original minified source). */
 @import "tailwindcss";
 
+@font-face {
+  font-family: "DM Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/dm-mono-400.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "DM Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/dm-mono-500.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("/fonts/plus-jakarta-sans.woff2") format("woff2");
+}
+
 :root {
   font-family:'Plus Jakarta Sans',sans-serif;
   color:#edf0ff;
@@ -2082,11 +2106,64 @@ a.text-link:hover svg.lucide-arrow-down-right {
 }
 
 .legal-section p:last-child,
-.legal-section ul:last-child {
+.legal-section ul:last-child,
+.legal-section ol:last-child,
+.legal-section figure:last-child {
   margin-bottom: 0;
 }
 
-.legal-section ul {
+.legal-section figure {
+  margin: 18px 0 0;
+}
+
+.legal-section img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid #30364a;
+}
+
+.legal-section figcaption {
+  margin-top: 10px;
+  color: #8d96ac;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.legal-section .code-panel {
+  margin-top: 16px;
+}
+
+.mac-faq details {
+  border-top: 1px solid #30364a;
+  padding: 14px 0 16px;
+}
+
+.mac-faq details:last-child {
+  border-bottom: 1px solid #30364a;
+}
+
+.mac-faq summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #edf0ff;
+}
+
+.mac-faq details p {
+  margin: 10px 0 0;
+}
+
+.legal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 18px;
+  margin-top: 28px;
+}
+
+.legal-section ul,
+.legal-section ol {
   margin: 0 0 14px;
   padding-left: 20px;
   display: flex;

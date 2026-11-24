@@ -39,7 +39,7 @@ export default function Orders() {
       <header className="header">
         <div className="header-inner">
           <Link href="/" className="brand">
-            <img src="/manus-storage/hollow-icon-master_e4d60f04.png" alt="" />
+            <img src="/icon-192.png" alt="" width={34} height={34} />
             <span>
               hollow<span className="brand-dot">.</span>
             </span>

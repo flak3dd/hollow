@@ -6,16 +6,19 @@ import { Router } from "wouter";
 import superjson from "superjson";
 import { trpc } from "@/lib/trpc";
 import Home from "@/pages/Home";
+import Mac from "@/pages/Mac";
 import NotFound from "@/pages/NotFound";
 import Orders from "@/pages/Orders";
 import Privacy from "@/pages/Privacy";
 import Terms from "@/pages/Terms";
 import {
   HOME_PAGE,
+  MAC_PAGE,
   NOT_FOUND_PAGE,
   ORDERS_PAGE,
   PRIVACY_PAGE,
   TERMS_PAGE,
+  absoluteAssetUrl,
   canonicalUrl,
   type PageMeta,
 } from "@shared/seo";
@@ -24,6 +27,7 @@ const PAGES_BY_PATH: Record<string, PageMeta> = {
   "/": HOME_PAGE,
   "/terms": TERMS_PAGE,
   "/privacy": PRIVACY_PAGE,
+  "/antidetect-browser-for-mac": MAC_PAGE,
   "/orders": ORDERS_PAGE,
   "/404": NOT_FOUND_PAGE,
 };
@@ -32,6 +36,10 @@ export const PRERENDER_OUTPUTS: { path: string; outfile: string }[] = [
   { path: "/", outfile: "index.html" },
   { path: "/terms", outfile: "terms/index.html" },
   { path: "/privacy", outfile: "privacy/index.html" },
+  {
+    path: "/antidetect-browser-for-mac",
+    outfile: "antidetect-browser-for-mac/index.html",
+  },
   { path: "/orders", outfile: "orders/index.html" },
   { path: "/404", outfile: "404.html" },
 ];
@@ -50,6 +58,8 @@ function treeFor(path: string): ReactElement {
       return createElement(Terms);
     case "/privacy":
       return createElement(Privacy);
+    case "/antidetect-browser-for-mac":
+      return createElement(Mac);
     case "/orders":
       return createElement(Orders);
     case "/404":
@@ -126,6 +136,26 @@ function upsertCanonical(html: string, href: string): string {
   return html.replace("</head>", `    ${tag}\n  </head>`);
 }
 
+function upsertJsonLd(html: string, data: unknown | undefined): string {
+  const re =
+    /\s*<script type="application\/ld\+json" id="hollow-jsonld">[\s\S]*?<\/script>/i;
+  const without = html.replace(re, "");
+  if (data === undefined) return without;
+  const json = JSON.stringify(data).replaceAll("<", "\\u003c");
+  const tag = `<script type="application/ld+json" id="hollow-jsonld">${json}</script>`;
+  return without.replace("</head>", `    ${tag}\n  </head>`);
+}
+
+function upsertPreloadImage(html: string, path: string): string {
+  const re = /\s*<link\s+rel=["']preload["']\s+as=["']image["'][^>]*>/i;
+  const without = html.replace(re, "");
+  if (path !== "/") return without;
+  return without.replace(
+    "</head>",
+    `    <link rel="preload" as="image" href="/manus-storage/hollow-promo-hero.webp" />\n  </head>`
+  );
+}
+
 function removeMetaName(html: string, name: string): string {
   return html.replace(
     new RegExp(
@@ -156,8 +186,26 @@ export function applyDocumentShell(
   html = upsertMetaName(html, "description", page.description);
   html = upsertMetaProperty(html, "og:title", page.title);
   html = upsertMetaProperty(html, "og:description", page.description);
+  html = upsertMetaName(html, "twitter:card", "summary_large_image");
   html = upsertMetaName(html, "twitter:title", page.title);
   html = upsertMetaName(html, "twitter:description", page.description);
+  const imageUrl = absoluteAssetUrl(page.image.path);
+  if (page.canonical) {
+    html = upsertMetaProperty(html, "og:url", canonicalUrl(page.path));
+  } else {
+    html = html.replace(
+      /\s*<meta\s+property=["']og:url["']\s+content=["'][^"']*["']\s*\/?>/i,
+      ""
+    );
+  }
+  html = upsertMetaProperty(html, "og:image", imageUrl);
+  html = upsertMetaProperty(html, "og:image:width", String(page.image.width));
+  html = upsertMetaProperty(html, "og:image:height", String(page.image.height));
+  html = upsertMetaProperty(html, "og:image:alt", page.image.alt);
+  html = upsertMetaName(html, "twitter:image", imageUrl);
+  html = upsertMetaName(html, "twitter:image:alt", page.image.alt);
+  html = upsertJsonLd(html, page.jsonLd);
+  html = upsertPreloadImage(html, page.path);
   if (page.robots) html = upsertMetaName(html, "robots", page.robots);
   else html = removeMetaName(html, "robots");
   if (page.canonical) html = upsertCanonical(html, canonicalUrl(page.path));
