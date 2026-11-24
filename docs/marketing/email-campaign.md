@@ -5,7 +5,7 @@
 > **Customisable Anti-Detect Surface Area (Featured Across Campaigns):**
 > - **Identity & Headers:** Custom or crowd-blending `User-Agent`, automatic high-entropy `Sec-CH-UA` Client Hints (`brands`, `platform`, `platformVersion`, `architecture`, `model`), `navigator.platform`, and `Accept-Language` q-weights.
 > - **Hardware & GPU:** Per-profile logical CPU cores (`hardwareConcurrency`), RAM (`deviceMemory`), custom WebGL `UNMASKED_VENDOR_WEBGL` & `UNMASKED_RENDERER_WEBGL` strings, logical screen & window bounds, and mobile touch emulation.
-> - **Persistent Entropy Seeds:** Customisable 64-bit `noiseSeed` per profile driving repeatable **Canvas 2D**, **Web Audio**, **DOM ClientRects**, and **MediaDevices** spoofing — applied across pages, out-of-process iframes, and Web Workers with native `Function.prototype.toString` cloaking.
+> - **Persistent Entropy Seeds:** Customisable 64-bit `noiseSeed` per profile driving repeatable **Canvas 2D**, **Web Audio**, **DOM ClientRects**, and **MediaDevices** spoofing — applied across pages, out-of-process iframes, and Web Workers with native `Function.prototype.toString` masking.
 > - **Network, Geo & Session Jars:** Per-profile HTTP CONNECT & SOCKS5h (remote DNS) proxies; WebRTC UDP & QUIC suppression; reusable GPS/Timezone Geo Identities; live route locking + `Proxy Required` leak guard; and encrypted offline-staged or live Netscape `cookies.txt` & JSON cookie jars.
 > - **AI & MCP Layer:** Built-in `Profile → Agent` autonomous runner + 63 native MCP tools (`hollow-mcp`) + loopback REST API.
 
@@ -31,7 +31,7 @@
 | **O3** | Cold Outreach: Follow-Up | 60s look at Hollow's custom anti-detect config studio | Re: isolating browser configs at {{company}} | Want a sandbox key to test custom configs? | Happy to send a complimentary key over. |
 | **L1** | Waitlist / Welcome | Welcome to Hollow — custom anti-detect configs, unlocked | You're on the list for Hollow Anti-Detect Browser | Your spot is saved: Full per-profile fingerprint control | Unique WebGL, Canvas/Audio seeds, Geo Identities, cookies & AI automation. |
 | **L3** | Abandoned Checkout Nudge | Ready to build your first custom anti-detect config? | 3 quick answers before you unlock Hollow | Unlimited anti-detect profiles for US\$9.99/mo — no caps | Every fingerprint, proxy, and cookie control unlocked from day one. |
-| **L4** | Product Release Digest | New crowd-blending configs, Worker cloaking & route locks | Everything we just shipped to Hollow's anti-detect engine | Upgrade roundup: Deeper custom configs & refreshed UI | Service Worker spoofing, native `toString` cloaking, and `Proxy Required` guards. |
+| **L4** | Product Release Digest | New crowd-blending configs, Worker getter masking & route locks | Everything we just shipped to Hollow's anti-detect engine | Upgrade roundup: Deeper custom configs & refreshed UI | Service Worker spoofing, native `toString` masking, and `Proxy Required` guards. |
 | **T1** | Post-Purchase Thank You | Thank you for your Hollow order (#{{order_id}}) | Order confirmed — your anti-detect workspace is reserved | Receipt for Hollow Anti-Detect Browser | Payment confirmed. Your personal Access Key arrives in the next email. |
 | **T2** | Post-Purchase Access Key | Your Hollow Access Key is ready (Order #{{order_id}}) | Unlock unlimited custom anti-detect configs now | License Key + 3-Minute Custom Config Guide | Copy your key, download Hollow, and engineer your first custom profile. |
 
@@ -61,7 +61,7 @@ CUSTOMISE EVERY LAYER OF EACH BROWSER IDENTITY:
   Configure logical CPU cores (4–32), RAM (`deviceMemory`), custom WebGL vendor & renderer strings (Apple Metal, Intel Iris Xe/UHD, NVIDIA RTX, AMD Radeon), custom screen & window dimensions, and mobile touch points per profile.
 
 • Persistent 64-Bit Per-Profile Entropy Seeds
-  Assign each profile its own deterministic noise seed for Canvas 2D, Web Audio, DOM ClientRects, and MediaDevices—staying rock-solid across reloads inside that profile while remaining 100% unique from every other profile, backed by native `Function.prototype.toString` cloaking.
+  Assign each profile its own deterministic noise seed for Canvas 2D, Web Audio, DOM ClientRects, and MediaDevices—staying rock-solid across reloads inside that profile while remaining 100% unique from every other profile, backed by native `Function.prototype.toString` masking.
 
 • Reusable Geo Identities, Staged Cookies & Locked Proxies
   Pair custom GPS coordinates, timezones, and `Accept-Language` headers with locked per-profile SOCKS5h/HTTP proxies, WebRTC UDP & QUIC suppression, and offline-staged Netscape `cookies.txt` or JSON jars.
@@ -98,7 +98,7 @@ With Hollow's Founding Member Pass, every single anti-detect control is unlocked
 ✓ Unlimited custom anti-detect profile configs stored locally on your SSD
 ✓ Full Hardware & GPU customisation (WebGL vendor/renderer, CPU cores, RAM, screen bounds)
 ✓ Custom 64-bit Canvas, Web Audio, ClientRects & MediaDevices entropy seeds
-✓ Worker-level signal alignment + native `toString()` function cloaking
+✓ Worker-level signal alignment + native `toString()` function masking
 ✓ Offline-staged & live Netscape/JSON Cookie Studio
 ✓ Reusable Geo Identities + route-locked SOCKS5h/HTTP proxies
 ✓ Live CDP Fingerprint Inspector + Built-in AI Agents + 63 MCP tools
@@ -165,7 +165,7 @@ ANTI-DETECT CAPABILITY          LEGACY CLOUD BROWSERS       HOLLOW WORKSPACE
 --------------------------------------------------------------------------------
 Profile Config Limit            10–100 capped per tier      Unlimited local configs
 WebGL & Hardware Configs        Preset dropdowns only       Blueprints + full custom strings
-Canvas / Audio / Rects Noise    Opaque toggle               Custom 64-bit seed + Worker cloak
+Canvas / Audio / Rects Noise    Opaque toggle               Custom 64-bit seed + Worker masking
 Cookie Onboarding               Manual after launch         Offline-staged + live jar
 Proxy Safety                    Silent fallback risk        Live route lock + Proxy Required
 Automation & API                $99+/mo enterprise tier     AI Agent + 63 MCP tools included
@@ -327,8 +327,8 @@ Here's how Hollow's Config Studio solves both:
 • Persistent 64-Bit Per-Profile Noise Seeds
   Toggle Canvas 2D noise, Web Audio perturbation, DOM ClientRects micro-offsets, and MediaDevices spoofing backed by a customizable 64-bit `noiseSeed` saved on the profile.
 
-• Worker-Wide Coverage & Native Cloaking
-  Hollow applies overrides before the first script executes across main documents, cross-origin iframes, Dedicated Workers, Shared Workers, and Service Workers—cloaking overridden getters in `Function.prototype.toString()`.
+• Worker-Wide Coverage & Native Getter Masking
+  Hollow applies overrides before the first script executes across main documents, cross-origin iframes, Dedicated Workers, Shared Workers, and Service Workers—masking overridden getters in `Function.prototype.toString()`.
 
 [ See Every Customisable Signal → {{cta_url}}#capabilities ]
 
@@ -510,8 +510,8 @@ Unsubscribe: {{unsubscribe_url}}
 ### Email L4 — Product Release Digest
 
 - **HTML Template:** `docs/marketing/templates/product-digest-email.html`
-- **Subject:** `New crowd-blending configs, Worker cloaking & route locks`
-- **Preheader:** `Service Worker spoofing, native toString cloaking, and Proxy Required guards.`
+- **Subject:** `New crowd-blending configs, Worker getter masking & route locks`
+- **Preheader:** `Service Worker spoofing, native toString masking, and Proxy Required guards.`
 
 ```text
 HOLLOW RELEASE NOTES — DEEPER ANTI-DETECT CONFIGS
@@ -521,8 +521,8 @@ Here's what just landed in Hollow's anti-detect engine and workspace:
 01 / Expanded Crowd-Blending Blueprints + Custom Seed Controls
 One-click high-frequency Chrome blueprints paired with custom WebGL GPUs, 8-core/8GB standards, and per-profile 64-bit Canvas, Audio, and ClientRects noise seeds.
 
-02 / Full Worker & Native `toString` Cloaking
-Custom UA, platform, Client Hints, locale, timezone, and WebGL overrides automatically follow Dedicated, Shared, and Service Workers with native function string cloaking.
+02 / Full Worker & Native `toString` Masking
+Custom UA, platform, Client Hints, locale, timezone, and WebGL overrides automatically follow Dedicated, Shared, and Service Workers with native function string masking.
 
 03 / Live Proxy Route Lock & Archive Leak Protection
 Running browsers lock their active proxy route against mid-session drift, and exported `.zip` configs preserve `Proxy Required` on import so profiles never open on a direct IP accidentally.

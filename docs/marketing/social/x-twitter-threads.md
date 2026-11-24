@@ -26,7 +26,7 @@ Every profile in Hollow gets:
 • 30 real-world crowd blueprints (Chrome 157/158 & Edge 157/158) or full custom overrides
 • Custom CPU cores, RAM, ANGLE/Metal WebGL strings & screen bounds
 • Deterministic 64-bit `noise_seed` (Canvas, Audio, ClientRects, MediaDevices)
-• Native `Function.prototype.toString` cloaking
+• Native `Function.prototype.toString` masking
 
 **4/**
 Before you even click Launch, Hollow runs a **4-Pillar, 10-Gate Coherence & Hygiene Audit**:
