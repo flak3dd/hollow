@@ -311,6 +311,13 @@ async fn json_error_bodies(res: Response) -> Response {
         return res;
     }
     let (mut parts, body) = res.into_parts();
+    // axum answers a body that parses but doesn't fit the type (a missing
+    // `name`) with 422, while the handlers' own checks (an unknown key)
+    // answer 400. One status for "your body is wrong" keeps clients simple;
+    // `code: invalid_body` still tells the two apart.
+    if status == StatusCode::UNPROCESSABLE_ENTITY {
+        parts.status = StatusCode::BAD_REQUEST;
+    }
     let text = match axum::body::to_bytes(body, MAX_REWRITTEN_ERROR_BODY).await {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(_) => String::new(),
@@ -1408,7 +1415,11 @@ fn cookie_error_response(e: crate::cookies::CookieOpError) -> Response {
         E::Staging(_) => StatusCode::INTERNAL_SERVER_ERROR,
         E::Attach(_) | E::Cdp(_) => StatusCode::BAD_GATEWAY,
     };
-    (status, Json(serde_json::json!({ "error": e.to_string() }))).into_response()
+    (
+        status,
+        Json(serde_json::json!({ "error": e.to_string(), "code": e.code() })),
+    )
+        .into_response()
 }
 
 /// Maps a launch failure onto a status code.
@@ -3048,7 +3059,7 @@ mod tests {
 
     /// A skin field nothing renders is refused rather than stored and dropped.
     #[tokio::test]
-    async fn an_unknown_skin_field_is_a_422() {
+    async fn an_unknown_skin_field_is_a_400() {
         let (handle, token, _dir) = boot().await;
         let res = send(
             handle.local_addr(),
@@ -3058,12 +3069,27 @@ mod tests {
             Some(&serde_json::json!({"accent": "moss", "colour": "#fff"})),
         )
         .await;
-        assert!(
-            res.0 == 400 || res.0 == 422,
-            "expected a client error, got {}: {}",
-            res.0,
-            res.1
-        );
+        assert_eq!(res.0, 400, "{}", res.1);
+        handle.shutdown().await;
+    }
+
+    /// A body missing a required field is 400 like every other bad body
+    /// (axum's own answer is 422), with `code: invalid_body`.
+    #[tokio::test]
+    async fn a_body_missing_a_required_field_is_a_400_with_a_code() {
+        let (handle, token, _dir) = boot().await;
+        let res = send(
+            handle.local_addr(),
+            "POST",
+            "/profiles",
+            &format!("Bearer {token}"),
+            Some(&serde_json::json!({"color": "#7496FF"})),
+        )
+        .await;
+        assert_eq!(res.0, 400, "{}", res.1);
+        let v: serde_json::Value = serde_json::from_str(&res.1).unwrap();
+        assert_eq!(v["code"], "invalid_body", "{}", res.1);
+        assert!(v["error"].as_str().unwrap().contains("name"), "{}", res.1);
         handle.shutdown().await;
     }
 
@@ -3584,6 +3610,29 @@ mod cookie_route_tests {
             let (status, _) = send(handle.local_addr(), method, &path, "", None).await;
             assert_eq!(status, 401, "{method} {path} was reachable without a token");
         }
+        handle.shutdown().await;
+    }
+
+    /// Cookie errors carry the same `{"error", "code"}` shape as the rest.
+    #[tokio::test]
+    async fn cookie_errors_carry_a_machine_code() {
+        let (handle, token, _dir) = boot().await;
+        let svc = handle.service().clone();
+        let profile = svc.create_profile("cookie-stopped".into()).await.unwrap();
+        let auth = format!("Bearer {token}");
+        let (status, body) = send(
+            handle.local_addr(),
+            "GET",
+            &format!("/profiles/{}/cookies", profile.id),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(status, 409, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["code"], "profile_not_running", "{body}");
+        assert!(v["error"].is_string(), "{body}");
+
         handle.shutdown().await;
     }
 
