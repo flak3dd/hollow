@@ -872,7 +872,7 @@ function AutomationShowcase() {
       className="deep-section automation-section"
       id="automation"
       style={{
-        backgroundImage: `linear-gradient(180deg, #0b0e19 0%, rgba(11,14,25,.66) 14%, rgba(11,14,25,.48) 50%, rgba(11,14,25,.70) 86%, #0b0e19 100%), radial-gradient(circle at 26% 42%, rgba(11,14,25,.18) 0%, rgba(11,14,25,.78) 68%), url(${emblemBg})`,
+        backgroundImage: `linear-gradient(180deg, var(--night) 0%, color-mix(in srgb, var(--night) 66%, transparent) 14%, color-mix(in srgb, var(--night) 48%, transparent) 50%, color-mix(in srgb, var(--night) 70%, transparent) 86%, var(--night) 100%), radial-gradient(circle at 26% 42%, color-mix(in srgb, var(--night) 18%, transparent) 0%, color-mix(in srgb, var(--night) 78%, transparent) 68%), url(${emblemBg})`,
       }}
     >
       <div className="section-wrap">
@@ -1119,7 +1119,7 @@ function Home() {
         <section
           className="hero"
           style={{
-            backgroundImage: `linear-gradient(90deg, rgba(8,11,23,.34), rgba(8,11,23,.06)), url(${hero})`,
+            backgroundImage: `linear-gradient(90deg, color-mix(in srgb, var(--night) 34%, transparent), color-mix(in srgb, var(--night) 6%, transparent)), url(${hero})`,
           }}
         >
           <div className="hero-inner section-wrap">
@@ -1186,7 +1186,7 @@ function Home() {
         <div
           className="midpage-stage"
           style={{
-            backgroundImage: `linear-gradient(180deg, #0b0e19 0%, rgba(11,14,25,.56) 15%, rgba(11,14,25,.28) 54%, rgba(11,14,25,.58) 84%, #0b0e19 100%), radial-gradient(circle at 72% 62%, rgba(11,14,25,.76) 0%, rgba(11,14,25,.22) 62%), url(${midpageOrbit})`,
+            backgroundImage: `linear-gradient(180deg, var(--night) 0%, color-mix(in srgb, var(--night) 56%, transparent) 15%, color-mix(in srgb, var(--night) 28%, transparent) 54%, color-mix(in srgb, var(--night) 58%, transparent) 84%, var(--night) 100%), radial-gradient(circle at 72% 62%, color-mix(in srgb, var(--night) 76%, transparent) 0%, color-mix(in srgb, var(--night) 22%, transparent) 62%), url(${midpageOrbit})`,
           }}
         >
           <section id="capabilities" className="capabilities">

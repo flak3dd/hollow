@@ -26,6 +26,8 @@ enum DesignTokens {
         static let bgRaised = Pair(dark: RGBA(0.153, 0.188, 0.259, 1.000), light: RGBA(1.000, 1.000, 1.000, 1.000))
         static let bgElevated = Pair(dark: RGBA(0.192, 0.235, 0.322, 1.000), light: RGBA(0.933, 0.949, 0.976, 1.000))
         static let bgInset = Pair(dark: RGBA(0.102, 0.125, 0.176, 1.000), light: RGBA(0.957, 0.969, 0.984, 1.000))
+        static let bgDeep = Pair(dark: RGBA(0.043, 0.055, 0.098, 1.000), light: RGBA(0.886, 0.910, 0.941, 1.000))
+        static let bgDeepRaised = Pair(dark: RGBA(0.055, 0.075, 0.125, 1.000), light: RGBA(0.918, 0.937, 0.961, 1.000))
         static let textPrimary = Pair(dark: RGBA(0.965, 0.973, 0.988, 1.000), light: RGBA(0.078, 0.102, 0.153, 1.000))
         static let textSecondary = Pair(dark: RGBA(0.765, 0.812, 0.882, 1.000), light: RGBA(0.275, 0.333, 0.424, 1.000))
         static let textTertiary = Pair(dark: RGBA(0.667, 0.714, 0.788, 1.000), light: RGBA(0.333, 0.392, 0.482, 1.000))

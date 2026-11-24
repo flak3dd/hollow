@@ -63,6 +63,22 @@ pub const BG_INSET: Pair = Pair {
     light_rgb: [244, 247, 251],
 };
 
+/// `bg.deep`
+pub const BG_DEEP: Pair = Pair {
+    dark: "#0b0e19",
+    light: "#e2e8f0",
+    dark_rgb: [11, 14, 25],
+    light_rgb: [226, 232, 240],
+};
+
+/// `bg.deep.raised`
+pub const BG_DEEP_RAISED: Pair = Pair {
+    dark: "#0e1320",
+    light: "#eaeff5",
+    dark_rgb: [14, 19, 32],
+    light_rgb: [234, 239, 245],
+};
+
 /// `text.primary`
 pub const TEXT_PRIMARY: Pair = Pair {
     dark: "#f6f8fc",

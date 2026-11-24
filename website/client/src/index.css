@@ -74,9 +74,16 @@
 :root {
   font-family: "Plus Jakarta Sans", sans-serif;
   color: #edf0ff;
-  background: #0b0e19;
+  background: var(--night);
   font-synthesis: none;
   scroll-behavior: smooth;
+  /* Page navies, from design/tokens.json (dark forms: the site is always
+     dark). bg.deep is the page, bg.deep.raised a step up, and the panels
+     reuse the app and control panel's own bg.base and bg.inset. */
+  --night: var(--hollow-dark-bg-deep);
+  --night-raised: var(--hollow-dark-bg-deep-raised);
+  --navy: var(--hollow-dark-bg-base);
+  --navy-inset: var(--hollow-dark-bg-inset);
   --border: #353d57;
   /* The one Hollow accent, from design/tokens.json (dark form: the site is
      always dark). Tints below are mixes of it, not separate colours. */
@@ -96,7 +103,7 @@
 body {
   margin: 0;
   min-width: 320px;
-  background: #0b0e19;
+  background: var(--night);
 }
 
 button,
@@ -245,7 +252,7 @@ summary:focus-visible {
   position: absolute;
   inset: auto 0 0;
   height: 190px;
-  background: linear-gradient(transparent, #0b0e19);
+  background: linear-gradient(transparent, var(--night));
   pointer-events: none;
 }
 
@@ -674,7 +681,7 @@ summary:focus-visible {
 
 .midpage-stage {
   position: relative;
-  background-color: #0b0e19;
+  background-color: var(--night);
   background-size: cover;
   background-position: center 58%;
   background-repeat: no-repeat;
@@ -683,7 +690,7 @@ summary:focus-visible {
 
 .capabilities {
   padding: 135px 0 100px;
-  background: rgba(12, 16, 30, 0.58);
+  background: color-mix(in srgb, var(--night) 58%, transparent);
   border-top: 1px solid color-mix(in srgb, var(--accent) 14%, transparent);
   border-bottom: 1px solid color-mix(in srgb, var(--accent) 14%, transparent);
 }
@@ -693,7 +700,7 @@ summary:focus-visible {
   grid-template-columns: repeat(3, 1fr);
   border-top: 1px solid rgba(154, 166, 235, 0.24);
   border-left: 1px solid rgba(154, 166, 235, 0.24);
-  background: rgba(11, 15, 28, 0.56);
+  background: color-mix(in srgb, var(--night) 56%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
 }
@@ -817,7 +824,7 @@ summary:focus-visible {
   background: radial-gradient(
     circle at center,
     rgba(28, 35, 74, 0.28),
-    rgba(11, 14, 25, 0.48) 76%
+    color-mix(in srgb, var(--night) 48%, transparent) 76%
   );
   backdrop-filter: blur(3px);
   -webkit-backdrop-filter: blur(3px);
@@ -887,7 +894,7 @@ summary:focus-visible {
 }
 
 .purchase-card {
-  background: rgba(20, 24, 42, 0.83);
+  background: color-mix(in srgb, var(--navy) 83%, transparent);
   border: 1px solid #4a4f73;
   border-radius: 9px;
   padding: 30px;
@@ -1012,7 +1019,7 @@ summary:focus-visible {
   padding: 10px 12px;
   border: 1px solid #393e58;
   border-radius: 5px;
-  background: #0b0e19;
+  background: var(--night);
   color: #edf0ff;
   font: inherit;
 }
@@ -1330,9 +1337,9 @@ details[open] .faq-plus:after {
     inset: 0;
     background: linear-gradient(
       90deg,
-      rgba(8, 11, 23, 0.92) 0%,
-      rgba(8, 11, 23, 0.65) 70%,
-      rgba(8, 11, 23, 0.3)
+      color-mix(in srgb, var(--night) 92%, transparent) 0%,
+      color-mix(in srgb, var(--night) 65%, transparent) 70%,
+      color-mix(in srgb, var(--night) 30%, transparent)
     );
   }
 
@@ -1693,13 +1700,13 @@ a.text-link:hover svg.lucide-arrow-down-right {
 }
 
 ::-webkit-scrollbar-track {
-  background: #0b0e19;
+  background: var(--night);
 }
 
 ::-webkit-scrollbar-thumb {
   background: #262c44;
   border-radius: 5px;
-  border: 2px solid #0b0e19;
+  border: 2px solid var(--night);
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -1717,7 +1724,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: radial-gradient(ellipse at 50% 18%, #171c33, #0b0e19 62%);
+  background: radial-gradient(ellipse at 50% 18%, #171c33, var(--night) 62%);
 }
 
 .nf-card {
@@ -1728,7 +1735,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
   text-align: center;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: rgba(19, 24, 39, 0.85);
+  background: color-mix(in srgb, var(--navy) 85%, transparent);
   box-shadow: 0 30px 90px rgba(0, 0, 0, 0.4);
   padding: 46px 40px 40px;
 }
@@ -1819,7 +1826,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
   position: relative;
   padding: 130px 0 140px;
   border-top: 1px solid color-mix(in srgb, var(--accent) 14%, transparent);
-  background-color: #0b0e19;
+  background-color: var(--night);
   background-size: cover;
   background-position: 28% center;
   background-repeat: no-repeat;
@@ -1835,7 +1842,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
   min-height: 440px;
   max-height: 620px;
   padding: 0;
-  background: #0e1320;
+  background: var(--night-raised);
 }
 
 .showcase-image img,
@@ -1845,7 +1852,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
   height: auto;
   max-height: 620px;
   object-fit: contain;
-  background: #0e1320;
+  background: var(--night-raised);
 }
 
 .showcase-video-wrap {
@@ -1864,7 +1871,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
   padding: 12px 20px;
   border: 1px solid #b0b6ff;
   border-radius: 999px;
-  background: rgba(11, 14, 25, 0.82);
+  background: color-mix(in srgb, var(--night) 82%, transparent);
   color: #edf0ff;
   font:
     600 14px/1 "Plus Jakarta Sans",
@@ -1874,7 +1881,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
 
 .showcase-play:hover,
 .showcase-play:focus-visible {
-  background: rgba(11, 14, 25, 0.94);
+  background: color-mix(in srgb, var(--night) 94%, transparent);
   outline: none;
 }
 
@@ -1924,8 +1931,8 @@ a.text-link:hover svg.lucide-arrow-down-right {
   border-radius: 8px;
   background: linear-gradient(
     180deg,
-    rgba(21, 27, 42, 0.86),
-    rgba(14, 18, 31, 0.86)
+    color-mix(in srgb, var(--navy) 86%, transparent),
+    color-mix(in srgb, var(--night-raised) 86%, transparent)
   );
   transition:
     border-color var(--dur-fast) var(--ease),
@@ -1936,8 +1943,8 @@ a.text-link:hover svg.lucide-arrow-down-right {
   border-color: #4d567c;
   background: linear-gradient(
     180deg,
-    rgba(26, 33, 54, 0.92),
-    rgba(16, 21, 37, 0.92)
+    color-mix(in srgb, var(--navy-inset) 92%, transparent),
+    color-mix(in srgb, var(--night-raised) 92%, transparent)
   );
 }
 
@@ -1976,7 +1983,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
   padding: 28px;
   border: 1px solid rgba(154, 166, 235, 0.24);
   border-radius: 8px;
-  background: rgba(13, 17, 30, 0.72);
+  background: color-mix(in srgb, var(--night) 72%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   transition:
@@ -1986,7 +1993,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
 
 .auto-card:hover {
   border-color: #5f6aa0;
-  background: rgba(22, 28, 49, 0.84);
+  background: color-mix(in srgb, var(--navy) 84%, transparent);
 }
 
 .auto-card-top {
@@ -2029,8 +2036,8 @@ a.text-link:hover svg.lucide-arrow-down-right {
   border-radius: 8px;
   background: linear-gradient(
     135deg,
-    rgba(19, 24, 43, 0.82),
-    rgba(11, 15, 27, 0.88)
+    color-mix(in srgb, var(--navy) 82%, transparent),
+    color-mix(in srgb, var(--night) 88%, transparent)
   );
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -2150,7 +2157,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
       color-mix(in srgb, var(--accent) 9%, transparent),
       transparent 64%
     ),
-    #0b0e19;
+    var(--night);
   color: #edf0ff;
 }
 
@@ -2245,8 +2252,8 @@ a.text-link:hover svg.lucide-arrow-down-right {
   border-radius: 8px;
   background: linear-gradient(
     180deg,
-    rgba(21, 27, 42, 0.88),
-    rgba(14, 18, 31, 0.88)
+    color-mix(in srgb, var(--navy) 88%, transparent),
+    color-mix(in srgb, var(--night-raised) 88%, transparent)
   );
 }
 
@@ -2314,8 +2321,8 @@ a.text-link:hover svg.lucide-arrow-down-right {
   border-radius: 10px;
   background: linear-gradient(
     180deg,
-    rgba(19, 24, 39, 0.84),
-    rgba(13, 17, 29, 0.88)
+    color-mix(in srgb, var(--navy) 84%, transparent),
+    color-mix(in srgb, var(--night) 88%, transparent)
   );
 }
 

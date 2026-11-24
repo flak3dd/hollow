@@ -8,6 +8,8 @@
   --hollow-bg-raised: #273042;
   --hollow-bg-elevated: #313c52;
   --hollow-bg-inset: #1a202d;
+  --hollow-bg-deep: #0b0e19;
+  --hollow-bg-deep-raised: #0e1320;
   --hollow-text-primary: #f6f8fc;
   --hollow-text-secondary: #c3cfe1;
   --hollow-text-tertiary: #aab6c9;
@@ -23,6 +25,8 @@
   --hollow-dark-bg-raised: #273042;
   --hollow-dark-bg-elevated: #313c52;
   --hollow-dark-bg-inset: #1a202d;
+  --hollow-dark-bg-deep: #0b0e19;
+  --hollow-dark-bg-deep-raised: #0e1320;
   --hollow-dark-text-primary: #f6f8fc;
   --hollow-dark-text-secondary: #c3cfe1;
   --hollow-dark-text-tertiary: #aab6c9;
@@ -54,6 +58,8 @@
     --hollow-bg-raised: #ffffff;
     --hollow-bg-elevated: #eef2f9;
     --hollow-bg-inset: #f4f7fb;
+    --hollow-bg-deep: #e2e8f0;
+    --hollow-bg-deep-raised: #eaeff5;
     --hollow-text-primary: #141a27;
     --hollow-text-secondary: #46556c;
     --hollow-text-tertiary: #55647b;
@@ -73,6 +79,8 @@
   --hollow-bg-raised: #ffffff;
   --hollow-bg-elevated: #eef2f9;
   --hollow-bg-inset: #f4f7fb;
+  --hollow-bg-deep: #e2e8f0;
+  --hollow-bg-deep-raised: #eaeff5;
   --hollow-text-primary: #141a27;
   --hollow-text-secondary: #46556c;
   --hollow-text-tertiary: #55647b;

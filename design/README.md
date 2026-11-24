@@ -28,4 +28,10 @@ Generated files (do not edit by hand):
   rather than comparing colour values.
 - **Website**: always dark, so it uses the scheme-fixed `--hollow-dark-*`
   copies. Its `--accent` is `--hollow-dark-accent`, and its accent tints are
-  `color-mix()` of that one value. Its navy neutrals are still its own.
+  `color-mix()` of that one value. Its page backgrounds come from the tokens
+  too: `bg.deep` (the page) and `bg.deep.raised`, plus the shared `bg.base`
+  and `bg.inset` for translucent panels, aliased as `--night`,
+  `--night-raised`, `--navy` and `--navy-inset`. `manifest.json` and the
+  pre-render style in `index.html` cannot read CSS variables, so they repeat
+  the `bg.deep` value; `server/designTokens.test.ts` keeps them in step.
+  Borders and text greys are still the site's own.
