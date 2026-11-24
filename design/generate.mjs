@@ -173,10 +173,48 @@ ${colours}
 `;
 }
 
+// "bg.deep.raised" -> "BgDeepRaised"
+const pascal = (key) => {
+  const c = camel(key);
+  return c[0].toUpperCase() + c.slice(1);
+};
+
+function csharp() {
+  // Only opaque colours, as #RRGGBB (WPF reads 8-digit hex as #AARRGGBB, so
+  // translucent tokens are left out rather than silently mis-read).
+  const opaque = Object.entries(tokens.color).filter(
+    ([, v]) => parseHex(v.dark).a === 1 && parseHex(v.light).a === 1,
+  );
+  const block = (scheme) =>
+    opaque
+      .map(([k, v]) => `        /// <summary><c>${k}</c></summary>\n        public const string ${pascal(k)} = "${v[scheme].toUpperCase()}";`)
+      .join("\n");
+  return `// ${header}
+namespace Hollow.Core;
+
+/// <summary>The shared Hollow colour tokens, as #RRGGBB strings.</summary>
+public static class DesignTokens
+{
+    /// <summary>Dark forms.</summary>
+    public static class Dark
+    {
+${block("dark")}
+    }
+
+    /// <summary>Light forms.</summary>
+    public static class Light
+    {
+${block("light")}
+    }
+}
+`;
+}
+
 const outputs = {
   "apps/HollowApp/Sources/HollowApp/DesignTokens.swift": swift(),
   "website/client/src/design-tokens.css": css(),
   "crates/core/src/design_tokens.rs": rust(),
+  "apps/HollowWindows/src/Hollow.Core/DesignTokens.cs": csharp(),
 };
 
 const check = process.argv.includes("--check");

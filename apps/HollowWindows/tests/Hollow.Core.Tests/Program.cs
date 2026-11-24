@@ -18,6 +18,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("validates the exact health contract", TestHealth),
     ("times out stalled response bodies", TestBodyTimeout),
     ("rejects invalid configuration", TestInvalidConfiguration),
+    ("shows the default accent as Hollow blue with the shared colour", TestSkinAccents),
 };
 var failed = 0;
 foreach (var test in tests)
@@ -158,6 +159,25 @@ static async Task Throws<T>(Func<Task> action) where T : Exception
     try { await action(); } catch (T) { return; }
     throw new Exception($"Expected {typeof(T).Name}");
 }
+static Task TestSkinAccents()
+{
+    // The wire value stays "indigo" so saved skins and other clients keep working.
+    Check(SkinAccents.Default == "indigo", "default wire value");
+    Check(SkinAccents.Values.SequenceEqual(new[] { "indigo", "teal", "amber", "rose", "moss", "slate" }), "accent values");
+    Check(SkinAccents.Label("indigo") == "Hollow blue", "default label");
+    Check(SkinAccents.Label("teal") == "Teal", "other labels");
+    Check(SkinAccents.DefaultHex == DesignTokens.Dark.Accent, "default colour is the token accent");
+
+    // DesignTokens.cs is generated; make sure it matches design/tokens.json.
+    var json = JsonNode.Parse(File.ReadAllText(TokensPath()))!;
+    Check(string.Equals((string?)json["color"]?["accent"]?["dark"], DesignTokens.Dark.Accent, StringComparison.OrdinalIgnoreCase), "accent matches tokens.json");
+    Check(string.Equals((string?)json["color"]?["bg.deep"]?["dark"], DesignTokens.Dark.BgDeep, StringComparison.OrdinalIgnoreCase), "page colour matches tokens.json");
+    return Task.CompletedTask;
+}
+
+static string TokensPath([System.Runtime.CompilerServices.CallerFilePath] string source = "") =>
+    Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, "../../../../design/tokens.json"));
+
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
 
 sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
@@ -192,3 +212,4 @@ sealed class StallingReadStream : Stream
     public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => new(Stall(cancellationToken));
     private static async Task<int> Stall(CancellationToken token) { await Task.Delay(Timeout.InfiniteTimeSpan, token); return 0; }
 }
+

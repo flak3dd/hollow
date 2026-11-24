@@ -15,10 +15,14 @@ Generated files (do not edit by hand):
 | `apps/HollowApp/Sources/HollowApp/DesignTokens.swift` | `Palette` in `DesignSystem.swift` (every app colour) |
 | `website/client/src/design-tokens.css` | `--hollow-*` CSS variables, imported by `website/client/src/index.css` |
 | `crates/core/src/design_tokens.rs` | The control panel skin (`crates/core/src/skin.rs`) and the browser theme accent |
+| `apps/HollowWindows/src/Hollow.Core/DesignTokens.cs` | The Windows client: its accent brush and page colour, and `SkinAccents` (shows `indigo` as "Hollow blue") |
 
 ## Status
 
 - **Mac app**: fully on the tokens.
+- **Windows client**: its accent brush and page background come from the
+  generated `DesignTokens.cs`; the skin picker shows the `indigo` accent as
+  "Hollow blue". Its other surface and border greys are still its own.
 - **Control panel**: its palette (page, sections, text, status colours) and its
   default accent come from the tokens, in both light and dark. The default
   accent keeps the wire name `indigo` so saved skins and every client keep

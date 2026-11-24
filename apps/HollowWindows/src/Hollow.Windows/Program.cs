@@ -29,10 +29,12 @@ public static class Program
 
     private static void ConfigureStyles(ResourceDictionary resources)
     {
-        const string darkThemeXaml = """
+        // The accent and page colour come from the shared design tokens
+        // (design/tokens.json, generated into Hollow.Core/DesignTokens.cs).
+        const string darkThemeXaml = $$$"""
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <SolidColorBrush x:Key="BgBase" Color="#0B0E19" />
+    <SolidColorBrush x:Key="BgBase" Color="{{{DesignTokens.Dark.BgDeep}}}" />
     <SolidColorBrush x:Key="BgPanel" Color="#111725" />
     <SolidColorBrush x:Key="BgSurface" Color="#192032" />
     <SolidColorBrush x:Key="BgHover" Color="#242E49" />
@@ -40,7 +42,7 @@ public static class Program
     <SolidColorBrush x:Key="BgDisabled" Color="#141926" />
     <SolidColorBrush x:Key="BorderSubtle" Color="#2E3852" />
     <SolidColorBrush x:Key="BorderStrong" Color="#445275" />
-    <SolidColorBrush x:Key="AccentBrush" Color="#6370F4" />
+    <SolidColorBrush x:Key="AccentBrush" Color="{{{DesignTokens.Dark.Accent}}}" />
     <SolidColorBrush x:Key="AccentSoft" Color="#252E52" />
     <SolidColorBrush x:Key="InkPrimary" Color="#EDF0FF" />
     <SolidColorBrush x:Key="InkMuted" Color="#AEB8D6" />

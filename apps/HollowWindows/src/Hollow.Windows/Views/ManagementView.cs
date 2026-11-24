@@ -27,7 +27,7 @@ public sealed class ManagementView : UserControl
     private readonly TextBox _archivePath = new() { MinWidth = 240, Margin = new Thickness(0, 3, 0, 8) };
     private readonly ComboBox _profiles = new() { MinWidth = 220, Margin = new Thickness(0, 3, 0, 8) };
     private readonly ComboBox _theme = Picker("Theme", "light", "dark", "auto");
-    private readonly ComboBox _accent = Picker("Accent", "indigo", "teal", "amber", "rose", "moss", "slate");
+    private readonly ComboBox _accent = Picker("Accent", SkinAccents.Label, SkinAccents.Values.ToArray());
     private readonly ComboBox _radius = Picker("Corners", "sharp", "rounded", "pill");
     private readonly ComboBox _density = Picker("Density", "compact", "comfortable");
     private readonly Button _browse = Button("Choose archive…", "Choose an archive file");
@@ -516,7 +516,7 @@ public sealed class ManagementView : UserControl
         var obj = RequireObject(node);
         var skin = new Skin(RequiredString(obj, "theme"), RequiredString(obj, "accent"), RequiredString(obj, "radius"), RequiredString(obj, "density"));
         if (skin.Theme is not ("light" or "dark" or "auto") ||
-            skin.Accent is not ("indigo" or "teal" or "amber" or "rose" or "moss" or "slate") ||
+            !SkinAccents.Values.Contains(skin.Accent) ||
             skin.Radius is not ("sharp" or "rounded" or "pill") ||
             skin.Density is not ("compact" or "comfortable"))
             throw new InvalidDataException("The service returned an unsupported appearance value.");
@@ -555,12 +555,16 @@ public sealed class ManagementView : UserControl
     private static string? SelectedValue(ComboBox picker) => (picker.SelectedItem as ComboBoxItem)?.Tag as string;
     private static void SelectValue(ComboBox picker, string? value) => picker.SelectedItem = picker.Items.Cast<ComboBoxItem>().FirstOrDefault(item => (string?)item.Tag == value);
 
-    private static ComboBox Picker(string name, params string[] values)
+    private static ComboBox Picker(string name, params string[] values) =>
+        Picker(name, value => char.ToUpperInvariant(value[0]) + value[1..], values);
+
+    // Shows a label for each value while keeping the wire value in Tag.
+    private static ComboBox Picker(string name, Func<string, string> label, params string[] values)
     {
         var combo = new ComboBox { MinWidth = 180, Margin = new Thickness(0, 3, 0, 9) };
         AutomationProperties.SetName(combo, name);
         foreach (var value in values)
-            combo.Items.Add(new ComboBoxItem { Content = char.ToUpperInvariant(value[0]) + value[1..], Tag = value });
+            combo.Items.Add(new ComboBoxItem { Content = label(value), Tag = value });
         return combo;
     }
 
