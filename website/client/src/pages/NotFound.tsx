@@ -1,18 +1,12 @@
 import { Button } from "@/components/ui/button";
+import { NOT_FOUND_PAGE } from "@shared/seo";
+import { usePageMeta } from "@/usePageMeta";
 import { AlertCircle, Home } from "lucide-react";
-import { useEffect } from "react";
 import { useLocation } from "wouter";
 
 export default function NotFound() {
   const [, setLocation] = useLocation();
-
-  useEffect(() => {
-    const robots = document.createElement("meta");
-    robots.name = "robots";
-    robots.content = "noindex";
-    document.head.appendChild(robots);
-    return () => robots.remove();
-  }, []);
+  usePageMeta(NOT_FOUND_PAGE);
 
   const handleGoHome = () => {
     setLocation("/");

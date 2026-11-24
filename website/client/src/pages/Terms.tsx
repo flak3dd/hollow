@@ -1,5 +1,7 @@
 import { useEffect } from "react";
 import { Link } from "wouter";
+import { TERMS_PAGE } from "@shared/seo";
+import { usePageMeta } from "@/usePageMeta";
 import { ArrowLeft, FileText, Shield } from "lucide-react";
 
 const LAST_UPDATED = "November 23, 2026";
@@ -21,13 +23,9 @@ const SECTIONS = [
 ];
 
 export default function Terms() {
+  usePageMeta(TERMS_PAGE);
   useEffect(() => {
-    const prevTitle = document.title;
-    document.title = "Terms of Service — Hollow";
     window.scrollTo(0, 0);
-    return () => {
-      document.title = prevTitle;
-    };
   }, []);
 
   return (

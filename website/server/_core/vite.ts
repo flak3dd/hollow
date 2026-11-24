@@ -48,26 +48,94 @@ export async function setupVite(app: Express, server: Server) {
   });
 }
 
-export function serveStatic(app: Express) {
-  const distPath =
-    process.env.NODE_ENV === "development"
-      ? path.resolve(import.meta.dirname, "../..", "dist", "public")
-      : path.resolve(import.meta.dirname, "public");
+function defaultDistPath(): string {
+  return process.env.NODE_ENV === "development"
+    ? path.resolve(import.meta.dirname, "../..", "dist", "public")
+    : path.resolve(import.meta.dirname, "public");
+}
+
+function resolvePrerendered(distPath: string, pathname: string): string | null {
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  if (
+    decoded.includes("\0") ||
+    decoded.includes("\\") ||
+    decoded.split("/").some(seg => seg === "..")
+  ) {
+    return null;
+  }
+  const normalized = decoded.length > 1 ? decoded.replace(/\/+$/, "") : decoded;
+  const rels =
+    normalized === "/"
+      ? ["index.html"]
+      : [
+          `${normalized.slice(1)}.html`,
+          path.join(normalized.slice(1), "index.html"),
+        ];
+  const root = path.resolve(distPath);
+  for (const rel of rels) {
+    const full = path.resolve(root, rel);
+    if (full !== root && !full.startsWith(root + path.sep)) continue;
+    if (fs.existsSync(full) && fs.statSync(full).isFile()) return full;
+  }
+  return null;
+}
+
+export function serveStatic(app: Express, distPath = defaultDistPath()) {
   if (!fs.existsSync(distPath)) {
     console.error(
       `Could not find the build directory: ${distPath}, make sure to build the client first`
     );
   }
 
-  app.use(express.static(distPath));
-
-  // the app's not-found page keeps a real 404 status for crawlers
-  app.get("/404", (_req, res) => {
-    res.status(404).sendFile(path.resolve(distPath, "index.html"));
+  app.use((req, res, next) => {
+    const base = path.posix.basename(req.path);
+    if (base === "_headers" || base === "_redirects") {
+      res.set("X-Robots-Tag", "noindex, nofollow");
+      res.status(404).type("text/plain").send("Not Found");
+      return;
+    }
+    next();
   });
 
-  // fall through to index.html if the file doesn't exist
-  app.use("*", (_req, res) => {
-    res.sendFile(path.resolve(distPath, "index.html"));
+  app.use(
+    express.static(distPath, {
+      index: false,
+      redirect: false,
+      setHeaders(res, filePath) {
+        if (filePath.endsWith(`${path.sep}manifest.json`)) {
+          res.setHeader("Content-Type", "application/manifest+json");
+        }
+      },
+    })
+  );
+
+  // Prerendered routes keep their own HTML. Everything else is a real 404,
+  // including the literal /404 template, so crawlers never see the homepage.
+  // Mounted with no path: Express 4's "*" mount rewrites req.path to "/".
+  app.use((req, res) => {
+    const pathname = req.path || "/";
+    const normalized =
+      pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+    const hasExt = /\.[a-z0-9]+$/i.test(normalized);
+    if (!hasExt && normalized !== "/404") {
+      const file = resolvePrerendered(distPath, normalized);
+      if (file) {
+        res.status(200).sendFile(file);
+        return;
+      }
+    }
+    const notFound = path.resolve(distPath, "404.html");
+    res.set("X-Robots-Tag", "noindex, nofollow");
+    res.set("Cache-Control", "no-store");
+    if (fs.existsSync(notFound)) {
+      res.status(404).sendFile(notFound);
+      return;
+    }
+    res.status(404).type("text/plain").send("Not Found");
   });
 }

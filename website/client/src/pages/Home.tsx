@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { HOME_PAGE } from "@shared/seo";
+import { usePageMeta } from "@/usePageMeta";
 import {
   Activity,
   Archive,
@@ -794,6 +796,7 @@ function Availability() {
 }
 
 function Home() {
+  usePageMeta(HOME_PAGE);
   return (
     <div id="top" className="site">
       <a className="skip-link" href="#main">
