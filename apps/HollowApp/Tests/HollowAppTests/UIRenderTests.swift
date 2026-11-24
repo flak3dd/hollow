@@ -461,6 +461,8 @@ struct UIRenderTests {
         #expect(text.contains("Proxy verified"), "the saved test result should show; saw: \(text)")
         #expect(text.contains("203.0.113.7"), "the exit IP should show; saw: \(text)")
         #expect(text.contains("gw.proxy.example"), "the endpoint fields should hold the proxy; saw: \(text)")
+        // Ports are identifiers; a localised Int would draw "8,080".
+        #expect(!text.contains("8,080"), "ports must not get thousands separators; saw: \(text)")
         #expect(text.contains("Test proxy"), "the test button should be offered; saw: \(text)")
         #expect(!text.contains("Start the server"), "a running server must not show the offline hint; saw: \(text)")
         await Task.yield()

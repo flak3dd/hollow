@@ -975,7 +975,7 @@ struct AgentsView: View {
                         if let targetId = buConfig.targetProfileId, let port = model.running[targetId] {
                             HStack(spacing: 6) {
                                 StatusDot(color: Palette.live, size: 6, glow: true)
-                                Text("Running profile port for snippet: 127.0.0.1:\(port)")
+                                Text("Running profile port for snippet: 127.0.0.1:\(String(port))")
                                     .font(Typo.monoSmall)
                                     .foregroundStyle(Palette.textDim)
                             }

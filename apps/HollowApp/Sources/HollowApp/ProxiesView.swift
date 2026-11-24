@@ -288,7 +288,7 @@ struct ProxiesView: View {
                         .font(Typo.value)
                         .foregroundStyle(Palette.text)
                         .lineLimit(1)
-                    Text("\(proxy.kind.label) · \(proxy.host):\(proxy.port)")
+                    Text("\(proxy.kind.label) · \(proxy.host):\(String(proxy.port))")
                         .font(Typo.monoSmall)
                         .foregroundStyle(Palette.textDim)
                         .lineLimit(1)
