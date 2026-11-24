@@ -34,69 +34,37 @@ enum Palette {
         })
     }
 
+    /// Same as above for a generated token pair from `design/tokens.json`.
+    private static func adaptive(_ pair: DesignTokens.Pair) -> Color {
+        let d = pair.dark, l = pair.light
+        return adaptive(dark: (d.r, d.g, d.b, d.a), light: (l.r, l.g, l.b, l.a))
+    }
+
+    // Values come from design/tokens.json via the generated DesignTokens.swift;
+    // change them there and run `node design/generate.mjs`, not here.
+    //
     // Window backdrop, sidebar/header panel, raised card, elevated tile, and input well.
-    // Dark mode uses lighter slate-steel tones (#171C28 -> #262F42 -> #303B52) instead of pitch black;
-    // Light mode uses crisp pearl/alabaster tones (#F1F4F9 -> #E6ECF5 -> #FFFFFF).
-    static let void = adaptive(
-        dark: (0.090, 0.110, 0.157, 1.0),
-        light: (0.945, 0.961, 0.976, 1.0)
-    )
-    static let panel = adaptive(
-        dark: (0.118, 0.145, 0.204, 1.0),
-        light: (0.906, 0.925, 0.957, 1.0)
-    )
-    static let raised = adaptive(
-        dark: (0.153, 0.188, 0.259, 1.0),
-        light: (1.000, 1.000, 1.000, 1.0)
-    )
-    static let elevated = adaptive(
-        dark: (0.192, 0.235, 0.322, 1.0),
-        light: (0.933, 0.949, 0.976, 1.0)
-    )
-    static let inset = adaptive(
-        dark: (0.102, 0.125, 0.176, 1.0),
-        light: (0.957, 0.969, 0.984, 1.0)
-    )
+    // Dark mode uses lighter slate-steel tones (#171C28 -> #273042 -> #313C52) instead of pitch black;
+    // Light mode uses crisp pearl/alabaster tones (#F1F5F9 -> #E7ECF4 -> #FFFFFF).
+    static let void = adaptive(DesignTokens.Color.bgBase)
+    static let panel = adaptive(DesignTokens.Color.bgSurface)
+    static let raised = adaptive(DesignTokens.Color.bgRaised)
+    static let elevated = adaptive(DesignTokens.Color.bgElevated)
+    static let inset = adaptive(DesignTokens.Color.bgInset)
 
-    static let stroke = adaptive(
-        dark: (1.0, 1.0, 1.0, 0.11),
-        light: (0.08, 0.12, 0.20, 0.11)
-    )
-    static let strokeStrong = adaptive(
-        dark: (1.0, 1.0, 1.0, 0.20),
-        light: (0.08, 0.12, 0.20, 0.20)
-    )
+    static let stroke = adaptive(DesignTokens.Color.stroke)
+    static let strokeStrong = adaptive(DesignTokens.Color.strokeStrong)
 
-    static let text = adaptive(
-        dark: (0.965, 0.973, 0.988, 1.0),
-        light: (0.078, 0.102, 0.153, 1.0)
-    )
-    static let textDim = adaptive(
-        dark: (0.765, 0.812, 0.882, 1.0),
-        light: (0.275, 0.333, 0.424, 1.0)
-    )
-    static let textFaint = adaptive(
-        dark: (0.667, 0.714, 0.790, 1.0),
-        light: (0.333, 0.392, 0.482, 1.0)
-    )
+    static let text = adaptive(DesignTokens.Color.textPrimary)
+    static let textDim = adaptive(DesignTokens.Color.textSecondary)
+    static let textFaint = adaptive(DesignTokens.Color.textTertiary)
 
     /// A running browser. The one colour that means "this costs resources".
-    static let live = adaptive(
-        dark: (0.200, 0.867, 0.616, 1.0),
-        light: (0.063, 0.635, 0.427, 1.0)
-    )
-    static let starting = adaptive(
-        dark: (0.992, 0.769, 0.216, 1.0),
-        light: (0.835, 0.533, 0.039, 1.0)
-    )
-    static let failed = adaptive(
-        dark: (0.988, 0.435, 0.435, 1.0),
-        light: (0.847, 0.216, 0.216, 1.0)
-    )
-    static let accent = adaptive(
-        dark: (0.455, 0.588, 1.000, 1.0),
-        light: (0.200, 0.365, 0.800, 1.0)
-    )
+    static let live = adaptive(DesignTokens.Color.statusLive)
+    static let starting = adaptive(DesignTokens.Color.statusStarting)
+    static let failed = adaptive(DesignTokens.Color.statusFailed)
+    static let stopped = adaptive(DesignTokens.Color.statusStopped)
+    static let accent = adaptive(DesignTokens.Color.accent)
 
     /// Choose readable ink for filled semantic buttons in either appearance.
     /// Some semantic colours (such as the running and warning colours) are
@@ -126,7 +94,7 @@ extension ServerState {
         switch self {
         case .running: Palette.live
         case .starting: Palette.starting
-        case .stopped: Palette.textFaint
+        case .stopped: Palette.stopped
         case .failed: Palette.failed
         }
     }

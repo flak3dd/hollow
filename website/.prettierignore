@@ -9,6 +9,8 @@ build/
 
 # Generated files
 *.tsbuildinfo
+# Written by design/generate.mjs; checked with --check instead
+client/src/design-tokens.css
 coverage/
 
 # Package files

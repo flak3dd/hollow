@@ -1,5 +1,7 @@
 /* Hollow website — Midnight Atlas stylesheet (formatted from the original minified source). */
 @import "tailwindcss";
+/* Shared Hollow tokens (--hollow-*), generated from design/tokens.json. */
+@import "./design-tokens.css";
 
 :root {
   font-family:'Plus Jakarta Sans',sans-serif;
