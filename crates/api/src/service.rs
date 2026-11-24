@@ -559,6 +559,67 @@ impl Service {
         Ok(())
     }
 
+    /// Probes a saved proxy (using its sealed credentials, or an optional
+    /// unsaved draft override) through TCP, proxy handshake/auth, tunnel,
+    /// live egress IP/geo lookup, and expectation matching.
+    pub async fn test_proxy(
+        &self,
+        id: &ProxyId,
+        draft: Option<ProxyInput>,
+    ) -> Result<hollow_proxy::ProxyTestReport, ApiError> {
+        let config = {
+            let conn = self.conn.lock().await;
+            let store = ProxyStore::new(&conn, &self.secrets);
+            match draft {
+                None => {
+                    let stored = match store.get_with_credentials(id) {
+                        Ok(stored) => stored,
+                        Err(e) => return Err(credential_error(id, &proxy_label(&store, id), e)),
+                    };
+                    stored.config
+                }
+                Some(input) => {
+                    let mut cfg = input.to_config(*id)?;
+                    if input.preserve_credentials
+                        && input.username.is_none()
+                        && input.password.is_none()
+                    {
+                        let existing = match store.get_with_credentials(id) {
+                            Ok(stored) => stored,
+                            Err(e) => {
+                                return Err(credential_error(id, &proxy_label(&store, id), e))
+                            }
+                        };
+                        cfg.credentials = existing.config.credentials;
+                    } else {
+                        store.get_summary(id).map_err(ApiError::from)?;
+                    }
+                    cfg
+                }
+            }
+        };
+        Self::run_proxy_probe(config).await
+    }
+
+    /// Probes an unsaved proxy draft without persisting it.
+    pub async fn test_proxy_input(
+        &self,
+        input: ProxyInput,
+    ) -> Result<hollow_proxy::ProxyTestReport, ApiError> {
+        let config = input.to_config(ProxyId::new())?;
+        Self::run_proxy_probe(config).await
+    }
+
+    async fn run_proxy_probe(
+        config: ProxyConfig,
+    ) -> Result<hollow_proxy::ProxyTestReport, ApiError> {
+        tokio::task::spawn_blocking(move || {
+            hollow_proxy::test_proxy(&config, std::time::Duration::from_secs(12))
+        })
+        .await
+        .map_err(|e| ApiError::Internal(format!("proxy probe task failed: {e}")))
+    }
+
     // ---- identities ----
 
     pub async fn list_identities(&self) -> Result<Vec<GeoIdentity>, ApiError> {
