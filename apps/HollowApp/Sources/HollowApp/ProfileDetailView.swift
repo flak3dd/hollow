@@ -22,7 +22,9 @@ enum ProfileDetailTab: String, Hashable, CaseIterable {
         case .agent: "Agent"
         case .browser: "Browser"
         case .cookies: "Cookies"
-        case .fingerprint: "Fingerprint"
+        // Case name kept for stored state and tests; the tab holds the
+        // coherence audit and the live fingerprint check.
+        case .fingerprint: "Checks"
         }
     }
 
@@ -226,7 +228,7 @@ struct ProfileDetailView: View {
             return "Cookies, \(count)"
         case .fingerprint:
             guard let report = model.fingerprints[profileId], report.verified else { return item.title }
-            return report.isCoherent ? "Fingerprint, verified and coherent" : "Fingerprint, \(report.findings.count) findings"
+            return report.isCoherent ? "Checks, fingerprint verified and coherent" : "Checks, \(report.findings.count) fingerprint findings"
         }
     }
 
@@ -285,6 +287,7 @@ struct ProfileDetailView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     switch tab {
                     case .overview:
+                        checksSummaryCard
                         footprintSummaryCard(draft: draft)
                         TwoColumnRow {
                             identityCard(draft: draft)
@@ -412,6 +415,65 @@ struct ProfileDetailView: View {
     private static let colorPresets = [
         "#4f8ef7", "#38e09b", "#ffc43d", "#ff6b6b", "#a78bfa", "#f472b6",
     ]
+
+    /// The latest check results on the Overview, so a user meets them without
+    /// opening the last tab. Running the audit doesn't need a live browser.
+    private var checksSummaryCard: some View {
+        let coherence = model.coherenceReports[profileId]
+        let fingerprint = model.fingerprints[profileId]
+        let isChecking = model.checkingCoherence.contains(profileId)
+        let tint: Color = switch coherence?.band {
+        case .ready: Palette.live
+        case .caution: Palette.starting
+        case .veto: Palette.failed
+        case nil: Palette.textDim
+        }
+        let headline: String = coherence.map {
+            String(format: "%.0f / 100 · %@", $0.score, $0.band.label)
+        } ?? "Not checked yet"
+        var details: [String] = []
+        if let coherence {
+            let fixable = coherence.autoFixableCount
+            details.append(fixable > 0 ? "\(fixable) can be fixed automatically" : "Nothing to fix automatically")
+        } else {
+            details.append("Checks look for setup problems, such as a time zone that doesn't match the proxy, before you launch.")
+        }
+        if let fingerprint, fingerprint.verified {
+            details.append(fingerprint.isCoherent
+                ? "Live fingerprint coherent"
+                : "Live fingerprint: \(fingerprint.findings.count) findings")
+        }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Checks")
+            Card {
+                HStack(alignment: .center, spacing: 12) {
+                    StatusDot(color: tint, size: 10)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(headline)
+                            .font(Typo.value)
+                            .foregroundStyle(Palette.text)
+                        Text(details.joined(separator: " · "))
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                    Spacer(minLength: 12)
+                    Button(isChecking ? "Checking…" : (coherence == nil ? "Run checks" : "Check again")) {
+                        Task { await model.auditCoherence(profileId: profileId) }
+                    }
+                    .buttonStyle(SlabButtonStyle(compact: true))
+                    .disabled(isChecking || !model.serverState.isRunning)
+                    .help(model.serverState.isRunning ? "Run the coherence audit for this profile" : "Start the server to run checks")
+                    Button("Details") { tab = .fingerprint }
+                        .buttonStyle(SlabButtonStyle(compact: true))
+                        .help("Open the Checks tab")
+                }
+            }
+        }
+    }
 
     private func footprintSummaryCard(draft: Binding<ProfileDraft>) -> some View {
         let s = draft.wrappedValue.settings
