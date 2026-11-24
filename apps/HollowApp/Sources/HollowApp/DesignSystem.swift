@@ -134,18 +134,23 @@ extension ServerState {
 
 // MARK: - Type
 
+/// Relative text styles, not point sizes, so text follows the user's text
+/// size setting. On macOS at the default size: title3 15 pt, body 13 pt,
+/// callout 12 pt, subheadline 11 pt, footnote and caption2 10 pt. Views use
+/// these or `.system(<style>, …)`; a fixed `size:` is reserved for decorative
+/// drawing such as MatrixRain.
 enum Typo {
-    static let title = Font.system(size: 16, weight: .semibold)
-    static let heading = Font.system(size: 11, weight: .semibold)
-    static let body = Font.system(size: 13)
-    static let small = Font.system(size: 12)
-    static let value = Font.system(size: 13, weight: .medium)
+    static let title = Font.system(.title3, weight: .semibold)
+    static let heading = Font.system(.subheadline, weight: .semibold)
+    static let body = Font.system(.body)
+    static let small = Font.system(.callout)
+    static let value = Font.system(.body, weight: .medium)
 
     /// Identifiers, ports, paths and log lines. Anything a user might have to
     /// read aloud or type back in.
-    static let mono = Font.system(size: 12, design: .monospaced)
-    static let monoSmall = Font.system(size: 11, design: .monospaced)
-    static let monoLarge = Font.system(size: 13, weight: .medium, design: .monospaced)
+    static let mono = Font.system(.callout, design: .monospaced)
+    static let monoSmall = Font.system(.subheadline, design: .monospaced)
+    static let monoLarge = Font.system(.body, design: .monospaced, weight: .medium)
 }
 
 // MARK: - Section label
@@ -207,7 +212,7 @@ struct MetricTile: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(.footnote, weight: .semibold))
                     .foregroundStyle(tint)
                 Text(label.uppercased())
                     .font(Typo.monoSmall)
@@ -466,7 +471,7 @@ struct EmptyState: View {
     var body: some View {
         VStack(spacing: 13) {
             Image(systemName: icon)
-                .font(.system(size: 22, weight: .medium))
+                .font(.system(.title, weight: .medium))
                 .foregroundStyle(Palette.accent)
                 .frame(width: 50, height: 50)
                 .background(Palette.accent.opacity(0.12))
@@ -504,7 +509,7 @@ struct SearchField: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 11))
+                .font(.system(.subheadline))
                 .foregroundStyle(Palette.textFaint)
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
@@ -516,7 +521,7 @@ struct SearchField: View {
                     text = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
+                        .font(.system(.subheadline))
                         .foregroundStyle(Palette.textFaint)
                 }
                 .buttonStyle(.plain)
@@ -587,7 +592,7 @@ struct SubnavTabBar<Tab: Hashable>: View {
                     HStack(spacing: 6) {
                         if let icon = item.icon {
                             Image(systemName: icon)
-                                .font(.system(size: 11, weight: isOn ? .semibold : .regular))
+                                .font(.system(.subheadline, weight: isOn ? .semibold : .regular))
                                 .foregroundStyle(isOn ? Palette.accent : Palette.textFaint)
                         }
                         Text(item.title)
@@ -699,7 +704,7 @@ struct DropdownTabSelector<Tab: Hashable>: View {
             HStack(spacing: 7) {
                 if let icon = current.icon {
                     Image(systemName: icon)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(.subheadline, weight: .semibold))
                         .foregroundStyle(Palette.accent)
                 }
                 Text(current.title)
@@ -709,7 +714,7 @@ struct DropdownTabSelector<Tab: Hashable>: View {
                     PillBadge(text: badge, tint: current.badgeTint)
                 }
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(.system(.caption2, weight: .semibold))
                     .foregroundStyle(Palette.textFaint)
             }
             .padding(.horizontal, 11)
@@ -751,7 +756,7 @@ struct InlineError: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 12))
+                .font(.system(.callout))
                 .foregroundStyle(Palette.failed)
             Text(message)
                 .font(Typo.small)

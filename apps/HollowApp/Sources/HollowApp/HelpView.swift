@@ -13,7 +13,7 @@ struct HelpView: View {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Help")
-                        .font(.system(size: 21, weight: .semibold))
+                        .font(.system(.title, weight: .semibold))
                         .foregroundStyle(Palette.text)
                     Text("Start with the local server, then create and launch a browser profile.")
                         .font(Typo.small)

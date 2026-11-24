@@ -265,17 +265,17 @@ private struct StatusBand: View {
             HStack(spacing: 12) {
                 HStack(spacing: 9) {
                     Image(systemName: "circle.hexagongrid.fill")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(.body, weight: .semibold))
                         .foregroundStyle(Palette.accent)
                         .frame(width: 30, height: 30)
                         .background(Palette.accent.opacity(0.12))
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Hollow")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(.body, weight: .semibold))
                             .foregroundStyle(Palette.text)
                         Text("BROWSER WORKSPACE")
-                            .font(.system(size: 9, weight: .medium))
+                            .font(.system(.caption2, weight: .medium))
                             .tracking(0.8)
                             .foregroundStyle(Palette.textFaint)
                     }
@@ -376,7 +376,7 @@ private struct StatusBand: View {
             lightColorScheme.toggle()
         } label: {
             Image(systemName: lightColorScheme ? "sun.max" : "moon.stars")
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(.body, weight: .medium))
                 .foregroundStyle(Palette.textDim)
                 .frame(width: 30, height: 30)
                 .background(Palette.elevated.opacity(0.65))
@@ -430,7 +430,7 @@ private struct BannerStrip: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 11))
+                .font(.system(.subheadline))
                 .foregroundStyle(tint)
             Text(banner.text)
                 .font(Typo.small)
@@ -445,7 +445,7 @@ private struct BannerStrip: View {
             }
             Button(action: dismiss) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(.caption2, weight: .bold))
                     .foregroundStyle(Palette.textFaint)
             }
             .buttonStyle(.plain)
@@ -953,7 +953,7 @@ private struct SidebarRow: View {
                         lamp.frame(width: 12, height: 12)
                     } else if let icon {
                         Image(systemName: icon)
-                            .font(.system(size: 11))
+                            .font(.system(.subheadline))
                             .foregroundStyle(isSelected ? Palette.accent : Palette.textDim)
                             .frame(width: 12)
                     }
@@ -973,7 +973,7 @@ private struct SidebarRow: View {
                     }
                     if isBatchSelected {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11))
+                            .font(.system(.subheadline))
                             .foregroundStyle(Palette.accent)
                     }
                 }
@@ -986,7 +986,7 @@ private struct SidebarRow: View {
             if let quickActionIcon, let onQuickAction, (hovering || isSelected) {
                 Button(action: onQuickAction) {
                     Image(systemName: quickActionIcon)
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.system(.caption2, weight: .bold))
                         .foregroundStyle(quickActionTint)
                         .frame(width: 18, height: 18)
                         .background(quickActionTint.opacity(0.16))

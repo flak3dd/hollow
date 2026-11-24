@@ -250,11 +250,11 @@ struct FingerprintView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 8) {
                                 Text(coherence.map { String(format: "%.1f", $0.score) } ?? "—")
-                                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
                                     .foregroundStyle(bandColor)
                                 if let band = coherence?.band {
                                     Text(band.label.uppercased())
-                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .font(.system(.footnote, design: .monospaced, weight: .bold))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
                                         .background(bandColor.opacity(0.16), in: Capsule())
@@ -309,7 +309,7 @@ struct FingerprintView: View {
                                         fix.afterScore
                                     )
                                 )
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(.callout, weight: .semibold))
                                 .foregroundStyle(Palette.live)
                                 Spacer()
                             }
@@ -345,7 +345,7 @@ struct FingerprintView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text(showAllGates ? "All coherence gates (\(c.gates.count))" : "Flagged gates (\(visibleGates.count) of \(c.gates.count))")
-                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .font(.system(.subheadline, design: .monospaced, weight: .semibold))
                                     .foregroundStyle(Palette.textDim)
                                 Spacer()
                                 Button(showAllGates ? "Hide passing gates" : "Show all \(c.gates.count) gates") {
@@ -363,16 +363,16 @@ struct FingerprintView: View {
                                 }
                                 HStack(alignment: .top, spacing: 8) {
                                     Text(gate.id)
-                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .font(.system(.footnote, design: .monospaced, weight: .bold))
                                         .frame(width: 26, alignment: .leading)
                                         .foregroundStyle(gc)
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 6) {
                                             Text(gate.name)
-                                                .font(.system(size: 12, weight: .semibold))
+                                                .font(.system(.callout, weight: .semibold))
                                                 .foregroundStyle(Palette.text)
                                             Text(String(format: "%.2f×", gate.multiplier))
-                                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                                .font(.system(.footnote, design: .monospaced, weight: .semibold))
                                                 .foregroundStyle(gc)
                                         }
                                         Text(gate.summary)
@@ -419,7 +419,7 @@ struct FingerprintView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 Label("Short Audit Report", systemImage: "doc.text.magnifyingglass")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .font(.system(.subheadline, design: .monospaced, weight: .semibold))
                     .foregroundStyle(Palette.text)
                 Spacer()
                 Button {
@@ -459,7 +459,7 @@ struct FingerprintView: View {
                         }
                         HStack(alignment: .top, spacing: 8) {
                             Text(finding.severity.uppercased())
-                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .font(.system(.caption2, design: .monospaced, weight: .bold))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
                                 .background(sc.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
@@ -467,11 +467,11 @@ struct FingerprintView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(finding.title)
-                                        .font(.system(size: 12, weight: .semibold))
+                                        .font(.system(.callout, weight: .semibold))
                                         .foregroundStyle(Palette.text)
                                     if finding.autoFixable {
                                         Text("AUTO-FIX")
-                                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                            .font(.system(.caption2, design: .monospaced, weight: .bold))
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
                                             .background(Palette.live.opacity(0.16), in: Capsule())
@@ -501,10 +501,10 @@ struct FingerprintView: View {
     private func pillarTile(_ title: String, score: Double) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .font(.system(.footnote, design: .monospaced, weight: .semibold))
                 .foregroundStyle(Palette.textDim)
             Text(String(format: "%.0f / 100", score))
-                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                .font(.system(.body, design: .monospaced, weight: .bold))
                 .foregroundStyle(Palette.text)
         }
         .padding(8)

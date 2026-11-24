@@ -64,14 +64,14 @@ struct FirstRunTourView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Image(systemName: current.icon)
-                        .font(.system(size: 24, weight: .medium))
+                        .font(.system(.largeTitle, weight: .medium))
                         .foregroundStyle(Palette.accent)
                         .frame(width: 44, height: 44)
                         .background(Palette.inset)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .accessibilityHidden(true)
                     Text(current.title)
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(.title2, weight: .semibold))
                         .foregroundStyle(Palette.text)
                     Text(current.body)
                         .font(Typo.body)

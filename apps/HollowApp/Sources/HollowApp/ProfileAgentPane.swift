@@ -132,7 +132,7 @@ struct ProfileAgentPane: View {
                     if liveTask != nil {
                         HStack(alignment: .top, spacing: 7) {
                             Image(systemName: "info.circle")
-                                .font(.system(size: 11))
+                                .font(.system(.subheadline))
                                 .foregroundStyle(Palette.textFaint)
                                 .padding(.top, 1)
                             Text("The local API owns this task. Switching tabs or closing this pane won’t stop it; the agent checks for cancellation between steps.")
@@ -167,7 +167,7 @@ struct ProfileAgentPane: View {
         let status = paneStatusBadge
         return HStack(alignment: .center, spacing: 12) {
             Image(systemName: "brain.head.profile")
-                .font(.system(size: 15, weight: .medium))
+                .font(.system(.title3, weight: .medium))
                 .foregroundStyle(Palette.accent)
                 .frame(width: 34, height: 34)
                 .background(Palette.accent.opacity(0.12))
@@ -254,7 +254,7 @@ struct ProfileAgentPane: View {
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: recipe.icon)
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(.system(.footnote, weight: .semibold))
                                     .foregroundStyle(Palette.accent)
                                 Text(recipe.title)
                             }
@@ -276,7 +276,7 @@ struct ProfileAgentPane: View {
                     if isRunning {
                         ProgressView().scaleEffect(0.6).frame(width: 12, height: 12)
                     } else {
-                        Image(systemName: "play.fill").font(.system(size: 10))
+                        Image(systemName: "play.fill").font(.system(.footnote))
                     }
                     Text(isRunning ? "Task in progress…" : "Run on this profile")
                 }
@@ -365,7 +365,7 @@ struct ProfileAgentPane: View {
                                 ProgressView().scaleEffect(0.5).frame(width: 10, height: 10)
                             } else {
                                 Image(systemName: "antenna.radiowaves.left.and.right")
-                                    .font(.system(size: 10))
+                                    .font(.system(.footnote))
                             }
                             Text(model.checkingAgentHealth ? "Testing" : "Test")
                         }
@@ -380,7 +380,7 @@ struct ProfileAgentPane: View {
                         HStack(spacing: 4) {
                             Text("Configure")
                             Image(systemName: "arrow.up.right")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.system(.caption2, weight: .semibold))
                         }
                     }
                     .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
@@ -398,7 +398,7 @@ struct ProfileAgentPane: View {
                 if let health = model.agentConfigHealth, !health.reachable, let err = health.error {
                     HStack(alignment: .top, spacing: 7) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 11))
+                            .font(.system(.subheadline))
                             .foregroundStyle(Palette.failed)
                             .padding(.top, 1)
                         Text(err)
@@ -421,7 +421,7 @@ struct ProfileAgentPane: View {
         } else {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12))
+                    .font(.system(.callout))
                     .foregroundStyle(Palette.starting)
                 Text(model.serverState.isRunning ? "No model endpoint configured." : "Start the server to load the model endpoint.")
                     .font(Typo.small)
@@ -525,7 +525,7 @@ struct ProfileAgentPane: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(.subheadline, weight: .semibold))
                     .foregroundStyle(Palette.accent)
                 Text("Task options & site credentials")
                     .font(Typo.small.weight(.semibold))
@@ -626,7 +626,7 @@ struct ProfileAgentPane: View {
                             }
                         } label: {
                             Image(systemName: isPasswordVisible ? "eye.slash" : "eye")
-                                .font(.system(size: 11))
+                                .font(.system(.subheadline))
                                 .foregroundStyle(Palette.textFaint)
                         }
                         .buttonStyle(.plain)
@@ -707,7 +707,7 @@ struct ProfileAgentPane: View {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 6) {
                                 Image(systemName: "hand.raised.fill")
-                                    .font(.system(size: 11))
+                                    .font(.system(.subheadline))
                                     .foregroundStyle(Palette.starting)
                                 Text("PAUSED FOR OPERATOR (\(task.humanGate?.kind.uppercased() ?? "REVIEW"))")
                                     .font(Typo.monoSmall.weight(.semibold))
@@ -756,7 +756,7 @@ struct ProfileAgentPane: View {
                                 ProgressView().scaleEffect(0.6).frame(width: 12, height: 12)
                             } else {
                                 Image(systemName: "ellipsis.circle")
-                                    .font(.system(size: 12))
+                                    .font(.system(.callout))
                                     .foregroundStyle(Palette.textFaint)
                             }
                             Text(task.isLive ? "Waiting for the first step…" : "No steps recorded.")
@@ -865,7 +865,7 @@ struct ProfileAgentPane: View {
             Card {
                 HStack(alignment: .center, spacing: 12) {
                     Image(systemName: "list.bullet.rectangle")
-                        .font(.system(size: 15))
+                        .font(.system(.title3))
                         .foregroundStyle(Palette.textFaint)
                         .frame(width: 32, height: 32)
                         .background(Palette.elevated.opacity(0.7))
@@ -919,7 +919,7 @@ struct ProfileAgentPane: View {
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "clock.arrow.circlepath")
-                                    .font(.system(size: 10))
+                                    .font(.system(.footnote))
                                     .foregroundStyle(Palette.textFaint)
                                 Text(item)
                                     .font(Typo.monoSmall)
@@ -928,7 +928,7 @@ struct ProfileAgentPane: View {
                                     .truncationMode(.tail)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Image(systemName: "arrow.up.left")
-                                    .font(.system(size: 9))
+                                    .font(.system(.caption2))
                                     .foregroundStyle(Palette.textFaint)
                             }
                             .padding(.horizontal, 10)

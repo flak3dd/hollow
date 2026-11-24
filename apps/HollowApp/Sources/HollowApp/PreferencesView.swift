@@ -53,7 +53,7 @@ struct PreferencesView: View {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Preferences")
-                        .font(.system(size: 21, weight: .semibold))
+                        .font(.system(.title, weight: .semibold))
                         .foregroundStyle(Palette.text)
                     Text("These settings apply to Hollow on this Mac. Appearance separately controls the web panel and themed browser skin.")
                         .font(Typo.small)

@@ -658,7 +658,7 @@ struct ProfileDetailView: View {
                     if draft.wrappedValue.proxyRequired && draft.wrappedValue.proxyId == nil {
                         HStack(alignment: .center, spacing: 8) {
                             Image(systemName: "exclamationmark.shield.fill")
-                                .font(.system(size: 11))
+                                .font(.system(.subheadline))
                                 .foregroundStyle(Palette.starting)
                             Text("Direct launch is blocked because this profile requires a proxy. Attach a proxy above or explicitly allow direct access.")
                                 .font(Typo.small)
@@ -694,7 +694,7 @@ struct ProfileDetailView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(alignment: .top, spacing: 8) {
                                 Image(systemName: "info.circle.fill")
-                                    .font(.system(size: 10))
+                                    .font(.system(.footnote))
                                     .foregroundStyle(Palette.accent)
                                 Text("Configured identity (\(identity.timezone) · \(identity.language) · \(identity.claimedOs.label) · \(String(format: "%.4f", identity.latitude)), \(String(format: "%.4f", identity.longitude))). Overrides free-form language, time zone, and unset hardware OS defaults at launch.")
                                     .font(Typo.small)
@@ -781,7 +781,7 @@ struct ProfileDetailView: View {
                     if let mismatch {
                         HStack(alignment: .center, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 11))
+                                .font(.system(.subheadline))
                                 .foregroundStyle(Palette.starting)
                             Text("Attached identity claims \(mismatch.claimed.label), but this user agent reports \(mismatch.uaPlatform). Sites may flag the platform mismatch.")
                                 .font(Typo.small)
@@ -912,7 +912,7 @@ struct ProfileDetailView: View {
                     if let gpuWarning {
                         HStack(alignment: .center, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 11))
+                                .font(.system(.subheadline))
                                 .foregroundStyle(Palette.starting)
                             Text(gpuWarning.message)
                                 .font(Typo.small)
@@ -2052,12 +2052,12 @@ struct UserAgentStudio: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "sparkles")
-                                    .font(.system(size: 11))
+                                    .font(.system(.subheadline))
                                 Text("Default Engine")
                                     .font(Typo.small)
                                 if isDefault {
                                     Image(systemName: "checkmark")
-                                        .font(.system(size: 9, weight: .bold))
+                                        .font(.system(.caption2, weight: .bold))
                                 }
                             }
                             .padding(.horizontal, 10)
@@ -2080,12 +2080,12 @@ struct UserAgentStudio: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: preset.icon)
-                                        .font(.system(size: 11))
+                                        .font(.system(.subheadline))
                                     Text("\(preset.platform) · \(preset.name)")
                                         .font(Typo.small)
                                     if isSelected {
                                         Image(systemName: "checkmark")
-                                            .font(.system(size: 9, weight: .bold))
+                                            .font(.system(.caption2, weight: .bold))
                                     }
                                 }
                                 .padding(.horizontal, 10)

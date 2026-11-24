@@ -292,7 +292,7 @@ struct ProxiesView: View {
                 // you mean to remove it" reads like the opposite of advice.
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11))
+                        .font(.system(.subheadline))
                         .foregroundStyle(Palette.failed)
                     Text(
                         target.hasCredentials
@@ -476,7 +476,7 @@ struct ProxiesView: View {
                         // saying so is the only honest option.
                         HStack(spacing: 6) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 9))
+                                .font(.system(.caption2))
                             Text("The stored username and password cannot be shown. To keep credentials when saving any changes, re-enter both. Leaving both blank removes them after confirmation.")
                                 .font(Typo.small)
                                 .fixedSize(horizontal: false, vertical: true)

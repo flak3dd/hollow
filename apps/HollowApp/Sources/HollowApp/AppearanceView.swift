@@ -17,7 +17,7 @@ struct AppearanceView: View {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Appearance")
-                        .font(.system(size: 21, weight: .semibold))
+                        .font(.system(.title, weight: .semibold))
                         .foregroundStyle(Palette.text)
                     Text("Choose a skin for the web panel and themed browser launches. Hollow’s workspace colors are controlled separately in Preferences.")
                         .font(Typo.small)

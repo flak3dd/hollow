@@ -54,7 +54,7 @@ struct ServerView: View {
     private var headline: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Local server")
-                .font(.system(size: 21, weight: .semibold))
+                .font(.system(.title, weight: .semibold))
                 .foregroundStyle(Palette.text)
             Card {
                 HStack(alignment: .top, spacing: 10) {
