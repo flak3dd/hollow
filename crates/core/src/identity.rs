@@ -168,6 +168,33 @@ impl ClaimedOs {
     }
 }
 
+/// Parses an IANA time zone name (`Australia/Melbourne`, `UTC`, `Etc/GMT+10`).
+///
+/// Returns `None` for anything not in the IANA database, so a made-up zone such
+/// as `Mars/Base` is refused instead of being stored and later handed to
+/// Chrome's `Emulation.setTimezoneOverride`, which would reject it at launch.
+pub fn parse_timezone(name: &str) -> Option<chrono_tz::Tz> {
+    name.parse::<chrono_tz::Tz>().ok()
+}
+
+/// The zone's UTC offset in minutes (east positive) at the given instant.
+pub fn utc_offset_minutes_at(name: &str, at: chrono::DateTime<chrono::Utc>) -> Option<i32> {
+    use chrono::{Offset, TimeZone};
+    let tz = parse_timezone(name)?;
+    Some(
+        tz.offset_from_utc_datetime(&at.naive_utc())
+            .fix()
+            .local_minus_utc()
+            / 60,
+    )
+}
+
+/// The zone's UTC offset in minutes (east positive) right now, daylight saving
+/// included. `Australia/Melbourne` is +600 in winter and +660 in summer.
+pub fn current_utc_offset_minutes(name: &str) -> Option<i32> {
+    utc_offset_minutes_at(name, chrono::Utc::now())
+}
+
 impl GeoIdentity {
     pub fn new(
         timezone: impl Into<String>,
@@ -192,7 +219,10 @@ impl GeoIdentity {
 
     /// Checks that the identity fields are structurally valid and finite.
     pub fn validate(&self) -> Result<(), crate::DomainError> {
-        if self.timezone.is_empty() || self.timezone.contains(char::is_whitespace) {
+        if self.timezone.is_empty()
+            || self.timezone.contains(char::is_whitespace)
+            || parse_timezone(&self.timezone).is_none()
+        {
             return Err(crate::DomainError::InvalidTimezone(self.timezone.clone()));
         }
         if !(-840..=840).contains(&self.timezone_offset_minutes) {
@@ -306,5 +336,48 @@ mod tests {
             bad_lang.validate(),
             Err(crate::DomainError::InvalidIdentityLanguage { .. })
         ));
+    }
+
+    #[test]
+    fn made_up_time_zones_are_refused() {
+        for tz in ["Mars/Base", "Not/AZone", "Australia/Melbourn", "GMT+25"] {
+            let id = GeoIdentity::new(tz, "en-AU", -37.8, 144.9);
+            assert!(
+                matches!(id.validate(), Err(crate::DomainError::InvalidTimezone(_))),
+                "{tz} should be refused"
+            );
+        }
+        for tz in [
+            "Australia/Melbourne",
+            "UTC",
+            "Etc/GMT+10",
+            "America/New_York",
+        ] {
+            GeoIdentity::new(tz, "en-AU", -37.8, 144.9)
+                .validate()
+                .unwrap_or_else(|e| panic!("{tz} should be accepted: {e}"));
+        }
+    }
+
+    #[test]
+    fn offsets_follow_daylight_saving() {
+        use chrono::TimeZone;
+        let summer = chrono::Utc.with_ymd_and_hms(2026, 1, 15, 0, 0, 0).unwrap();
+        let winter = chrono::Utc.with_ymd_and_hms(2026, 7, 15, 0, 0, 0).unwrap();
+        assert_eq!(
+            utc_offset_minutes_at("Australia/Melbourne", summer),
+            Some(660)
+        );
+        assert_eq!(
+            utc_offset_minutes_at("Australia/Melbourne", winter),
+            Some(600)
+        );
+        assert_eq!(
+            utc_offset_minutes_at("America/New_York", winter),
+            Some(-240)
+        );
+        assert_eq!(utc_offset_minutes_at("UTC", winter), Some(0));
+        assert_eq!(utc_offset_minutes_at("Mars/Base", winter), None);
+        assert!(current_utc_offset_minutes("Australia/Melbourne").is_some());
     }
 }

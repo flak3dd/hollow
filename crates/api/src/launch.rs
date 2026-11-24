@@ -1269,7 +1269,11 @@ impl Launcher {
             LaunchError::NoPort => "no_port",
             LaunchError::Spawn(_) => "spawn",
         };
-        json!({ "error": kind, "message": e.to_string() })
+        // Same shape as every other API error: `error` is the sentence to
+        // show, `code` the stable machine-readable kind. `message` repeats
+        // the sentence for clients written against the older shape.
+        let message = e.to_string();
+        json!({ "error": message, "code": kind, "message": message })
     }
 }
 
@@ -1911,7 +1915,8 @@ pub(crate) mod tests {
         ];
         for (e, kind) in cases {
             let j = Launcher::error_json(&e);
-            assert_eq!(j["error"], kind, "{e:?}");
+            assert_eq!(j["code"], kind, "{e:?}");
+            assert_eq!(j["error"], j["message"], "{e:?}");
             assert!(!j["message"].as_str().unwrap().is_empty());
         }
     }
@@ -2377,7 +2382,7 @@ mod proxy_lifetime_tests {
 
         let err = l.launch(&profile, None, None, false).await.unwrap_err();
         assert!(matches!(err, LaunchError::ProxyRequired), "got {err:?}");
-        assert_eq!(Launcher::error_json(&err)["error"], "proxy_required");
+        assert_eq!(Launcher::error_json(&err)["code"], "proxy_required");
         assert_eq!(l.is_running(&profile.id).await, None);
 
         profile.proxy_required = false;

@@ -1325,7 +1325,8 @@ fn agent_error(e: crate::agent::AgentError) -> McpError {
         | E::NoSuchTask
         | E::TaskAlreadyRunning(_)
         | E::NotAwaitingHuman(_)
-        | E::Busy(_) => ErrorData::invalid_params(e.to_string(), None),
+        | E::Busy(_)
+        | E::ModelNotConfigured => ErrorData::invalid_params(e.to_string(), None),
         E::ConfigStore(_) => internal(e),
     }
 }
