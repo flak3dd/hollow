@@ -168,7 +168,11 @@ function vitePluginPublicPlatformConfig(): Plugin {
   };
 }
 
-const plugins = [vitePluginPublicPlatformConfig(), react(), tailwindcss(), jsxLocPlugin(), vitePluginManusDebugCollector()];
+// jsxLocPlugin adds data-loc="<source path>" to every element. It's a dev-only aid, so
+// apply it only to the dev server: production builds shouldn't expose file paths.
+const devOnlyJsxLoc: Plugin = { ...jsxLocPlugin(), apply: "serve" };
+
+const plugins = [vitePluginPublicPlatformConfig(), react(), tailwindcss(), devOnlyJsxLoc, vitePluginManusDebugCollector()];
 
 export default defineConfig({
   plugins,
