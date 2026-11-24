@@ -381,7 +381,10 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
             multiplier: 1.00,
             status: GateStatus::Pass,
             remediation_code: "ok".into(),
-            summary: "No transport-vs-OS contradictions detected.".into(),
+            // Only the User-Agent vs the host OS is compared; the proxy's own
+            // TCP/TLS stack is not probed, so say that rather than "none found".
+            summary: "User-Agent OS matches the host OS. The proxy's TCP/TLS stack is not probed."
+                .into(),
             remedy: None,
         },
         TransportAlignment::TcpOsMismatch => CoherenceGate {
@@ -390,9 +393,10 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
             multiplier: 0.55,
             status: GateStatus::Veto,
             remediation_code: "tcp_os_mismatch".into(),
-            summary: "Proxy TCP/SYN stack disagrees with the claimed browser OS.".into(),
+            summary: "The User-Agent claims a different OS from the machine (or proxy) whose TCP/IP stack sites see."
+                .into(),
             remedy: Some(
-                "Align the profile OS blueprint with the proxy stack or use an OS-aligned ISP proxy."
+                "Use a User-Agent for the host OS, or route through a proxy whose stack matches the claimed OS."
                     .into(),
             ),
         },
@@ -445,7 +449,8 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
             multiplier: 1.00,
             status: GateStatus::Pass,
             remediation_code: "ok".into(),
-            summary: "Timezone, Accept-Language, and proxy geo settings are aligned.".into(),
+            summary: "No contradiction found between timezone, Accept-Language, Geo Identity and proxy geo settings."
+                .into(),
             remedy: None,
         },
         GeoLocaleAlignment::MinorDrift => CoherenceGate {
@@ -454,9 +459,9 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
             multiplier: 0.85,
             status: GateStatus::Caution,
             remediation_code: "locale_minor_drift".into(),
-            summary: "Proxy country or IANA timezone is unset or only partially matched.".into(),
+            summary: "Timezone, Accept-Language or proxy geo only partly match, or are unset.".into(),
             remedy: Some(
-                "Attach a Geo Identity or enable 'Match language & timezone to proxy country'."
+                "Attach a Geo Identity, enable 'Match language & timezone to proxy country', or pick a language spoken in the timezone's country."
                     .into(),
             ),
         },
@@ -769,7 +774,14 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
     // signal (e.g. 0.0 to hard-block a red card) that stands apart from the gates.
     let card_term = input.card_term_override.unwrap_or(1.00).clamp(0.0, 1.0);
     let score = round2((additive_baseline * gate_product * card_term).clamp(0.0, 100.0));
-    let band = CoherenceBand::from_score(score);
+    // A vetoed gate is a contradiction the score alone can average away, so it
+    // keeps the band out of Ready even when the number is high.
+    let band = match CoherenceBand::from_score(score) {
+        CoherenceBand::Ready if gates.iter().any(|g| g.status == GateStatus::Veto) => {
+            CoherenceBand::Caution
+        }
+        band => band,
+    };
 
     // Combine caller-provided static findings with storage/workspace/live findings.
     let mut audit_findings = input.audit_findings.clone();
@@ -915,8 +927,25 @@ fn build_short_report(
         );
     }
 
+    // Say why the band is what it is, so a VETO band never sits next to
+    // "0 veto gates" without explanation: the band comes from the score.
+    let vetoed: Vec<&str> = gates
+        .iter()
+        .filter(|g| g.status == GateStatus::Veto)
+        .map(|g| g.id.as_str())
+        .collect();
+    let why = match (band, veto_gates) {
+        (_, n) if n > 0 => format!("vetoed by {}", vetoed.join(", ")),
+        (CoherenceBand::Veto, _) => {
+            "score under 50 from combined penalties; no single gate vetoed".to_string()
+        }
+        (CoherenceBand::Caution, _) => {
+            "score under 75 from combined penalties; no gate vetoed".to_string()
+        }
+        (CoherenceBand::Ready, _) => "no gate vetoed".to_string(),
+    };
     let mut summary = format!(
-        "{score:.1}/100 ({band_label} · {mode}) — {fatal_count} fatal, {warn_count} warning(s) across {veto_gates} veto / {caution_gates} caution gate(s)."
+        "{score:.1}/100 ({band_label} · {mode}) — {why}. {fatal_count} fatal, {warn_count} warning finding(s); {veto_gates} veto and {caution_gates} caution gate(s)."
     );
     let top_titles: Vec<&str> = findings.iter().take(3).map(|f| f.title.as_str()).collect();
     if !top_titles.is_empty() {
@@ -1184,6 +1213,77 @@ mod tests {
                 .count(),
             10
         );
+    }
+
+    #[test]
+    fn a_user_agent_for_another_os_vetoes_g1_and_the_report_says_so() {
+        let report = evaluate_coherence(&CoherenceInput {
+            has_proxy: true,
+            proxy_required: true,
+            observed_egress_ip: Some("185.220.101.42".into()),
+            storage: aged_storage(),
+            transport_alignment: TransportAlignment::TcpOsMismatch,
+            ..Default::default()
+        });
+        let g1 = report.gates.iter().find(|g| g.id == "G1").unwrap();
+        assert_eq!(g1.status, GateStatus::Veto);
+        assert_ne!(report.band, CoherenceBand::Ready);
+        assert!(
+            report.short_report.contains("vetoed by G1"),
+            "{}",
+            report.short_report
+        );
+    }
+
+    #[test]
+    fn unprobed_gates_do_not_claim_a_clean_bill() {
+        let report = evaluate_coherence(&CoherenceInput::default());
+        let g1 = report.gates.iter().find(|g| g.id == "G1").unwrap();
+        assert!(g1.summary.contains("not probed"), "{}", g1.summary);
+    }
+
+    /// The band comes from the score while the gate counts come from the
+    /// gates; the sentence must explain a VETO band with no vetoed gate
+    /// instead of printing "VETO ... 0 veto gate(s)" bare.
+    #[test]
+    fn the_short_report_explains_the_band() {
+        let mut inputs = vec![
+            CoherenceInput::default(),
+            CoherenceInput {
+                storage: StorageForensics {
+                    cookie_robot_burst_detected: true,
+                    storage_decoupled: true,
+                    v20_abe_cookie_count: 3,
+                    ..aged_storage()
+                },
+                static_warning_count: 3,
+                geo_locale_alignment: GeoLocaleAlignment::MinorDrift,
+                ..Default::default()
+            },
+            CoherenceInput {
+                transport_alignment: TransportAlignment::TcpOsMismatch,
+                geo_locale_alignment: GeoLocaleAlignment::MismatchOrLeak,
+                ..Default::default()
+            },
+        ];
+        for warnings in 0..6 {
+            inputs.push(CoherenceInput {
+                static_warning_count: warnings,
+                ..Default::default()
+            });
+        }
+        for input in &inputs {
+            let report = evaluate_coherence(input);
+            let vetoed = report.gates.iter().any(|g| g.status == GateStatus::Veto);
+            let text = &report.short_report;
+            if vetoed {
+                assert!(text.contains("vetoed by G"), "{text}");
+                assert_ne!(report.band, CoherenceBand::Ready, "{text}");
+            } else if report.band == CoherenceBand::Veto {
+                assert!(text.contains("no single gate vetoed"), "{text}");
+            }
+            assert!(!text.contains("across 0 veto"), "{text}");
+        }
     }
 
     #[test]

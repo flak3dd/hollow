@@ -35,7 +35,7 @@
 //! The probe is read-only. It evaluates two expressions and changes nothing,
 //! so it is safe to run against a page the user is in the middle of using.
 
-use hollow_core::{GeoIdentity, Profile, ProfileId, ProxyKind};
+use hollow_core::{BrowserSettings, GeoIdentity, Profile, ProfileId, ProxyKind};
 use hollow_validator::coherence::{
     evaluate_coherence, inspect_storage, waf_clearance_vendor, AnonymizerStatus,
     CoherenceAuditFinding, CoherenceInput, CoherenceReport, GeoLocaleAlignment, TransportAlignment,
@@ -205,7 +205,7 @@ pub async fn audit_coherence(
 
     // --- Thorough Static Browser, Network, Geo & Entropy Hygiene Audit ---
     let audit_findings =
-        collect_profile_audit_findings(&profile, proxy.as_ref(), identity.as_ref());
+        collect_profile_audit_findings(&profile, proxy.as_ref(), identity.as_ref(), host_os());
     let static_fatal_count = audit_findings
         .iter()
         .filter(|f| f.category == "browser" && f.severity == "fatal")
@@ -268,7 +268,7 @@ pub async fn audit_coherence(
         has_proxy: profile.proxy_id.is_some(),
         proxy_required: profile.proxy_required,
         observed_egress_ip: profile.observed_egress_ip.clone(),
-        transport_alignment: TransportAlignment::AlignedOrUnprobed,
+        transport_alignment: evaluate_transport_alignment(&profile.settings, host_os()),
         anonymizer_status: AnonymizerStatus::CleanOrUnprobed,
         geo_locale_alignment,
         live_report,
@@ -320,6 +320,8 @@ pub const FIXABLE_FINDINGS: &[&str] = &[
     "hide_automation_disabled",
     "headless_ua_leak",
     "ua_os_mismatch",
+    "ua_host_os_mismatch",
+    "timezone_language_mismatch",
     "os_webgl_mismatch",
     "software_webgl_renderer",
     "incomplete_webgl_pair",
@@ -427,9 +429,32 @@ async fn fix_coherence(
         settings.auto_adjust_from_proxy_geo = true;
         applied_fixes.push("Enabled automatic timezone & language sync from proxy country".into());
     }
+    if wants("timezone_language_mismatch") && identity.is_none() {
+        if let Some(m) = timezone_language_mismatch(&settings) {
+            settings.accept_languages = Some(m.suggested_accept_language.clone());
+            applied_fixes.push(format!(
+                "Set Accept-Language to {} to match the {} timezone",
+                m.suggested_accept_language, m.timezone
+            ));
+        }
+    }
 
-    // Determine coherent target OS family ("macos", "windows", "linux")
-    let target_os = resolve_target_os(&profile, identity.as_ref());
+    // A User-Agent for another OS than this machine: switch it to the host
+    // OS, and align WebGL/screen below to the host too so they don't pull the
+    // other way. Only when no Geo Identity claims a different OS.
+    let host = host_os();
+    let mut target_os = resolve_target_os(&profile, identity.as_ref());
+    if wants("ua_host_os_mismatch") {
+        if let Some(finding) = ua_host_os_finding(&settings, identity.as_ref(), host) {
+            if finding.auto_fixable {
+                settings.user_agent = Some(coherent_os_blueprint(host).0.into());
+                target_os = host;
+                applied_fixes.push(format!(
+                    "Updated User-Agent to a {host} Chrome 158 string to match this machine"
+                ));
+            }
+        }
+    }
 
     // 4. Headless UA leak & OS <-> WebGL parity & software renderer
     let ua_lower = settings
@@ -569,6 +594,7 @@ fn collect_profile_audit_findings(
     profile: &Profile,
     proxy: Option<&ProxyView>,
     identity: Option<&GeoIdentity>,
+    host_os: &str,
 ) -> Vec<CoherenceAuditFinding> {
     let mut out = Vec::new();
     let s = &profile.settings;
@@ -652,6 +678,27 @@ fn collect_profile_audit_findings(
             fix_action: Some("Enable auto_adjust_from_proxy_geo to sync timezone & locale from proxy country.".into()),
         });
     }
+    // Without a Geo Identity nothing above compares the timezone with the
+    // language, so a New York timezone with German Accept-Language passed.
+    if identity.is_none() {
+        if let Some(m) = timezone_language_mismatch(s) {
+            out.push(CoherenceAuditFinding {
+                id: "timezone_language_mismatch".into(),
+                category: "geo".into(),
+                severity: "warning".into(),
+                title: "Language doesn't fit the timezone".into(),
+                detail: format!(
+                    "Timezone '{}' is in {}, but Accept-Language starts with '{}', which isn't a usual language there.",
+                    m.timezone, m.country, m.language_tag
+                ),
+                auto_fixable: true,
+                fix_action: Some(format!(
+                    "Set Accept-Language to '{}' to match the timezone (or change the timezone yourself).",
+                    m.suggested_accept_language
+                )),
+            });
+        }
+    }
 
     // 4. Automation concealment
     if !s.hide_automation {
@@ -710,6 +757,9 @@ fn collect_profile_audit_findings(
                 "Update User-Agent to a coherent {target_os} Chrome 158 string."
             )),
         });
+    }
+    if let Some(finding) = ua_host_os_finding(s, identity, host_os) {
+        out.push(finding);
     }
     if is_gpu_contradicting_os(target_os, &vendor_lower, &renderer_lower) {
         out.push(CoherenceAuditFinding {
@@ -840,7 +890,231 @@ fn evaluate_geo_alignment(
     if proxy.is_some() && tz.is_none() && !profile.settings.auto_adjust_from_proxy_geo {
         return GeoLocaleAlignment::MinorDrift;
     }
+    if identity.is_none() && timezone_language_mismatch(&profile.settings).is_some() {
+        return GeoLocaleAlignment::MinorDrift;
+    }
     GeoLocaleAlignment::Aligned
+}
+
+/// The OS family of the machine Hollow runs on: what a site sees in the
+/// TCP/IP stack of a direct connection, and in OS-level signals Chrome leaks.
+fn host_os() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+/// G1 input: a User-Agent that names another OS than the host is a
+/// transport contradiction. An unset or unrecognised UA is Chrome's own.
+fn evaluate_transport_alignment(settings: &BrowserSettings, host_os: &str) -> TransportAlignment {
+    let ua = settings
+        .user_agent
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match detect_ua_os(&ua) {
+        Some(os) if os != host_os => TransportAlignment::TcpOsMismatch,
+        _ => TransportAlignment::AlignedOrUnprobed,
+    }
+}
+
+fn os_display(os: &str) -> &'static str {
+    match os {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        _ => "Linux",
+    }
+}
+
+/// `ua_host_os_mismatch`: the User-Agent claims another OS than this machine.
+/// Auto-fixable unless a Geo Identity deliberately claims that other OS, in
+/// which case switching the UA would just trade one contradiction for another.
+fn ua_host_os_finding(
+    settings: &BrowserSettings,
+    identity: Option<&GeoIdentity>,
+    host_os: &str,
+) -> Option<CoherenceAuditFinding> {
+    let ua = settings
+        .user_agent
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let ua_os = detect_ua_os(&ua)?;
+    if ua_os == host_os {
+        return None;
+    }
+    let identity_claims_ua_os = identity.is_some_and(|i| i.claimed_os.as_str() == ua_os);
+    let (ua_name, host_name) = (os_display(ua_os), os_display(host_os));
+    Some(CoherenceAuditFinding {
+        id: "ua_host_os_mismatch".into(),
+        category: "network".into(),
+        severity: "warning".into(),
+        title: "User-Agent OS doesn't match this machine".into(),
+        detail: if identity_claims_ua_os {
+            format!(
+                "The User-Agent says {ua_name} (as the Geo Identity claims) but this machine runs {host_name}; a direct connection's TCP/IP stack and OS-level signals can show {host_name}."
+            )
+        } else {
+            format!(
+                "The User-Agent says {ua_name} but this machine runs {host_name}; a direct connection's TCP/IP stack and OS-level signals can show {host_name}."
+            )
+        },
+        auto_fixable: !identity_claims_ua_os,
+        fix_action: (!identity_claims_ua_os).then(|| {
+            format!("Switch the User-Agent (and WebGL/screen) to a {host_name} Chrome 158 profile.")
+        }),
+    })
+}
+
+/// A timezone whose country doesn't usually speak the Accept-Language's
+/// first language (e.g. `America/New_York` with `de-DE`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TimezoneLanguageMismatch {
+    timezone: String,
+    country: &'static str,
+    language_tag: String,
+    suggested_accept_language: String,
+}
+
+/// IANA timezone -> (ISO country, languages commonly used there, first is
+/// the default). Only zones we are sure of; anything else is not judged.
+const TIMEZONE_LANGUAGES: &[(&str, &str, &[&str])] = &[
+    ("America/New_York", "US", &["en", "es"]),
+    ("America/Chicago", "US", &["en", "es"]),
+    ("America/Denver", "US", &["en", "es"]),
+    ("America/Phoenix", "US", &["en", "es"]),
+    ("America/Los_Angeles", "US", &["en", "es"]),
+    ("America/Anchorage", "US", &["en", "es"]),
+    ("America/Detroit", "US", &["en", "es"]),
+    ("America/Indiana/Indianapolis", "US", &["en", "es"]),
+    ("Pacific/Honolulu", "US", &["en", "es"]),
+    ("America/Toronto", "CA", &["en", "fr"]),
+    ("America/Montreal", "CA", &["fr", "en"]),
+    ("America/Vancouver", "CA", &["en", "fr"]),
+    ("America/Edmonton", "CA", &["en", "fr"]),
+    ("America/Winnipeg", "CA", &["en", "fr"]),
+    ("America/Halifax", "CA", &["en", "fr"]),
+    ("America/Mexico_City", "MX", &["es"]),
+    ("America/Monterrey", "MX", &["es"]),
+    ("America/Tijuana", "MX", &["es"]),
+    ("America/Cancun", "MX", &["es"]),
+    ("America/Sao_Paulo", "BR", &["pt"]),
+    ("America/Argentina/Buenos_Aires", "AR", &["es"]),
+    ("America/Bogota", "CO", &["es"]),
+    ("America/Lima", "PE", &["es"]),
+    ("America/Santiago", "CL", &["es"]),
+    ("America/Caracas", "VE", &["es"]),
+    ("Europe/London", "GB", &["en"]),
+    ("Europe/Dublin", "IE", &["en", "ga"]),
+    ("Europe/Berlin", "DE", &["de"]),
+    ("Europe/Vienna", "AT", &["de"]),
+    ("Europe/Zurich", "CH", &["de", "fr", "it", "rm"]),
+    ("Europe/Paris", "FR", &["fr"]),
+    ("Europe/Brussels", "BE", &["nl", "fr", "de"]),
+    ("Europe/Amsterdam", "NL", &["nl"]),
+    ("Europe/Luxembourg", "LU", &["lb", "fr", "de"]),
+    ("Europe/Madrid", "ES", &["es", "ca", "eu", "gl"]),
+    ("Europe/Lisbon", "PT", &["pt"]),
+    ("Europe/Rome", "IT", &["it"]),
+    ("Europe/Stockholm", "SE", &["sv"]),
+    ("Europe/Oslo", "NO", &["nb", "no", "nn"]),
+    ("Europe/Copenhagen", "DK", &["da"]),
+    ("Europe/Helsinki", "FI", &["fi", "sv"]),
+    ("Europe/Warsaw", "PL", &["pl"]),
+    ("Europe/Prague", "CZ", &["cs"]),
+    ("Europe/Budapest", "HU", &["hu"]),
+    ("Europe/Bucharest", "RO", &["ro"]),
+    ("Europe/Athens", "GR", &["el"]),
+    ("Europe/Istanbul", "TR", &["tr"]),
+    ("Europe/Kyiv", "UA", &["uk", "ru"]),
+    ("Europe/Kiev", "UA", &["uk", "ru"]),
+    ("Europe/Moscow", "RU", &["ru"]),
+    ("Europe/Sofia", "BG", &["bg"]),
+    ("Europe/Belgrade", "RS", &["sr"]),
+    ("Europe/Zagreb", "HR", &["hr"]),
+    ("Asia/Tokyo", "JP", &["ja"]),
+    ("Asia/Seoul", "KR", &["ko"]),
+    ("Asia/Shanghai", "CN", &["zh"]),
+    ("Asia/Hong_Kong", "HK", &["zh", "en"]),
+    ("Asia/Taipei", "TW", &["zh"]),
+    ("Asia/Singapore", "SG", &["en", "zh", "ms", "ta"]),
+    (
+        "Asia/Kolkata",
+        "IN",
+        &[
+            "hi", "en", "bn", "ta", "te", "mr", "gu", "kn", "ml", "pa", "ur",
+        ],
+    ),
+    (
+        "Asia/Calcutta",
+        "IN",
+        &[
+            "hi", "en", "bn", "ta", "te", "mr", "gu", "kn", "ml", "pa", "ur",
+        ],
+    ),
+    ("Asia/Dubai", "AE", &["ar", "en"]),
+    ("Asia/Riyadh", "SA", &["ar"]),
+    ("Asia/Jerusalem", "IL", &["he", "ar"]),
+    ("Asia/Bangkok", "TH", &["th"]),
+    ("Asia/Jakarta", "ID", &["id"]),
+    ("Asia/Manila", "PH", &["en", "fil", "tl"]),
+    ("Asia/Ho_Chi_Minh", "VN", &["vi"]),
+    ("Asia/Kuala_Lumpur", "MY", &["ms", "en", "zh"]),
+    ("Asia/Karachi", "PK", &["ur", "en"]),
+    ("Australia/Sydney", "AU", &["en"]),
+    ("Australia/Melbourne", "AU", &["en"]),
+    ("Australia/Brisbane", "AU", &["en"]),
+    ("Australia/Perth", "AU", &["en"]),
+    ("Australia/Adelaide", "AU", &["en"]),
+    ("Australia/Hobart", "AU", &["en"]),
+    ("Australia/Darwin", "AU", &["en"]),
+    ("Pacific/Auckland", "NZ", &["en", "mi"]),
+    ("Africa/Johannesburg", "ZA", &["en", "af", "zu", "xh"]),
+    ("Africa/Cairo", "EG", &["ar"]),
+    ("Africa/Lagos", "NG", &["en"]),
+    ("Africa/Nairobi", "KE", &["en", "sw"]),
+    ("Africa/Casablanca", "MA", &["ar", "fr"]),
+];
+
+/// Compares the explicit timezone with the first Accept-Language entry.
+/// A bare `en` is tolerated anywhere (it is the commonest browser default);
+/// `en-US` in Tokyo is not. Unknown zones and unset fields are not judged.
+fn timezone_language_mismatch(settings: &BrowserSettings) -> Option<TimezoneLanguageMismatch> {
+    let tz = settings.timezone.as_deref()?.trim();
+    let first = settings
+        .accept_languages
+        .as_deref()?
+        .split(',')
+        .next()?
+        .split(';')
+        .next()?
+        .trim();
+    if tz.is_empty() || first.is_empty() || first == "*" {
+        return None;
+    }
+    let (_, country, langs) = TIMEZONE_LANGUAGES.iter().find(|(z, _, _)| *z == tz)?;
+    let mut parts = first.split(['-', '_']);
+    let lang = parts.next()?.to_ascii_lowercase();
+    let region = parts
+        .find(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_alphabetic()))
+        .map(|p| p.to_ascii_uppercase());
+    if langs.contains(&lang.as_str()) {
+        return None;
+    }
+    if lang == "en" && region.is_none() {
+        return None;
+    }
+    let default_lang = langs[0];
+    Some(TimezoneLanguageMismatch {
+        timezone: tz.to_string(),
+        country,
+        language_tag: first.to_string(),
+        suggested_accept_language: format!("{default_lang}-{country},{default_lang}"),
+    })
 }
 
 fn format_identity_accept_language(ident: &GeoIdentity) -> String {
@@ -958,5 +1232,130 @@ fn derive_stable_noise_seed(id: &ProfileId) -> u64 {
         0x9e3779b97f4a7c15
     } else {
         hash
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hollow_core::{ClaimedOs, IdentityId};
+
+    const WIN_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+    const MAC_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+
+    fn settings(ua: Option<&str>, tz: Option<&str>, lang: Option<&str>) -> BrowserSettings {
+        BrowserSettings {
+            user_agent: ua.map(Into::into),
+            timezone: tz.map(Into::into),
+            accept_languages: lang.map(Into::into),
+            ..BrowserSettings::default()
+        }
+    }
+
+    fn identity(os: ClaimedOs) -> GeoIdentity {
+        GeoIdentity {
+            id: IdentityId::new(),
+            timezone: "Europe/Berlin".into(),
+            timezone_offset_minutes: 60,
+            language: "de-DE".into(),
+            languages: vec!["de-DE".into(), "de".into()],
+            latitude: 52.52,
+            longitude: 13.40,
+            accuracy_metres: 50,
+            claimed_os: os,
+        }
+    }
+
+    #[test]
+    fn a_windows_user_agent_on_a_mac_host_is_flagged_and_vetoes_g1() {
+        let s = settings(Some(WIN_UA), None, None);
+        let finding = ua_host_os_finding(&s, None, "macos").expect("finding");
+        assert_eq!(finding.id, "ua_host_os_mismatch");
+        assert!(finding.auto_fixable);
+        assert!(finding.detail.contains("Windows") && finding.detail.contains("macOS"));
+        assert!(FIXABLE_FINDINGS.contains(&"ua_host_os_mismatch"));
+        assert_eq!(
+            evaluate_transport_alignment(&s, "macos"),
+            TransportAlignment::TcpOsMismatch
+        );
+    }
+
+    #[test]
+    fn a_matching_or_unset_user_agent_is_not_flagged() {
+        for s in [
+            settings(Some(MAC_UA), None, None),
+            settings(None, None, None),
+        ] {
+            assert!(ua_host_os_finding(&s, None, "macos").is_none());
+            assert_eq!(
+                evaluate_transport_alignment(&s, "macos"),
+                TransportAlignment::AlignedOrUnprobed
+            );
+        }
+        let s = settings(Some(WIN_UA), None, None);
+        assert!(ua_host_os_finding(&s, None, "windows").is_none());
+    }
+
+    #[test]
+    fn an_identity_that_claims_the_ua_os_keeps_the_finding_but_not_the_auto_fix() {
+        let s = settings(Some(WIN_UA), None, None);
+        let ident = identity(ClaimedOs::Windows);
+        let finding = ua_host_os_finding(&s, Some(&ident), "macos").expect("finding");
+        assert!(
+            !finding.auto_fixable,
+            "switching the UA would contradict the identity"
+        );
+        assert!(finding.fix_action.is_none());
+        // An identity claiming the host OS doesn't protect the Windows UA.
+        let ident = identity(ClaimedOs::Macos);
+        assert!(
+            ua_host_os_finding(&s, Some(&ident), "macos")
+                .unwrap()
+                .auto_fixable
+        );
+    }
+
+    #[test]
+    fn new_york_with_german_is_a_timezone_language_mismatch() {
+        let s = settings(None, Some("America/New_York"), Some("de-DE,de;q=0.9"));
+        let m = timezone_language_mismatch(&s).expect("mismatch");
+        assert_eq!(m.country, "US");
+        assert_eq!(m.language_tag, "de-DE");
+        assert_eq!(m.suggested_accept_language, "en-US,en");
+        assert!(FIXABLE_FINDINGS.contains(&"timezone_language_mismatch"));
+    }
+
+    #[test]
+    fn languages_spoken_in_the_timezone_country_pass() {
+        for (tz, lang) in [
+            ("America/New_York", "en-US,en"),
+            ("America/New_York", "es-US"),
+            ("Europe/Berlin", "de-DE"),
+            ("Europe/Zurich", "fr-CH"),
+            ("America/Toronto", "fr-CA,fr"),
+            ("Australia/Melbourne", "en-AU,en"),
+            // A bare "en" is the commonest default anywhere.
+            ("Asia/Tokyo", "en"),
+            // Zones we don't know are not judged.
+            ("Antarctica/Troll", "de-DE"),
+        ] {
+            let s = settings(None, Some(tz), Some(lang));
+            assert_eq!(timezone_language_mismatch(&s), None, "{tz} + {lang}");
+        }
+        assert_eq!(
+            timezone_language_mismatch(&settings(None, None, Some("de-DE"))),
+            None
+        );
+        assert_eq!(
+            timezone_language_mismatch(&settings(None, Some("Europe/Berlin"), None)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_regional_english_far_from_home_is_flagged() {
+        let s = settings(None, Some("Asia/Tokyo"), Some("en-US,en;q=0.9"));
+        let m = timezone_language_mismatch(&s).expect("mismatch");
+        assert_eq!(m.suggested_accept_language, "ja-JP,ja");
     }
 }

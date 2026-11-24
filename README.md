@@ -411,7 +411,7 @@ Phase 6 remains diagnostic only — the CLI reports; it does not patch or spoof.
 HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
 ```
 
-Thirty-five tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
+68 tools, including `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
 `delete_proxy`, `list_identities`, `get_identity`, `create_identity`,
 `update_identity`, `delete_identity`, `list_profiles`,
 `get_profile`, `create_profile`, `update_profile`, `delete_profile`,
@@ -419,7 +419,9 @@ Thirty-five tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
 `list_running`, `fingerprint_profile`, `list_cookies`, `import_cookies`, `delete_cookie`,
 `clear_cookies`, `export_cookies`, `export_profile`, `inspect_archive`,
 `import_archive`, `run_task`, `list_tasks`, `get_task`, `cancel_task`,
-`get_agent_config`, `set_agent_config`.
+`get_agent_config`, `set_agent_config`, `test_proxy`, `coherence_profile`,
+`fix_coherence`, `fix_coherence_finding` and `purge_waf_tokens`, plus the vault,
+session, playbook and batch tools.
 
 ### Agentic automation
 

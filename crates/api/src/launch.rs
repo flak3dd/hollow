@@ -655,6 +655,30 @@ impl Launcher {
         identity: Option<&GeoIdentity>,
         themed: bool,
     ) -> Result<Launched, LaunchError> {
+        let result = self.launch_inner(profile, upstream, identity, themed).await;
+        if let Err(e) = &result {
+            // The caller gets the error in its response, but nothing else kept
+            // it: a failed launch left no trace in the server log, so a proxy
+            // that stopped working could not be diagnosed after the fact.
+            // Messages name the proxy and its host:port, never credentials.
+            tracing::warn!(
+                profile = %profile.name,
+                proxy = upstream.map(|u| u.name.as_str()).unwrap_or("none"),
+                code = %Self::error_json(e)["code"].as_str().unwrap_or("unknown"),
+                error = %e,
+                "launch failed"
+            );
+        }
+        result
+    }
+
+    async fn launch_inner(
+        &self,
+        profile: &Profile,
+        upstream: Option<&hollow_core::ProxyConfig>,
+        identity: Option<&GeoIdentity>,
+        themed: bool,
+    ) -> Result<Launched, LaunchError> {
         if profile.proxy_required && upstream.is_none() {
             return Err(LaunchError::ProxyRequired);
         }
@@ -2366,6 +2390,153 @@ mod proxy_lifetime_tests {
         assert_eq!(
             singleton_lock_owned_pid("myhost-4242", 9999, Some("myhost"), &unrelated, &dir),
             None
+        );
+    }
+
+    /// Regression (P1-1): a proxy that rejected its stored credentials still
+    /// launched successfully (no expectations, so only a TCP probe ran), and
+    /// every page then failed with a generic error. The launch must refuse with
+    /// an auth error, which the HTTP layer turns into `proxy_credential_unlock`,
+    /// and Chrome must never be started.
+    #[tokio::test]
+    async fn a_proxy_that_rejects_its_credentials_fails_the_launch() {
+        use hollow_proxy::socks5;
+        let r = root("proxy-auth-rejected");
+        let log = r.join("args.log");
+        let binary = stub_engine(&r.join("src"), &log);
+        pin(&r, &binary);
+
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                let _ = socks5::read_greeting(&mut c);
+                let _ = socks5::write_method(&mut c, socks5::METHOD_USERPASS);
+                let _ = std::io::Read::read(&mut c, &mut [0u8; 512]);
+                let _ = std::io::Write::write_all(&mut c, &[socks5::AUTH_VERSION, 1]);
+            }
+        });
+        let mut upstream = hollow_core::ProxyConfig::new(
+            "gateway",
+            hollow_core::ProxyKind::Socks5,
+            "127.0.0.1",
+            port,
+        );
+        upstream.credentials = Some(hollow_core::ProxyCredentials {
+            username: "someone".into(),
+            password: "stale".into(),
+        });
+        assert!(
+            !verifies_egress(&upstream),
+            "the unverified path is the one under test"
+        );
+
+        let launcher = Launcher::new(&r);
+        let profile = Profile::new("auth-rejected".into()).unwrap();
+        let err = launcher
+            .launch(&profile, Some(&upstream), None, false)
+            .await
+            .unwrap_err();
+        let LaunchError::Proxy(msg) = &err else {
+            panic!("expected a proxy error, got {err:?}")
+        };
+        assert!(
+            is_proxy_auth_failure(msg),
+            "not recognised as an auth failure: {msg}"
+        );
+        assert_eq!(launcher.is_running(&profile.id).await, None);
+        assert!(
+            !log.exists(),
+            "Chrome was started despite the rejected credentials"
+        );
+    }
+
+    /// Collects formatted log output so a test can read what the server log
+    /// would have said.
+    #[derive(Clone, Default)]
+    struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+        type Writer = LogBuf;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// Regression: a launch whose proxy could not be started returned the
+    /// error to the caller and logged nothing, so "the proxy stopped working"
+    /// left no trace in server.log to diagnose from.
+    #[tokio::test]
+    async fn a_failed_proxied_launch_is_logged_without_credentials() {
+        let r = root("launch-failure-logged");
+        let log = r.join("args.log");
+        let binary = stub_engine(&r.join("src"), &log);
+        pin(&r, &binary);
+
+        // A port nothing listens on: the upstream probe fails.
+        let dead = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let mut upstream = hollow_core::ProxyConfig::new(
+            "dead-gateway",
+            hollow_core::ProxyKind::Socks5,
+            "127.0.0.1",
+            dead,
+        );
+        upstream.credentials = Some(hollow_core::ProxyCredentials {
+            username: "someone".into(),
+            password: "s3cret-pass".into(),
+        });
+
+        // One process-wide subscriber: a thread-scoped one races the callsite
+        // interest cache when the rest of this binary runs in parallel.
+        static CAPTURE: std::sync::OnceLock<LogBuf> = std::sync::OnceLock::new();
+        let buf = CAPTURE
+            .get_or_init(|| {
+                let buf = LogBuf::default();
+                let subscriber = tracing_subscriber::fmt()
+                    .with_writer(buf.clone())
+                    .with_ansi(false)
+                    .with_max_level(tracing::Level::INFO)
+                    .finish();
+                tracing::subscriber::set_global_default(subscriber)
+                    .expect("no other test installs a global subscriber");
+                buf
+            })
+            .clone();
+
+        let l = Launcher::new(&r);
+        let profile = Profile::new("logged".into()).unwrap();
+        let err = l
+            .launch(&profile, Some(&upstream), None, false)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LaunchError::Proxy(_)), "got {err:?}");
+
+        let all = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let out: String = all
+            .lines()
+            .filter(|l| l.contains("dead-gateway") || l.contains("s3cret-pass"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(out.contains("launch failed"), "nothing logged: {out}");
+        assert!(out.contains("dead-gateway"), "proxy not named: {out}");
+        assert!(out.contains("code=proxy"), "code missing: {out}");
+        assert!(
+            !out.contains("s3cret-pass"),
+            "password leaked into the log: {out}"
         );
     }
 

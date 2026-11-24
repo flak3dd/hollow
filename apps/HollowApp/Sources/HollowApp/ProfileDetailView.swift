@@ -792,7 +792,7 @@ struct ProfileDetailView: View {
                                 let authTag = proxy.hasCredentials
                                     ? " · key"
                                     : (proxy.kind == .wireGuard ? "" : " · no auth")
-                                Text("\(proxy.name) · \(proxy.kind.label) (\(proxy.host):\(proxy.port)\(authTag))")
+                                Text("\(proxy.name) · \(proxy.kind.label) (\(proxy.host):\(String(proxy.port))\(authTag))")
                                     .tag(String?.some(proxy.id))
                             }
                         }

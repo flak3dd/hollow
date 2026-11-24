@@ -34,7 +34,7 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
   },
   {
     q: "Can I use Hollow with Claude, Cursor or Codex?",
-    a: "Yes. Hollow exposes 63 native stdio MCP tools (hollow-mcp) for Claude Desktop, Cursor, Codex or a custom agent. It also includes a built-in Profile Agent that can use local Ollama, vLLM or LM Studio, or hosted OpenRouter or OpenAI. The loopback API is at 127.0.0.1:8787.",
+    a: "Yes. Hollow exposes 68 native stdio MCP tools (hollow-mcp) for Claude Desktop, Cursor, Codex or a custom agent. It also includes a built-in Profile Agent that can use local Ollama, vLLM or LM Studio, or hosted OpenRouter or OpenAI. The loopback API is at 127.0.0.1:8787.",
   },
   {
     q: "Does Hollow guarantee anonymity or that I will bypass detection?",
@@ -62,7 +62,7 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
   },
   {
     q: "What automation tools are included?",
-    a: "Hollow ships with a built-in Profile Agent (with live step_started/task_finished SSE streaming, non-JSON HTTP diagnostic capture, and one-click /agent/config/health endpoint probes for Ollama, vLLM, LM Studio, OpenRouter, OpenAI and Browser Use Cloud), stateful CDP sessions with 14 typed verbs and filtered Network Taps, record-and-replay Hybrid Playbooks with quarantined selector heals, Fleet Batches, a 63-tool stdio MCP server (hollow-mcp), a built-in localhost web panel, and a loopback REST API (127.0.0.1:8787) with scoped hlw_tok_ tokens.",
+    a: "Hollow ships with a built-in Profile Agent (with live step_started/task_finished SSE streaming, non-JSON HTTP diagnostic capture, and one-click /agent/config/health endpoint probes for Ollama, vLLM, LM Studio, OpenRouter, OpenAI and Browser Use Cloud), stateful CDP sessions with 14 typed verbs and filtered Network Taps, record-and-replay Hybrid Playbooks with quarantined selector heals, Fleet Batches, a 68-tool stdio MCP server (hollow-mcp), a built-in localhost web panel, and a loopback REST API (127.0.0.1:8787) with scoped hlw_tok_ tokens.",
   },
   {
     q: "Can I download Hollow today?",

@@ -40,7 +40,7 @@ describe("homepage release information", () => {
     expect(markup).toContain("/manus-storage/screen-profile-browser.webp");
     expect(markup).toContain("/manus-storage/hollow-agent-demo.mp4");
     expect(markup).toContain("Website Login &amp; 2FA");
-    expect(markup).toContain("63 Native MCP Tools");
+    expect(markup).toContain("68 Native MCP Tools");
     expect(markup).toContain("Contents/Resources/hollow-mcp");
     expect(markup).toContain("Hardware &amp; WebGL Footprint Studio");
     expect(markup).toContain("Multi-Provider Model Hub &amp; Health Probe");
@@ -85,7 +85,7 @@ describe("homepage release information", () => {
       "Origin-pinned Vault.",
       "Agent &amp; health probe.",
       "Sessions &amp; Playbooks.",
-      "63 MCP tools &amp; Fleets.",
+      "68 MCP tools &amp; Fleets.",
     ]) {
       expect(section).toContain(title);
     }

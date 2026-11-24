@@ -762,9 +762,14 @@ function renderProfiles(profiles) {
 
     // Footprint & Route editing drawer
     const drawer = el("div", { class: "drawer", style: "display:none" });
-    const bpSelect = el("select", {});
+    // Per-profile ids so each drawer's <label for> points at its own control.
+    const fieldId = (name) => "cfg-" + name + "-" + p.id;
+    const bpSelect = el("select", { id: fieldId("blueprint"), name: "blueprint", "aria-label": "Hardware blueprint" });
     populateBlueprintSelect(bpSelect);
     const uaInput = el("input", {
+      id: fieldId("user-agent"),
+      name: "user_agent",
+      "aria-label": "User agent override",
       class: "mono",
       placeholder: "Custom user agent string",
       value: (p.settings && p.settings.user_agent) || "",
@@ -774,14 +779,20 @@ function renderProfiles(profiles) {
       if (bp && bp.settings && bp.settings.user_agent) uaInput.value = bp.settings.user_agent;
     });
 
-    const proxySelect = el("select", {});
+    const proxySelect = el("select", { id: fieldId("proxy"), name: "proxy_id", "aria-label": "Attached proxy" });
     proxySelect.append(el("option", { value: "" }, ["Direct (no proxy)"]));
     for (const px of cachedProxies) {
       const opt = el("option", { value: px.id }, [px.name + " (" + px.kind + "://" + px.host + ":" + px.port + ")"]);
       if (p.proxy_id === px.id) opt.selected = true;
       proxySelect.append(opt);
     }
-    const reqCheck = el("input", { type: "checkbox", checked: Boolean(p.proxy_required) });
+    const reqCheck = el("input", {
+      type: "checkbox",
+      id: fieldId("proxy-required"),
+      name: "proxy_required",
+      "aria-label": "Require proxy (block direct launch)",
+      checked: Boolean(p.proxy_required),
+    });
     proxySelect.addEventListener("change", () => {
       if (proxySelect.value) reqCheck.checked = true;
     });
@@ -818,9 +829,9 @@ function renderProfiles(profiles) {
 
     drawer.append(
       el("div", { class: "grid-2" }, [
-        el("div", { class: "field" }, [el("label", {}, ["Hardware blueprint"]), bpSelect]),
-        el("div", { class: "field" }, [el("label", {}, ["User agent override"]), uaInput]),
-        el("div", { class: "field" }, [el("label", {}, ["Attached proxy"]), proxySelect]),
+        el("div", { class: "field" }, [el("label", { for: fieldId("blueprint") }, ["Hardware blueprint"]), bpSelect]),
+        el("div", { class: "field" }, [el("label", { for: fieldId("user-agent") }, ["User agent override"]), uaInput]),
+        el("div", { class: "field" }, [el("label", { for: fieldId("proxy") }, ["Attached proxy"]), proxySelect]),
         el("div", { class: "field", style: "justify-content: flex-end" }, [
           el("label", { class: "check-inline" }, [reqCheck, document.createTextNode("Require proxy (block direct launch)")]),
         ]),
@@ -1217,6 +1228,8 @@ function renderProxies(proxies) {
       del.disabled = true;
       try {
         await api("DELETE", "/proxies/" + encodeURIComponent(p.id));
+        // Replace the deleted proxy's last test result, which would otherwise linger.
+        say(document.getElementById("proxy-status"), `Deleted ${p.name}.`, false, true);
         await refresh();
       } catch (e) {
         say(document.getElementById("proxy-status"), e.message, true);
@@ -1376,9 +1389,14 @@ document.getElementById("agent-endpoint-form").addEventListener("submit", async 
   }
   say(status, "Saving endpoint…", false);
   try {
-    const existing = ((cachedAgentConfig && cachedAgentConfig.endpoints) || []).map((x) => ({
-      id: x.id, name: x.name, base_url: x.base_url, model: x.model,
-    }));
+    // Drop the unconfigured placeholder (no URL, no model) a fresh install
+    // starts with, unless it is the entry being edited; sending it back made
+    // the server refuse the whole list.
+    const existing = ((cachedAgentConfig && cachedAgentConfig.endpoints) || [])
+      .filter((x) => x.id === editingEndpointId || (x.base_url || "").trim() || (x.model || "").trim())
+      .map((x) => ({
+        id: x.id, name: x.name, base_url: x.base_url, model: x.model,
+      }));
     let activeId = editingEndpointId;
     if (editingEndpointId) {
       const idx = existing.findIndex((x) => x.id === editingEndpointId);

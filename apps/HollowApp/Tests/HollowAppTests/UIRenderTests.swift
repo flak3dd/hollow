@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
+import Vision
 
 @testable import HollowApp
 
@@ -390,6 +391,81 @@ struct UIRenderTests {
             await Task.yield()
         }
         #expect(model.cookies[profileId]?.count == 3)
+
+        // Read the drawn tab bar back. The dropdown that hid Cookies still had
+        // every case in ProfileDetailTab, so only the pixels catch that.
+        let overview = try capture(
+            ProfileDetailView(model: model, profileId: profileId, initialTab: .overview)
+                .background(Palette.void).environment(\.colorScheme, .dark),
+            width: 1080, height: 760
+        )
+        let tabBarText = try recognizedText(overview, topFraction: 0.35)
+        for title in ["Agent", "Browser", "Cookies", "Checks"] {
+            #expect(tabBarText.contains(title), "the \(title) tab should be visible without opening a menu; saw: \(tabBarText)")
+        }
+        let cookiesTab = try capture(
+            ProfileDetailView(model: model, profileId: profileId, initialTab: .cookies)
+                .background(Palette.void).environment(\.colorScheme, .dark),
+            width: 1080, height: 760
+        )
+        let cookiesText = try recognizedText(cookiesTab)
+        for name in ["session_demo", "prefs_demo", "cf_clearance"] {
+            #expect(cookiesText.contains(name), "the Cookies tab should list \(name); saw: \(cookiesText)")
+        }
+    }
+
+    @Test("A connected proxy editor shows its fields, test result and enabled actions")
+    func connectedProxyEditorRenders() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "hollow-proxy-editor-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let model = AppModel(server: ServerController(dataRoot: root))
+        let proxyId = "proxy-editor-01"
+        // Made-up endpoint and exit for the render only.
+        let proxy = ProxyView(
+            id: proxyId,
+            name: "Editor Demo",
+            kind: .http,
+            host: "gw.proxy.example",
+            port: 8080,
+            socksRemoteDns: false,
+            expectedCountry: "DE",
+            expectedIp: nil,
+            hasCredentials: true
+        )
+        let report = ProxyTestReport(
+            ok: true, stage: "ok", tcpMs: 41, totalMs: 612, tcpOk: true, tunnelOk: true,
+            authUsed: true,
+            egress: ProxyEgress(ip: "203.0.113.7", country: "DE", city: "Berlin", asn: "AS64500 Example"),
+            expectationsMatched: true,
+            message: "Tunnel and credentials accepted."
+        )
+        model.seedPreviewState(
+            profiles: [],
+            proxies: [proxy],
+            proxyTestReports: [proxyId: report],
+            simulateRunningServer: true
+        )
+        #expect(model.serverState.isRunning)
+
+        let image = try capture(
+            ProxiesView(model: model, initialProxyId: proxyId)
+                .background(Palette.void).environment(\.colorScheme, .dark),
+            width: 1080, height: 760
+        )
+        #expect(try sampledColorCount(image) > 40)
+        try saveIfRequested(image, name: "screen-proxy-editor-connected.png")
+        let text = try recognizedText(image)
+        #expect(text.contains("Proxy verified"), "the saved test result should show; saw: \(text)")
+        #expect(text.contains("203.0.113.7"), "the exit IP should show; saw: \(text)")
+        #expect(text.contains("gw.proxy.example"), "the endpoint fields should hold the proxy; saw: \(text)")
+        // Ports are identifiers; a localised Int would draw "8,080".
+        #expect(!text.contains("8,080"), "ports must not get thousands separators; saw: \(text)")
+        #expect(text.contains("Test proxy"), "the test button should be offered; saw: \(text)")
+        #expect(!text.contains("Start the server"), "a running server must not show the offline hint; saw: \(text)")
+        await Task.yield()
     }
 
     @Test("Light mode gallery and AI agent demo keyframes render")
@@ -688,6 +764,22 @@ struct UIRenderTests {
             }
         }
         return colors.count
+    }
+
+    /// Text drawn in `image` (optionally only its top part), read back with
+    /// Vision so a test can check what a person would actually see.
+    private func recognizedText(_ image: NSImage, topFraction: CGFloat = 1) throws -> String {
+        var rect = CGRect(origin: .zero, size: image.size)
+        let cg = try #require(image.cgImage(forProposedRect: &rect, context: nil, hints: nil))
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        // Vision's region of interest is normalised with the origin at the bottom left.
+        request.regionOfInterest = CGRect(x: 0, y: 1 - topFraction, width: 1, height: topFraction)
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
+        return (request.results ?? [])
+            .compactMap { $0.topCandidates(1).first?.string }
+            .joined(separator: " | ")
     }
 
     private func saveIfRequested(_ image: NSImage, name: String) throws {
