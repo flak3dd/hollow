@@ -3,7 +3,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import worker, { type Env, type WorkerExecutionContext } from "../worker/index";
 import {
+  FACEBOOK_DOMAIN_VERIFICATION,
   INDEXABLE_PATHS,
+  META_PIXEL_ID,
   SITE_ORIGIN,
   applyRouteHtml,
   homepageJsonLd,
@@ -237,6 +239,31 @@ describe("worker crawl and document responses", () => {
     expect(body).not.toContain("Your browser. Your identity.");
     expect(body).toContain("noindex, nofollow");
     expect(body).not.toContain("application/ld+json");
+  });
+
+  it("includes the Meta Pixel and Facebook domain verification on public routes and 404s", async () => {
+    const paths = [
+      "/",
+      "/terms",
+      "/privacy",
+      "/antidetect-browser-for-mac",
+      "/this-page-does-not-exist-pixel",
+    ];
+    for (const path of paths) {
+      const res = await get(path);
+      if (path.startsWith("/this-page")) expect(res.status).toBe(404);
+      else expect(res.status).toBe(200);
+      const body = await res.text();
+      expect(body).toContain(
+        `name="facebook-domain-verification" content="${FACEBOOK_DOMAIN_VERIFICATION}"`
+      );
+      expect(body).toContain("connect.facebook.net/en_US/fbevents.js");
+      expect(body).toContain(`fbq('init', '${META_PIXEL_ID}')`);
+      expect(body).toContain("fbq('track', 'PageView')");
+      expect(body).toContain(`https://www.facebook.com/tr?id=${META_PIXEL_ID}`);
+      expect(body).toContain("ev=PageView");
+      expect(body).toContain("<!-- Meta Pixel Code -->");
+    }
   });
 
   it("serves a real favicon and manifest instead of the HTML shell", async () => {

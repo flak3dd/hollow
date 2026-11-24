@@ -20,6 +20,7 @@ import {
   TERMS_PAGE,
   absoluteAssetUrl,
   canonicalUrl,
+  ensureFacebookTags,
   type PageMeta,
 } from "@shared/seo";
 
@@ -235,5 +236,5 @@ export function applyDocumentShell(
       ""
     );
   }
-  return html;
+  return ensureFacebookTags(html);
 }

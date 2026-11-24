@@ -587,6 +587,17 @@ describe("cloudflare worker handler", () => {
       "Strict-Transport-Security: max-age=31536000; includeSubDomains"
     );
     expect(headers).toContain(CSP_POLICY);
+    expect(CSP_POLICY).toContain("https://connect.facebook.net");
+    expect(CSP_POLICY).toContain("https://www.facebook.com");
+    expect(CSP_POLICY).toMatch(
+      /script-src[^;]*https:\/\/connect\.facebook\.net/
+    );
+    expect(CSP_POLICY).toMatch(/img-src[^;]*https:\/\/www\.facebook\.com/);
+    expect(CSP_POLICY).toMatch(/img-src[^;]*https:\/\/connect\.facebook\.net/);
+    expect(CSP_POLICY).toMatch(/connect-src[^;]*https:\/\/www\.facebook\.com/);
+    expect(CSP_POLICY).toMatch(
+      /connect-src[^;]*https:\/\/connect\.facebook\.net/
+    );
     expect(headers).toContain("X-Robots-Tag: noindex, nofollow");
   });
 

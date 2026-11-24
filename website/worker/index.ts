@@ -4,6 +4,7 @@ import {
   CANONICAL_ORIGIN,
   WELL_KNOWN_STATIC_PATHS,
   applyRouteHtml,
+  ensureFacebookTags,
   isDocumentPath,
   isKnownHtmlRoute,
   isMacAlias,
@@ -97,11 +98,14 @@ const ASSET_CONTENT_TYPES: Record<string, string> = {
 
 export const CSP_POLICY = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
+  // Keep 'unsafe-inline': adding a script hash would make supporting
+  // browsers ignore 'unsafe-inline' (CSP3), which would break other
+  // inline scripts already allowed by this policy.
+  "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://connect.facebook.net",
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self' data:",
-  "img-src 'self' data: blob:",
-  "connect-src 'self' https://cloudflareinsights.com",
+  "img-src 'self' data: blob: https://www.facebook.com https://connect.facebook.net",
+  "connect-src 'self' https://cloudflareinsights.com https://www.facebook.com https://connect.facebook.net",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "object-src 'none'",
@@ -159,7 +163,7 @@ function isKnownSpaRoute(pathname: string): boolean {
   return isKnownHtmlRoute(pathname);
 }
 
-const NOT_FOUND_HTML = `<!doctype html>
+const NOT_FOUND_HTML = ensureFacebookTags(`<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -175,7 +179,7 @@ const NOT_FOUND_HTML = `<!doctype html>
   </main>
 </body>
 </html>
-`;
+`);
 
 function notFoundDocument(): Response {
   return new Response(NOT_FOUND_HTML, {

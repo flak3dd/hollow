@@ -6,8 +6,10 @@ import Terms from "./pages/Terms";
 import Privacy from "./pages/Privacy";
 import NotFound from "./pages/NotFound";
 import ErrorBoundary from "./components/ErrorBoundary";
+import { useMetaPixelPageViews } from "./lib/meta-pixel";
 
 export default function App() {
+  useMetaPixelPageViews();
   return (
     <ErrorBoundary>
       <Switch>

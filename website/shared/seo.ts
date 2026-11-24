@@ -1,6 +1,9 @@
 import { MAC_FAQS } from "./macCopy";
 
 export const SITE_ORIGIN = "https://hollowbrowser.com";
+export const META_PIXEL_ID = "2185965598683269";
+export const FACEBOOK_DOMAIN_VERIFICATION = "jwm1nnehlo3f94e3zsneq61mj2d8bg";
+
 export const CANONICAL_ORIGIN = SITE_ORIGIN;
 export const CANONICAL_HOST = "hollowbrowser.com";
 export const MAC_PATH = "/antidetect-browser-for-mac";
@@ -194,7 +197,7 @@ const PRIVACY_FALLBACK = `<main class="fallback">
           <a href="https://hollowbrowser.com">hollowbrowser.com</a> or
           purchase a subscription, and the rights you have over your data.
         </p>
-        <p>Effective: November 23, 2026.</p>
+        <p>Effective: November 25, 2026.</p>
         <nav aria-label="Privacy sections">
           <ul>
             <li>Scope</li>
@@ -203,6 +206,7 @@ const PRIVACY_FALLBACK = `<main class="fallback">
             <li>Third Parties</li>
             <li>How We Use Data</li>
             <li>Cookies</li>
+            <li>Meta Pixel</li>
             <li>Data Sharing</li>
             <li>Retention</li>
             <li>Your Rights</li>
@@ -518,6 +522,39 @@ export function looksLikeHtmlDocument(html: string): boolean {
   return /<html[\s>]/i.test(html) && /<head[\s>]/i.test(html);
 }
 
+export const META_PIXEL_SNIPPET = `<!-- Meta Pixel Code -->
+<script>
+!function(f,b,e,v,n,t,s)
+{if(f.fbq)return;n=f.fbq=function(){n.callMethod?
+n.callMethod.apply(n,arguments):n.queue.push(arguments)};
+if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';
+n.queue=[];t=b.createElement(e);t.async=!0;
+t.src=v;s=b.getElementsByTagName(e)[0];
+s.parentNode.insertBefore(t,s)}(window, document,'script',
+'https://connect.facebook.net/en_US/fbevents.js');
+fbq('init', '${META_PIXEL_ID}');
+fbq('track', 'PageView');
+</script>
+<noscript><img height="1" width="1" style="display:none"
+src="https://www.facebook.com/tr?id=${META_PIXEL_ID}&ev=PageView&noscript=1"
+/></noscript>
+<!-- End Meta Pixel Code -->`;
+
+/** Ensure the domain-verification meta and Meta Pixel survive prerender and worker injection. */
+export function ensureFacebookTags(html: string): string {
+  if (!looksLikeHtmlDocument(html)) return html;
+  let out = upsertMeta(
+    html,
+    "name",
+    "facebook-domain-verification",
+    FACEBOOK_DOMAIN_VERIFICATION
+  );
+  if (!out.includes("connect.facebook.net/en_US/fbevents.js")) {
+    out = insertBeforeHeadClose(out, META_PIXEL_SNIPPET);
+  }
+  return out;
+}
+
 export function applyRouteHtml(html: string, meta: RouteSeo): string {
   if (!looksLikeHtmlDocument(html)) return html;
 
@@ -555,6 +592,7 @@ export function applyRouteHtml(html: string, meta: RouteSeo): string {
 
   out = upsertJsonLd(out, meta.jsonLd);
   out = replaceFallbackMain(out, meta.fallbackMain);
+  out = ensureFacebookTags(out);
   return out;
 }
 

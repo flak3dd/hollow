@@ -4,7 +4,7 @@ import { PRIVACY_PAGE } from "@shared/seo";
 import { usePageMeta } from "@/usePageMeta";
 import { ArrowLeft, FileText, Lock, Shield } from "lucide-react";
 
-const LAST_UPDATED = "November 23, 2026";
+const LAST_UPDATED = "November 25, 2026";
 
 const SECTIONS = [
   { id: "scope", label: "01 Scope" },
@@ -13,12 +13,13 @@ const SECTIONS = [
   { id: "third-parties", label: "04 Third Parties" },
   { id: "how-we-use", label: "05 How We Use Data" },
   { id: "cookies", label: "06 Cookies" },
-  { id: "sharing", label: "07 Data Sharing" },
-  { id: "retention", label: "08 Retention" },
-  { id: "rights", label: "09 Your Rights" },
-  { id: "security", label: "10 Security" },
-  { id: "children", label: "11 Children" },
-  { id: "contact", label: "12 Contact" },
+  { id: "meta-pixel", label: "07 Meta Pixel" },
+  { id: "sharing", label: "08 Data Sharing" },
+  { id: "retention", label: "09 Retention" },
+  { id: "rights", label: "10 Your Rights" },
+  { id: "security", label: "11 Security" },
+  { id: "children", label: "12 Children" },
+  { id: "contact", label: "13 Contact" },
 ];
 
 export default function Privacy() {
@@ -105,11 +106,11 @@ export default function Privacy() {
           <div className="legal-summary-item">
             <FileText size={16} />
             <div>
-              <strong>Minimal website footprint</strong>
+              <strong>Local-first app, measured website</strong>
               <p>
-                No third-party ad trackers or cross-site ad pixels on
-                hollowbrowser.com. Only essential delivery, security, and
-                billing data.
+                Browser profiles stay on your device. The public website uses
+                Cloudflare for delivery and the Meta Pixel for ads measurement,
+                as described below.
               </p>
             </div>
           </div>
@@ -231,6 +232,11 @@ export default function Privacy() {
                 </a>
                 .
               </li>
+              <li>
+                <strong>Advertising measurement:</strong> When you visit this
+                website, the Meta Pixel (described in the Meta Pixel section)
+                may send page-visit information to Meta, as set out below.
+              </li>
             </ul>
           </section>
 
@@ -298,8 +304,10 @@ export default function Privacy() {
               </li>
             </ul>
             <p>
-              We do <strong>not</strong> sell your personal information, and we
-              do not share it for cross-context behavioural advertising.
+              We do <strong>not</strong> sell your personal information. We use
+              the Meta Pixel so that advertising on Meta properties can be
+              measured, which means page-visit information is sent to Meta as
+              described in the Meta Pixel section below.
             </p>
           </section>
 
@@ -311,18 +319,49 @@ export default function Privacy() {
               Cookies on hollowbrowser.com
             </h2>
             <p>
-              <a href="https://hollowbrowser.com">hollowbrowser.com</a> does not
-              load third-party advertising trackers or remarketing pixels. When
-              account sign-in or checkout is enabled, strictly necessary
+              When account sign-in or checkout is enabled, strictly necessary
               HttpOnly session cookies may be set to authenticate your session
-              and display your purchase history on <code>/orders</code>.
+              and display your purchase history on <code>/orders</code>. The
+              Meta Pixel, described in the next section, may also store or read
+              identifiers such as <code>_fbp</code> in your browser so Meta can
+              measure advertising.
+            </p>
+          </section>
+
+          <section id="meta-pixel" className="legal-section">
+            <h2>
+              <span className="legal-num" aria-hidden="true">
+                07
+              </span>{" "}
+              Meta Pixel
+            </h2>
+            <p>
+              <a href="https://hollowbrowser.com">hollowbrowser.com</a> uses the
+              Meta Pixel (a tag from Meta Platforms, Inc.) on every page,
+              including this policy, the Terms of Service, the Mac landing page,
+              and the not-found page. We use it to measure whether advertising
+              on Meta properties (such as Facebook or Instagram) brought people
+              to this website, and which pages were viewed.
+            </p>
+            <p>
+              When the pixel runs, Meta may receive your IP address, browser and
+              device information, the page address, and a pixel or cookie
+              identifier. Meta processes that information under its own privacy
+              policy. We do not use the pixel to collect payment card details or
+              account passwords, and it is not loaded inside the Hollow desktop
+              application.
+            </p>
+            <p>
+              You can block or delete advertising cookies in your browser
+              settings, and, where Meta provides them, through Meta&apos;s ad
+              preferences or a browser&apos;s tracking-prevention controls.
             </p>
           </section>
 
           <section id="sharing" className="legal-section">
             <h2>
               <span className="legal-num" aria-hidden="true">
-                07
+                08
               </span>{" "}
               Data Sharing &amp; Service Providers
             </h2>
@@ -334,6 +373,11 @@ export default function Privacy() {
                 <strong>Infrastructure &amp; hosting:</strong> Cloudflare
                 (Workers, R2 object storage, DNS, and edge security) to host the
                 website and deliver software packages;
+              </li>
+              <li>
+                <strong>Advertising measurement:</strong> Meta Platforms, Inc.,
+                which receives the page-visit information described in the Meta
+                Pixel section so that ads on Meta properties can be measured;
               </li>
               <li>
                 <strong>Payment processing (when active):</strong> Stripe or our
@@ -352,7 +396,7 @@ export default function Privacy() {
           <section id="retention" className="legal-section">
             <h2>
               <span className="legal-num" aria-hidden="true">
-                08
+                09
               </span>{" "}
               Data Retention &amp; Deletion
             </h2>
@@ -375,7 +419,7 @@ export default function Privacy() {
           <section id="rights" className="legal-section">
             <h2>
               <span className="legal-num" aria-hidden="true">
-                09
+                10
               </span>{" "}
               Your Privacy Rights
             </h2>
@@ -400,7 +444,7 @@ export default function Privacy() {
           <section id="security" className="legal-section">
             <h2>
               <span className="legal-num" aria-hidden="true">
-                10
+                11
               </span>{" "}
               Security
             </h2>
@@ -418,7 +462,7 @@ export default function Privacy() {
           <section id="children" className="legal-section">
             <h2>
               <span className="legal-num" aria-hidden="true">
-                11
+                12
               </span>{" "}
               Children&apos;s Privacy
             </h2>
@@ -437,7 +481,7 @@ export default function Privacy() {
           <section id="contact" className="legal-section">
             <h2>
               <span className="legal-num" aria-hidden="true">
-                12
+                13
               </span>{" "}
               Updates &amp; Contact
             </h2>

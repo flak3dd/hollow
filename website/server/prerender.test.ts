@@ -7,8 +7,10 @@ import { applyDocumentShell, renderRouteMarkup } from "../client/src/prerender";
 import { serveStatic } from "./_core/vite";
 import { MAC_FAQS } from "../shared/macCopy";
 import {
+  FACEBOOK_DOMAIN_VERIFICATION,
   INDEXABLE_PAGES,
   MAC_PAGE,
+  META_PIXEL_ID,
   ORDERS_PAGE,
   PRIVACY_PAGE,
   TERMS_PAGE,
@@ -160,6 +162,26 @@ describe("prerendered route HTML", () => {
     );
     expect(macDoc).toContain("Anti-detect browser for Mac");
     expect(macDoc).not.toContain("Your browser.");
+  });
+
+  it("keeps the Meta Pixel and domain verification on prerendered documents", () => {
+    const paths = [
+      "/",
+      "/terms",
+      "/privacy",
+      "/antidetect-browser-for-mac",
+      "/404",
+    ] as const;
+    for (const path of paths) {
+      const doc = applyDocumentShell(SHELL, path, renderRouteMarkup(path));
+      expect(doc).toContain(
+        `name="facebook-domain-verification" content="${FACEBOOK_DOMAIN_VERIFICATION}"`
+      );
+      expect(doc).toContain("connect.facebook.net/en_US/fbevents.js");
+      expect(doc).toContain(`fbq('init', '${META_PIXEL_ID}')`);
+      expect(doc).toContain("fbq('track', 'PageView')");
+      expect(doc).toContain(`https://www.facebook.com/tr?id=${META_PIXEL_ID}`);
+    }
   });
 
   it("keeps indexable titles and descriptions within the snippet limits", () => {
