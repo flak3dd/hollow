@@ -9,8 +9,28 @@ export interface D1DatabaseBinding {
   prepare(query: string): D1PreparedStatementLike;
 }
 
+export interface EmailAddress {
+  email: string;
+  name: string;
+}
+
+export interface EmailMessageBuilder {
+  to: string | EmailAddress | (string | EmailAddress)[];
+  from: string | EmailAddress;
+  subject: string;
+  html?: string;
+  text?: string;
+  replyTo?: string | EmailAddress;
+  headers?: Record<string, string>;
+}
+
+export interface SendEmailBinding {
+  send(message: EmailMessageBuilder): Promise<{ messageId?: string }>;
+}
+
 export interface BillingEnv {
   BILLING_DB?: D1DatabaseBinding;
+  EMAIL?: SendEmailBinding;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
   HOLLOW_STRIPE_PRICE_ID?: string;
@@ -18,12 +38,16 @@ export interface BillingEnv {
   HOLLOW_STRIPE_PORTAL_LOGIN_URL?: string;
   HOLLOW_PUBLIC_ORIGIN?: string;
   HOLLOW_AUTOMATIC_TAX?: string;
+  HOLLOW_EMAIL_FROM?: string;
+  HOLLOW_EMAIL_REPLY_TO?: string;
 }
 
 export const HOLLOW_PRODUCT_KEY = "hollow-macos";
 export const DEFAULT_PRICE_ID = "price_1UfRuaLsKXnQofxZAjwf2DKP";
 export const DEFAULT_PORTAL_CONFIG_ID = "bpc_1UfSidLsKXnQofxZDy01gtDX";
 export const DEFAULT_PUBLIC_ORIGIN = "https://hollowbrowser.com";
+export const DEFAULT_EMAIL_FROM = "access@hollowbrowser.com";
+export const DEFAULT_EMAIL_REPLY_TO = "support@hollowbrowser.com";
 
 const STRIPE_API_BASE = "https://api.stripe.com/v1";
 const WEBHOOK_TOLERANCE_SECONDS = 300;
@@ -72,6 +96,219 @@ interface AccessKeyRow {
   status: string;
   created_at: string;
   revoked_at: string | null;
+  email_sent_at?: string | null;
+  email_message_id?: string | null;
+}
+
+function escapeEmailHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function isDeliverableEmail(email: string): boolean {
+  const trimmed = email.trim().toLowerCase();
+  if (!trimmed || trimmed === "unknown@hollowbrowser.com") return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
+}
+
+function getEmailFrom(env: BillingEnv): EmailAddress {
+  return {
+    email: env.HOLLOW_EMAIL_FROM?.trim() || DEFAULT_EMAIL_FROM,
+    name: "Hollow Browser",
+  };
+}
+
+function getEmailReplyTo(env: BillingEnv): EmailAddress {
+  return {
+    email: env.HOLLOW_EMAIL_REPLY_TO?.trim() || DEFAULT_EMAIL_REPLY_TO,
+    name: "Hollow Support",
+  };
+}
+
+function buildAccessKeyEmail(opts: {
+  origin: string;
+  customerEmail: string;
+  customerName: string | null;
+  accessKey: string;
+  sessionId: string;
+}): { subject: string; html: string; text: string } {
+  const downloadUrl = `${opts.origin}/downloads/Hollow-macOS.zip`;
+  const ordersUrl = `${opts.origin}/orders?checkout=success&session_id=${encodeURIComponent(opts.sessionId)}`;
+  const greeting = opts.customerName ? `Hi ${opts.customerName},` : "Hi,";
+  const safeGreeting = escapeEmailHtml(greeting);
+  const safeEmail = escapeEmailHtml(opts.customerEmail);
+  const safeKey = escapeEmailHtml(opts.accessKey);
+  const safeDownload = escapeEmailHtml(downloadUrl);
+  const safeOrders = escapeEmailHtml(ordersUrl);
+
+  const subject = "Your Hollow Browser Access Key";
+
+  const text = [
+    greeting,
+    "",
+    "Thanks for subscribing to Hollow Browser for macOS. Your subscription is active and your unique Access Key is ready below.",
+    "",
+    `Billing Email: ${opts.customerEmail}`,
+    `Access Key:    ${opts.accessKey}`,
+    "",
+    "How to install and sign in:",
+    `1. Download Hollow for macOS: ${downloadUrl}`,
+    "2. Unzip Hollow-macOS.zip and move Hollow.app to Applications.",
+    "3. Control-click Hollow.app and choose Open on first launch.",
+    "4. Sign in inside Hollow with your billing email and Access Key above.",
+    "",
+    `Manage your subscription & invoices: ${ordersUrl}`,
+    "",
+    "Keep this key private. Hollow stores only a one-way cryptographic hash of your Access Key.",
+    "Need help? Reply to this email or write to support@hollowbrowser.com.",
+    "",
+    "— Hollow Browser",
+  ].join("\n");
+
+  const html = `<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:24px;background:#0b0f1c;color:#e6eaf7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#131827;border:1px solid #2c3450;border-radius:10px;overflow:hidden;">
+    <tr>
+      <td style="padding:28px 28px 20px;border-bottom:1px solid #262e46;">
+        <div style="font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#8e99bf;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">HOLLOW BROWSER · SUBSCRIPTION ACTIVE</div>
+        <h1 style="margin:10px 0 0;font-size:24px;line-height:1.25;color:#ffffff;">Your Hollow Access Key</h1>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:24px 28px;font-size:14px;line-height:1.65;color:#c3cbe2;">
+        <p style="margin:0 0 16px;">${safeGreeting}</p>
+        <p style="margin:0 0 18px;">Thanks for subscribing to Hollow Browser for macOS. Use your billing email and the Access Key below to sign in and activate Hollow after installing.</p>
+        <div style="background:#0b0f1c;border:1px solid #354066;border-radius:8px;padding:16px 18px;margin:0 0 20px;">
+          <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#8e99bf;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-bottom:6px;">Billing Email</div>
+          <div style="font-size:14px;color:#e6eaf7;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-bottom:14px;">${safeEmail}</div>
+          <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#8e99bf;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-bottom:6px;">Hollow Access Key</div>
+          <div style="font-size:18px;font-weight:700;letter-spacing:0.06em;color:#ffffff;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${safeKey}</div>
+        </div>
+        <p style="margin:0 0 18px;">
+          <a href="${safeDownload}" style="display:inline-block;background:#6d7cff;color:#ffffff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:6px;">Download Hollow for macOS</a>
+        </p>
+        <ol style="margin:0 0 20px;padding-left:20px;color:#b8c1db;">
+          <li style="margin-bottom:6px;">Unzip <code>Hollow-macOS.zip</code> and move <code>Hollow.app</code> to Applications.</li>
+          <li style="margin-bottom:6px;">Control-click <code>Hollow.app</code> and choose <strong>Open</strong> on first launch.</li>
+          <li>Enter your billing email and Access Key above to activate Hollow.</li>
+        </ol>
+        <p style="margin:0 0 14px;font-size:13px;color:#9da7c4;">
+          <a href="${safeOrders}" style="color:#9eb0ff;">Manage your subscription &amp; invoices</a>
+        </p>
+        <p style="margin:18px 0 0;padding-top:16px;border-top:1px solid #262e46;font-size:12px;color:#828cab;">
+          Save this email in a password manager. Hollow stores only a one-way cryptographic hash of your Access Key. Reply to this email if you need help.
+        </p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  return { subject, html, text };
+}
+
+function buildSubscriptionCanceledEmail(opts: {
+  origin: string;
+  customerEmail: string;
+  keyPrefix: string | null;
+}): { subject: string; html: string; text: string } {
+  const subscribeUrl = `${opts.origin}/#availability`;
+  const keyNote = opts.keyPrefix ? ` (${opts.keyPrefix}…)` : "";
+  const subject = "Your Hollow Browser subscription has ended";
+  const text = [
+    "Hi,",
+    "",
+    `Your Hollow Browser subscription for ${opts.customerEmail} has ended and the associated Access Key${keyNote} has been deactivated.`,
+    "",
+    "Your local browser profiles, cookies, and settings on your Mac remain untouched on your device.",
+    `You can re-subscribe anytime at ${subscribeUrl} to receive a new Access Key.`,
+    "",
+    "Questions? Reply to this email or write to support@hollowbrowser.com.",
+    "",
+    "— Hollow Browser",
+  ].join("\n");
+
+  const html = `<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:24px;background:#0b0f1c;color:#e6eaf7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#131827;border:1px solid #2c3450;border-radius:10px;overflow:hidden;">
+    <tr>
+      <td style="padding:26px 28px;font-size:14px;line-height:1.65;color:#c3cbe2;">
+        <h1 style="margin:0 0 14px;font-size:20px;color:#ffffff;">Subscription ended</h1>
+        <p style="margin:0 0 14px;">Your Hollow Browser subscription for <code>${escapeEmailHtml(opts.customerEmail)}</code> has ended and its Access Key${escapeEmailHtml(keyNote)} has been deactivated.</p>
+        <p style="margin:0 0 18px;">Your local profiles and data stay on your Mac. You can reactivate anytime by subscribing again on hollowbrowser.com.</p>
+        <p style="margin:0;">
+          <a href="${escapeEmailHtml(subscribeUrl)}" style="display:inline-block;background:#6d7cff;color:#ffffff;text-decoration:none;font-weight:600;padding:10px 16px;border-radius:6px;">Resubscribe on hollowbrowser.com</a>
+        </p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  return { subject, html, text };
+}
+
+async function sendAccessKeyEmailIfNeeded(
+  db: D1DatabaseBinding,
+  env: BillingEnv,
+  opts: {
+    keyRowId: string;
+    sessionId: string;
+    customerEmail: string;
+    customerName: string | null;
+    accessKey: string;
+    force?: boolean;
+  }
+): Promise<{ sent: boolean; messageId: string | null; error?: string }> {
+  if (!env.EMAIL || !isDeliverableEmail(opts.customerEmail)) {
+    return { sent: false, messageId: null };
+  }
+
+  if (!opts.force) {
+    const existing = await db
+      .prepare("SELECT email_sent_at, email_message_id FROM access_keys WHERE id = ?")
+      .bind(opts.keyRowId)
+      .first<{ email_sent_at: string | null; email_message_id: string | null }>();
+    if (existing?.email_sent_at) {
+      return { sent: true, messageId: existing.email_message_id ?? null };
+    }
+  }
+
+  const msg = buildAccessKeyEmail({
+    origin: getPublicOrigin(env),
+    customerEmail: opts.customerEmail,
+    customerName: opts.customerName,
+    accessKey: opts.accessKey,
+    sessionId: opts.sessionId,
+  });
+
+  try {
+    const result = await env.EMAIL.send({
+      from: getEmailFrom(env),
+      replyTo: getEmailReplyTo(env),
+      to: opts.customerEmail,
+      subject: msg.subject,
+      html: msg.html,
+      text: msg.text,
+    });
+    const messageId = asString(result?.messageId);
+    await db
+      .prepare(
+        "UPDATE access_keys SET email_sent_at = ?, email_message_id = ? WHERE id = ?"
+      )
+      .bind(new Date().toISOString(), messageId, opts.keyRowId)
+      .run();
+    return { sent: true, messageId };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : "unknown email error";
+    console.error("Failed to send Access Key email:", errMsg);
+    return { sent: false, messageId: null, error: errMsg };
+  }
 }
 
 export function isBillingConfigured(env: BillingEnv): boolean {
@@ -429,13 +666,18 @@ async function provisionFromCheckoutSession(
 
   const existingKey = await db
     .prepare(
-      "SELECT id FROM access_keys WHERE stripe_checkout_session_id = ?"
+      "SELECT id, reveal_plaintext, email_sent_at FROM access_keys WHERE stripe_checkout_session_id = ?"
     )
     .bind(sessionId)
-    .first<{ id: string }>();
+    .first<{
+      id: string;
+      reveal_plaintext: string | null;
+      email_sent_at: string | null;
+    }>();
 
   if (!existingKey) {
     const key = await mintAccessKey();
+    const keyRowId = `key_${crypto.randomUUID()}`;
     const revealExpiresAt = nowMs + REVEAL_WINDOW_MS;
     await db
       .prepare(
@@ -454,7 +696,7 @@ async function provisionFromCheckoutSession(
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, NULL)`
       )
       .bind(
-        `key_${crypto.randomUUID()}`,
+        keyRowId,
         subRowId,
         sessionId,
         customerEmail,
@@ -465,6 +707,22 @@ async function provisionFromCheckoutSession(
         nowIso
       )
       .run();
+
+    await sendAccessKeyEmailIfNeeded(db, env, {
+      keyRowId,
+      sessionId,
+      customerEmail,
+      customerName,
+      accessKey: key.plaintext,
+    });
+  } else if (existingKey.reveal_plaintext && !existingKey.email_sent_at) {
+    await sendAccessKeyEmailIfNeeded(db, env, {
+      keyRowId: existingKey.id,
+      sessionId,
+      customerEmail,
+      customerName,
+      accessKey: existingKey.reveal_plaintext,
+    });
   }
 
   return { provisioned: true };
@@ -473,6 +731,7 @@ async function provisionFromCheckoutSession(
 async function syncSubscriptionLifecycle(
   db: D1DatabaseBinding,
   subscription: StripeObject,
+  env: BillingEnv,
   nowMs = Date.now()
 ): Promise<{ updated: boolean; ignored?: boolean }> {
   const stripeSubId = asString(subscription.id);
@@ -480,10 +739,15 @@ async function syncSubscriptionLifecycle(
 
   const existing = await db
     .prepare(
-      "SELECT id, product_key FROM billing_subscriptions WHERE stripe_subscription_id = ?"
+      "SELECT id, product_key, customer_email, status FROM billing_subscriptions WHERE stripe_subscription_id = ?"
     )
     .bind(stripeSubId)
-    .first<{ id: string; product_key: string }>();
+    .first<{
+      id: string;
+      product_key: string;
+      customer_email: string;
+      status: string;
+    }>();
 
   const productKey = getMetadataProductKey(subscription);
   if (!existing && productKey !== HOLLOW_PRODUCT_KEY) {
@@ -499,6 +763,7 @@ async function syncSubscriptionLifecycle(
   const currentPeriodEnd = extractCurrentPeriodEnd(subscription);
   const cancelAtPeriodEnd = subscription.cancel_at_period_end === true ? 1 : 0;
   const nowIso = new Date(nowMs).toISOString();
+  const wasRevoked = REVOKED_SUBSCRIPTION_STATUSES.has(existing.status);
 
   await db
     .prepare(
@@ -513,6 +778,11 @@ async function syncSubscriptionLifecycle(
     .run();
 
   if (REVOKED_SUBSCRIPTION_STATUSES.has(status)) {
+    const keyInfo = await db
+      .prepare("SELECT key_prefix FROM access_keys WHERE subscription_id = ?")
+      .bind(existing.id)
+      .first<{ key_prefix: string }>();
+
     await db
       .prepare(
         `UPDATE access_keys
@@ -523,6 +793,33 @@ async function syncSubscriptionLifecycle(
       )
       .bind(nowIso, existing.id)
       .run();
+
+    if (
+      !wasRevoked &&
+      env.EMAIL &&
+      isDeliverableEmail(existing.customer_email)
+    ) {
+      const msg = buildSubscriptionCanceledEmail({
+        origin: getPublicOrigin(env),
+        customerEmail: existing.customer_email,
+        keyPrefix: keyInfo?.key_prefix ?? null,
+      });
+      try {
+        await env.EMAIL.send({
+          from: getEmailFrom(env),
+          replyTo: getEmailReplyTo(env),
+          to: existing.customer_email,
+          subject: msg.subject,
+          html: msg.html,
+          text: msg.text,
+        });
+      } catch (err) {
+        console.error(
+          "Failed to send cancellation email:",
+          err instanceof Error ? err.message : "unknown error"
+        );
+      }
+    }
   } else if (ACTIVE_SUBSCRIPTION_STATUSES.has(status)) {
     await db
       .prepare(
@@ -613,6 +910,7 @@ export function handleBillingConfig(env: BillingEnv): Response {
   return jsonResponse({
     enabled: isBillingConfigured(env),
     webhookConfigured: isWebhookConfigured(env),
+    emailConfigured: Boolean(env.EMAIL),
     priceId: getStripePriceId(env),
     productKey: HOLLOW_PRODUCT_KEY,
     currency: "usd",
@@ -767,7 +1065,7 @@ export async function handleStripeWebhook(
     eventType === "customer.subscription.updated" ||
     eventType === "customer.subscription.deleted"
   ) {
-    const outcome = await syncSubscriptionLifecycle(db, dataObj);
+    const outcome = await syncSubscriptionLifecycle(db, dataObj, env);
     ignored = Boolean(outcome.ignored);
   } else if (
     eventType === "invoice.paid" ||
@@ -883,9 +1181,99 @@ export async function handleCheckoutStatus(
     accessKey,
     revealExpired,
     revealExpiresAt,
+    emailSent: Boolean(keyRow?.email_sent_at),
+    emailConfigured: Boolean(env.EMAIL),
     portalAvailable: Boolean(
       sub.stripe_customer_id && env.STRIPE_SECRET_KEY?.trim()
     ),
+  });
+}
+
+export async function handleResendKeyEmail(
+  request: Request,
+  env: BillingEnv,
+  nowMs = Date.now()
+): Promise<Response> {
+  if (request.method !== "POST") {
+    return new Response("Method Not Allowed", {
+      status: 405,
+      headers: { Allow: "POST" },
+    });
+  }
+
+  if (!env.BILLING_DB || !env.EMAIL) {
+    return jsonResponse(
+      { error: "Automated email delivery is not configured on this deployment." },
+      503
+    );
+  }
+
+  let sessionId = "";
+  try {
+    const parsed = (await request.json()) as Record<string, unknown>;
+    sessionId = asString(parsed.sessionId) || "";
+  } catch {
+    return jsonResponse({ error: "Invalid JSON request body." }, 400);
+  }
+
+  if (!CHECKOUT_SESSION_RE.test(sessionId)) {
+    return jsonResponse({ error: "Invalid checkout session ID." }, 400);
+  }
+
+  const sub = await env.BILLING_DB.prepare(
+    "SELECT customer_email, customer_name, product_key FROM billing_subscriptions WHERE stripe_checkout_session_id = ?"
+  )
+    .bind(sessionId)
+    .first<{
+      customer_email: string;
+      customer_name: string | null;
+      product_key: string;
+    }>();
+
+  const keyRow = await env.BILLING_DB.prepare(
+    "SELECT * FROM access_keys WHERE stripe_checkout_session_id = ?"
+  )
+    .bind(sessionId)
+    .first<AccessKeyRow>();
+
+  if (!sub || !keyRow || sub.product_key !== HOLLOW_PRODUCT_KEY) {
+    return jsonResponse({ error: "Checkout session not found." }, 404);
+  }
+
+  if (
+    keyRow.status !== "active" ||
+    !keyRow.reveal_plaintext ||
+    !keyRow.reveal_expires_at ||
+    nowMs > keyRow.reveal_expires_at
+  ) {
+    return jsonResponse(
+      {
+        error:
+          "The 30-minute reveal window for this session has expired. Email support@hollowbrowser.com from your billing email if you need a key reissue.",
+      },
+      410
+    );
+  }
+
+  const sent = await sendAccessKeyEmailIfNeeded(env.BILLING_DB, env, {
+    keyRowId: keyRow.id,
+    sessionId,
+    customerEmail: sub.customer_email,
+    customerName: sub.customer_name,
+    accessKey: keyRow.reveal_plaintext,
+    force: true,
+  });
+
+  if (!sent.sent) {
+    return jsonResponse(
+      { error: "Could not send email right now. Please save or copy your key on screen." },
+      502
+    );
+  }
+
+  return jsonResponse({
+    sent: true,
+    customerEmailMasked: maskEmail(sub.customer_email),
   });
 }
 

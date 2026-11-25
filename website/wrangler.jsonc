@@ -48,11 +48,18 @@
       "database_id": "71845c9a-6fd9-4ea9-a664-65b80df1a7d3",
     },
   ],
+  "send_email": [
+    {
+      "name": "EMAIL",
+    },
+  ],
   "vars": {
     "HOLLOW_PUBLIC_ORIGIN": "https://hollowbrowser.com",
     "HOLLOW_STRIPE_PRICE_ID": "price_1UfRuaLsKXnQofxZAjwf2DKP",
     "HOLLOW_STRIPE_PORTAL_CONFIG_ID": "bpc_1UfSidLsKXnQofxZDy01gtDX",
     "HOLLOW_AUTOMATIC_TAX": "true",
+    "HOLLOW_EMAIL_FROM": "access@hollowbrowser.com",
+    "HOLLOW_EMAIL_REPLY_TO": "support@hollowbrowser.com",
   },
   "observability": {
     "enabled": true,

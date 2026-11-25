@@ -31,6 +31,8 @@ interface CheckoutStatusResponse {
   accessKey?: string | null;
   revealExpired?: boolean;
   revealExpiresAt?: number | null;
+  emailSent?: boolean;
+  emailConfigured?: boolean;
   portalAvailable?: boolean;
   error?: string;
 }
@@ -101,6 +103,8 @@ export default function Orders() {
   const [copiedKey, setCopiedKey] = useState(false);
   const [portalBusy, setPortalBusy] = useState(false);
   const [portalError, setPortalError] = useState<string | null>(null);
+  const [resendBusy, setResendBusy] = useState(false);
+  const [resendNote, setResendNote] = useState<string | null>(null);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
@@ -187,6 +191,35 @@ export default function Orders() {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  }
+
+  async function resendKeyEmail() {
+    if (!hasSessionId || resendBusy) return;
+    setResendBusy(true);
+    setResendNote(null);
+    try {
+      const res = await fetch("/api/billing/resend-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        sent?: boolean;
+        customerEmailMasked?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.sent) {
+        setResendNote(data.error || "Could not resend email right now.");
+        return;
+      }
+      setResendNote(
+        `Access Key emailed to ${data.customerEmailMasked || "your billing email"}.`
+      );
+    } catch {
+      setResendNote("Could not reach the email server right now.");
+    } finally {
+      setResendBusy(false);
+    }
   }
 
   async function openBillingPortal() {
@@ -424,8 +457,28 @@ export default function Orders() {
                           >
                             <Download size={15} /> Save .txt
                           </button>
+                          {sessionStatus.emailConfigured ? (
+                            <button
+                              type="button"
+                              className="button secondary access-key-copy"
+                              onClick={resendKeyEmail}
+                              disabled={resendBusy}
+                            >
+                              {resendBusy ? "Sending…" : "Resend email"}
+                            </button>
+                          ) : null}
                         </div>
                       </div>
+                      {resendNote ? (
+                        <p className="orders-small" style={{ marginTop: 10 }}>
+                          {resendNote}
+                        </p>
+                      ) : sessionStatus.emailSent ? (
+                        <p className="orders-small" style={{ marginTop: 10 }}>
+                          A copy of this Access Key was automatically emailed to{" "}
+                          <strong>{sessionStatus.customerEmailMasked}</strong>.
+                        </p>
+                      ) : null}
                       <p className="access-key-warning">
                         Open <strong>Hollow.app</strong> after installing and
                         sign in with your Stripe billing email and this Access

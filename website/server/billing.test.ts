@@ -8,7 +8,9 @@ import {
   DEFAULT_PORTAL_CONFIG_ID,
   DEFAULT_PRICE_ID,
   HOLLOW_PRODUCT_KEY,
+  type EmailMessageBuilder,
   handleCheckoutStatus,
+  handleResendKeyEmail,
   mintAccessKey,
   verifyStripeWebhookSignature,
 } from "../worker/billing";
@@ -44,6 +46,8 @@ interface KeyRow {
   status: string;
   created_at: string;
   revoked_at: string | null;
+  email_sent_at: string | null;
+  email_message_id: string | null;
 }
 
 function createInMemoryBillingDb() {
@@ -109,14 +113,40 @@ function createInMemoryBillingDb() {
 
           if (
             sql.startsWith(
-              "SELECT id, product_key FROM billing_subscriptions WHERE stripe_subscription_id = ?"
+              "SELECT customer_email, customer_name, product_key FROM billing_subscriptions WHERE stripe_checkout_session_id = ?"
+            )
+          ) {
+            const row = [...subs.values()].find(
+              s => s.stripe_checkout_session_id === String(args[0])
+            );
+            return (
+              row
+                ? {
+                    customer_email: row.customer_email,
+                    customer_name: row.customer_name,
+                    product_key: row.product_key,
+                  }
+                : null
+            ) as T | null;
+          }
+
+          if (
+            sql.startsWith(
+              "SELECT id, product_key, customer_email, status FROM billing_subscriptions WHERE stripe_subscription_id = ?"
             )
           ) {
             const row = [...subs.values()].find(
               s => s.stripe_subscription_id === String(args[0])
             );
             return (
-              row ? { id: row.id, product_key: row.product_key } : null
+              row
+                ? {
+                    id: row.id,
+                    product_key: row.product_key,
+                    customer_email: row.customer_email,
+                    status: row.status,
+                  }
+                : null
             ) as T | null;
           }
 
@@ -133,13 +163,48 @@ function createInMemoryBillingDb() {
 
           if (
             sql.startsWith(
-              "SELECT id FROM access_keys WHERE stripe_checkout_session_id = ?"
+              "SELECT id, reveal_plaintext, email_sent_at FROM access_keys WHERE stripe_checkout_session_id = ?"
             )
           ) {
             const row = [...keys.values()].find(
               k => k.stripe_checkout_session_id === String(args[0])
             );
-            return (row ? { id: row.id } : null) as T | null;
+            return (
+              row
+                ? {
+                    id: row.id,
+                    reveal_plaintext: row.reveal_plaintext,
+                    email_sent_at: row.email_sent_at,
+                  }
+                : null
+            ) as T | null;
+          }
+
+          if (
+            sql.startsWith(
+              "SELECT email_sent_at, email_message_id FROM access_keys WHERE id = ?"
+            )
+          ) {
+            const row = keys.get(String(args[0]));
+            return (
+              row
+                ? {
+                    email_sent_at: row.email_sent_at,
+                    email_message_id: row.email_message_id,
+                  }
+                : null
+            ) as T | null;
+          }
+
+          if (
+            sql.startsWith(
+              "SELECT key_prefix FROM access_keys WHERE subscription_id = ?"
+            )
+          ) {
+            const row = [...keys.values()].find(
+              k => k.subscription_id === String(args[0])
+            );
+            return (row ? { key_prefix: row.key_prefix } : null) as T | null;
           }
 
           if (
@@ -245,9 +310,24 @@ function createInMemoryBillingDb() {
               status: "active",
               created_at: String(args[8]),
               revoked_at: null,
+              email_sent_at: null,
+              email_message_id: null,
             };
             keys.set(row.id, row);
             return { success: true, meta: { changes: 1 } };
+          }
+
+          if (
+            sql.startsWith(
+              "UPDATE access_keys SET email_sent_at = ?, email_message_id = ? WHERE id = ?"
+            )
+          ) {
+            const row = keys.get(String(args[2]));
+            if (row) {
+              row.email_sent_at = String(args[0]);
+              row.email_message_id = (args[1] as string | null) ?? null;
+            }
+            return { success: true, meta: { changes: row ? 1 : 0 } };
           }
 
           if (
@@ -362,19 +442,29 @@ const dummyCtx: WorkerExecutionContext = { waitUntil() {} };
 function createBillingEnv(overrides?: Partial<Env>): {
   env: Env;
   store: ReturnType<typeof createInMemoryBillingDb>;
+  sentEmails: EmailMessageBuilder[];
 } {
   const store = createInMemoryBillingDb();
+  const sentEmails: EmailMessageBuilder[] = [];
   const env: Env = {
     BILLING_DB: store.db,
+    EMAIL: {
+      async send(message: EmailMessageBuilder) {
+        sentEmails.push(message);
+        return { messageId: `msg_${sentEmails.length}` };
+      },
+    },
     STRIPE_SECRET_KEY: "sk_live_test_mock_key",
     STRIPE_WEBHOOK_SECRET: "whsec_test_secret_12345",
     HOLLOW_STRIPE_PRICE_ID: DEFAULT_PRICE_ID,
     HOLLOW_STRIPE_PORTAL_CONFIG_ID: DEFAULT_PORTAL_CONFIG_ID,
     HOLLOW_PUBLIC_ORIGIN: "https://hollowbrowser.com",
     HOLLOW_AUTOMATIC_TAX: "true",
+    HOLLOW_EMAIL_FROM: "access@hollowbrowser.com",
+    HOLLOW_EMAIL_REPLY_TO: "support@hollowbrowser.com",
     ...overrides,
   };
-  return { env, store };
+  return { env, store, sentEmails };
 }
 
 afterEach(() => {
@@ -432,6 +522,7 @@ describe("Stripe billing worker integration", () => {
     expect(json).toEqual({
       enabled: true,
       webhookConfigured: true,
+      emailConfigured: true,
       priceId: DEFAULT_PRICE_ID,
       productKey: HOLLOW_PRODUCT_KEY,
       currency: "usd",
@@ -526,7 +617,7 @@ describe("Stripe billing worker integration", () => {
   });
 
   it("fulfills Hollow webhooks idempotently, ignores unrelated Stripe apps, verifies keys, opens portal, and revokes on cancel", async () => {
-    const { env, store } = createBillingEnv();
+    const { env, store, sentEmails } = createBillingEnv();
     const webhookSecret = env.STRIPE_WEBHOOK_SECRET!;
 
     // 1. Unrelated product on the shared Stripe account must be ignored safely.
@@ -594,8 +685,13 @@ describe("Stripe billing worker integration", () => {
     expect(await okRes.json()).toEqual({ received: true, ignored: false });
     expect(store.subs.size).toBe(1);
     expect(store.keys.size).toBe(1);
+    expect(sentEmails).toHaveLength(1);
+    expect(sentEmails[0].to).toBe("alice@melbourne.au");
+    expect(sentEmails[0].subject).toContain("Access Key");
+    expect(sentEmails[0].text).toContain("HLW-");
+    expect(sentEmails[0].html).toContain("HLW-");
 
-    // 3. Replaying the exact same Stripe event is a no-op duplicate.
+    // 3. Replaying the exact same Stripe event is a no-op duplicate (no double email!).
     const dupRes = await worker.fetch(
       new Request("https://hollowbrowser.com/api/stripe/webhook", {
         method: "POST",
@@ -608,6 +704,7 @@ describe("Stripe billing worker integration", () => {
     expect(dupRes.status).toBe(200);
     expect(await dupRes.json()).toEqual({ received: true, duplicate: true });
     expect(store.keys.size).toBe(1);
+    expect(sentEmails).toHaveLength(1);
 
     // 4. Checkout status reveals Access Key within 30-min window and masks email.
     const statusRes = await worker.fetch(
@@ -701,7 +798,25 @@ describe("Stripe billing worker integration", () => {
     expect(portalForm.get("customer")).toBe("cus_hollow_1");
     expect(portalForm.get("configuration")).toBe(DEFAULT_PORTAL_CONFIG_ID);
 
-    // 7. After the 30-minute reveal window expires, plaintext is scrubbed from D1.
+    // 6b. Resending Access Key email succeeds within 30-min reveal window.
+    const resendRes = await worker.fetch(
+      new Request("https://hollowbrowser.com/api/billing/resend-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: "cs_live_hollow12345" }),
+      }),
+      env,
+      dummyCtx
+    );
+    expect(resendRes.status).toBe(200);
+    expect(await resendRes.json()).toEqual({
+      sent: true,
+      customerEmailMasked: "a***@melbourne.au",
+    });
+    expect(sentEmails).toHaveLength(2);
+
+    // 7. After the 30-minute reveal window expires, plaintext is scrubbed from D1
+    //    and resend returns 410 Gone.
     const expiredRes = await handleCheckoutStatus(
       new URL(
         "https://hollowbrowser.com/api/billing/checkout-status?session_id=cs_live_hollow12345"
@@ -712,12 +827,24 @@ describe("Stripe billing worker integration", () => {
     const expiredJson = (await expiredRes.json()) as {
       accessKey: string | null;
       revealExpired: boolean;
+      emailSent: boolean;
     };
     expect(expiredJson.accessKey).toBeNull();
     expect(expiredJson.revealExpired).toBe(true);
+    expect(expiredJson.emailSent).toBe(true);
     expect([...store.keys.values()][0].reveal_plaintext).toBeNull();
 
-    // 8. Subscription deletion webhook revokes the Access Key immediately.
+    const expiredResend = await handleResendKeyEmail(
+      new Request("https://hollowbrowser.com/api/billing/resend-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: "cs_live_hollow12345" }),
+      }),
+      env
+    );
+    expect(expiredResend.status).toBe(410);
+
+    // 8. Subscription deletion webhook revokes the Access Key immediately and sends cancellation notice.
     const cancelPayload = JSON.stringify({
       id: "evt_hollow_cancel_1",
       type: "customer.subscription.deleted",
@@ -745,6 +872,8 @@ describe("Stripe billing worker integration", () => {
       dummyCtx
     );
     expect(cancelRes.status).toBe(200);
+    expect(sentEmails).toHaveLength(3);
+    expect(sentEmails[2].subject).toContain("subscription has ended");
 
     const verifyAfterCancel = await worker.fetch(
       new Request("https://hollowbrowser.com/api/license/verify", {
