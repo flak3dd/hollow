@@ -56,12 +56,18 @@ describe("homepage release information", () => {
     expect(markup).not.toContain("COMPLETE ANTI-DETECT BROWSER");
   });
 
-  it("groups the twelve capabilities into six labelled cards", () => {
+  it("combines Your controls and Under the hood into one navigable info container", () => {
     const section = markup.slice(
       markup.indexOf('id="capabilities"'),
       markup.indexOf('class="cap-foot"')
     );
-    expect(section.match(/<article class="cap-card"/g)).toHaveLength(6);
+    expect(section).toContain("Your profile.");
+    expect(section).toContain("Your controls.");
+    expect(section).toContain("UNDER THE HOOD OF EVERY BROWSER PROFILE");
+    expect(section).toContain('id="info-mode-controls"');
+    expect(section).toContain('id="info-mode-specs"');
+    expect(section.match(/<article class="cap-card/g)).toHaveLength(6);
+    expect(section.match(/<article class="spec-card/g)).toHaveLength(9);
     expect(section.match(/<li>/g)).toHaveLength(12);
     for (const n of ["01", "02", "03", "04", "05", "06"]) {
       expect(section).toContain(`aria-labelledby="cap-group-${n}"`);
@@ -86,9 +92,14 @@ describe("homepage release information", () => {
       "Agent &amp; health probe.",
       "Sessions &amp; Playbooks.",
       "68 MCP tools &amp; Fleets.",
+      "DEVICE BLUEPRINTS",
+      "DETERMINISTIC ENTROPY",
+      "SECRET VAULT &amp; NETWORK TAP",
     ]) {
       expect(section).toContain(title);
     }
+    // No separate bottom specs section remains outside the unified container.
+    expect(markup).not.toContain("specs-bottom-section");
     // The cards are not links, so they must not look like links.
     expect(section).not.toContain("↗");
     expect(section).not.toContain("/ 12");

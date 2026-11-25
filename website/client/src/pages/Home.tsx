@@ -7,6 +7,8 @@ import {
   ArrowUpRight,
   Bot,
   Cable,
+  ChevronLeft,
+  ChevronRight,
   CircleDot,
   Cookie,
   Cpu,
@@ -156,6 +158,10 @@ const profileSettingScreens = [
 
 const profileSettingSpecs = [
   {
+    id: "device-blueprints",
+    number: "01",
+    shortName: "Device blueprints",
+    relatedControlIndex: 1,
     icon: Cpu,
     kicker: "DEVICE BLUEPRINTS",
     title: "16 blueprints & 30 crowd-blending presets",
@@ -168,6 +174,10 @@ const profileSettingSpecs = [
     ],
   },
   {
+    id: "deterministic-entropy",
+    number: "02",
+    shortName: "Deterministic entropy",
+    relatedControlIndex: 1,
     icon: Fingerprint,
     kicker: "DETERMINISTIC ENTROPY",
     title: "64-bit noise seeds, WebGL isolation & native cloaking",
@@ -180,6 +190,10 @@ const profileSettingSpecs = [
     ],
   },
   {
+    id: "identity-consistency",
+    number: "03",
+    shortName: "Identity consistency",
+    relatedControlIndex: 1,
     icon: UserRound,
     kicker: "IDENTITY CONSISTENCY",
     title: "Navigator, JS font, keyboard & Client Hints alignment",
@@ -192,6 +206,10 @@ const profileSettingSpecs = [
     ],
   },
   {
+    id: "network-isolation",
+    number: "04",
+    shortName: "Network isolation",
+    relatedControlIndex: 2,
     icon: ShieldCheck,
     kicker: "NETWORK ISOLATION",
     title: "Proxy route lock, verified egress IP & leak suppression",
@@ -204,6 +222,10 @@ const profileSettingSpecs = [
     ],
   },
   {
+    id: "locale-geolocation",
+    number: "05",
+    shortName: "Locale & geolocation",
+    relatedControlIndex: 2,
     icon: Globe2,
     kicker: "LOCALE & GEOLOCATION",
     title: "Reusable Geo Identities & country sync",
@@ -211,6 +233,10 @@ const profileSettingSpecs = [
     tags: ["IANA Timezone", "GPS Coordinates", "Egress Verify"],
   },
   {
+    id: "session-persistence",
+    number: "06",
+    shortName: "Session persistence",
+    relatedControlIndex: 3,
     icon: Cookie,
     kicker: "SESSION PERSISTENCE",
     title: "Encrypted Cookie Studio & offline staging",
@@ -218,6 +244,10 @@ const profileSettingSpecs = [
     tags: ["Netscape / JSON", "Offline Staging", "CDP Hydration"],
   },
   {
+    id: "coherence-hygiene",
+    number: "07",
+    shortName: "Coherence & hygiene",
+    relatedControlIndex: 3,
     icon: ScanSearch,
     kicker: "COHERENCE & HYGIENE",
     title: "4-Pillar, 7-Gate Coherence Audit & WAF purge",
@@ -225,6 +255,10 @@ const profileSettingSpecs = [
     tags: ["4-Pillar · 7-Gate", "Storage Forensics", "Selective WAF Purge"],
   },
   {
+    id: "portable-archives",
+    number: "08",
+    shortName: "Portable archives",
+    relatedControlIndex: 0,
     icon: Archive,
     kicker: "PORTABLE ARCHIVES",
     title: "Encrypted profile export, inspect & import",
@@ -232,6 +266,10 @@ const profileSettingSpecs = [
     tags: ["Export Archive", "Manifest Inspect", "Preserves Route Lock"],
   },
   {
+    id: "secret-vault-network-tap",
+    number: "09",
+    shortName: "Vault & Network Tap",
+    relatedControlIndex: 4,
     icon: KeyRound,
     kicker: "SECRET VAULT & NETWORK TAP",
     title: "Origin-pinned Vault, TOTP & filtered Network Tap",
@@ -383,6 +421,7 @@ const capabilityGroups = [
     icon: Layers3,
     title: "Profiles",
     summary: "Keep every identity in its own space, and take it with you.",
+    relatedSpecIndices: [7],
     items: [
       {
         icon: Layers3,
@@ -402,6 +441,7 @@ const capabilityGroups = [
     title: "Browser signals",
     summary:
       "Pick a realistic starting point, then keep every signal consistent.",
+    relatedSpecIndices: [0, 1, 2],
     items: [
       {
         icon: Cpu,
@@ -421,6 +461,7 @@ const capabilityGroups = [
     title: "Network & location",
     summary:
       "Route each profile through its own proxy and match where it claims to be.",
+    relatedSpecIndices: [3, 4],
     items: [
       {
         icon: Cable,
@@ -439,6 +480,7 @@ const capabilityGroups = [
     icon: Cookie,
     title: "Cookies & checks",
     summary: "Manage what a profile remembers and check it before it goes out.",
+    relatedSpecIndices: [5, 6],
     items: [
       {
         icon: Cookie,
@@ -458,6 +500,7 @@ const capabilityGroups = [
     title: "Agents & secrets",
     summary:
       "Let local agents work in a profile without handing them your passwords.",
+    relatedSpecIndices: [8],
     items: [
       {
         icon: Activity,
@@ -477,6 +520,7 @@ const capabilityGroups = [
     title: "Automation",
     summary:
       "Script, record and scale browser work from the tools you already use.",
+    relatedSpecIndices: [8],
     items: [
       {
         icon: Radio,
@@ -778,52 +822,492 @@ function ProfileSettingsShowcase() {
   );
 }
 
-function ProfileSettingsSpecsSection() {
+function ProfileInfoContainer() {
+  const [mode, setMode] = useState<"controls" | "specs">("controls");
+  const [controlIdx, setControlIdx] = useState(0);
+  const [specIdx, setSpecIdx] = useState(0);
+
+  const isControls = mode === "controls";
+  const activeIdx = isControls ? controlIdx : specIdx;
+  const totalInMode = isControls
+    ? capabilityGroups.length
+    : profileSettingSpecs.length;
+  const counterLabel = `${String(activeIdx + 1).padStart(2, "0")} / ${String(
+    totalInMode
+  ).padStart(2, "0")}`;
+
+  const stepPrev = () => {
+    if (isControls) {
+      if (controlIdx > 0) {
+        setControlIdx(controlIdx - 1);
+      } else {
+        setMode("specs");
+        setSpecIdx(profileSettingSpecs.length - 1);
+      }
+    } else if (specIdx > 0) {
+      setSpecIdx(specIdx - 1);
+    } else {
+      setMode("controls");
+      setControlIdx(capabilityGroups.length - 1);
+    }
+  };
+
+  const stepNext = () => {
+    if (isControls) {
+      if (controlIdx < capabilityGroups.length - 1) {
+        setControlIdx(controlIdx + 1);
+      } else {
+        setMode("specs");
+        setSpecIdx(0);
+      }
+    } else if (specIdx < profileSettingSpecs.length - 1) {
+      setSpecIdx(specIdx + 1);
+    } else {
+      setMode("controls");
+      setControlIdx(0);
+    }
+  };
+
+  const handleRailKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    index: number,
+    count: number,
+    select: (next: number) => void
+  ) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+      e.preventDefault();
+      select((index + 1) % count);
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      select((index - 1 + count) % count);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      select(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      select(count - 1);
+    }
+  };
+
+  const jumpToSpec = (idx: number) => {
+    setMode("specs");
+    setSpecIdx(idx);
+  };
+
+  const jumpToControl = (idx: number) => {
+    setMode("controls");
+    setControlIdx(idx);
+  };
+
   return (
     <section
-      className="deep-section specs-bottom-section section-wrap"
-      id="profile-specs"
+      id="capabilities"
+      className={isControls ? "capabilities" : "capabilities capabilities-light"}
+      data-theme={isControls ? "dark" : "light"}
     >
-      <div className="section-heading">
-        <div>
-          <span className="eyebrow">
-            <span className="eyebrow-dot" /> TECHNICAL DETAILS
-          </span>
-          <h2>
-            Under the hood of
-            <br />
-            <span>every browser profile.</span>
-          </h2>
+      <span id="profile-specs" className="sr-only" aria-hidden="true" />
+      <div className="section-wrap">
+        <div className="cap-heading">
+          <div>
+            <span className="eyebrow">
+              <span className="eyebrow-dot" />{" "}
+              {isControls ? "COHERENCE, MADE VISIBLE" : "TECHNICAL DETAILS"}
+            </span>
+            <h2>
+              {isControls ? (
+                <>
+                  Your profile.
+                  <br />
+                  <span>Your controls.</span>
+                </>
+              ) : (
+                <>
+                  Under the hood of
+                  <br />
+                  <span>every browser profile.</span>
+                </>
+              )}
+            </h2>
+          </div>
+          <p>
+            {isControls
+              ? "Explore Hollow’s browser-profile controls and deep technical specs in one place—switch views or step through each layer below."
+              : "Hardware blueprints, deterministic 64-bit noise seeds, Sec-CH-UA & JS font alignment, proxy leak locks, 4-Pillar Coherence Audits with selective WAF purge, portable encrypted archives, and origin-pinned Vault secrets—documented clearly."}
+          </p>
         </div>
-        <p>
-          Hardware blueprints, deterministic 64-bit noise seeds, Sec-CH-UA &amp;
-          JS font alignment, proxy leak locks, 4-Pillar Coherence Audits with
-          selective WAF purge, portable encrypted archives, and origin-pinned
-          Vault secrets—documented clearly.
-        </p>
-      </div>
-      <div className="spec-grid">
-        {profileSettingSpecs.map(
-          ({ icon: Icon, kicker, title, text, tags }) => (
-            <article className="spec-card" key={kicker}>
-              <div className="spec-card-top">
-                <span className="cap-icon">
-                  <Icon size={19} strokeWidth={1.5} />
-                </span>
-                <span className="tiny-label">{kicker}</span>
-              </div>
-              <h3>{title}</h3>
-              <p>{text}</p>
-              <div className="chip-row">
-                {tags.map(tag => (
-                  <span className="spec-chip subtle" key={tag}>
-                    {tag}
+
+        <div
+          className="info-hub"
+          role="region"
+          aria-label="Profile controls and under-the-hood technical specifications"
+        >
+          <div className="info-hub-topbar">
+            <div className="info-hub-brand">
+              <span className="frame-dots" aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="info-hub-crumb">
+                HOLLOW / {isControls ? "YOUR CONTROLS" : "UNDER THE HOOD"}
+              </span>
+            </div>
+
+            <div
+              className="info-hub-modes"
+              role="tablist"
+              aria-label="Choose profile information view"
+            >
+              <button
+                type="button"
+                role="tab"
+                id="info-mode-controls"
+                aria-selected={isControls}
+                aria-controls="info-panel-controls"
+                className={
+                  isControls ? "info-mode-btn active" : "info-mode-btn"
+                }
+                onClick={() => setMode("controls")}
+              >
+                <span>Your controls</span>
+                <span className="info-mode-count">06</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="info-mode-specs"
+                aria-selected={!isControls}
+                aria-controls="info-panel-specs"
+                className={
+                  !isControls ? "info-mode-btn active" : "info-mode-btn"
+                }
+                onClick={() => setMode("specs")}
+              >
+                <span>Under the hood</span>
+                <span className="info-mode-count">09</span>
+              </button>
+            </div>
+
+            <div className="info-hub-stepper">
+              <button
+                type="button"
+                className="info-step-btn"
+                onClick={stepPrev}
+                aria-label="Previous item"
+              >
+                <ChevronLeft size={15} />
+              </button>
+              <span className="info-step-counter" aria-live="polite">
+                {counterLabel}
+              </span>
+              <button
+                type="button"
+                className="info-step-btn"
+                onClick={stepNext}
+                aria-label="Next item"
+              >
+                <ChevronRight size={15} />
+              </button>
+            </div>
+          </div>
+
+          <div className="info-hub-body">
+            <div
+              className="info-hub-rail"
+              role="tablist"
+              aria-orientation="vertical"
+              aria-label={
+                isControls
+                  ? "Navigate profile controls"
+                  : "Navigate under-the-hood technical specifications"
+              }
+            >
+              {isControls
+                ? capabilityGroups.map(({ n, icon: GroupIcon, title }, idx) => {
+                    const active = idx === controlIdx;
+                    return (
+                      <button
+                        key={n}
+                        type="button"
+                        role="tab"
+                        id={`info-tab-control-${n}`}
+                        aria-selected={active}
+                        aria-controls={`info-item-control-${n}`}
+                        className={
+                          active ? "info-rail-item active" : "info-rail-item"
+                        }
+                        onClick={() => setControlIdx(idx)}
+                        onKeyDown={e =>
+                          handleRailKeyDown(
+                            e,
+                            idx,
+                            capabilityGroups.length,
+                            setControlIdx
+                          )
+                        }
+                      >
+                        <span className="info-rail-num">{n}</span>
+                        <GroupIcon
+                          size={15}
+                          strokeWidth={1.6}
+                          className="info-rail-icon"
+                          aria-hidden="true"
+                        />
+                        <span className="info-rail-label">{title}</span>
+                      </button>
+                    );
+                  })
+                : profileSettingSpecs.map(
+                    ({ id, number, shortName, icon: SpecIcon }, idx) => {
+                      const active = idx === specIdx;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          role="tab"
+                          id={`info-tab-spec-${id}`}
+                          aria-selected={active}
+                          aria-controls={`info-item-spec-${id}`}
+                          className={
+                            active ? "info-rail-item active" : "info-rail-item"
+                          }
+                          onClick={() => setSpecIdx(idx)}
+                          onKeyDown={e =>
+                            handleRailKeyDown(
+                              e,
+                              idx,
+                              profileSettingSpecs.length,
+                              setSpecIdx
+                            )
+                          }
+                        >
+                          <span className="info-rail-num">{number}</span>
+                          <SpecIcon
+                            size={15}
+                            strokeWidth={1.6}
+                            className="info-rail-icon"
+                            aria-hidden="true"
+                          />
+                          <span className="info-rail-label">{shortName}</span>
+                        </button>
+                      );
+                    }
+                  )}
+            </div>
+
+            <div className="info-hub-stage">
+              <div
+                id="info-panel-controls"
+                role="tabpanel"
+                aria-labelledby="info-mode-controls"
+                hidden={!isControls}
+                className="info-hub-panel"
+              >
+                <div className="info-stage-kicker">
+                  <span>YOUR PROFILE · YOUR CONTROLS</span>
+                  <span>
+                    {String(controlIdx + 1).padStart(2, "0")} / 06
                   </span>
-                ))}
+                </div>
+                {capabilityGroups.map(
+                  (
+                    {
+                      n,
+                      icon: GroupIcon,
+                      title,
+                      summary,
+                      items,
+                      relatedSpecIndices,
+                    },
+                    idx
+                  ) => (
+                    <article
+                      className="cap-card info-hub-cap-card"
+                      key={n}
+                      id={`info-item-control-${n}`}
+                      aria-labelledby={`cap-group-${n}`}
+                      hidden={idx !== controlIdx}
+                    >
+                      <div className="info-card-head">
+                        <div className="info-card-title-row">
+                          <span className="cap-icon" aria-hidden="true">
+                            <GroupIcon size={21} strokeWidth={1.5} />
+                          </span>
+                          <div>
+                            <h3 id={`cap-group-${n}`}>{title}</h3>
+                            <p className="cap-summary">{summary}</p>
+                          </div>
+                        </div>
+                        <span className="number-mark" aria-hidden="true">
+                          {n} / 06
+                        </span>
+                      </div>
+
+                      <ul className="cap-items info-hub-cap-items">
+                        {items.map(({ icon: Icon, title: itemTitle, text }) => (
+                          <li key={itemTitle}>
+                            <h4>
+                              <Icon
+                                size={15}
+                                strokeWidth={1.6}
+                                aria-hidden="true"
+                              />
+                              {itemTitle}
+                            </h4>
+                            <p>{text}</p>
+                          </li>
+                        ))}
+                      </ul>
+
+                      <div className="info-crosslinks">
+                        <span className="tiny-label">UNDER THE HOOD</span>
+                        <div className="info-crosslink-chips">
+                          {relatedSpecIndices.map(specIndex => {
+                            const spec = profileSettingSpecs[specIndex];
+                            return (
+                              <button
+                                key={spec.id}
+                                type="button"
+                                className="info-jump-chip"
+                                onClick={() => jumpToSpec(specIndex)}
+                              >
+                                <span>{spec.number}</span>
+                                <span>{spec.shortName}</span>
+                                <ChevronRight size={13} aria-hidden="true" />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </article>
+                  )
+                )}
               </div>
-            </article>
-          )
-        )}
+
+              <div
+                id="info-panel-specs"
+                role="tabpanel"
+                aria-labelledby="info-mode-specs"
+                hidden={isControls}
+                className="info-hub-panel"
+              >
+                <div className="info-stage-kicker">
+                  <span>UNDER THE HOOD OF EVERY BROWSER PROFILE</span>
+                  <span>
+                    {String(specIdx + 1).padStart(2, "0")} / 09
+                  </span>
+                </div>
+                {profileSettingSpecs.map(
+                  (
+                    {
+                      id,
+                      number,
+                      icon: Icon,
+                      kicker,
+                      title,
+                      text,
+                      tags,
+                      relatedControlIndex,
+                    },
+                    idx
+                  ) => {
+                    const parentControl =
+                      capabilityGroups[relatedControlIndex];
+                    return (
+                      <article
+                        className="spec-card info-hub-spec-card"
+                        key={id}
+                        id={`info-item-spec-${id}`}
+                        hidden={idx !== specIdx}
+                      >
+                        <div className="spec-card-top">
+                          <div className="info-spec-head-left">
+                            <span className="cap-icon" aria-hidden="true">
+                              <Icon size={20} strokeWidth={1.5} />
+                            </span>
+                            <span className="tiny-label">{kicker}</span>
+                          </div>
+                          <span className="number-mark" aria-hidden="true">
+                            {number} / 09
+                          </span>
+                        </div>
+                        <h3>{title}</h3>
+                        <p>{text}</p>
+                        <div className="chip-row">
+                          {tags.map(tag => (
+                            <span className="spec-chip" key={tag}>
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                        <div className="info-crosslinks">
+                          <span className="tiny-label">PROFILE CONTROL</span>
+                          <div className="info-crosslink-chips">
+                            <button
+                              type="button"
+                              className="info-jump-chip"
+                              onClick={() =>
+                                jumpToControl(relatedControlIndex)
+                              }
+                            >
+                              <span>{parentControl.n}</span>
+                              <span>{parentControl.title}</span>
+                              <ChevronRight size={13} aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  }
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="info-hub-bottombar">
+            <div className="info-hub-progress-wrap">
+              <div className="info-hub-progress-track" aria-hidden="true">
+                <div
+                  className="info-hub-progress-fill"
+                  style={{
+                    width: `${((activeIdx + 1) / totalInMode) * 100}%`,
+                  }}
+                />
+              </div>
+              <span className="info-hub-progress-label">
+                {isControls
+                  ? `Controls · ${capabilityGroups[controlIdx].title}`
+                  : `Specs · ${profileSettingSpecs[specIdx].shortName}`}
+              </span>
+            </div>
+            <div className="info-hub-bottom-actions">
+              <button
+                type="button"
+                className="info-switch-link"
+                onClick={() => {
+                  if (isControls) {
+                    setMode("specs");
+                  } else {
+                    setMode("controls");
+                  }
+                }}
+              >
+                {isControls
+                  ? "Inspect under the hood (09)"
+                  : "View your controls (06)"}
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="cap-foot">
+          <span>
+            <Sparkles size={16} /> Diagnostic tools, not a guarantee of evasion or
+            anonymity.
+          </span>
+          <span>MADE FOR THE WAY YOU WORK</span>
+        </div>
       </div>
     </section>
   );
@@ -1279,68 +1763,7 @@ function Home() {
             backgroundImage: `linear-gradient(180deg, var(--night) 0%, color-mix(in srgb, var(--night) 56%, transparent) 15%, color-mix(in srgb, var(--night) 28%, transparent) 54%, color-mix(in srgb, var(--night) 58%, transparent) 84%, var(--night) 100%), radial-gradient(circle at 72% 62%, color-mix(in srgb, var(--night) 76%, transparent) 0%, color-mix(in srgb, var(--night) 22%, transparent) 62%), url(${midpageOrbit})`,
           }}
         >
-          <section id="capabilities" className="capabilities">
-            <div className="section-wrap">
-              <div className="cap-heading">
-                <div>
-                  <span className="eyebrow">
-                    <span className="eyebrow-dot" /> COHERENCE, MADE VISIBLE
-                  </span>
-                  <h2>
-                    Your profile.
-                    <br />
-                    <span>Your controls.</span>
-                  </h2>
-                </div>
-                <p>
-                  Explore Hollow’s browser-profile settings, from user agents
-                  and fingerprint signals to cookies, proxies and automation.
-                </p>
-              </div>
-              <div className="cap-grid">
-                {capabilityGroups.map(
-                  ({ n, icon: GroupIcon, title, summary, items }) => (
-                    <article
-                      className="cap-card"
-                      key={n}
-                      aria-labelledby={`cap-group-${n}`}
-                    >
-                      <div className="cap-top">
-                        <span className="cap-icon" aria-hidden="true">
-                          <GroupIcon size={21} strokeWidth={1.5} />
-                        </span>
-                        <span aria-hidden="true">{n} / 06</span>
-                      </div>
-                      <h3 id={`cap-group-${n}`}>{title}</h3>
-                      <p className="cap-summary">{summary}</p>
-                      <ul className="cap-items">
-                        {items.map(({ icon: Icon, title: itemTitle, text }) => (
-                          <li key={itemTitle}>
-                            <h4>
-                              <Icon
-                                size={14}
-                                strokeWidth={1.6}
-                                aria-hidden="true"
-                              />
-                              {itemTitle}
-                            </h4>
-                            <p>{text}</p>
-                          </li>
-                        ))}
-                      </ul>
-                    </article>
-                  )
-                )}
-              </div>
-              <div className="cap-foot">
-                <span>
-                  <Sparkles size={16} /> Diagnostic tools, not a guarantee of
-                  evasion or anonymity.
-                </span>
-                <span>MADE FOR THE WAY YOU WORK</span>
-              </div>
-            </div>
-          </section>
+          <ProfileInfoContainer />
           <section className="statement section-wrap">
             <span className="eyebrow">
               <span className="eyebrow-dot" /> OUR POINT OF VIEW
@@ -1371,7 +1794,6 @@ function Home() {
           </section>
         </div>
         <Availability />
-        <ProfileSettingsSpecsSection />
         <section className="faq section-wrap" id="questions">
           <div>
             <span className="eyebrow">
