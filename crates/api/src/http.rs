@@ -1190,16 +1190,54 @@ async fn fingerprint_profile(State(s): State<AppState>, Path(id): Path<String>) 
     }
 }
 
-/// Runs the 4-Pillar, 7-Gate Multiplicative Coherence & Hygiene Audit.
+#[derive(Debug, Default, serde::Deserialize)]
+struct CoherenceQuery {
+    /// Optional external test source filter: `"amiunique"`, `"amiunique.org"`, `"all"`, or `"true"`.
+    #[serde(default)]
+    external: Option<String>,
+    /// Shorthand boolean to run all live external score sources (`amiunique.org`).
+    #[serde(default)]
+    include_external: Option<bool>,
+}
+
+impl CoherenceQuery {
+    fn wants_external(&self) -> bool {
+        if self.include_external == Some(true) {
+            return true;
+        }
+        matches!(
+            self.external
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("amiunique" | "amiunique.org" | "all" | "true" | "1")
+        )
+    }
+}
+
+/// Runs the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit.
 ///
 /// Works offline (pre-launch) without requiring the browser to be running, and
-/// incorporates live CDP findings when the profile is running.
-async fn coherence_profile(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+/// incorporates live CDP findings when the profile is running. Pass
+/// `?external=amiunique` (or `?include_external=true`) to also execute a live
+/// `amiunique.org` fingerprint test inside the running profile's browser.
+async fn coherence_profile(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<CoherenceQuery>,
+) -> Response {
     let id = match parse_id(&id) {
         Ok(id) => id,
         Err(e) => return e.into_response(),
     };
-    match crate::fingerprint::audit_coherence(&s.service, &s.launcher, &id).await {
+    match crate::fingerprint::audit_coherence_with_options(
+        &s.service,
+        &s.launcher,
+        &id,
+        query.wants_external(),
+    )
+    .await
+    {
         Ok(report) => (StatusCode::OK, Json(report)).into_response(),
         Err(e) => e.into_response(),
     }
@@ -5227,6 +5265,26 @@ mod delete_profile_tests {
         assert_eq!(
             coh_json["workspace_collision"]["colliding_profiles"][0],
             "Beta"
+        );
+        // External test score source amiunique.org is surfaced cleanly (stopped -> requires_running_browser).
+        let ext_scores = coh_json["external_scores"].as_array().unwrap();
+        assert_eq!(ext_scores.len(), 1);
+        assert_eq!(ext_scores[0]["source"], "amiunique.org");
+        assert_eq!(ext_scores[0]["status"], "requires_running_browser");
+
+        // Explicit ?external=amiunique on a stopped profile also returns requires_running_browser cleanly.
+        let coh_ext = get(
+            addr,
+            &[("authorization", &auth)],
+            &format!("/profiles/{p1_id}/coherence?external=amiunique"),
+        )
+        .await;
+        assert_eq!(coh_ext.0, 200, "{}", coh_ext.1);
+        let coh_ext_json: serde_json::Value = serde_json::from_str(&coh_ext.1).unwrap();
+        assert_eq!(coh_ext_json["external_scores"][0]["source"], "amiunique.org");
+        assert_eq!(
+            coh_ext_json["external_scores"][0]["status"],
+            "requires_running_browser"
         );
 
         // 2. Selective WAF purge removes cf_clearance & _abck while preserving auth_session!

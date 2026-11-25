@@ -539,6 +539,26 @@ const STARTER_RECIPES = {
 const FOOTPRINT_BLUEPRINTS = [
   { id: "", name: "Default engine settings", settings: null },
   {
+    id: "mac-m3-157",
+    name: "macOS · Chrome 157 · Apple M3 (1512×982)",
+    settings: {
+      user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+      hardware_concurrency: 8, device_memory: 8, screen_width: 1512, screen_height: 982,
+      webgl_vendor: "Google Inc. (Apple)",
+      webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+    },
+  },
+  {
+    id: "mac-m4pro-158",
+    name: "macOS · Chrome 158 · Apple M4 Pro (1728×1117)",
+    settings: {
+      user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      hardware_concurrency: 12, device_memory: 8, screen_width: 1728, screen_height: 1117,
+      webgl_vendor: "Google Inc. (Apple)",
+      webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)",
+    },
+  },
+  {
     id: "win-rtx3060-157",
     name: "Windows 11 · Chrome 157 · RTX 3060 (1920×1080)",
     settings: {
@@ -569,26 +589,6 @@ const FOOTPRINT_BLUEPRINTS = [
     },
   },
   {
-    id: "mac-m3-157",
-    name: "macOS · Chrome 157 · Apple M3 (1512×982)",
-    settings: {
-      user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
-      hardware_concurrency: 8, device_memory: 8, screen_width: 1512, screen_height: 982,
-      webgl_vendor: "Google Inc. (Apple)",
-      webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
-    },
-  },
-  {
-    id: "mac-m4pro-158",
-    name: "macOS · Chrome 158 · Apple M4 Pro (1728×1117)",
-    settings: {
-      user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-      hardware_concurrency: 12, device_memory: 8, screen_width: 1728, screen_height: 1117,
-      webgl_vendor: "Google Inc. (Apple)",
-      webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)",
-    },
-  },
-  {
     id: "linux-mesa-157",
     name: "Linux · Chrome 157 · Mesa Intel (1920×1080)",
     settings: {
@@ -604,11 +604,33 @@ const FOOTPRINT_BLUEPRINTS = [
     settings: {
       user_agent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
       hardware_concurrency: 8, device_memory: 8, screen_width: 412, screen_height: 915,
-      webgl_vendor: "ARM",
-      webgl_renderer: "Mali-G715",
+      webgl_vendor: "Google Inc. (ARM)",
+      webgl_renderer: "ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)",
     },
   },
 ];
+
+function randomNoiseSeed() {
+  if (window.crypto && window.crypto.getRandomValues) {
+    const buf = new Uint32Array(1);
+    window.crypto.getRandomValues(buf);
+    return Math.max(0x10000000, buf[0]);
+  }
+  return Math.floor(0x10000000 + Math.random() * 0xEFFFFFF0);
+}
+
+function applyBlueprintSettings(baseSettings, bp) {
+  const s = Object.assign({}, baseSettings || {}, bp.settings, {
+    headless: false,
+    hide_automation: true,
+    canvas_noise: true,
+    audio_noise: true,
+    client_rects_noise: true,
+    media_devices_spoof: true,
+  });
+  if (!s.noise_seed) s.noise_seed = randomNoiseSeed();
+  return s;
+}
 
 function currentSkin() {
   const s = getComputedStyle(document.documentElement);
@@ -776,6 +798,10 @@ function renderProfiles(profiles) {
     const fieldId = (name) => "cfg-" + name + "-" + p.id;
     const bpSelect = el("select", { id: fieldId("blueprint"), name: "blueprint", "aria-label": "Hardware blueprint" });
     populateBlueprintSelect(bpSelect);
+    const matchedBp = FOOTPRINT_BLUEPRINTS.find(
+      (x) => x.settings && p.settings && x.settings.user_agent === p.settings.user_agent && x.settings.webgl_renderer === p.settings.webgl_renderer
+    );
+    if (matchedBp) bpSelect.value = matchedBp.id;
     const uaInput = el("input", {
       id: fieldId("user-agent"),
       name: "user_agent",
@@ -813,19 +839,23 @@ function renderProfiles(profiles) {
       try {
         const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === bpSelect.value);
         const val = uaInput.value.trim();
-        const settings = Object.assign(
-          {},
-          p.settings || {},
-          bp && bp.settings ? bp.settings : {},
-          { user_agent: val ? val : null }
-        );
+        const settings = bp && bp.settings
+          ? Object.assign(applyBlueprintSettings(p.settings, bp), { user_agent: val ? val : bp.settings.user_agent })
+          : Object.assign({}, p.settings || {}, { user_agent: val ? val : null });
         const nextProxyId = proxySelect.value ? proxySelect.value : null;
-        await api("PATCH", "/profiles/" + encodeURIComponent(p.id), {
+        const patchBody = {
           name: p.name,
           proxy_id: nextProxyId,
           proxy_required: nextProxyId ? reqCheck.checked : false,
           settings,
-        });
+        };
+        if (bp && bp.settings) {
+          patchBody.geometry = {
+            max_width: bp.settings.screen_width,
+            max_height: bp.settings.screen_height,
+          };
+        }
+        await api("PATCH", "/profiles/" + encodeURIComponent(p.id), patchBody);
         say(document.getElementById("profile-status"), "Saved " + p.name + ".", false, true);
         await refresh();
       } catch (e) {
@@ -1539,7 +1569,11 @@ document.getElementById("new-profile").addEventListener("submit", async (e) => {
     const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === newProfileBp.value);
     const payload = { name };
     if (bp && bp.settings) {
-      payload.settings = Object.assign({}, bp.settings, ua ? { user_agent: ua } : {});
+      payload.settings = Object.assign(applyBlueprintSettings(null, bp), ua ? { user_agent: ua } : {});
+      payload.geometry = {
+        max_width: bp.settings.screen_width,
+        max_height: bp.settings.screen_height,
+      };
     } else if (ua) {
       payload.settings = { user_agent: ua };
     }

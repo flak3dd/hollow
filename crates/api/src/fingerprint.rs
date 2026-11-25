@@ -37,9 +37,10 @@
 
 use hollow_core::{BrowserSettings, GeoIdentity, Profile, ProfileId, ProxyKind};
 use hollow_validator::coherence::{
-    evaluate_coherence, inspect_storage, waf_clearance_vendor, AnonymizerStatus,
-    CoherenceAuditFinding, CoherenceInput, CoherenceReport, GeoLocaleAlignment, TransportAlignment,
-    WafTokenFinding, WorkspaceIpCollision,
+    amiunique_error, amiunique_placeholder, evaluate_coherence, inspect_storage,
+    parse_amiunique_payload, waf_clearance_vendor, AnonymizerStatus, CoherenceAuditFinding,
+    CoherenceInput, CoherenceReport, ExternalScoreResult, ExternalScoreStatus, GeoLocaleAlignment,
+    TransportAlignment, WafTokenFinding, WorkspaceIpCollision, AMIUNIQUE_SOURCE, AMIUNIQUE_URL,
 };
 use hollow_validator::{collect::collect, Expectation, Report, Severity};
 
@@ -147,15 +148,27 @@ pub async fn inspect(
     })
 }
 
-/// Runs the 4-Pillar, 7-Gate Multiplicative Coherence & Hygiene Audit for a profile.
+/// Runs the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit for a profile.
 ///
 /// Works offline (pre-launch) without requiring the browser to be running, and
-/// automatically folds in live CDP validator findings and live jar WAF cookies
-/// when the profile is currently running.
+/// automatically folds in live CDP validator findings, live jar WAF cookies,
+/// and any cached session external test scores (e.g. `amiunique.org`).
 pub async fn audit_coherence(
     service: &Service,
     launcher: &Launcher,
     id: &ProfileId,
+) -> Result<CoherenceReport, ApiError> {
+    audit_coherence_with_options(service, launcher, id, false).await
+}
+
+/// Runs the Coherence & Hygiene Audit, optionally triggering a live external
+/// fingerprint test (`https://amiunique.org/fingerprint`) inside the running
+/// profile's isolated, proxied browser tab via CDP.
+pub async fn audit_coherence_with_options(
+    service: &Service,
+    launcher: &Launcher,
+    id: &ProfileId,
+    include_external: bool,
 ) -> Result<CoherenceReport, ApiError> {
     let profile = service.get_profile(id).await?;
     let all_profiles = service.list_profiles().await?;
@@ -230,7 +243,8 @@ pub async fn audit_coherence(
 
     // If the profile is running, incorporate live CDP validator findings and live WAF cookies.
     let mut live_report = None;
-    if launcher.debug_port(id).await.is_some() {
+    let debug_port = launcher.debug_port(id).await;
+    if debug_port.is_some() {
         if let Ok(fp) = inspect(launcher, id).await {
             live_report = Some(fp.report);
         }
@@ -264,6 +278,34 @@ pub async fn audit_coherence(
         }
     }
 
+    // --- External Test Score Sources (AmIUnique.org) ---
+    let mut external_scores = launcher.cached_external_scores(id).await;
+    if include_external {
+        let ami = match debug_port {
+            Some(port) => {
+                let res = probe_amiunique_via_cdp(port, std::time::Duration::from_secs(60)).await;
+                if res.status == ExternalScoreStatus::Ok {
+                    launcher.store_external_score(id, res.clone()).await;
+                }
+                res
+            }
+            None => amiunique_placeholder(false),
+        };
+        if let Some(slot) = external_scores
+            .iter_mut()
+            .find(|e| e.source == AMIUNIQUE_SOURCE)
+        {
+            *slot = ami;
+        } else {
+            external_scores.push(ami);
+        }
+    } else if !external_scores
+        .iter()
+        .any(|e| e.source == AMIUNIQUE_SOURCE)
+    {
+        external_scores.push(amiunique_placeholder(debug_port.is_some()));
+    }
+
     let input = CoherenceInput {
         has_proxy: profile.proxy_id.is_some(),
         proxy_required: profile.proxy_required,
@@ -282,9 +324,203 @@ pub async fn audit_coherence(
         human_cadence_or_3ds: None,
         card_term_override: None,
         audit_findings,
+        external_scores,
     };
 
     Ok(evaluate_coherence(&input))
+}
+
+/// Runs `https://amiunique.org/fingerprint` inside a temporary background tab of
+/// the running profile's own browser via CDP so AmIUnique observes the profile's
+/// actual proxy, TLS stack, HTTP headers, and JavaScript fingerprint overrides.
+pub async fn probe_amiunique_via_cdp(
+    port: u16,
+    timeout: std::time::Duration,
+) -> ExternalScoreResult {
+    let started = std::time::Instant::now();
+    let deadline = started + timeout;
+
+    let root_target = match hollow_cdp::attach_first_page(port, std::time::Duration::from_secs(10))
+        .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            return amiunique_error(
+                ExternalScoreStatus::Error,
+                format!("Could not attach to profile browser for AmIUnique.org: {e}"),
+                Some(started.elapsed().as_millis() as u64),
+            );
+        }
+    };
+    let root_client = match hollow_cdp::CdpClient::connect(&root_target.ws_url).await {
+        Ok(c) => c,
+        Err(e) => {
+            return amiunique_error(
+                ExternalScoreStatus::Error,
+                format!("Could not connect to CDP websocket for AmIUnique.org: {e}"),
+                Some(started.elapsed().as_millis() as u64),
+            );
+        }
+    };
+
+    let created = root_client
+        .send(
+            "Target.createTarget",
+            serde_json::json!({ "url": "about:blank", "background": true }),
+        )
+        .await;
+    let target_id = match created
+        .ok()
+        .and_then(|v| v.get("targetId").and_then(|id| id.as_str()).map(str::to_string))
+    {
+        Some(id) => id,
+        None => {
+            root_client.close().await;
+            return amiunique_error(
+                ExternalScoreStatus::Error,
+                "Could not open a background tab for AmIUnique.org check.",
+                Some(started.elapsed().as_millis() as u64),
+            );
+        }
+    };
+
+    let result = run_amiunique_in_tab(port, &target_id, started, deadline).await;
+    let _ = root_client.close_tab(&target_id).await;
+    root_client.close().await;
+    result
+}
+
+const AMIUNIQUE_EXTRACT_JS: &str = r#"(() => {
+  try {
+    const store = window.$nuxt && window.$nuxt.$store && window.$nuxt.$store.state;
+    const fp = store && store.fingerprint && store.fingerprint.myFp;
+    if (fp && fp.similarFingerprints && fp.similarFingerprints["0"]) {
+      return {
+        kind: "nuxt_store",
+        fpHashed: fp.fpHashed || null,
+        similarFingerprints: { "0": fp.similarFingerprints["0"] },
+        summary: fp.summary && fp.summary["0"] ? { "0": fp.summary["0"] } : null,
+        attributes: fp.attributes && fp.attributes["0"] ? { "0": fp.attributes["0"] } : null
+      };
+    }
+    const skeleton = document.querySelector("main .v-skeleton-loader");
+    const verdictEl = document.querySelector("main .v-card__text.title.pb-0");
+    if (!skeleton && verdictEl && verdictEl.innerText && verdictEl.innerText.trim().length > 0) {
+      const cards = Array.from(
+        document.querySelectorAll("main .row.ma-2 .v-card.v-sheet--outlined")
+      ).map(c => ({
+        value: (c.querySelector(".v-card__title")?.innerText || "").trim(),
+        label: (c.querySelector(".v-card__subtitle")?.innerText || "").trim(),
+        pctText: (c.querySelector(".v-progress-linear__content")?.innerText || "").trim()
+      }));
+      return {
+        kind: "dom_fallback",
+        verdictText: verdictEl.innerText.trim(),
+        summaryCards: cards
+      };
+    }
+  } catch (_) {}
+  return null;
+})()"#;
+
+async fn run_amiunique_in_tab(
+    port: u16,
+    target_id: &str,
+    started: std::time::Instant,
+    deadline: std::time::Instant,
+) -> ExternalScoreResult {
+    let tab = match hollow_cdp::attach_tab(port, target_id, std::time::Duration::from_secs(10))
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return amiunique_error(
+                ExternalScoreStatus::Error,
+                format!("Could not attach to AmIUnique.org probe tab: {e}"),
+                Some(started.elapsed().as_millis() as u64),
+            );
+        }
+    };
+
+    if let Err(e) = tab.setup().await {
+        tab.close().await;
+        return amiunique_error(
+            ExternalScoreStatus::Error,
+            format!("CDP setup failed for AmIUnique.org probe tab: {e}"),
+            Some(started.elapsed().as_millis() as u64),
+        );
+    }
+
+    // Clear any cached `myFp` in localStorage before Nuxt mounts so AmIUnique.org
+    // always computes a live fingerprint against this profile's current session.
+    let _ = tab
+        .send(
+            "Page.addScriptToEvaluateOnNewDocument",
+            serde_json::json!({
+                "source": "try { if (location.hostname.endsWith('amiunique.org')) { localStorage.removeItem('myFp'); } } catch (_) {}"
+            }),
+        )
+        .await;
+
+    let nav_budget = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .min(std::time::Duration::from_secs(25));
+    if let Err(e) = tab.navigate(AMIUNIQUE_URL, nav_budget).await {
+        // Navigation loadEventFired can time out while the SPA is still alive;
+        // continue polling if the page actually reached amiunique.org.
+        let landed = tab.current_url().await.unwrap_or_default();
+        if !landed.contains("amiunique.org") {
+            tab.close().await;
+            return amiunique_error(
+                ExternalScoreStatus::Error,
+                format!("Could not load {AMIUNIQUE_URL}: {e}"),
+                Some(started.elapsed().as_millis() as u64),
+            );
+        }
+    }
+
+    while std::time::Instant::now() < deadline {
+        if let Ok(out) = tab
+            .send(
+                "Runtime.evaluate",
+                serde_json::json!({
+                    "expression": AMIUNIQUE_EXTRACT_JS,
+                    "returnByValue": true
+                }),
+            )
+            .await
+        {
+            if let Some(val) = out.get("result").and_then(|r| r.get("value")) {
+                if val.is_object() {
+                    let duration_ms = started.elapsed().as_millis() as u64;
+                    let checked_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|d| d.as_millis() as u64);
+                    tab.close().await;
+                    return match parse_amiunique_payload(val, Some(duration_ms), checked_at) {
+                        Ok(res) => res,
+                        Err(err) => amiunique_error(
+                            ExternalScoreStatus::Error,
+                            format!("Could not parse AmIUnique.org response: {err}"),
+                            Some(duration_ms),
+                        ),
+                    };
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    }
+
+    tab.close().await;
+    amiunique_error(
+        ExternalScoreStatus::Timeout,
+        format!(
+            "Timed out after {}s waiting for AmIUnique.org to finish computing the fingerprint.",
+            started.elapsed().as_secs()
+        ),
+        Some(started.elapsed().as_millis() as u64),
+    )
 }
 
 /// Result returned by `POST /profiles/{id}/coherence/fix` and
@@ -515,8 +751,11 @@ async fn fix_coherence(
     }
 
     // 6. Screen geometry coherence
-    let min_w = profile.geometry.max_width.max(800);
-    let min_h = profile.geometry.max_height.max(600);
+    let is_mobile_ua =
+        matches!(detect_ua_os(&ua_lower), Some("android" | "ios")) || ua_lower.contains("mobile");
+    let (floor_w, floor_h) = if is_mobile_ua { (320, 480) } else { (800, 600) };
+    let min_w = profile.geometry.max_width.max(floor_w);
+    let min_h = profile.geometry.max_height.max(floor_h);
     let screen_ok = match (settings.screen_width, settings.screen_height) {
         (Some(w), Some(h)) => w >= min_w && h >= min_h,
         _ => false,
@@ -821,8 +1060,11 @@ fn collect_profile_audit_findings(
     }
 
     // 8. Screen geometry coherence
-    let min_w = profile.geometry.max_width.max(800);
-    let min_h = profile.geometry.max_height.max(600);
+    let is_mobile_ua =
+        matches!(detect_ua_os(&ua_lower), Some("android" | "ios")) || ua_lower.contains("mobile");
+    let (floor_w, floor_h) = if is_mobile_ua { (320, 480) } else { (800, 600) };
+    let min_w = profile.geometry.max_width.max(floor_w);
+    let min_h = profile.geometry.max_height.max(floor_h);
     let screen_ok = match (s.screen_width, s.screen_height) {
         (Some(w), Some(h)) => w >= min_w && h >= min_h,
         _ => false,
@@ -926,6 +1168,8 @@ fn os_display(os: &str) -> &'static str {
     match os {
         "macos" => "macOS",
         "windows" => "Windows",
+        "android" => "Android",
+        "ios" => "iOS",
         _ => "Linux",
     }
 }
@@ -1134,7 +1378,11 @@ fn format_identity_accept_language(ident: &GeoIdentity) -> String {
 }
 
 fn detect_ua_os(ua_lower: &str) -> Option<&'static str> {
-    if ua_lower.contains("windows") {
+    if ua_lower.contains("iphone") || ua_lower.contains("ipad") || ua_lower.contains("ipod") {
+        Some("ios")
+    } else if ua_lower.contains("android") {
+        Some("android")
+    } else if ua_lower.contains("windows") {
         Some("windows")
     } else if ua_lower.contains("mac os x") || ua_lower.contains("macintosh") {
         Some("macos")
@@ -1182,8 +1430,8 @@ fn is_gpu_contradicting_os(target_os: &str, vendor_lower: &str, renderer_lower: 
     let gpu_d3d = renderer_lower.contains("direct3d") || renderer_lower.contains("d3d11");
     match target_os {
         "windows" => gpu_apple,
-        "macos" => gpu_d3d,
-        "linux" => gpu_apple || gpu_d3d,
+        "macos" | "ios" => gpu_d3d,
+        "linux" | "android" => gpu_apple || gpu_d3d,
         _ => false,
     }
 }
@@ -1209,6 +1457,13 @@ fn coherent_os_blueprint(target_os: &str) -> (&'static str, &'static str, &'stat
             "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)",
             1920,
             1080,
+        ),
+        "android" => (
+            "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
+            "Google Inc. (ARM)",
+            "ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)",
+            412,
+            915,
         ),
         _ => (
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
@@ -1357,5 +1612,132 @@ mod tests {
         let s = settings(None, Some("Asia/Tokyo"), Some("en-US,en;q=0.9"));
         let m = timezone_language_mismatch(&s).expect("mismatch");
         assert_eq!(m.suggested_accept_language, "ja-JP,ja");
+    }
+
+    #[test]
+    fn host_matched_premade_stack_scores_ready_with_zero_findings() {
+        let mut profile = Profile::new("mac-stack".into()).unwrap();
+        profile.geometry = hollow_core::WindowGeometry {
+            max_width: 1440,
+            max_height: 900,
+            min_width: Some(1440),
+            min_height: Some(900),
+        };
+        profile.settings = BrowserSettings {
+            headless: false,
+            hide_automation: true,
+            user_agent: Some(MAC_UA.into()),
+            accept_languages: Some("en-US,en;q=0.9".into()),
+            hardware_concurrency: Some(8),
+            device_memory: Some(8),
+            webgl_vendor: Some("Google Inc. (Apple)".into()),
+            webgl_renderer: Some(
+                "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)".into(),
+            ),
+            screen_width: Some(1440),
+            screen_height: Some(900),
+            canvas_noise: true,
+            audio_noise: true,
+            client_rects_noise: true,
+            media_devices_spoof: true,
+            noise_seed: Some(0x1234_5678_9ABC_DEF0),
+            ..BrowserSettings::default()
+        };
+
+        let findings = collect_profile_audit_findings(&profile, None, None, "macos");
+        assert!(
+            findings.is_empty(),
+            "expected zero findings for host-matched pre-made stack, got: {findings:?}"
+        );
+
+        let transport = evaluate_transport_alignment(&profile.settings, "macos");
+        assert_eq!(transport, TransportAlignment::AlignedOrUnprobed);
+        let geo = evaluate_geo_alignment(&profile, None, None);
+        assert_eq!(geo, GeoLocaleAlignment::Aligned);
+
+        let report = evaluate_coherence(&CoherenceInput {
+            has_proxy: false,
+            proxy_required: false,
+            observed_egress_ip: None,
+            transport_alignment: transport,
+            anonymizer_status: AnonymizerStatus::CleanOrUnprobed,
+            geo_locale_alignment: geo,
+            live_report: None,
+            static_fatal_count: 0,
+            static_warning_count: 0,
+            storage: hollow_validator::coherence::StorageForensics {
+                is_day_zero_cold: true,
+                ..Default::default()
+            },
+            workspace_collision: WorkspaceIpCollision::default(),
+            dbsc_cross_host_warning: false,
+            billing_geo_aligned: None,
+            recent_failed_attempts: None,
+            human_cadence_or_3ds: None,
+            card_term_override: None,
+            audit_findings: findings,
+            external_scores: Vec::new(),
+        });
+        assert_eq!(report.band, hollow_validator::coherence::CoherenceBand::Ready);
+        assert!(
+            report.score >= 75.0,
+            "expected Ready score >= 75.0 even on Day-0 cold without proxy, got {}",
+            report.score
+        );
+    }
+
+    #[test]
+    fn android_mobile_premade_stack_allows_mobile_screen_bounds_and_identifies_android() {
+        let mut profile = Profile::new("pixel-stack".into()).unwrap();
+        profile.geometry = hollow_core::WindowGeometry {
+            max_width: 412,
+            max_height: 915,
+            min_width: None,
+            min_height: None,
+        };
+        profile.settings = BrowserSettings {
+            headless: false,
+            hide_automation: true,
+            user_agent: Some(
+                "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36"
+                    .into(),
+            ),
+            accept_languages: Some("en-US,en;q=0.9".into()),
+            hardware_concurrency: Some(8),
+            device_memory: Some(8),
+            webgl_vendor: Some("Google Inc. (ARM)".into()),
+            webgl_renderer: Some("ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)".into()),
+            screen_width: Some(412),
+            screen_height: Some(915),
+            canvas_noise: true,
+            audio_noise: true,
+            client_rects_noise: true,
+            media_devices_spoof: true,
+            noise_seed: Some(0x9E37_79B9_7F4A_7C15),
+            ..BrowserSettings::default()
+        };
+
+        assert_eq!(
+            detect_ua_os(&profile.settings.user_agent.as_deref().unwrap().to_ascii_lowercase()),
+            Some("android")
+        );
+        let findings = collect_profile_audit_findings(&profile, None, None, "macos");
+        assert!(
+            !findings.iter().any(|f| f.id == "screen_bounds_incoherent"),
+            "mobile 412x915 screen should not trigger desktop 800x600 screen_bounds_incoherent: {findings:?}"
+        );
+        assert!(
+            !findings.iter().any(|f| f.id == "os_webgl_mismatch"),
+            "Android Mali ANGLE GPU should not trigger os_webgl_mismatch: {findings:?}"
+        );
+        let host_mismatch = findings
+            .iter()
+            .find(|f| f.id == "ua_host_os_mismatch")
+            .expect("expected cross-OS notice on macOS host");
+        assert!(
+            host_mismatch.detail.contains("Android"),
+            "expected Android label, got: {}",
+            host_mismatch.detail
+        );
     }
 }

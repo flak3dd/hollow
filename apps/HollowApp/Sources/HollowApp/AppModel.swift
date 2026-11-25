@@ -72,6 +72,7 @@ final class AppModel {
     private(set) var checkingFingerprint: Set<String> = []
     private(set) var coherenceReports: [String: CoherenceReport] = [:]
     private(set) var checkingCoherence: Set<String> = []
+    private(set) var checkingExternalCoherence: Set<String> = []
     private(set) var fixingCoherence: Set<String> = []
     /// The single finding being fixed, per profile, while `fixingCoherence` holds it.
     private(set) var fixingCoherenceFinding: [String: String] = [:]
@@ -555,9 +556,23 @@ final class AppModel {
             let trimmedHomepage = homepage.trimmingCharacters(in: .whitespacesAndNewlines)
             settings.homepage = trimmedHomepage.isEmpty ? nil : trimmedHomepage
         }
+        let attachedIdentity = identityId.flatMap { id in
+            identities.first(where: { $0.id == id })
+        }
+        if proxyId != nil && attachedIdentity == nil {
+            settings.autoAdjustFromProxyGeo = true
+        }
         var geometry = WindowGeometry(maxWidth: nil, maxHeight: nil, minWidth: nil, minHeight: nil)
         if let hardwarePreset {
-            hardwarePreset.apply(to: &settings, geometry: &geometry, enableNoise: false)
+            hardwarePreset.apply(
+                to: &settings,
+                geometry: &geometry,
+                enableNoise: true,
+                identity: attachedIdentity
+            )
+        } else if let attachedIdentity {
+            settings.timezone = attachedIdentity.timezone
+            settings.acceptLanguages = HardwareFootprintPreset.acceptLanguagesHeader(for: attachedIdentity)
         }
         let spec = ProfileSpec(
             name: finalName,
@@ -565,7 +580,8 @@ final class AppModel {
             geometry: (geometry.maxWidth == nil && geometry.maxHeight == nil) ? nil : geometry,
             settings: settings,
             proxyId: proxyId,
-            identityId: identityId
+            identityId: identityId,
+            proxyRequired: proxyId != nil ? true : nil
         )
         do {
             let created = try await api.createProfile(spec)
@@ -1125,15 +1141,34 @@ final class AppModel {
     }
 
     /// Runs the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit (works offline & live).
-    func auditCoherence(profileId: String) async {
+    /// Set `includeExternal: true` to run a live `amiunique.org` test inside the running profile's browser.
+    func auditCoherence(profileId: String, includeExternal: Bool = false) async {
         guard let api = server.api else { return }
-        checkingCoherence.insert(profileId)
-        defer { checkingCoherence.remove(profileId) }
+        if includeExternal {
+            checkingExternalCoherence.insert(profileId)
+        } else {
+            checkingCoherence.insert(profileId)
+        }
+        defer {
+            if includeExternal {
+                checkingExternalCoherence.remove(profileId)
+            } else {
+                checkingCoherence.remove(profileId)
+            }
+        }
         do {
-            coherenceReports[profileId] = try await api.coherenceAudit(profileId: profileId)
+            coherenceReports[profileId] = try await api.coherenceAudit(
+                profileId: profileId,
+                includeExternal: includeExternal
+            )
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            banner = Banner(level: .failure, text: "Could not run coherence audit: \(message)")
+            banner = Banner(
+                level: .failure,
+                text: includeExternal
+                    ? "Could not run AmIUnique.org check: \(message)"
+                    : "Could not run coherence audit: \(message)"
+            )
         }
     }
 

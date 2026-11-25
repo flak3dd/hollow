@@ -157,19 +157,40 @@ struct CreateProfileSheet: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 FieldRow(label: "Footprint") {
                                     Picker("Footprint", selection: $blueprintSelection) {
-                                        Text("Common crowd (recommended)").tag("random")
+                                        Text("Common crowd · \(HardwareFootprintPreset.hostPlatform) (recommended)").tag("random")
                                         Text("Host hardware (unmodified)").tag("host")
                                         Divider()
-                                        ForEach(HardwareFootprintPreset.all) { preset in
-                                            Text("\(preset.platform) · \(preset.name)").tag(preset.id)
+                                        Section("\(HardwareFootprintPreset.hostPlatform) — Host-matched (Highest Coherence)") {
+                                            ForEach(HardwareFootprintPreset.all.filter(\.isHostAligned)) { preset in
+                                                Text("\(preset.platform) · \(preset.name)").tag(preset.id)
+                                            }
+                                        }
+                                        Section("Cross-OS Stacks") {
+                                            ForEach(HardwareFootprintPreset.all.filter { !$0.isHostAligned }) { preset in
+                                                Text("\(preset.platform) · \(preset.name)").tag(preset.id)
+                                            }
                                         }
                                     }
                                     .labelsHidden()
                                     .tint(Palette.accent)
                                 }
-                                Text("You can review and change browser settings after creating the profile.")
-                                    .font(Typo.small)
-                                    .foregroundStyle(Palette.textDim)
+                                if let selectedPreset = HardwareFootprintPreset.byId(blueprintSelection),
+                                   !selectedPreset.isHostAligned {
+                                    HStack(alignment: .top, spacing: 7) {
+                                        Image(systemName: "exclamationmark.triangle.fill")
+                                            .font(.system(.caption))
+                                            .foregroundStyle(Palette.starting)
+                                        Text("Cross-OS stacks (\(selectedPreset.platform) on \(HardwareFootprintPreset.hostPlatform)) lower Coherence Gate G1 because your machine's TCP/IP stack stays \(HardwareFootprintPreset.hostPlatform). Choose a \(HardwareFootprintPreset.hostPlatform) stack for the highest score.")
+                                            .font(Typo.small)
+                                            .foregroundStyle(Palette.starting)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                } else {
+                                    Text("Applies a complete high-scoring stack: matching User-Agent, Client Hints, CPU/RAM, ANGLE WebGL GPU, screen geometry, automation concealment, and a persistent 64-bit entropy seed.")
+                                        .font(Typo.small)
+                                        .foregroundStyle(Palette.textDim)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                         }
                     }
@@ -239,7 +260,7 @@ struct CreateProfileSheet: View {
         case "random":
             HardwareFootprintPreset.randomCommon(for: selectedClaimedOs)
         default:
-            HardwareFootprintPreset.all.first { $0.id == blueprintSelection }
+            HardwareFootprintPreset.byId(blueprintSelection)
         }
         let created = await model.createProfile(
             name: name,

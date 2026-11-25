@@ -213,6 +213,510 @@ pub struct CoherenceAuditFinding {
     pub fix_action: Option<String>,
 }
 
+/// Stable identifier for the AmIUnique.org external fingerprint test source.
+pub const AMIUNIQUE_SOURCE: &str = "amiunique.org";
+/// Display label for AmIUnique.org.
+pub const AMIUNIQUE_LABEL: &str = "AmIUnique.org";
+/// Live test URL evaluated inside the profile's own proxied browser via CDP.
+pub const AMIUNIQUE_URL: &str = "https://amiunique.org/fingerprint";
+
+/// Lifecycle state of an external fingerprint / coherence test source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalScoreStatus {
+    /// External source completed and returned a parsed score/verdict.
+    Ok,
+    /// Source is available for this running profile, but has not been run yet.
+    NotRun,
+    /// Profile is stopped; launch it so the external test runs through its browser & proxy.
+    RequiresRunningBrowser,
+    /// External source timed out before returning a result.
+    Timeout,
+    /// External source failed or returned an unparseable response.
+    Error,
+}
+
+/// One attribute population ratio reported by an external test source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ExternalAttributeScore {
+    pub name: String,
+    pub value: String,
+    /// Share of observed browsers matching this attribute (`0.0..=100.0`).
+    pub similarity_pct: f64,
+    /// Category label (`"summary"`, `"rare"`, `"bot"`, `"header"`, `"js"`).
+    pub category: String,
+}
+
+/// Score and diagnostic verdict from an external fingerprint test source (such as `amiunique.org`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ExternalScoreResult {
+    /// Stable source key (e.g. `"amiunique.org"`).
+    pub source: String,
+    /// Human-readable name (e.g. `"AmIUnique.org"`).
+    pub label: String,
+    /// Endpoint URL checked by the profile's browser.
+    pub url: String,
+    pub status: ExternalScoreStatus,
+    /// Normalized 0–100 crowd-commonality & bot-hygiene score when `status == Ok`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+    /// Short verdict label (e.g. `"Unique"`, `"Almost unique"`, `"Not unique"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    /// Concise human-readable summary of the external verdict and key ratios.
+    pub summary: String,
+    /// Fingerprint digest returned by the external source, if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint_hash: Option<String>,
+    /// Exact matching fingerprints observed (`similarFpTotal` on AmIUnique).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similar_count: Option<u64>,
+    /// Total fingerprints in the source's dataset (`totalAll` on AmIUnique).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset_size: Option<u64>,
+    /// Exact-match share of dataset (`0.0..=100.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similarity_pct: Option<f64>,
+    /// Key summary attributes and notable rare attributes (`< 1%` similarity).
+    #[serde(default)]
+    pub highlights: Vec<ExternalAttributeScore>,
+    /// Automation / bot-detection signals flagged by the external source.
+    #[serde(default)]
+    pub bot_flags: Vec<String>,
+    /// End-to-end probe duration in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Unix epoch timestamp in milliseconds when the test completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at_epoch_ms: Option<u64>,
+}
+
+/// Placeholder entry indicating `amiunique.org` is wired as an external source
+/// and ready to run (or waiting for the profile browser to be launched).
+pub fn amiunique_placeholder(profile_running: bool) -> ExternalScoreResult {
+    if profile_running {
+        ExternalScoreResult {
+            source: AMIUNIQUE_SOURCE.into(),
+            label: AMIUNIQUE_LABEL.into(),
+            url: AMIUNIQUE_URL.into(),
+            status: ExternalScoreStatus::NotRun,
+            score: None,
+            verdict: None,
+            summary: "Ready — run AmIUnique.org check to evaluate this running profile through its own browser and proxy (~25–35s).".into(),
+            fingerprint_hash: None,
+            similar_count: None,
+            dataset_size: None,
+            similarity_pct: None,
+            highlights: Vec::new(),
+            bot_flags: Vec::new(),
+            duration_ms: None,
+            checked_at_epoch_ms: None,
+        }
+    } else {
+        ExternalScoreResult {
+            source: AMIUNIQUE_SOURCE.into(),
+            label: AMIUNIQUE_LABEL.into(),
+            url: AMIUNIQUE_URL.into(),
+            status: ExternalScoreStatus::RequiresRunningBrowser,
+            score: None,
+            verdict: None,
+            summary: "Launch this profile first so AmIUnique.org runs inside its isolated browser and proxy.".into(),
+            fingerprint_hash: None,
+            similar_count: None,
+            dataset_size: None,
+            similarity_pct: None,
+            highlights: Vec::new(),
+            bot_flags: Vec::new(),
+            duration_ms: None,
+            checked_at_epoch_ms: None,
+        }
+    }
+}
+
+/// Builds a failed or timed-out `amiunique.org` external score entry.
+pub fn amiunique_error(
+    status: ExternalScoreStatus,
+    reason: impl Into<String>,
+    duration_ms: Option<u64>,
+) -> ExternalScoreResult {
+    ExternalScoreResult {
+        source: AMIUNIQUE_SOURCE.into(),
+        label: AMIUNIQUE_LABEL.into(),
+        url: AMIUNIQUE_URL.into(),
+        status,
+        score: None,
+        verdict: None,
+        summary: reason.into(),
+        fingerprint_hash: None,
+        similar_count: None,
+        dataset_size: None,
+        similarity_pct: None,
+        highlights: Vec::new(),
+        bot_flags: Vec::new(),
+        duration_ms,
+        checked_at_epoch_ms: None,
+    }
+}
+
+/// Parses an AmIUnique.org response (either the structured `POST /api/fingerprints`
+/// / `window.$nuxt.$store.state.fingerprint.myFp` JSON payload, or the DOM fallback
+/// snapshot) into a normalized [`ExternalScoreResult`].
+pub fn parse_amiunique_payload(
+    payload: &serde_json::Value,
+    duration_ms: Option<u64>,
+    checked_at_epoch_ms: Option<u64>,
+) -> Result<ExternalScoreResult, String> {
+    if payload.get("kind").and_then(|v| v.as_str()) == Some("dom_fallback") {
+        return parse_amiunique_dom_fallback(payload, duration_ms, checked_at_epoch_ms);
+    }
+
+    let period_all = payload
+        .get("similarFingerprints")
+        .and_then(|s| s.get("0"))
+        .ok_or_else(|| "missing similarFingerprints[\"0\"] in AmIUnique payload".to_string())?;
+
+    let similar_count = period_all
+        .get("similarFpTotal")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| "missing similarFpTotal in AmIUnique payload".to_string())?;
+    let dataset_size = period_all
+        .get("totalAll")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| "missing totalAll in AmIUnique payload".to_string())?;
+
+    let similarity_ratio = if dataset_size > 0 {
+        (similar_count as f64 / dataset_size as f64).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let similarity_pct = round2(similarity_ratio * 100.0);
+
+    let verdict = if similar_count == 0 {
+        "Unique"
+    } else if similarity_ratio > 0.10 {
+        "Not unique"
+    } else {
+        "Almost unique"
+    };
+
+    let fp_hash = payload
+        .get("fpHashed")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let mut highlights = Vec::new();
+    let mut core_subscores: Vec<f64> = Vec::new();
+    let mut summary_parts: Vec<String> = Vec::new();
+
+    if let Some(summary_arr) = payload
+        .get("summary")
+        .and_then(|s| s.get("0"))
+        .and_then(|v| v.as_array())
+    {
+        for entry in summary_arr {
+            let attr = entry
+                .get("attribute")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let val = json_scalar_preview(entry.get("value"), 48);
+            let ratio = entry
+                .get("ratio")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            let pct = round2(ratio * 100.0);
+            let label = match attr {
+                "os" => "OS",
+                "browser" => "Browser",
+                "primary" => "Language",
+                "timezone" => "Timezone",
+                other => other,
+            };
+            core_subscores.push(amiunique_ratio_subscore(ratio));
+            summary_parts.push(format!("{label} {pct:.1}%"));
+            highlights.push(ExternalAttributeScore {
+                name: label.into(),
+                value: val,
+                similarity_pct: pct,
+                category: "summary".into(),
+            });
+        }
+    }
+
+    let mut bot_flags = Vec::new();
+    let mut rare_candidates: Vec<(f64, ExternalAttributeScore)> = Vec::new();
+
+    if let Some(attrs) = payload
+        .get("attributes")
+        .and_then(|a| a.get("0"))
+        .and_then(|v| v.as_array())
+    {
+        for entry in attrs {
+            let attr = entry
+                .get("attribute")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let raw_val = entry.get("value");
+            let ratio = entry
+                .get("ratio")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+
+            if matches!(
+                attr,
+                "webDriverValue" | "selenium" | "phantomJS" | "nightmareJS" | "sequentum"
+            ) && json_is_truthy_flag(raw_val)
+            {
+                bot_flags.push(format!("{attr}=true"));
+            }
+
+            if matches!(
+                attr,
+                "platform"
+                    | "webGLVendor"
+                    | "webGLRenderer"
+                    | "hardwareConcurrency"
+                    | "deviceMemory"
+                    | "screen_width"
+                    | "screen_height"
+                    | "accept-language"
+                    | "x-ssl-protocol"
+            ) {
+                core_subscores.push(amiunique_ratio_subscore(ratio));
+                if ratio < 0.01 {
+                    let pretty = match attr {
+                        "webGLVendor" => "WebGL vendor",
+                        "webGLRenderer" => "WebGL renderer",
+                        "hardwareConcurrency" => "CPU cores",
+                        "deviceMemory" => "Device RAM",
+                        "screen_width" => "Screen width",
+                        "screen_height" => "Screen height",
+                        "accept-language" => "Accept-Language",
+                        "x-ssl-protocol" => "TLS protocol",
+                        other => other,
+                    };
+                    rare_candidates.push((
+                        ratio,
+                        ExternalAttributeScore {
+                            name: pretty.into(),
+                            value: json_scalar_preview(raw_val, 64),
+                            similarity_pct: round2(ratio * 100.0),
+                            category: "rare".into(),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    rare_candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, item) in rare_candidates.into_iter().take(4) {
+        highlights.push(item);
+    }
+
+    let base_score = if core_subscores.is_empty() {
+        match verdict {
+            "Not unique" => 92.0,
+            "Almost unique" => 78.0,
+            _ => 62.0,
+        }
+    } else {
+        core_subscores.iter().sum::<f64>() / core_subscores.len() as f64
+    };
+    let crowd_bonus = match verdict {
+        "Not unique" => 10.0,
+        "Almost unique" => 5.0,
+        _ => 0.0,
+    };
+    let bot_penalty = (bot_flags.len() as f64) * 35.0;
+    let score = round1((base_score + crowd_bonus - bot_penalty).clamp(0.0, 100.0));
+
+    let dataset_fmt = format_with_commas(dataset_size);
+    let mut summary = if similar_count == 0 {
+        format!("Unique among {dataset_fmt} fingerprints")
+    } else {
+        let sim_fmt = format_with_commas(similar_count);
+        format!("{verdict}: {sim_fmt} of {dataset_fmt} fingerprints match ({similarity_pct:.2}%)")
+    };
+    if !summary_parts.is_empty() {
+        summary.push_str(&format!(" · {}", summary_parts.join(", ")));
+    }
+    if !bot_flags.is_empty() {
+        summary.push_str(&format!(" · Bot flags: {}", bot_flags.join(", ")));
+    }
+
+    Ok(ExternalScoreResult {
+        source: AMIUNIQUE_SOURCE.into(),
+        label: AMIUNIQUE_LABEL.into(),
+        url: AMIUNIQUE_URL.into(),
+        status: ExternalScoreStatus::Ok,
+        score: Some(score),
+        verdict: Some(verdict.into()),
+        summary,
+        fingerprint_hash: fp_hash,
+        similar_count: Some(similar_count),
+        dataset_size: Some(dataset_size),
+        similarity_pct: Some(similarity_pct),
+        highlights,
+        bot_flags,
+        duration_ms,
+        checked_at_epoch_ms,
+    })
+}
+
+fn parse_amiunique_dom_fallback(
+    payload: &serde_json::Value,
+    duration_ms: Option<u64>,
+    checked_at_epoch_ms: Option<u64>,
+) -> Result<ExternalScoreResult, String> {
+    let verdict_text = payload
+        .get("verdictText")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing verdictText in AmIUnique DOM fallback".to_string())?;
+    let lower = verdict_text.to_ascii_lowercase();
+    let verdict = if lower.starts_with("no!") {
+        "Not unique"
+    } else if lower.starts_with("almost!") || lower.contains("browsers out of") {
+        "Almost unique"
+    } else {
+        "Unique"
+    };
+
+    let mut highlights = Vec::new();
+    let mut subscores = Vec::new();
+    if let Some(cards) = payload.get("summaryCards").and_then(|v| v.as_array()) {
+        for card in cards {
+            let label = card
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .trim();
+            let value = card
+                .get("value")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .trim();
+            let pct_text = card
+                .get("pctText")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let pct = pct_text
+                .replace('%', "")
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(0.0)
+                .clamp(0.0, 100.0);
+            if !label.is_empty() {
+                subscores.push(amiunique_ratio_subscore(pct / 100.0));
+                highlights.push(ExternalAttributeScore {
+                    name: label.into(),
+                    value: value.into(),
+                    similarity_pct: round2(pct),
+                    category: "summary".into(),
+                });
+            }
+        }
+    }
+
+    let base = if subscores.is_empty() {
+        match verdict {
+            "Not unique" => 90.0,
+            "Almost unique" => 78.0,
+            _ => 64.0,
+        }
+    } else {
+        subscores.iter().sum::<f64>() / subscores.len() as f64
+    };
+    let bonus = match verdict {
+        "Not unique" => 10.0,
+        "Almost unique" => 5.0,
+        _ => 0.0,
+    };
+
+    Ok(ExternalScoreResult {
+        source: AMIUNIQUE_SOURCE.into(),
+        label: AMIUNIQUE_LABEL.into(),
+        url: AMIUNIQUE_URL.into(),
+        status: ExternalScoreStatus::Ok,
+        score: Some(round1((base + bonus).clamp(0.0, 100.0))),
+        verdict: Some(verdict.into()),
+        summary: verdict_text.to_string(),
+        fingerprint_hash: None,
+        similar_count: None,
+        dataset_size: None,
+        similarity_pct: None,
+        highlights,
+        bot_flags: Vec::new(),
+        duration_ms,
+        checked_at_epoch_ms,
+    })
+}
+
+fn amiunique_ratio_subscore(ratio: f64) -> f64 {
+    if ratio >= 0.10 {
+        100.0
+    } else if ratio >= 0.02 {
+        86.0
+    } else if ratio >= 0.005 {
+        72.0
+    } else if ratio >= 0.001 {
+        56.0
+    } else if ratio > 0.0 {
+        38.0
+    } else {
+        22.0
+    }
+}
+
+fn json_is_truthy_flag(v: Option<&serde_json::Value>) -> bool {
+    match v {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::String(s)) => {
+            matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "1")
+        }
+        Some(serde_json::Value::Number(n)) => n.as_i64().is_some_and(|x| x > 0),
+        _ => false,
+    }
+}
+
+fn json_scalar_preview(v: Option<&serde_json::Value>, max_chars: usize) -> String {
+    let raw = match v {
+        Some(serde_json::Value::String(s)) => s.trim().to_string(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::Bool(b)) => b.to_string(),
+        Some(other) => other.to_string(),
+        None => "—".to_string(),
+    };
+    if raw.chars().count() <= max_chars {
+        raw
+    } else {
+        let truncated: String = raw.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{truncated}…")
+    }
+}
+
+fn format_with_commas(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (idx, ch) in s.chars().enumerate() {
+        let rem = s.len() - idx;
+        if idx > 0 && rem % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
 /// Complete input to the pure [`evaluate_coherence`] scorer.
 #[derive(Debug, Clone, Default)]
 pub struct CoherenceInput {
@@ -246,6 +750,8 @@ pub struct CoherenceInput {
     pub card_term_override: Option<f64>,
     /// Structured static/hygiene findings gathered before scoring.
     pub audit_findings: Vec<CoherenceAuditFinding>,
+    /// External fingerprint/coherence test score sources (e.g. `amiunique.org`).
+    pub external_scores: Vec<ExternalScoreResult>,
 }
 
 /// Complete output of the 4-Pillar, 10-Gate Multiplicative Coherence Engine.
@@ -276,6 +782,9 @@ pub struct CoherenceReport {
     /// Concise, human-readable executive audit report summarizing score, issues, and fixes.
     #[serde(default)]
     pub short_report: String,
+    /// External test score sources (e.g. `amiunique.org`) evaluated alongside the local engine.
+    #[serde(default)]
+    pub external_scores: Vec<ExternalScoreResult>,
 }
 
 /// Identifies whether a cookie name belongs to a known WAF / bot-management clearance system.
@@ -851,6 +1360,27 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
         }
     }
 
+    for ext in &input.external_scores {
+        if ext.status == ExternalScoreStatus::Ok && !ext.bot_flags.is_empty() {
+            let fid = format!("external_{}_bot_flags", ext.source.replace('.', "_"));
+            if seen_ids.insert(fid.clone()) {
+                audit_findings.push(CoherenceAuditFinding {
+                    id: fid,
+                    category: "browser".into(),
+                    severity: "warning".into(),
+                    title: format!("{}: automation markers detected", ext.label),
+                    detail: format!(
+                        "{} flagged automation attributes: {}.",
+                        ext.label,
+                        ext.bot_flags.join(", ")
+                    ),
+                    auto_fixable: false,
+                    fix_action: None,
+                });
+            }
+        }
+    }
+
     audit_findings.sort_by_key(|f| match f.severity.as_str() {
         "fatal" => 0u8,
         "warning" => 1u8,
@@ -865,6 +1395,7 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
         &audit_findings,
         auto_fixable_count,
         input.live_report.is_some(),
+        &input.external_scores,
     );
 
     CoherenceReport {
@@ -889,6 +1420,7 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
         audit_findings,
         auto_fixable_count,
         short_report,
+        external_scores: input.external_scores.clone(),
     }
 }
 
@@ -899,6 +1431,7 @@ fn build_short_report(
     findings: &[CoherenceAuditFinding],
     auto_fixable_count: usize,
     live_cdp: bool,
+    external_scores: &[ExternalScoreResult],
 ) -> String {
     let band_label = match band {
         CoherenceBand::Ready => "READY",
@@ -921,41 +1454,55 @@ fn build_short_report(
     let fatal_count = findings.iter().filter(|f| f.severity == "fatal").count();
     let warn_count = findings.iter().filter(|f| f.severity == "warning").count();
 
-    if findings.is_empty() && veto_gates == 0 && caution_gates == 0 {
-        return format!(
+    let mut summary = if findings.is_empty() && veto_gates == 0 && caution_gates == 0 {
+        format!(
             "{score:.1}/100 ({band_label} · {mode}) — All 10 coherence gates passed with no configuration or hygiene contradictions detected."
+        )
+    } else {
+        // Say why the band is what it is, so a VETO band never sits next to
+        // "0 veto gates" without explanation: the band comes from the score.
+        let vetoed: Vec<&str> = gates
+            .iter()
+            .filter(|g| g.status == GateStatus::Veto)
+            .map(|g| g.id.as_str())
+            .collect();
+        let why = match (band, veto_gates) {
+            (_, n) if n > 0 => format!("vetoed by {}", vetoed.join(", ")),
+            (CoherenceBand::Veto, _) => {
+                "score under 50 from combined penalties; no single gate vetoed".to_string()
+            }
+            (CoherenceBand::Caution, _) => {
+                "score under 75 from combined penalties; no gate vetoed".to_string()
+            }
+            (CoherenceBand::Ready, _) => "no gate vetoed".to_string(),
+        };
+        let mut s = format!(
+            "{score:.1}/100 ({band_label} · {mode}) — {why}. {fatal_count} fatal, {warn_count} warning finding(s); {veto_gates} veto and {caution_gates} caution gate(s)."
         );
+        let top_titles: Vec<&str> = findings.iter().take(3).map(|f| f.title.as_str()).collect();
+        if !top_titles.is_empty() {
+            s.push_str(&format!(" Top issues: {}.", top_titles.join("; ")));
+        }
+        if auto_fixable_count > 0 {
+            s.push_str(&format!(
+                " {auto_fixable_count} issue(s) can be repaired automatically with Quick Fix."
+            ));
+        }
+        s
+    };
+
+    for ext in external_scores {
+        if ext.status == ExternalScoreStatus::Ok {
+            if let Some(ext_score) = ext.score {
+                let v = ext.verdict.as_deref().unwrap_or("Checked");
+                summary.push_str(&format!(
+                    " External ({}): {ext_score:.1}/100 ({v}).",
+                    ext.source
+                ));
+            }
+        }
     }
 
-    // Say why the band is what it is, so a VETO band never sits next to
-    // "0 veto gates" without explanation: the band comes from the score.
-    let vetoed: Vec<&str> = gates
-        .iter()
-        .filter(|g| g.status == GateStatus::Veto)
-        .map(|g| g.id.as_str())
-        .collect();
-    let why = match (band, veto_gates) {
-        (_, n) if n > 0 => format!("vetoed by {}", vetoed.join(", ")),
-        (CoherenceBand::Veto, _) => {
-            "score under 50 from combined penalties; no single gate vetoed".to_string()
-        }
-        (CoherenceBand::Caution, _) => {
-            "score under 75 from combined penalties; no gate vetoed".to_string()
-        }
-        (CoherenceBand::Ready, _) => "no gate vetoed".to_string(),
-    };
-    let mut summary = format!(
-        "{score:.1}/100 ({band_label} · {mode}) — {why}. {fatal_count} fatal, {warn_count} warning finding(s); {veto_gates} veto and {caution_gates} caution gate(s)."
-    );
-    let top_titles: Vec<&str> = findings.iter().take(3).map(|f| f.title.as_str()).collect();
-    if !top_titles.is_empty() {
-        summary.push_str(&format!(" Top issues: {}.", top_titles.join("; ")));
-    }
-    if auto_fixable_count > 0 {
-        summary.push_str(&format!(
-            " {auto_fixable_count} issue(s) can be repaired automatically with Quick Fix."
-        ));
-    }
     summary
 }
 
@@ -1498,5 +2045,113 @@ mod tests {
         );
         assert_eq!(waf_clearance_vendor("session_id"), None);
         assert_eq!(waf_clearance_vendor("auth_token"), None);
+    }
+
+    #[test]
+    fn parse_amiunique_nuxt_payload_computes_score_highlights_and_bot_flags() {
+        let payload = serde_json::json!({
+            "kind": "nuxt_store",
+            "fpHashed": "e81cc2abae7fbf40189acda8af5565942f841d53",
+            "similarFingerprints": {
+                "0": { "total": 0, "similarFpTotal": 0, "sameCookieTotal": 0, "totalAll": 5728898 }
+            },
+            "summary": {
+                "0": [
+                    { "attribute": "os", "value": "mac os", "cpt": 628888, "ratio": 0.1098 },
+                    { "attribute": "browser", "value": "chrome", "cpt": 2767295, "ratio": 0.4830 },
+                    { "attribute": "primary", "value": "en", "cpt": 3783145, "ratio": 0.6604 },
+                    { "attribute": "timezone", "value": "-660", "cpt": 25021, "ratio": 0.0044 }
+                ]
+            },
+            "attributes": {
+                "0": [
+                    { "attribute": "platform", "value": "MacIntel", "ratio": 0.1060 },
+                    { "attribute": "webGLVendor", "value": "Google Inc. (Apple)", "ratio": 0.0520 },
+                    { "attribute": "webGLRenderer", "value": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro)", "ratio": 0.0031 },
+                    { "attribute": "webDriverValue", "value": "false", "ratio": 0.99 }
+                ]
+            }
+        });
+
+        let parsed = parse_amiunique_payload(&payload, Some(18_420), Some(1_700_000_000_000))
+            .expect("valid amiunique payload");
+        assert_eq!(parsed.source, AMIUNIQUE_SOURCE);
+        assert_eq!(parsed.status, ExternalScoreStatus::Ok);
+        assert_eq!(parsed.verdict.as_deref(), Some("Unique"));
+        assert_eq!(parsed.similar_count, Some(0));
+        assert_eq!(parsed.dataset_size, Some(5_728_898));
+        assert_eq!(parsed.similarity_pct, Some(0.0));
+        assert!(parsed.bot_flags.is_empty());
+        assert!(parsed.score.unwrap() >= 70.0, "got {:?}", parsed.score);
+        assert!(parsed.summary.contains("5,728,898"));
+        assert!(parsed.highlights.iter().any(|h| h.name == "Browser" && h.category == "summary"));
+        assert!(parsed.highlights.iter().any(|h| h.name == "WebGL renderer" && h.category == "rare"));
+
+        // Fold into CoherenceReport and confirm short_report mentions amiunique.org.
+        let report = evaluate_coherence(&CoherenceInput {
+            has_proxy: true,
+            proxy_required: true,
+            observed_egress_ip: Some("203.0.113.10".into()),
+            storage: aged_storage(),
+            external_scores: vec![parsed],
+            ..Default::default()
+        });
+        assert_eq!(report.external_scores.len(), 1);
+        assert!(
+            report.short_report.contains("External (amiunique.org):"),
+            "{}",
+            report.short_report
+        );
+    }
+
+    #[test]
+    fn amiunique_bot_flags_penalize_external_score_and_surface_finding() {
+        let payload = serde_json::json!({
+            "similarFingerprints": {
+                "0": { "total": 12, "similarFpTotal": 12, "sameCookieTotal": 0, "totalAll": 1000 }
+            },
+            "summary": {
+                "0": [
+                    { "attribute": "os", "value": "linux", "ratio": 0.12 },
+                    { "attribute": "browser", "value": "chrome", "ratio": 0.45 }
+                ]
+            },
+            "attributes": {
+                "0": [
+                    { "attribute": "webDriverValue", "value": true, "ratio": 0.002 },
+                    { "attribute": "selenium", "value": "true", "ratio": 0.0001 }
+                ]
+            }
+        });
+        let parsed = parse_amiunique_payload(&payload, None, None).unwrap();
+        assert_eq!(parsed.verdict.as_deref(), Some("Almost unique"));
+        assert_eq!(parsed.bot_flags.len(), 2);
+        assert!(parsed.score.unwrap() <= 40.0, "got {:?}", parsed.score);
+
+        let report = evaluate_coherence(&CoherenceInput {
+            external_scores: vec![parsed],
+            ..Default::default()
+        });
+        assert!(report
+            .audit_findings
+            .iter()
+            .any(|f| f.id == "external_amiunique_org_bot_flags"));
+    }
+
+    #[test]
+    fn parse_amiunique_dom_fallback_extracts_verdict_and_summary() {
+        let payload = serde_json::json!({
+            "kind": "dom_fallback",
+            "verdictText": "No! 800000 browsers out of the 5000000 observed browsers have exactly the same fingerprint as yours (16.00 %).",
+            "summaryCards": [
+                { "label": "Operating system", "value": "Windows", "pctText": "42.50 %" },
+                { "label": "Web browser", "value": "Chrome", "pctText": "51.10 %" }
+            ]
+        });
+        let parsed = parse_amiunique_payload(&payload, Some(12_000), None).unwrap();
+        assert_eq!(parsed.status, ExternalScoreStatus::Ok);
+        assert_eq!(parsed.verdict.as_deref(), Some("Not unique"));
+        assert_eq!(parsed.score, Some(100.0));
+        assert_eq!(parsed.highlights.len(), 2);
     }
 }

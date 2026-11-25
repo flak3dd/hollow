@@ -423,17 +423,24 @@ impl Toolset {
     /// Runs the profile's Checks: the 4-pillar, 10-gate coherence audit.
     ///
     /// Works on a stopped profile (offline settings and on-disk storage) and
-    /// folds in live browser findings when it is running. Same report as
+    /// folds in live browser findings when it is running. Pass
+    /// `include_external: true` on a running profile to also run a live
+    /// `amiunique.org` test inside the profile's browser. Same report as
     /// `GET /profiles/{id}/coherence`. A diagnostic score, not a guarantee.
     #[tool]
     pub async fn coherence_profile(
         &self,
-        Parameters(args): Parameters<ByProfileId>,
+        Parameters(args): Parameters<CoherenceProfileArgs>,
     ) -> Result<CallToolResult, McpError> {
         let id = profile_id(&args.id)?;
-        let report = crate::fingerprint::audit_coherence(&self.service, &self.launcher, &id)
-            .await
-            .map_err(lookup)?;
+        let report = crate::fingerprint::audit_coherence_with_options(
+            &self.service,
+            &self.launcher,
+            &id,
+            args.include_external.unwrap_or(false),
+        )
+        .await
+        .map_err(lookup)?;
         ok(json!(report))
     }
 
@@ -1304,6 +1311,17 @@ pub struct ByProfile {
 pub struct ByProfileId {
     /// The profile's id, as returned by `list_profiles`.
     pub id: String,
+}
+
+/// Arguments for `coherence_profile`.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct CoherenceProfileArgs {
+    /// The profile's id, as returned by `list_profiles`.
+    pub id: String,
+    /// When true and the profile is running, also run a live `amiunique.org`
+    /// external fingerprint test inside a temporary tab of the profile's browser.
+    #[serde(default)]
+    pub include_external: Option<bool>,
 }
 
 /// One Checks finding on one profile.
@@ -2194,7 +2212,10 @@ mod launch_tool_tests {
         let id = profile.id.to_string();
 
         let report = t
-            .coherence_profile(Parameters(ByProfileId { id: id.clone() }))
+            .coherence_profile(Parameters(CoherenceProfileArgs {
+                id: id.clone(),
+                include_external: None,
+            }))
             .await
             .unwrap()
             .structured_content

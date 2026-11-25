@@ -1323,6 +1323,79 @@ struct WireContractTests {
         #expect(report.liveCdpIncluded == true)
         #expect(report.auditFindings.isEmpty)
         #expect(report.autoFixableCount == 0)
+        #expect(report.externalScores.isEmpty)
+
+        // With external_scores populated (amiunique.org)
+        let extJson = Data(#"""
+        {
+          "score": 88.5,
+          "band": "ready",
+          "pillars": {
+            "ip_network": 92.0,
+            "transport_wire": 88.0,
+            "browser_hardware": 96.0,
+            "storage_maturity": 78.0,
+            "additive_baseline": 88.5
+          },
+          "gate_product": 1.0,
+          "gates": [],
+          "card_term": 1.0,
+          "storage": {
+            "cookies_db_found": false,
+            "total_cookies": 0,
+            "distinct_hosts": 0,
+            "cookie_age_span_hours": 0.0,
+            "updated_cookie_count": 0,
+            "partitioned_cookie_count": 0,
+            "v20_abe_cookie_count": 0,
+            "cookie_robot_burst_detected": false,
+            "local_storage_present": false,
+            "indexed_db_present": false,
+            "storage_decoupled": false,
+            "waf_tokens": [],
+            "is_day_zero_cold": true
+          },
+          "workspace_collision": {
+            "shared_endpoint": null,
+            "colliding_profiles": [],
+            "is_cgnat": false
+          },
+          "live_cdp_included": true,
+          "disclaimer": "Diagnostic score only.",
+          "external_scores": [
+            {
+              "source": "amiunique.org",
+              "label": "AmIUnique.org",
+              "url": "https://amiunique.org/fingerprint",
+              "status": "ok",
+              "score": 84.3,
+              "verdict": "Unique",
+              "summary": "Unique among 5,728,898 fingerprints · OS 11.0%, Browser 48.3%",
+              "fingerprint_hash": "e81cc2abae7fbf40",
+              "similar_count": 0,
+              "dataset_size": 5728898,
+              "similarity_pct": 0.0,
+              "highlights": [
+                {"name": "OS", "value": "mac os", "similarity_pct": 10.98, "category": "summary"},
+                {"name": "Browser", "value": "chrome", "similarity_pct": 48.30, "category": "summary"}
+              ],
+              "bot_flags": [],
+              "duration_ms": 24100,
+              "checked_at_epoch_ms": 1700000000000
+            }
+          ]
+        }
+        """#.utf8)
+        let extReport = try decoder.decode(CoherenceReport.self, from: extJson)
+        #expect(extReport.externalScores.count == 1)
+        let ami = extReport.externalScores[0]
+        #expect(ami.source == "amiunique.org")
+        #expect(ami.status == .ok)
+        #expect(ami.score == 84.3)
+        #expect(ami.verdict == "Unique")
+        #expect(ami.datasetSize == 5_728_898)
+        #expect(ami.highlights.count == 2)
+        #expect(ami.botFlags.isEmpty)
     }
 
     @Test("CoherenceFixResult decodes short_report, audit_findings, and before/after scores")
@@ -1483,6 +1556,86 @@ struct WireContractTests {
         draft.preserveStoredCredentials = false
         #expect(draft.clearsStoredCredentials)
         #expect(draft.input?.preserveCredentials == false)
+    }
+
+    @Test("Pre-made hardware & UA stacks enforce full Coherence settings, host-first ordering, and geo alignment")
+    func premadeStacksAlwaysProduceCoherentHighScoringSettings() throws {
+        // Host-matched presets come first in UserAgentPreset.all and every entry links to HardwareFootprintPreset.catalog.
+        #expect(UserAgentPreset.all.first?.isHostAligned == true)
+        for uaPreset in UserAgentPreset.all {
+            #expect(HardwareFootprintPreset.byId(uaPreset.footprint.id) != nil, "UA preset \(uaPreset.id) should reference catalog id \(uaPreset.footprint.id)")
+        }
+
+        // Applying ANY catalog preset onto a degraded profile repairs automation, headless, RAM/cores, WebGL, noise, seed, and clamps geometry.
+        for preset in HardwareFootprintPreset.catalog {
+            var settings = BrowserSettings.default
+            settings.headless = true
+            settings.hideAutomation = false
+            settings.deviceMemory = 32
+            settings.hardwareConcurrency = 1
+            settings.noiseSeed = nil
+            var geometry = WindowGeometry(maxWidth: 1920, maxHeight: 1080, minWidth: 1920, minHeight: 1080)
+
+            preset.apply(to: &settings, geometry: &geometry)
+
+            #expect(!settings.headless)
+            #expect(settings.hideAutomation)
+            #expect((2...64).contains(settings.hardwareConcurrency ?? 0))
+            #expect([1, 2, 4, 8].contains(settings.deviceMemory ?? 0))
+            #expect(!(settings.webglVendor ?? "").isEmpty)
+            #expect(!(settings.webglRenderer ?? "").isEmpty)
+            #expect(settings.canvasNoise && settings.audioNoise && settings.clientRectsNoise && settings.mediaDevicesSpoof)
+            #expect(settings.noiseSeed != nil)
+            #expect(geometry.maxWidth == preset.windowWidth)
+            #expect(geometry.maxHeight == preset.windowHeight)
+            #expect((geometry.minWidth ?? 0) <= preset.windowWidth)
+            #expect((geometry.minHeight ?? 0) <= preset.windowHeight)
+            #expect(HardwareFootprintPreset.matching(settings: settings) != nil)
+        }
+
+        // Even with enableNoise == false, noiseSeed is populated so entropy_defenses_incomplete never fires from nil seed.
+        let macPreset = try #require(HardwareFootprintPreset.byId("macos-m2-air"))
+        var lowNoise = BrowserSettings.default
+        var geom = WindowGeometry(maxWidth: nil, maxHeight: nil, minWidth: nil, minHeight: nil)
+        macPreset.apply(to: &lowNoise, geometry: &geom, enableNoise: false)
+        #expect(lowNoise.noiseSeed != nil)
+        #expect(lowNoise.mediaDevicesSpoof)
+
+        // Non-US timezone derives a matching Accept-Language rather than stamping en-US, and repairs stale default en-US.
+        var tokyoSettings = BrowserSettings.default
+        tokyoSettings.timezone = "Asia/Tokyo"
+        tokyoSettings.acceptLanguages = nil
+        macPreset.apply(to: &tokyoSettings, geometry: &geom)
+        #expect(tokyoSettings.acceptLanguages == "ja-JP,ja;q=0.9")
+
+        var berlinStale = BrowserSettings.default
+        berlinStale.timezone = "Europe/Berlin"
+        berlinStale.acceptLanguages = "en-US,en;q=0.9"
+        macPreset.apply(to: &berlinStale, geometry: &geom)
+        #expect(berlinStale.acceptLanguages == "de-DE,de;q=0.9")
+
+        // Proxy geo auto-sync leaves acceptLanguages unset when timezone is nil.
+        var proxyGeo = BrowserSettings.default
+        proxyGeo.autoAdjustFromProxyGeo = true
+        macPreset.apply(to: &proxyGeo, geometry: &geom)
+        #expect(proxyGeo.acceptLanguages == nil)
+
+        // Attached GeoIdentity syncs both timezone and Accept-Language.
+        let berlinIdentity = GeoIdentity(
+            id: "id-berlin",
+            timezone: "Europe/Berlin",
+            timezoneOffsetMinutes: 60,
+            language: "de-DE",
+            languages: ["de-DE", "de"],
+            latitude: 52.52,
+            longitude: 13.40,
+            accuracyMetres: 50,
+            claimedOs: .macos
+        )
+        var identitySettings = BrowserSettings.default
+        macPreset.apply(to: &identitySettings, geometry: &geom, identity: berlinIdentity)
+        #expect(identitySettings.timezone == "Europe/Berlin")
+        #expect(identitySettings.acceptLanguages == "de-DE,de;q=0.9")
     }
 
 }

@@ -138,6 +138,9 @@ struct Tracked {
     /// CDP attach budget for this instance (freshly branded copies need extra
     /// time for first-launch macOS code-signature verification).
     attach_timeout: Duration,
+    /// Session-scoped external test score results (e.g. `amiunique.org`), cleared
+    /// automatically when this browser instance stops.
+    external_scores: Vec<hollow_validator::coherence::ExternalScoreResult>,
 }
 
 /// RAII guard serializing per-profile `Starting` / `Stopping` transitions
@@ -871,6 +874,7 @@ impl Launcher {
                 _watch: watch,
                 _lease: lease,
                 attach_timeout,
+                external_scores: Vec::new(),
             },
         );
 
@@ -1245,6 +1249,40 @@ impl Launcher {
             return None;
         }
         record.debug_port
+    }
+
+    /// Returns cached external coherence test scores (e.g. `amiunique.org`)
+    /// recorded during the profile's current running browser session.
+    pub async fn cached_external_scores(
+        &self,
+        id: &ProfileId,
+    ) -> Vec<hollow_validator::coherence::ExternalScoreResult> {
+        self.running
+            .lock()
+            .await
+            .get(id)
+            .map(|t| t.external_scores.clone())
+            .unwrap_or_default()
+    }
+
+    /// Upserts an external coherence test score (keyed by `source`) for a
+    /// running profile session. Dropped automatically when the profile stops.
+    pub async fn store_external_score(
+        &self,
+        id: &ProfileId,
+        result: hollow_validator::coherence::ExternalScoreResult,
+    ) {
+        if let Some(tracked) = self.running.lock().await.get_mut(id) {
+            if let Some(existing) = tracked
+                .external_scores
+                .iter_mut()
+                .find(|e| e.source == result.source)
+            {
+                *existing = result;
+            } else {
+                tracked.external_scores.push(result);
+            }
+        }
     }
 
     /// CDP attach timeout configured for a live instance (longer when its

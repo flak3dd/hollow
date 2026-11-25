@@ -351,11 +351,177 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
     let windowWidth: Int
     let windowHeight: Int
 
+    /// The operating system family of the local host (`"macOS"`, `"Windows"`, or `"Linux"`).
+    /// Matching the host OS avoids Gate G1 transport/OS mismatches and yields the highest
+    /// Coherence score.
+    static var hostPlatform: String {
+        #if os(macOS)
+        "macOS"
+        #elseif os(Windows)
+        "Windows"
+        #else
+        "Linux"
+        #endif
+    }
+
+    /// True when this preset claims the same OS family as the machine running Hollow.
+    var isHostAligned: Bool {
+        platform.caseInsensitiveCompare(Self.hostPlatform) == .orderedSame
+    }
+
+    /// Look up any preset across featured blueprints and the crowd-blending pool.
+    static func byId(_ id: String) -> HardwareFootprintPreset? {
+        catalog.first { $0.id == id }
+    }
+
+    /// Matches the profile's current settings against the full catalog (featured + crowd pool)
+    /// so any applied User-Agent preset, randomized crowd preset, or blueprint resolves back
+    /// to its exact stack entry instead of falling back to "Custom".
+    static func matching(settings: BrowserSettings) -> HardwareFootprintPreset? {
+        guard let ua = settings.userAgent, !ua.isEmpty else { return nil }
+        let renderer = settings.webglRenderer
+        let cores = settings.hardwareConcurrency
+        let width = settings.screenWidth
+        let height = settings.screenHeight
+        for preset in catalog {
+            if preset.userAgent == ua
+                && renderer == preset.webglRenderer
+                && cores == preset.hardwareConcurrency
+                && width == preset.windowWidth
+                && height == preset.windowHeight {
+                return preset
+            }
+        }
+        for preset in catalog {
+            if preset.userAgent == ua
+                && renderer == preset.webglRenderer
+                && cores == preset.hardwareConcurrency {
+                return preset
+            }
+        }
+        return nil
+    }
+
+    /// Formats a `GeoIdentity`'s language list into a weighted `Accept-Language` header
+    /// matching the backend's `format_identity_accept_language`.
+    static func acceptLanguagesHeader(for identity: GeoIdentity) -> String {
+        if identity.languages.isEmpty {
+            return identity.language
+        }
+        return identity.languages.enumerated().map { idx, lang in
+            if idx == 0 { return lang }
+            let q = max(1, 10 - idx)
+            return "\(lang);q=0.\(q)"
+        }.joined(separator: ",")
+    }
+
+    /// Maps an explicit IANA timezone to a coherent default `Accept-Language` header so
+    /// applying a pre-made hardware stack never injects `en-US` onto a non-US timezone.
+    static func defaultAcceptLanguages(forTimezone timezone: String) -> String? {
+        let tz = timezone.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !tz.isEmpty else { return nil }
+        let table: [String: String] = [
+            "America/New_York": "en-US,en;q=0.9",
+            "America/Chicago": "en-US,en;q=0.9",
+            "America/Denver": "en-US,en;q=0.9",
+            "America/Phoenix": "en-US,en;q=0.9",
+            "America/Los_Angeles": "en-US,en;q=0.9",
+            "America/Anchorage": "en-US,en;q=0.9",
+            "America/Detroit": "en-US,en;q=0.9",
+            "America/Indiana/Indianapolis": "en-US,en;q=0.9",
+            "Pacific/Honolulu": "en-US,en;q=0.9",
+            "America/Toronto": "en-CA,en;q=0.9",
+            "America/Montreal": "fr-CA,fr;q=0.9,en;q=0.8",
+            "America/Vancouver": "en-CA,en;q=0.9",
+            "America/Edmonton": "en-CA,en;q=0.9",
+            "America/Winnipeg": "en-CA,en;q=0.9",
+            "America/Halifax": "en-CA,en;q=0.9",
+            "America/Mexico_City": "es-MX,es;q=0.9",
+            "America/Monterrey": "es-MX,es;q=0.9",
+            "America/Tijuana": "es-MX,es;q=0.9",
+            "America/Cancun": "es-MX,es;q=0.9",
+            "America/Sao_Paulo": "pt-BR,pt;q=0.9",
+            "America/Argentina/Buenos_Aires": "es-AR,es;q=0.9",
+            "America/Bogota": "es-CO,es;q=0.9",
+            "America/Lima": "es-PE,es;q=0.9",
+            "America/Santiago": "es-CL,es;q=0.9",
+            "America/Caracas": "es-VE,es;q=0.9",
+            "Europe/London": "en-GB,en;q=0.9",
+            "Europe/Dublin": "en-IE,en;q=0.9",
+            "Europe/Berlin": "de-DE,de;q=0.9",
+            "Europe/Vienna": "de-AT,de;q=0.9",
+            "Europe/Zurich": "de-CH,de;q=0.9",
+            "Europe/Paris": "fr-FR,fr;q=0.9",
+            "Europe/Brussels": "nl-BE,nl;q=0.9,fr;q=0.8",
+            "Europe/Amsterdam": "nl-NL,nl;q=0.9",
+            "Europe/Luxembourg": "fr-LU,fr;q=0.9,de;q=0.8",
+            "Europe/Madrid": "es-ES,es;q=0.9",
+            "Europe/Lisbon": "pt-PT,pt;q=0.9",
+            "Europe/Rome": "it-IT,it;q=0.9",
+            "Europe/Stockholm": "sv-SE,sv;q=0.9",
+            "Europe/Oslo": "nb-NO,nb;q=0.9",
+            "Europe/Copenhagen": "da-DK,da;q=0.9",
+            "Europe/Helsinki": "fi-FI,fi;q=0.9",
+            "Europe/Warsaw": "pl-PL,pl;q=0.9",
+            "Europe/Prague": "cs-CZ,cs;q=0.9",
+            "Europe/Budapest": "hu-HU,hu;q=0.9",
+            "Europe/Bucharest": "ro-RO,ro;q=0.9",
+            "Europe/Athens": "el-GR,el;q=0.9",
+            "Europe/Istanbul": "tr-TR,tr;q=0.9",
+            "Europe/Kyiv": "uk-UA,uk;q=0.9",
+            "Europe/Kiev": "uk-UA,uk;q=0.9",
+            "Europe/Moscow": "ru-RU,ru;q=0.9",
+            "Europe/Sofia": "bg-BG,bg;q=0.9",
+            "Europe/Belgrade": "sr-RS,sr;q=0.9",
+            "Europe/Zagreb": "hr-HR,hr;q=0.9",
+            "Asia/Tokyo": "ja-JP,ja;q=0.9",
+            "Asia/Seoul": "ko-KR,ko;q=0.9",
+            "Asia/Shanghai": "zh-CN,zh;q=0.9",
+            "Asia/Hong_Kong": "zh-HK,zh;q=0.9,en;q=0.8",
+            "Asia/Taipei": "zh-TW,zh;q=0.9",
+            "Asia/Singapore": "en-SG,en;q=0.9",
+            "Asia/Kolkata": "en-IN,en;q=0.9,hi;q=0.8",
+            "Asia/Calcutta": "en-IN,en;q=0.9,hi;q=0.8",
+            "Asia/Dubai": "ar-AE,ar;q=0.9,en;q=0.8",
+            "Asia/Riyadh": "ar-SA,ar;q=0.9",
+            "Asia/Jerusalem": "he-IL,he;q=0.9",
+            "Asia/Bangkok": "th-TH,th;q=0.9",
+            "Asia/Jakarta": "id-ID,id;q=0.9",
+            "Asia/Manila": "en-PH,en;q=0.9",
+            "Asia/Ho_Chi_Minh": "vi-VN,vi;q=0.9",
+            "Asia/Kuala_Lumpur": "ms-MY,ms;q=0.9,en;q=0.8",
+            "Asia/Karachi": "ur-PK,ur;q=0.9,en;q=0.8",
+            "Australia/Sydney": "en-AU,en;q=0.9",
+            "Australia/Melbourne": "en-AU,en;q=0.9",
+            "Australia/Brisbane": "en-AU,en;q=0.9",
+            "Australia/Perth": "en-AU,en;q=0.9",
+            "Australia/Adelaide": "en-AU,en;q=0.9",
+            "Australia/Hobart": "en-AU,en;q=0.9",
+            "Australia/Darwin": "en-AU,en;q=0.9",
+            "Pacific/Auckland": "en-NZ,en;q=0.9",
+            "Africa/Johannesburg": "en-ZA,en;q=0.9",
+            "Africa/Cairo": "ar-EG,ar;q=0.9",
+            "Africa/Lagos": "en-NG,en;q=0.9",
+            "Africa/Nairobi": "en-KE,en;q=0.9",
+            "Africa/Casablanca": "ar-MA,ar;q=0.9,fr;q=0.8",
+        ]
+        if let mapped = table[tz] {
+            return mapped
+        }
+        // Bare `en` is universally accepted by Coherence without contradicting unknown regions.
+        return "en"
+    }
+
+    /// Applies the full coherent hardware, browser, and entropy stack so the resulting
+    /// profile passes Hollow's Coherence checks cleanly with zero avoidable warnings.
     func apply(
         to settings: inout BrowserSettings,
         geometry: inout WindowGeometry,
-        enableNoise: Bool = true
+        enableNoise: Bool = true,
+        identity: GeoIdentity? = nil
     ) {
+        settings.headless = false
+        settings.hideAutomation = true
         settings.userAgent = userAgent
         settings.hardwareConcurrency = hardwareConcurrency
         settings.deviceMemory = deviceMemory
@@ -367,15 +533,37 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         settings.audioNoise = enableNoise
         settings.clientRectsNoise = enableNoise
         settings.mediaDevicesSpoof = true
-        if enableNoise && settings.noiseSeed == nil {
+        if settings.noiseSeed == nil {
             settings.noiseSeed = Self.randomSeed()
         }
-        let currentLangs = settings.acceptLanguages?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if currentLangs.isEmpty {
-            settings.acceptLanguages = "en-US,en;q=0.9"
+        if let identity {
+            settings.timezone = identity.timezone
+            settings.acceptLanguages = Self.acceptLanguagesHeader(for: identity)
+        } else {
+            let currentLangs = settings.acceptLanguages?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let tz = settings.timezone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if currentLangs.isEmpty {
+                if !tz.isEmpty, let tzLang = Self.defaultAcceptLanguages(forTimezone: tz) {
+                    settings.acceptLanguages = tzLang
+                } else if !settings.autoAdjustFromProxyGeo {
+                    settings.acceptLanguages = "en-US,en;q=0.9"
+                }
+            } else if currentLangs == "en-US,en;q=0.9",
+                      !tz.isEmpty,
+                      let tzLang = Self.defaultAcceptLanguages(forTimezone: tz),
+                      !tzLang.hasPrefix("en-") && tzLang != "en" {
+                // Repair a previously stamped default `en-US` that contradicts a non-English timezone.
+                settings.acceptLanguages = tzLang
+            }
         }
         geometry.maxWidth = windowWidth
         geometry.maxHeight = windowHeight
+        if let minW = geometry.minWidth, minW > windowWidth {
+            geometry.minWidth = windowWidth
+        }
+        if let minH = geometry.minHeight, minH > windowHeight {
+            geometry.minHeight = windowHeight
+        }
     }
 
     static func defaultFor(claimedOs: ClaimedOs) -> HardwareFootprintPreset {
@@ -1803,6 +1991,76 @@ struct CoherenceAuditFinding: Decodable, Identifiable, Equatable, Sendable {
     let fixAction: String?
 }
 
+enum ExternalScoreStatus: String, Decodable, Equatable, Sendable {
+    case ok
+    case notRun = "not_run"
+    case requiresRunningBrowser = "requires_running_browser"
+    case timeout
+    case error
+
+    var label: String {
+        switch self {
+        case .ok: "Verified"
+        case .notRun: "Not run"
+        case .requiresRunningBrowser: "Browser stopped"
+        case .timeout: "Timed out"
+        case .error: "Error"
+        }
+    }
+}
+
+struct ExternalAttributeScore: Decodable, Identifiable, Equatable, Sendable {
+    var id: String { "\(category):\(name):\(value)" }
+    let name: String
+    let value: String
+    let similarityPct: Double
+    let category: String
+}
+
+struct ExternalScoreResult: Decodable, Identifiable, Equatable, Sendable {
+    var id: String { source }
+    let source: String
+    let label: String
+    let url: String
+    let status: ExternalScoreStatus
+    let score: Double?
+    let verdict: String?
+    let summary: String
+    let fingerprintHash: String?
+    let similarCount: Int?
+    let datasetSize: Int?
+    let similarityPct: Double?
+    let highlights: [ExternalAttributeScore]
+    let botFlags: [String]
+    let durationMs: Int?
+    let checkedAtEpochMs: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case source, label, url, status, score, verdict, summary
+        case fingerprintHash, similarCount, datasetSize, similarityPct
+        case highlights, botFlags, durationMs, checkedAtEpochMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        source = try c.decode(String.self, forKey: .source)
+        label = try c.decode(String.self, forKey: .label)
+        url = try c.decode(String.self, forKey: .url)
+        status = try c.decode(ExternalScoreStatus.self, forKey: .status)
+        score = try c.decodeIfPresent(Double.self, forKey: .score)
+        verdict = try c.decodeIfPresent(String.self, forKey: .verdict)
+        summary = try c.decode(String.self, forKey: .summary)
+        fingerprintHash = try c.decodeIfPresent(String.self, forKey: .fingerprintHash)
+        similarCount = try c.decodeIfPresent(Int.self, forKey: .similarCount)
+        datasetSize = try c.decodeIfPresent(Int.self, forKey: .datasetSize)
+        similarityPct = try c.decodeIfPresent(Double.self, forKey: .similarityPct)
+        highlights = try c.decodeIfPresent([ExternalAttributeScore].self, forKey: .highlights) ?? []
+        botFlags = try c.decodeIfPresent([String].self, forKey: .botFlags) ?? []
+        durationMs = try c.decodeIfPresent(Int.self, forKey: .durationMs)
+        checkedAtEpochMs = try c.decodeIfPresent(Int.self, forKey: .checkedAtEpochMs)
+    }
+}
+
 struct CoherenceReport: Decodable, Equatable, Sendable {
     let score: Double
     let band: CoherenceBand
@@ -1817,11 +2075,12 @@ struct CoherenceReport: Decodable, Equatable, Sendable {
     let auditFindings: [CoherenceAuditFinding]
     let autoFixableCount: Int
     let shortReport: String
+    let externalScores: [ExternalScoreResult]
 
     private enum CodingKeys: String, CodingKey {
         case score, band, pillars, gateProduct, gates, cardTerm, storage
         case workspaceCollision, liveCdpIncluded, disclaimer
-        case auditFindings, autoFixableCount, shortReport
+        case auditFindings, autoFixableCount, shortReport, externalScores
     }
 
     init(from decoder: Decoder) throws {
@@ -1839,6 +2098,7 @@ struct CoherenceReport: Decodable, Equatable, Sendable {
         auditFindings = try c.decodeIfPresent([CoherenceAuditFinding].self, forKey: .auditFindings) ?? []
         autoFixableCount = try c.decodeIfPresent(Int.self, forKey: .autoFixableCount) ?? 0
         shortReport = try c.decodeIfPresent(String.self, forKey: .shortReport) ?? ""
+        externalScores = try c.decodeIfPresent([ExternalScoreResult].self, forKey: .externalScores) ?? []
     }
 }
 

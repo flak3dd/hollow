@@ -359,10 +359,12 @@ struct ProfileDetailView: View {
                             onOpenBrowserSettings: { tab = .browser },
                             coherence: model.coherenceReports[profileId],
                             isCheckingCoherence: model.checkingCoherence.contains(profileId),
+                            isCheckingExternalCoherence: model.checkingExternalCoherence.contains(profileId),
                             isFixingCoherence: model.fixingCoherence.contains(profileId),
                             lastCoherenceFix: model.lastCoherenceFixes[profileId],
                             isPurgingWaf: model.purgingWafTokens.contains(profileId),
                             onAuditCoherence: { Task { await model.auditCoherence(profileId: profileId) } },
+                            onAuditExternalCoherence: { Task { await model.auditCoherence(profileId: profileId, includeExternal: true) } },
                             onFixCoherence: {
                                 Task {
                                     if let fixed = await model.fixCoherence(profileId: profileId) {
@@ -440,6 +442,10 @@ struct ProfileDetailView: View {
         var details: [String] = []
         if let coherence {
             details.append(String(format: "%.0f / 100", coherence.score))
+            if let ami = coherence.externalScores.first(where: { $0.source == "amiunique.org" && $0.status == .ok }),
+               let extScore = ami.score {
+                details.append(String(format: "AmIUnique %.0f/100", extScore))
+            }
             let fixable = coherence.autoFixableCount
             details.append(fixable > 0 ? "\(fixable) can be fixed automatically" : "Nothing to fix automatically")
         } else {
@@ -938,11 +944,59 @@ struct ProfileDetailView: View {
         }
     }
 
+    private func attachedIdentity(for draft: ProfileDraft) -> GeoIdentity? {
+        draft.identityId.flatMap { id in
+            model.identities.first(where: { $0.id == id })
+        }
+    }
+
+    private func hostOsMismatch(_ draft: ProfileDraft) -> String? {
+        guard let ua = draft.settings.userAgent, !ua.isEmpty else { return nil }
+        let lower = ua.lowercased()
+        let uaPlatform: String?
+        if lower.contains("windows") {
+            uaPlatform = "Windows"
+        } else if lower.contains("iphone") || lower.contains("ipad") || lower.contains("ipod") {
+            uaPlatform = "iOS"
+        } else if lower.contains("android") {
+            uaPlatform = "Android"
+        } else if lower.contains("macintosh") || lower.contains("mac os x") {
+            uaPlatform = "macOS"
+        } else if lower.contains("linux") || lower.contains("x11") {
+            uaPlatform = "Linux"
+        } else {
+            uaPlatform = nil
+        }
+        guard let uaPlatform,
+              uaPlatform.caseInsensitiveCompare(HardwareFootprintPreset.hostPlatform) != .orderedSame else {
+            return nil
+        }
+        return uaPlatform
+    }
+
+    private func hasCompleteCoherentFootprint(_ draft: ProfileDraft) -> Bool {
+        let s = draft.settings
+        guard !s.headless,
+              s.hideAutomation,
+              let cores = s.hardwareConcurrency, (2...64).contains(cores),
+              let mem = s.deviceMemory, [1, 2, 4, 8].contains(mem),
+              let vendor = s.webglVendor, !vendor.isEmpty,
+              let renderer = s.webglRenderer, !renderer.isEmpty,
+              let w = s.screenWidth, let h = s.screenHeight,
+              w > 0, h > 0,
+              (s.canvasNoise || s.audioNoise || s.clientRectsNoise || s.mediaDevicesSpoof),
+              s.noiseSeed != nil,
+              webglOsMismatch(draft) == nil,
+              claimedOsMismatch(draft) == nil else {
+            return false
+        }
+        return true
+    }
+
     private func userAgentCard(draft: Binding<ProfileDraft>) -> some View {
         let mismatch = claimedOsMismatch(draft.wrappedValue)
-        let claimedOs: ClaimedOs? = draft.wrappedValue.identityId.flatMap { id in
-            model.identities.first(where: { $0.id == id })?.claimedOs
-        }
+        let identity = attachedIdentity(for: draft.wrappedValue)
+        let claimedOs: ClaimedOs? = identity?.claimedOs
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
                 SectionLabel(text: "User Agent")
@@ -972,7 +1026,12 @@ struct ProfileDetailView: View {
                                     avoidingRenderer: draft.wrappedValue.settings.webglRenderer
                                 )
                                 var updated = draft.wrappedValue
-                                common.apply(to: &updated.settings, geometry: &updated.geometry, enableNoise: false)
+                                common.apply(
+                                    to: &updated.settings,
+                                    geometry: &updated.geometry,
+                                    enableNoise: true,
+                                    identity: identity
+                                )
                                 draft.wrappedValue = updated
                             }
                             .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: true))
@@ -990,11 +1049,14 @@ struct ProfileDetailView: View {
                         currentRenderer: draft.wrappedValue.settings.webglRenderer,
                         onApplyFootprint: { footprint in
                             var updated = draft.wrappedValue
-                            updated.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
+                            if updated.settings.noiseSeed == nil {
+                                updated.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
+                            }
                             footprint.apply(
                                 to: &updated.settings,
                                 geometry: &updated.geometry,
-                                enableNoise: false
+                                enableNoise: true,
+                                identity: identity
                             )
                             draft.wrappedValue = updated
                         },
@@ -1046,16 +1108,24 @@ struct ProfileDetailView: View {
     }
 
     private static let cpuCoreOptions: [Int?] = [nil, 4, 6, 8, 10, 12, 16, 24, 32]
-    private static let deviceMemoryOptions: [Int?] = [nil, 4, 8, 16, 32, 64]
+    /// Chromium only exposes power-of-two `navigator.deviceMemory` buckets capped at 8 GB.
+    private static let deviceMemoryOptions: [Int?] = [nil, 1, 2, 4, 8]
 
     private func hardwareFootprintCard(draft: Binding<ProfileDraft>) -> some View {
         let s = draft.wrappedValue.settings
+        let identity = attachedIdentity(for: draft.wrappedValue)
         let gpuWarning = webglOsMismatch(draft.wrappedValue)
+        let crossOs = hostOsMismatch(draft.wrappedValue)
+        let coherent = hasCompleteCoherentFootprint(draft.wrappedValue)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
                 SectionLabel(text: "Hardware & WebGL Footprint")
                 Spacer()
-                if s.hasHardwareFootprint {
+                if coherent && crossOs == nil {
+                    PillBadge(text: "COHERENT · HOST-MATCHED", tint: Palette.live)
+                } else if coherent {
+                    PillBadge(text: "COHERENT · CROSS-OS", tint: Palette.starting)
+                } else if s.hasHardwareFootprint {
                     PillBadge(text: "CUSTOM FOOTPRINT", tint: Palette.accent)
                 } else {
                     PillBadge(text: "HOST HARDWARE", tint: Palette.textDim)
@@ -1064,7 +1134,7 @@ struct ProfileDetailView: View {
             Card {
                 VStack(alignment: .leading, spacing: 13) {
                     HStack(alignment: .center, spacing: 8) {
-                        Text("Apply a coherent device blueprint (User-Agent, CPU cores, RAM, WebGL GPU, window size & deterministic noise seed) or tune individual signals.")
+                        Text("Apply a coherent device blueprint (User-Agent, CPU cores, RAM, WebGL GPU, window size, automation concealment & deterministic noise seed) or tune individual signals.")
                             .font(Typo.small)
                             .foregroundStyle(Palette.textFaint)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1100,11 +1170,57 @@ struct ProfileDetailView: View {
                                 var updated = draft.wrappedValue
                                 gpuWarning.preset.apply(
                                     to: &updated.settings,
-                                    geometry: &updated.geometry
+                                    geometry: &updated.geometry,
+                                    enableNoise: true,
+                                    identity: identity
                                 )
                                 draft.wrappedValue = updated
                             }
                             .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: true))
+                        }
+                        .padding(8)
+                        .background(Palette.starting.opacity(0.10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(Palette.starting.opacity(0.4), lineWidth: 1)
+                        )
+                    }
+
+                    if let crossOs {
+                        let identityDemandsCrossOs = identity.map {
+                            $0.claimedOs.label.caseInsensitiveCompare(crossOs) == .orderedSame
+                        } ?? false
+                        HStack(alignment: .center, spacing: 8) {
+                            Image(systemName: "network.badge.shield.half.filled")
+                                .font(.system(.subheadline))
+                                .foregroundStyle(Palette.starting)
+                            Text(
+                                identityDemandsCrossOs
+                                    ? "This stack claims \(crossOs) to match the attached Geo Identity, while this machine runs \(HardwareFootprintPreset.hostPlatform). Coherence Gate G1 flags cross-OS TCP/IP stacks on direct launches."
+                                    : "This stack claims \(crossOs) while this machine runs \(HardwareFootprintPreset.hostPlatform). Coherence Gate G1 penalizes cross-OS transport mismatches — switch to a \(HardwareFootprintPreset.hostPlatform) stack for the highest score."
+                            )
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            if !identityDemandsCrossOs {
+                                Button("Use \(HardwareFootprintPreset.hostPlatform) Stack") {
+                                    let hostPreset = HardwareFootprintPreset.randomCommon(
+                                        for: nil,
+                                        avoidingUserAgent: draft.wrappedValue.settings.userAgent,
+                                        avoidingRenderer: draft.wrappedValue.settings.webglRenderer
+                                    )
+                                    var updated = draft.wrappedValue
+                                    hostPreset.apply(
+                                        to: &updated.settings,
+                                        geometry: &updated.geometry,
+                                        enableNoise: true,
+                                        identity: identity
+                                    )
+                                    draft.wrappedValue = updated
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+                            }
                         }
                         .padding(8)
                         .background(Palette.starting.opacity(0.10))
@@ -1123,32 +1239,47 @@ struct ProfileDetailView: View {
                             "Device blueprint",
                             selection: Binding(
                                 get: {
-                                    let s = draft.wrappedValue.settings
-                                    return HardwareFootprintPreset.all.first { preset in
-                                        s.userAgent == preset.userAgent
-                                            && s.webglRenderer == preset.webglRenderer
-                                            && s.hardwareConcurrency == preset.hardwareConcurrency
-                                    }?.id ?? "__custom"
+                                    HardwareFootprintPreset.matching(settings: draft.wrappedValue.settings)?.id ?? "__custom"
                                 },
                                 set: { next in
-                                    guard let preset = HardwareFootprintPreset.all.first(where: { $0.id == next }) else { return }
+                                    guard let preset = HardwareFootprintPreset.byId(next) else { return }
                                     var updated = draft.wrappedValue
                                     preset.apply(
                                         to: &updated.settings,
-                                        geometry: &updated.geometry
+                                        geometry: &updated.geometry,
+                                        enableNoise: true,
+                                        identity: identity
                                     )
                                     draft.wrappedValue = updated
                                 }
                             )
                         ) {
-                            ForEach(HardwareFootprintPreset.all) { preset in
-                                Text("\(preset.platform) · \(preset.name)").tag(preset.id)
+                            Section("\(HardwareFootprintPreset.hostPlatform) — Host-matched (Highest Coherence)") {
+                                ForEach(HardwareFootprintPreset.catalog.filter(\.isHostAligned)) { preset in
+                                    Text("\(preset.platform) · \(preset.name)").tag(preset.id)
+                                }
                             }
+                            Section("Windows (Cross-OS)") {
+                                ForEach(HardwareFootprintPreset.catalog.filter { $0.platform == "Windows" && !$0.isHostAligned }) { preset in
+                                    Text("\(preset.platform) · \(preset.name)").tag(preset.id)
+                                }
+                            }
+                            Section("Linux (Cross-OS)") {
+                                ForEach(HardwareFootprintPreset.catalog.filter { $0.platform == "Linux" && !$0.isHostAligned }) { preset in
+                                    Text("\(preset.platform) · \(preset.name)").tag(preset.id)
+                                }
+                            }
+                            Section("Android Mobile (Cross-OS)") {
+                                ForEach(HardwareFootprintPreset.catalog.filter { $0.platform == "Android" }) { preset in
+                                    Text("\(preset.platform) · \(preset.name)").tag(preset.id)
+                                }
+                            }
+                            Divider()
                             Text("Custom").tag("__custom")
                         }
                         .labelsHidden()
                         .tint(Palette.accent)
-                        .frame(maxWidth: 340)
+                        .frame(maxWidth: 380)
                         .accessibilityLabel("Device blueprint")
                     }
 
@@ -1188,7 +1319,7 @@ struct ProfileDetailView: View {
                             Picker("Device RAM", selection: draft.settings.deviceMemory) {
                                 ForEach(ramChoices, id: \.self) { mem in
                                     if let mem {
-                                        Text("\(mem) GB").tag(Int?.some(mem))
+                                        Text(mem == 8 ? "8 GB (Chromium max)" : "\(mem) GB").tag(Int?.some(mem))
                                     } else {
                                         Text("Host default").tag(Int?.none)
                                     }
@@ -1196,7 +1327,7 @@ struct ProfileDetailView: View {
                             }
                             .labelsHidden()
                             .tint(Palette.accent)
-                            .frame(width: 150)
+                            .frame(width: 175)
                         }
                     }
 
@@ -1307,11 +1438,9 @@ struct ProfileDetailView: View {
     }
 
     private func randomizeHardwareFootprint(draft: Binding<ProfileDraft>) {
-        let claimed: ClaimedOs? = draft.wrappedValue.identityId.flatMap { id in
-            model.identities.first(where: { $0.id == id })?.claimedOs
-        }
+        let identity = attachedIdentity(for: draft.wrappedValue)
         let chosen = HardwareFootprintPreset.randomCommon(
-            for: claimed,
+            for: identity?.claimedOs,
             avoidingUserAgent: draft.wrappedValue.settings.userAgent,
             avoidingRenderer: draft.wrappedValue.settings.webglRenderer
         )
@@ -1320,7 +1449,8 @@ struct ProfileDetailView: View {
         chosen.apply(
             to: &updated.settings,
             geometry: &updated.geometry,
-            enableNoise: false
+            enableNoise: true,
+            identity: identity
         )
         draft.wrappedValue = updated
     }
@@ -1977,148 +2107,41 @@ struct UserAgentPreset: Identifiable, Hashable, Sendable {
     let userAgent: String
     let footprint: HardwareFootprintPreset
 
-    static let all: [UserAgentPreset] = [
-        UserAgentPreset(
-            id: "win-chrome",
-            name: "Chrome 157 (Windows 11)",
-            platform: "Windows",
-            icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
-            footprint: HardwareFootprintPreset(
-                id: "win-chrome",
-                name: "Chrome 157 · Intel UHD Graphics",
-                platform: "Windows",
-                icon: "desktopcomputer",
-                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
-                hardwareConcurrency: 8,
-                deviceMemory: 8,
-                webglVendor: "Google Inc. (Intel)",
-                webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
-                windowWidth: 1920,
-                windowHeight: 1080
-            )
-        ),
-        UserAgentPreset(
-            id: "win-chrome-158",
-            name: "Chrome 158 (Windows 11)",
-            platform: "Windows",
-            icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-            footprint: HardwareFootprintPreset(
-                id: "win-chrome-158",
-                name: "Chrome 158 · Intel Iris Xe",
-                platform: "Windows",
-                icon: "laptopcomputer",
-                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-                hardwareConcurrency: 8,
-                deviceMemory: 8,
-                webglVendor: "Google Inc. (Intel)",
-                webglRenderer: "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)",
-                windowWidth: 1920,
-                windowHeight: 1080
-            )
-        ),
-        UserAgentPreset(
-            id: "macos-chrome",
-            name: "Chrome 157 (macOS)",
-            platform: "macOS",
-            icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
-            footprint: HardwareFootprintPreset(
-                id: "macos-chrome",
-                name: "Chrome 157 · Apple M1",
-                platform: "macOS",
-                icon: "laptopcomputer",
-                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
-                hardwareConcurrency: 8,
-                deviceMemory: 8,
-                webglVendor: "Google Inc. (Apple)",
-                webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
-                windowWidth: 1440,
-                windowHeight: 900
-            )
-        ),
-        UserAgentPreset(
-            id: "macos-chrome-158",
-            name: "Chrome 158 (macOS)",
-            platform: "macOS",
-            icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-            footprint: HardwareFootprintPreset(
-                id: "macos-chrome-158",
-                name: "Chrome 158 · Apple M2",
-                platform: "macOS",
-                icon: "laptopcomputer",
-                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-                hardwareConcurrency: 8,
-                deviceMemory: 8,
-                webglVendor: "Google Inc. (Apple)",
-                webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
-                windowWidth: 1440,
-                windowHeight: 900
-            )
-        ),
-        UserAgentPreset(
-            id: "win-edge",
-            name: "Edge 157 (Windows 11)",
-            platform: "Windows",
-            icon: "window.shade.closed",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
-            footprint: HardwareFootprintPreset(
-                id: "win-edge",
-                name: "Edge 157 · Intel UHD Graphics",
-                platform: "Windows",
-                icon: "window.shade.closed",
-                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
-                hardwareConcurrency: 8,
-                deviceMemory: 8,
-                webglVendor: "Google Inc. (Intel)",
-                webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
-                windowWidth: 1920,
-                windowHeight: 1080
-            )
-        ),
-        UserAgentPreset(
-            id: "linux-chrome",
-            name: "Chrome 157 (Linux)",
-            platform: "Linux",
-            icon: "terminal",
-            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
-            footprint: HardwareFootprintPreset(
-                id: "linux-chrome",
-                name: "Chrome 157 · Mesa Intel UHD 620",
-                platform: "Linux",
-                icon: "terminal",
-                userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
-                hardwareConcurrency: 8,
-                deviceMemory: 8,
-                webglVendor: "Google Inc. (Intel)",
-                webglRenderer: "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)",
-                windowWidth: 1920,
-                windowHeight: 1080
-            )
-        ),
-        UserAgentPreset(
-            id: "android-chrome",
-            name: "Chrome 157 (Pixel 9)",
-            platform: "Android",
-            icon: "phone",
-            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
-            footprint: HardwareFootprintPreset(
-                id: "android-chrome",
-                name: "Pixel 9 Mobile",
-                platform: "Android",
-                icon: "phone",
-                userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
-                hardwareConcurrency: 8,
-                deviceMemory: 8,
-                webglVendor: "Google Inc. (ARM)",
-                webglRenderer: "ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)",
-                windowWidth: 412,
-                windowHeight: 915
-            )
-        ),
-    ]
+    var isHostAligned: Bool {
+        footprint.isHostAligned
+    }
+
+    private static func make(
+        id: String,
+        name: String,
+        footprintId: String
+    ) -> UserAgentPreset {
+        let fp = HardwareFootprintPreset.byId(footprintId) ?? HardwareFootprintPreset.all[0]
+        return UserAgentPreset(
+            id: id,
+            name: name,
+            platform: fp.platform,
+            icon: fp.icon,
+            userAgent: fp.userAgent,
+            footprint: fp
+        )
+    }
+
+    /// Pre-made User-Agent + hardware stacks backed directly by canonical
+    /// `HardwareFootprintPreset.catalog` entries, ordered with host-matched
+    /// stacks first so picking the top presets maximizes Coherence.
+    static let all: [UserAgentPreset] = {
+        let items: [UserAgentPreset] = [
+            make(id: "macos-chrome-158", name: "Chrome 158 (Apple M2)", footprintId: "macos-m2-air"),
+            make(id: "macos-chrome", name: "Chrome 157 (Apple M1)", footprintId: "macos-m3-pro"),
+            make(id: "win-chrome", name: "Chrome 157 (Windows 11)", footprintId: "win11-iris-xe"),
+            make(id: "win-chrome-158", name: "Chrome 158 (Windows 11)", footprintId: "common-win-chrome158-irisxe"),
+            make(id: "win-edge", name: "Edge 157 (Windows 11)", footprintId: "win11-edge-iris-xe"),
+            make(id: "linux-chrome", name: "Chrome 158 (Linux)", footprintId: "linux-intel-iris"),
+            make(id: "android-chrome", name: "Chrome 157 (Pixel 9)", footprintId: "android-pixel9"),
+        ]
+        return items.filter(\.isHostAligned) + items.filter { !$0.isHostAligned }
+    }()
 }
 
 struct UserAgentStudio: View {
@@ -2260,6 +2283,11 @@ struct UserAgentStudio: View {
                                         .font(.system(.subheadline))
                                     Text("\(preset.platform) · \(preset.name)")
                                         .font(Typo.small)
+                                    if preset.isHostAligned {
+                                        Circle()
+                                            .fill(Palette.live)
+                                            .frame(width: 6, height: 6)
+                                    }
                                     if isSelected {
                                         Image(systemName: "checkmark")
                                             .font(.system(.caption2, weight: .bold))
@@ -2269,8 +2297,13 @@ struct UserAgentStudio: View {
                                 .padding(.vertical, 6)
                             }
                             .buttonStyle(SlabButtonStyle(
-                                tint: isSelected ? Palette.accent : Palette.textDim
+                                tint: isSelected ? Palette.accent : (preset.isHostAligned ? Palette.live : Palette.textDim)
                             ))
+                            .help(
+                                preset.isHostAligned
+                                    ? "Host-matched \(preset.platform) stack · Highest Coherence score (\(preset.footprint.summary))"
+                                    : "Cross-OS \(preset.platform) stack (\(preset.footprint.summary)) — lowers Gate G1 on \(HardwareFootprintPreset.hostPlatform)"
+                            )
                         }
                     }
                     .padding(.vertical, 2)

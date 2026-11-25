@@ -172,10 +172,12 @@ struct FingerprintView: View {
     var onOpenBrowserSettings: (() -> Void)? = nil
     var coherence: CoherenceReport? = nil
     var isCheckingCoherence: Bool = false
+    var isCheckingExternalCoherence: Bool = false
     var isFixingCoherence: Bool = false
     var lastCoherenceFix: CoherenceFixResult? = nil
     var isPurgingWaf: Bool = false
     var onAuditCoherence: (() -> Void)? = nil
+    var onAuditExternalCoherence: (() -> Void)? = nil
     var onFixCoherence: (() -> Void)? = nil
     /// Repairs one finding. Shown as a Fix button on each auto-fixable finding.
     var onFixFinding: ((CoherenceAuditFinding) -> Void)? = nil
@@ -347,6 +349,10 @@ struct FingerprintView: View {
                             pillarTile("L4 · Storage", score: c.pillars.storageMaturity)
                         }
 
+                        if !c.externalScores.isEmpty {
+                            externalScoresSection(c.externalScores)
+                        }
+
                         let visibleGates = showAllGates
                             ? c.gates
                             : c.gates.filter { $0.status != .pass }
@@ -431,7 +437,13 @@ struct FingerprintView: View {
                     .foregroundStyle(Palette.text)
                 Spacer()
                 Button {
-                    let lines = [c.shortReport] + c.auditFindings.map { f in
+                    let extLines = c.externalScores.map { ext -> String in
+                        if let score = ext.score {
+                            return "[EXTERNAL \(ext.source)] \(String(format: "%.1f", score))/100 (\(ext.verdict ?? ext.status.label)) — \(ext.summary)"
+                        }
+                        return "[EXTERNAL \(ext.source)] \(ext.status.label) — \(ext.summary)"
+                    }
+                    let lines = [c.shortReport] + extLines + c.auditFindings.map { f in
                         "[\(f.severity.uppercased())] \(f.title): \(f.detail)"
                     }
                     NSPasteboard.general.clearContents()
@@ -513,6 +525,137 @@ struct FingerprintView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(Palette.textDim.opacity(0.18), lineWidth: 1)
         )
+    }
+
+    private func externalScoresSection(_ sources: [ExternalScoreResult]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Label("External test score sources", systemImage: "globe.badge.chevron.backward")
+                    .font(.system(.subheadline, design: .monospaced, weight: .semibold))
+                    .foregroundStyle(Palette.textDim)
+                Spacer()
+                if let onAuditExternalCoherence {
+                    Button {
+                        onAuditExternalCoherence()
+                    } label: {
+                        Label(
+                            isCheckingExternalCoherence ? "Testing AmIUnique.org…" : "Test on AmIUnique.org",
+                            systemImage: isCheckingExternalCoherence ? "hourglass" : "arrow.triangle.2.circlepath"
+                        )
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: false, compact: true))
+                    .disabled(!isRunning || isCheckingExternalCoherence || isCheckingCoherence || isFixingCoherence)
+                    .help(
+                        isRunning
+                            ? "Run https://amiunique.org/fingerprint inside a background tab of this running profile (~25–35s)"
+                            : "Launch this profile first so AmIUnique.org tests its browser and proxy"
+                    )
+                }
+            }
+
+            ForEach(sources) { ext in
+                let tint: Color = {
+                    switch ext.status {
+                    case .ok:
+                        guard let score = ext.score else { return Palette.accent }
+                        if score >= 75 { return Palette.live }
+                        if score >= 50 { return Palette.starting }
+                        return Palette.failed
+                    case .notRun, .requiresRunningBrowser:
+                        return Palette.textDim
+                    case .timeout, .error:
+                        return Palette.failed
+                    }
+                }()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .center, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(ext.label)
+                                    .font(.system(.callout, weight: .semibold))
+                                    .foregroundStyle(Palette.text)
+                                Text(ext.source)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(Palette.textFaint)
+                            }
+                            if let hash = ext.fingerprintHash, !hash.isEmpty {
+                                Text("Hash \(String(hash.prefix(12)))…\(ext.durationMs.map { String(format: " · %.1fs", Double($0) / 1000.0) } ?? "")")
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(Palette.textFaint)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        if let score = ext.score, ext.status == .ok {
+                            HStack(spacing: 6) {
+                                Text(String(format: "%.1f / 100", score))
+                                    .font(.system(.subheadline, design: .monospaced, weight: .bold))
+                                    .foregroundStyle(tint)
+                                if let verdict = ext.verdict {
+                                    Text(verdict.uppercased())
+                                        .font(.system(.caption2, design: .monospaced, weight: .bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(tint.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(tint)
+                                }
+                            }
+                        } else {
+                            Text(ext.status.label.uppercased())
+                                .font(.system(.caption2, design: .monospaced, weight: .bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(tint.opacity(0.14), in: Capsule())
+                                .foregroundStyle(tint)
+                        }
+                    }
+
+                    Text(ext.summary)
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+
+                    if !ext.highlights.isEmpty {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 6)], alignment: .leading, spacing: 6) {
+                            ForEach(ext.highlights) { attr in
+                                let isRare = attr.category == "rare"
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 4) {
+                                        Text(attr.name)
+                                            .font(.system(.caption2, design: .monospaced, weight: .semibold))
+                                            .foregroundStyle(isRare ? Palette.starting : Palette.textDim)
+                                        Spacer(minLength: 2)
+                                        Text(String(format: "%.1f%%", attr.similarityPct))
+                                            .font(.system(.caption2, design: .monospaced, weight: .bold))
+                                            .foregroundStyle(isRare ? Palette.starting : Palette.text)
+                                    }
+                                    Text(attr.value)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundStyle(Palette.textFaint)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 5)
+                                .background(Palette.void.opacity(0.55), in: RoundedRectangle(cornerRadius: 5))
+                            }
+                        }
+                    }
+
+                    if !ext.botFlags.isEmpty {
+                        Text("Automation flags: \(ext.botFlags.joined(separator: ", "))")
+                            .font(.system(.caption, design: .monospaced, weight: .semibold))
+                            .foregroundStyle(Palette.failed)
+                    }
+                }
+                .padding(10)
+                .background(Palette.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(tint.opacity(0.28), lineWidth: 1)
+                )
+            }
+        }
     }
 
     private func pillarTile(_ title: String, score: Double) -> some View {

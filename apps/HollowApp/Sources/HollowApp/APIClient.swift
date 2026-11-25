@@ -200,11 +200,14 @@ struct APIClient: Sendable {
     }
 
     /// Runs the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit (works offline & live).
-    func coherenceAudit(profileId: String) async throws -> CoherenceReport {
+    /// When `includeExternal` is true, also runs `amiunique.org` inside the running profile's browser.
+    func coherenceAudit(profileId: String, includeExternal: Bool = false) async throws -> CoherenceReport {
         try await send(
             path: "/profiles/\(profileId)/coherence",
             method: "GET",
-            body: Optional<Data>.none
+            body: Optional<Data>.none,
+            query: includeExternal ? [URLQueryItem(name: "external", value: "amiunique")] : [],
+            longRunning: includeExternal
         )
     }
 
