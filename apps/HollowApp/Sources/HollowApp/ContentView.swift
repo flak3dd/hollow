@@ -42,6 +42,25 @@ struct ContentView: View {
     private var appearanceMode: AppearanceMode { AppearanceMode.from(appearanceModeRaw) }
 
     var body: some View {
+        Group {
+            if model.isLicensed {
+                workspaceShell
+            } else {
+                LicenseLoginView(model: model)
+            }
+        }
+        .background(Palette.void.allowsHitTesting(false))
+        // nil follows macOS. NSApp.appearance is set too because SwiftUI
+        // doesn't reliably drop back to the system scheme when
+        // preferredColorScheme goes from a value to nil.
+        .preferredColorScheme(appearanceMode.colorScheme)
+        .onAppear { NSApp?.appearance = appearanceMode.nsAppearance }
+        .onChange(of: appearanceModeRaw) { _, _ in
+            NSApp?.appearance = appearanceMode.nsAppearance
+        }
+    }
+
+    private var workspaceShell: some View {
         VStack(spacing: 0) {
             StatusBand(
                 model: model,
@@ -85,15 +104,6 @@ struct ContentView: View {
                         .allowsHitTesting(false)
                     }
             }
-        }
-        .background(Palette.void.allowsHitTesting(false))
-        // nil follows macOS. NSApp.appearance is set too because SwiftUI
-        // doesn't reliably drop back to the system scheme when
-        // preferredColorScheme goes from a value to nil.
-        .preferredColorScheme(appearanceMode.colorScheme)
-        .onAppear { NSApp?.appearance = appearanceMode.nsAppearance }
-        .onChange(of: appearanceModeRaw) { _, _ in
-            NSApp?.appearance = appearanceMode.nsAppearance
         }
         .onChange(of: model.profiles) { _, profiles in
             // A profile deleted elsewhere must not stay selected, leaving the

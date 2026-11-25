@@ -66,11 +66,11 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
   },
   {
     q: "Can I download Hollow today?",
-    a: "Yes. The macOS package is Hollow.app inside Hollow-macOS.zip, and subscriptions are available via Stripe Checkout. A Windows app download is not available yet.",
+    a: "Yes. The macOS package is Hollow.app inside Hollow-macOS.zip. After install, sign in with your billing email and the Access Key issued after Stripe Checkout. A Windows app download is not available yet.",
   },
   {
     q: "When can I purchase a subscription?",
-    a: "Subscriptions are available now at US$9.99 per month via Stripe Checkout (plus applicable tax calculated at checkout), with an access key issued immediately after payment confirmation.",
+    a: "Subscriptions are available now at US$9.99 per month via Stripe Checkout (plus applicable tax calculated at checkout). You receive your Access Key immediately after payment confirmation to sign in to Hollow.app.",
   },
   {
     q: "What do the product images show?",

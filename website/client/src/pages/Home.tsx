@@ -37,15 +37,15 @@ const emblemBg = "/manus-storage/hollow-emblem-bg.webp";
 const midpageOrbit = "/hollow-midpage-orbit.webp";
 
 // Only builds that open on the stated platform are offered for download.
-// macOS: unsigned developer preview (ad-hoc signed, not notarised), Apple silicon only.
+// macOS: ad-hoc signed Apple silicon build; requires email + Access Key sign-in after install.
 // Windows: not available yet, so there is deliberately no download link.
 const DOWNLOADS = {
   macOS: {
     href: "/downloads/Hollow-macOS.zip",
     filename: "Hollow-macOS.zip",
-    label: "Download macOS preview",
+    label: "Download for macOS",
     subtitle:
-      "Unsigned developer preview for Macs with Apple silicon (M1 or later). macOS will warn you the first time you open it.",
+      "For Macs with Apple silicon (M1 or later). Sign in with your billing email and the Access Key received after purchase.",
     packageLabel: "Hollow.app (.zip), Apple silicon",
   },
   Windows: {
@@ -523,11 +523,11 @@ const faqs = [
   },
   {
     q: "Can I download Hollow today?",
-    a: "There is an unsigned developer preview for Macs with Apple silicon (M1 or later). It isn’t notarised by Apple, so macOS warns you the first time you open it: Control-click Hollow.app and choose Open. A Windows version is planned but isn’t available yet.",
+    a: "Yes. Download Hollow.app for Macs with Apple silicon (M1 or later). Because it isn’t notarised by Apple yet, macOS warns you the first time you open it: Control-click Hollow.app and choose Open. After install, sign in inside the app with your billing email and the Access Key you receive after purchase. A Windows version is coming later.",
   },
   {
     q: "When can I purchase a subscription?",
-    a: "Hollow is available now at US$9.99 per month (plus applicable tax calculated automatically at Stripe Checkout). Your Access Key is issued immediately on your confirmation page once payment settles, and you can manage invoices or cancel anytime through the Stripe Billing Portal.",
+    a: "Hollow is available now at US$9.99 per month (plus applicable tax calculated automatically at Stripe Checkout). You receive your Hollow Access Key immediately on your confirmation page after purchase—enter your billing email and Access Key when opening Hollow to activate the app, and manage invoices or cancel anytime through the Stripe Billing Portal.",
   },
   {
     q: "Does Hollow guarantee anonymity or bypass detection?",
@@ -1104,8 +1104,9 @@ function Availability() {
           </h2>
           <p>
             Hollow is available now for Macs with Apple silicon at US$9.99 per
-            month via Stripe Checkout, with an unsigned developer preview
-            download. Windows is coming later.
+            month via Stripe Checkout. Receive your Access Key immediately after
+            purchase and sign in with your email and key when you open the app.
+            Windows is coming later.
           </p>
           <a className="text-link bright" href="#questions">
             Read the details <ArrowUpRight size={16} />
@@ -1120,7 +1121,7 @@ function Availability() {
               <img src={logo} alt="" width={34} height={34} />
             </div>
             <span className="purchase-status">
-              <span className="status-dot" /> EARLY ACCESS
+              <span className="status-dot" /> MACOS · APPLE SILICON
             </span>
           </div>
           <p className="purchase-kicker">THE HOLLOW WORKSPACE</p>
@@ -1136,8 +1137,8 @@ function Availability() {
             <strong>US$9.99 / month</strong>
           </div>
           <div className="purchase-line">
-            <span>Access</span>
-            <strong>Access key</strong>
+            <span>App sign-in</span>
+            <strong>Email + Access key</strong>
           </div>
           <button
             type="button"
@@ -1241,8 +1242,8 @@ function Home() {
                 </a>
               </div>
               <div className="hero-note">
-                <span className="status-dot" /> Unsigned preview for Apple
-                silicon <span className="note-separator" />{" "}
+                <span className="status-dot" /> Apple silicon (M1+) · Access key
+                required after install <span className="note-separator" />{" "}
                 <a
                   href="#open-unsigned"
                   onClick={() => {
@@ -1421,7 +1422,7 @@ function Home() {
           </div>
           <div className="footer-bottom">
             <span>© {new Date().getFullYear()} HOLLOW</span>
-            <span>MACOS PREVIEW · WINDOWS COMING LATER</span>
+            <span>MACOS · WINDOWS COMING LATER</span>
             <a href="#top">BACK TO TOP ↑</a>
           </div>
         </div>

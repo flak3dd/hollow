@@ -973,15 +973,27 @@ export async function handleVerifyLicense(
   }
 
   let accessKey = "";
+  let email: string | null = null;
   try {
     const parsed = (await request.json()) as Record<string, unknown>;
     accessKey = (asString(parsed.accessKey) || "").toUpperCase();
+    const rawEmail = asString(parsed.email);
+    if (rawEmail) {
+      email = rawEmail.toLowerCase();
+    }
   } catch {
     return jsonResponse({ error: "Invalid JSON request body." }, 400);
   }
 
   if (!ACCESS_KEY_RE.test(accessKey)) {
-    return jsonResponse({ valid: false, status: "invalid" }, 200);
+    return jsonResponse(
+      {
+        valid: false,
+        status: "invalid",
+        message: "Access Key format must look like HLW-XXXX-XXXX-XXXX-XXXX.",
+      },
+      200
+    );
   }
 
   const keyHash = await sha256Hex(accessKey);
@@ -989,6 +1001,7 @@ export async function handleVerifyLicense(
     `SELECT
        ak.key_prefix,
        ak.status AS key_status,
+       bs.customer_email,
        bs.product_key,
        bs.status AS subscription_status,
        bs.current_period_end,
@@ -1001,6 +1014,7 @@ export async function handleVerifyLicense(
     .first<{
       key_prefix: string;
       key_status: string;
+      customer_email: string;
       product_key: string;
       subscription_status: string;
       current_period_end: number | null;
@@ -1008,19 +1022,52 @@ export async function handleVerifyLicense(
     }>();
 
   if (!row) {
-    return jsonResponse({ valid: false, status: "not_found" }, 200);
+    return jsonResponse(
+      {
+        valid: false,
+        status: "not_found",
+        message: "Access Key not recognized. Check your confirmation page on hollowbrowser.com.",
+      },
+      200
+    );
+  }
+
+  if (email && row.customer_email.trim().toLowerCase() !== email) {
+    return jsonResponse(
+      {
+        valid: false,
+        status: "email_mismatch",
+        message: "The billing email entered does not match this Access Key.",
+      },
+      200
+    );
   }
 
   const valid =
     row.key_status === "active" &&
     ACTIVE_SUBSCRIPTION_STATUSES.has(row.subscription_status);
 
+  const status = valid
+    ? "active"
+    : row.key_status === "revoked"
+      ? "revoked"
+      : row.subscription_status;
+
+  const message = valid
+    ? null
+    : status === "revoked" || status === "canceled"
+      ? "This Access Key has been revoked because the subscription is canceled."
+      : "Your subscription is not currently active. Update payment details in the Billing Portal.";
+
   return jsonResponse({
     valid,
-    status: valid ? "active" : row.key_status === "revoked" ? "revoked" : row.subscription_status,
+    status,
+    message,
     plan: row.product_key,
     keyPrefix: row.key_prefix,
+    customerEmailMasked: maskEmail(row.customer_email),
     currentPeriodEnd: row.current_period_end,
     cancelAtPeriodEnd: Boolean(row.cancel_at_period_end),
+    verifiedAt: new Date().toISOString(),
   });
 }

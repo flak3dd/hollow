@@ -119,12 +119,48 @@ final class AppModel {
     private(set) var hasDirtyProxyDraft = false
     private(set) var hasDirtyIdentityDraft = false
 
+    // MARK: - License & App Sign-In
+
+    /// Whether this model should read/write the user's macOS Keychain.
+    /// True for the real app data root; false for isolated temp-dir tests.
+    private let useSystemKeychain: Bool
+    /// In-memory key fallback used when `useSystemKeychain` is false (unit tests).
+    private var inMemoryAccessKey: String?
+    /// Verified active license session, or nil when sign-in is required.
+    private(set) var licenseSession: LicenseSession?
+    /// True while an online `/api/license/verify` call is in flight.
+    private(set) var verifyingLicense = false
+    /// Human-readable error shown on the login gate or after revocation.
+    private(set) var licenseError: String?
+    /// Prefills the email field after sign-out or session expiry.
+    private(set) var lastAttemptedLicenseEmail: String?
+
+    var isLicensed: Bool {
+        licenseSession?.isWithinOfflineGracePeriod == true
+    }
+
     /// Injection keeps previews and UI tests away from the user's real data
     /// directory while preserving the normal application default.
-    init(server: ServerController = ServerController()) {
+    init(server: ServerController = ServerController(), useSystemKeychain: Bool? = nil) {
         self.server = server
+        self.useSystemKeychain = useSystemKeychain
+            ?? (server.dataRoot.standardizedFileURL == ServerController.defaultDataRoot().standardizedFileURL)
         recentArchives = Self.loadRecentArchives(from: server.dataRoot)
         agentPromptHistory = Self.loadAgentPromptHistory(from: server.dataRoot)
+
+        // Restore cached verified license only if both metadata and Keychain key exist.
+        if let saved = LicensePersistence.load(from: server.dataRoot) {
+            lastAttemptedLicenseEmail = saved.email
+            let storedKey = self.useSystemKeychain ? LicenseKeychain.load() : inMemoryAccessKey
+            if let key = storedKey, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if saved.isWithinOfflineGracePeriod {
+                    licenseSession = saved
+                } else {
+                    licenseError = "Please sign in or connect to the internet to re-verify your Hollow Access Key."
+                }
+            }
+        }
+
         server.onUnexpectedExit = { [weak self] message in
             guard let self else { return }
             self.running.removeAll()
@@ -135,6 +171,146 @@ final class AppModel {
             self.cleanupAgentTasks()
             self.banner = Banner(level: .failure, text: message)
         }
+    }
+
+    @discardableResult
+    func signInWithLicense(
+        email: String,
+        accessKey: String,
+        verifyEndpoint: URL = LicenseClient.defaultVerifyURL,
+        session: URLSession = .shared
+    ) async -> Bool {
+        let normEmail = LicenseClient.normalizeEmail(email)
+        let normKey = LicenseClient.normalizeAccessKey(accessKey)
+        lastAttemptedLicenseEmail = normEmail
+        licenseError = nil
+
+        guard LicenseClient.isValidEmail(normEmail) else {
+            licenseError = LicenseError.invalidEmail.localizedDescription
+            return false
+        }
+        guard LicenseClient.isValidAccessKeyFormat(normKey) else {
+            licenseError = LicenseError.invalidKeyFormat.localizedDescription
+            return false
+        }
+
+        verifyingLicense = true
+        defer { verifyingLicense = false }
+
+        do {
+            let reply = try await LicenseClient.verify(
+                email: normEmail,
+                accessKey: normKey,
+                endpoint: verifyEndpoint,
+                session: session
+            )
+            guard reply.valid else {
+                licenseError = reply.message ?? "Your Access Key could not be verified (\(reply.status))."
+                return false
+            }
+
+            if useSystemKeychain {
+                _ = LicenseKeychain.save(normKey)
+            } else {
+                inMemoryAccessKey = normKey
+            }
+
+            let prefix = reply.keyPrefix ?? String(normKey.prefix(8))
+            let verifiedSession = LicenseSession(
+                email: normEmail,
+                keyPrefix: prefix,
+                plan: reply.plan ?? "hollow-macos",
+                status: reply.status,
+                customerEmailMasked: reply.customerEmailMasked,
+                currentPeriodEnd: reply.currentPeriodEnd,
+                cancelAtPeriodEnd: reply.cancelAtPeriodEnd ?? false,
+                lastVerifiedAt: Date()
+            )
+            licenseSession = verifiedSession
+            LicensePersistence.save(verifiedSession, in: server.dataRoot)
+            banner = Banner(level: .success, text: "Signed in as \(normEmail) (\(prefix)…).")
+
+            let autoStart = UserDefaults.standard.object(forKey: HollowPrefs.autoStartServer) as? Bool ?? true
+            if autoStart && !serverState.isRunning {
+                await startServer()
+            }
+            return true
+        } catch {
+            licenseError = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Re-verifies the stored Keychain Access Key against hollowbrowser.com.
+    /// Network outages honor the 7-day offline grace window; explicit server
+    /// revocations immediately sign out and stop the local server.
+    func verifyStoredLicenseInBackground(
+        interactive: Bool = false,
+        verifyEndpoint: URL = LicenseClient.defaultVerifyURL,
+        session: URLSession = .shared
+    ) async {
+        guard let current = licenseSession else { return }
+        let storedKey = useSystemKeychain ? LicenseKeychain.load() : inMemoryAccessKey
+        guard let key = storedKey, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            await signOutLicense(reason: "Stored Access Key was missing from Keychain. Please sign in again.")
+            return
+        }
+
+        verifyingLicense = true
+        defer { verifyingLicense = false }
+
+        do {
+            let reply = try await LicenseClient.verify(
+                email: current.email,
+                accessKey: key,
+                endpoint: verifyEndpoint,
+                session: session
+            )
+            if reply.valid {
+                let refreshed = LicenseSession(
+                    email: current.email,
+                    keyPrefix: reply.keyPrefix ?? current.keyPrefix,
+                    plan: reply.plan ?? current.plan,
+                    status: reply.status,
+                    customerEmailMasked: reply.customerEmailMasked ?? current.customerEmailMasked,
+                    currentPeriodEnd: reply.currentPeriodEnd ?? current.currentPeriodEnd,
+                    cancelAtPeriodEnd: reply.cancelAtPeriodEnd ?? current.cancelAtPeriodEnd,
+                    lastVerifiedAt: Date()
+                )
+                licenseSession = refreshed
+                LicensePersistence.save(refreshed, in: server.dataRoot)
+                if interactive {
+                    banner = Banner(level: .success, text: "Access Key verified (\(refreshed.keyPrefix)… · \(refreshed.status)).")
+                }
+            } else {
+                await signOutLicense(
+                    reason: reply.message ?? "Your Hollow Access Key is no longer active (\(reply.status))."
+                )
+            }
+        } catch {
+            if interactive {
+                banner = Banner(level: .failure, text: error.localizedDescription)
+            } else if !current.isWithinOfflineGracePeriod {
+                await signOutLicense(
+                    reason: "Offline grace period expired. Connect to the internet to verify your Access Key."
+                )
+            }
+        }
+    }
+
+    func signOutLicense(reason: String? = nil) async {
+        if let email = licenseSession?.email {
+            lastAttemptedLicenseEmail = email
+        }
+        await shutdown()
+        if useSystemKeychain {
+            LicenseKeychain.delete()
+        } else {
+            inMemoryAccessKey = nil
+        }
+        LicensePersistence.delete(in: server.dataRoot)
+        licenseSession = nil
+        licenseError = reason
     }
 
     var serverState: ServerState { server.state }
@@ -175,6 +351,16 @@ final class AppModel {
         self.proxyTestReports = proxyTestReports
         self.workspaceDataState = .loaded
         self.selectedProfileId = profiles.first?.id
+        self.licenseSession = LicenseSession(
+            email: "preview@hollowbrowser.com",
+            keyPrefix: "HLW-PRVW",
+            plan: "hollow-macos",
+            status: "active",
+            customerEmailMasked: "p***@hollowbrowser.com",
+            currentPeriodEnd: nil,
+            cancelAtPeriodEnd: false,
+            lastVerifiedAt: Date()
+        )
         if simulateRunningServer {
             self.server.seedRunningForPreview()
         }

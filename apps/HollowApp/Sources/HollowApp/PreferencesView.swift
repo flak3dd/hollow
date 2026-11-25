@@ -98,6 +98,7 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Sendable {
 
 struct PreferencesView: View {
     var model: AppModel? = nil
+    @Environment(\.openURL) private var openURL
     @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
     @AppStorage(HollowPrefs.autoStartServer) private var autoStartServer = true
     @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.full.rawValue
@@ -122,6 +123,10 @@ struct PreferencesView: View {
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if let model {
+                    accountSection(model: model)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -213,6 +218,92 @@ struct PreferencesView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private func accountSection(model: AppModel) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Account & Access Key")
+            Card {
+                if let session = model.licenseSession {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .center, spacing: 10) {
+                            StatusDot(color: session.isActiveStatus ? Palette.live : Palette.failed, size: 7, glow: session.isActiveStatus)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(session.email)
+                                        .font(Typo.body.weight(.semibold))
+                                        .foregroundStyle(Palette.text)
+                                    PillBadge(text: session.status.uppercased(), tint: session.isActiveStatus ? Palette.live : Palette.failed)
+                                    PillBadge(text: "\(session.keyPrefix)…", tint: Palette.accent)
+                                }
+                                Text(licenseDetailLine(session))
+                                    .font(Typo.monoSmall)
+                                    .foregroundStyle(Palette.textDim)
+                            }
+                            Spacer(minLength: 8)
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await model.verifyStoredLicenseInBackground(interactive: true) }
+                            } label: {
+                                Label(
+                                    model.verifyingLicense ? "Verifying…" : "Verify key",
+                                    systemImage: "checkmark.shield"
+                                )
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+                            .disabled(model.verifyingLicense)
+
+                            Button {
+                                openURL(LicenseClient.ordersURL)
+                            } label: {
+                                Label("Manage billing", systemImage: "arrow.up.right")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
+                            Spacer(minLength: 0)
+
+                            Button {
+                                Task { await model.signOutLicense() }
+                            } label: {
+                                Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                        }
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        Image(systemName: "key")
+                            .font(.system(.body))
+                            .foregroundStyle(Palette.textFaint)
+                        Text("Not signed in. Enter your billing email and Hollow Access Key to activate this Mac.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                        Spacer(minLength: 8)
+                        Button {
+                            openURL(LicenseClient.subscribeURL)
+                        } label: {
+                            Label("Get Access Key", systemImage: "arrow.up.right")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+                    }
+                }
+            }
+        }
+    }
+
+    private func licenseDetailLine(_ session: LicenseSession) -> String {
+        var parts: [String] = []
+        if let end = session.currentPeriodEnd {
+            let date = Date(timeIntervalSince1970: TimeInterval(end))
+                .formatted(date: .abbreviated, time: .omitted)
+            parts.append(session.cancelAtPeriodEnd ? "Access ends \(date)" : "Renews \(date)")
+        }
+        let verified = session.lastVerifiedAt.formatted(date: .abbreviated, time: .shortened)
+        parts.append("Verified \(verified)")
+        return parts.joined(separator: " · ")
     }
 
     private func preferenceToggle(_ title: String, detail: String, value: Binding<Bool>) -> some View {

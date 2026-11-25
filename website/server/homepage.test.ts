@@ -11,17 +11,16 @@ describe("homepage release information", () => {
     createElement(Router, { ssrPath: "/" }, createElement(Home))
   );
 
-  it("offers only the macOS preview download and labels Windows as coming later", () => {
+  it("offers only the macOS download and labels Windows as coming later", () => {
     // Only macOS has a build, so there is no platform toggle to pick Windows.
     expect(markup).not.toContain('aria-label="Choose a platform"');
     expect(markup).toContain("Hollow for macOS");
     expect(markup).toContain('href="/downloads/Hollow-macOS.zip"');
     expect(markup).not.toContain("Hollow-Windows-x64.zip");
     expect(markup).not.toContain("Download for Windows");
-    expect(markup).toContain("Download macOS preview");
-    expect(markup).toContain(
-      "Unsigned developer preview for Macs with Apple silicon"
-    );
+    expect(markup).toContain("Download for macOS");
+    expect(markup).not.toContain("Download macOS preview");
+    expect(markup).toContain("Apple silicon (M1 or later)");
     expect(markup).toContain("How to open an unsigned app on macOS");
     expect(markup).toContain("Windows coming later");
     expect(markup).not.toContain("Direct download");

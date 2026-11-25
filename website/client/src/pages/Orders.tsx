@@ -163,6 +163,32 @@ export default function Orders() {
     }
   }
 
+  function downloadAccessKeyFile(key: string) {
+    const content = [
+      "Hollow Browser — Subscription Access Key",
+      "========================================",
+      `Access Key: ${key}`,
+      `Download:   https://hollowbrowser.com/downloads/Hollow-macOS.zip`,
+      "",
+      "How to activate Hollow on macOS:",
+      "1. Unzip Hollow-macOS.zip and move Hollow.app to Applications.",
+      "2. Control-click Hollow.app and choose Open.",
+      "3. Sign in with the billing email you used at Stripe Checkout and the Access Key above.",
+      "",
+      "Keep this key private. Hollow stores only a one-way cryptographic hash.",
+      "",
+    ].join("\n");
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "hollow-access-key.txt";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
   async function openBillingPortal() {
     if (!hasSessionId || portalBusy) return;
     setPortalBusy(true);
@@ -278,7 +304,7 @@ export default function Orders() {
                 download="Hollow-macOS.zip"
                 className="button secondary"
               >
-                <Download size={16} /> Download macOS preview
+                <Download size={16} /> Download for macOS
               </a>
             </div>
             {checkoutError ? (
@@ -371,29 +397,41 @@ export default function Orders() {
                         <code className="access-key-value">
                           {sessionStatus.accessKey}
                         </code>
-                        <button
-                          type="button"
-                          className="button secondary access-key-copy"
-                          onClick={() =>
-                            copyAccessKey(sessionStatus.accessKey!)
-                          }
-                        >
-                          {copiedKey ? (
-                            <>
-                              <Check size={15} /> Copied
-                            </>
-                          ) : (
-                            <>
-                              <Copy size={15} /> Copy key
-                            </>
-                          )}
-                        </button>
+                        <div className="orders-actions" style={{ marginTop: 0 }}>
+                          <button
+                            type="button"
+                            className="button secondary access-key-copy"
+                            onClick={() =>
+                              copyAccessKey(sessionStatus.accessKey!)
+                            }
+                          >
+                            {copiedKey ? (
+                              <>
+                                <Check size={15} /> Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy size={15} /> Copy key
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className="button secondary access-key-copy"
+                            onClick={() =>
+                              downloadAccessKeyFile(sessionStatus.accessKey!)
+                            }
+                          >
+                            <Download size={15} /> Save .txt
+                          </button>
+                        </div>
                       </div>
                       <p className="access-key-warning">
-                        Save this Access Key in a password manager now. For
-                        security, plaintext display expires 30 minutes after
-                        checkout confirmation; Hollow stores only a one-way
-                        cryptographic hash.
+                        Open <strong>Hollow.app</strong> after installing and
+                        sign in with your Stripe billing email and this Access
+                        Key. Save this key now—plaintext display expires 30
+                        minutes after checkout confirmation, and Hollow stores
+                        only a one-way cryptographic hash.
                       </p>
                     </>
                   ) : sessionStatus.keyStatus === "revoked" ? (

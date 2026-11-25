@@ -44,7 +44,7 @@ export const INDEXABLE_PATHS = ["/", "/terms", "/privacy", MAC_PATH] as const;
 
 const HOME_TITLE = "Hollow — Isolated Browser Profiles for macOS";
 const HOME_DESCRIPTION =
-  "Configure isolated browser profiles, user agents, fingerprint signals and cookies with Hollow. Unsigned Apple silicon preview; Windows coming later.";
+  "Configure isolated browser profiles, user agents, fingerprint signals and cookies with Hollow for macOS. Receive your Access Key after purchase.";
 
 export const homepageJsonLd = {
   "@context": "https://schema.org",
@@ -137,10 +137,11 @@ const HOME_FALLBACK = `<main class="fallback">
           <h2>Availability</h2>
           <p>
             <a href="/downloads/Hollow-macOS.zip"
-              >Download the macOS preview (.zip)</a
-            >: an unsigned developer preview for Macs with Apple silicon. macOS
-            warns you the first time you open it; Control-click Hollow.app and
-            choose Open. Windows is coming later.
+              >Download for macOS (.zip)</a
+            >: for Macs with Apple silicon (M1 or later). Control-click
+            Hollow.app and choose Open on first launch, then sign in with your
+            billing email and Access Key received after purchase. Windows is
+            coming later.
           </p>
           <p>
             Hollow is US$9.99 per month via Stripe Checkout (plus applicable tax

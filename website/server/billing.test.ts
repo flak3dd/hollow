@@ -162,6 +162,7 @@ function createInMemoryBillingDb() {
             return {
               key_prefix: k.key_prefix,
               key_status: k.status,
+              customer_email: s.customer_email,
               product_key: s.product_key,
               subscription_status: s.status,
               current_period_end: s.current_period_end,
@@ -634,12 +635,15 @@ describe("Stripe billing worker integration", () => {
     expect(statusJson.accessKey).toMatch(/^HLW-/);
     const issuedKey = statusJson.accessKey;
 
-    // 5. License verify confirms the issued Access Key is active.
+    // 5. License verify confirms matching email + issued Access Key, and rejects wrong email.
     const verifyRes = await worker.fetch(
       new Request("https://hollowbrowser.com/api/license/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accessKey: `  ${issuedKey.toLowerCase()}  ` }),
+        body: JSON.stringify({
+          email: "ALICE@melbourne.au ",
+          accessKey: `  ${issuedKey.toLowerCase()}  `,
+        }),
       }),
       env,
       dummyCtx
@@ -650,6 +654,25 @@ describe("Stripe billing worker integration", () => {
       status: "active",
       plan: HOLLOW_PRODUCT_KEY,
       keyPrefix: statusJson.keyPrefix,
+      customerEmailMasked: "a***@melbourne.au",
+    });
+
+    const wrongEmailRes = await worker.fetch(
+      new Request("https://hollowbrowser.com/api/license/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "someone-else@melbourne.au",
+          accessKey: issuedKey,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    expect(wrongEmailRes.status).toBe(200);
+    expect(await wrongEmailRes.json()).toMatchObject({
+      valid: false,
+      status: "email_mismatch",
     });
 
     // 6. Billing portal creates a Stripe portal session using our configured bpc_.
