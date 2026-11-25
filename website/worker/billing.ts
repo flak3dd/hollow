@@ -301,7 +301,7 @@ async function stripeRequest(
 
   const headers: Record<string, string> = {
     Authorization: `Bearer ${secretKey}`,
-    "Stripe-Version": "2025-02-24.acacia",
+    "Stripe-Version": "2025-03-31.basil",
   };
   let body: string | undefined;
   if (method === "POST" && formParams) {
