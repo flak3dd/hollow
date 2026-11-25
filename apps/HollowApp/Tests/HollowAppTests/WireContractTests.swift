@@ -815,6 +815,23 @@ struct WireContractTests {
         #expect(atFormat.username == "bob")
         #expect(atFormat.password == "hunter2")
 
+        var slashInColonPass = ProxyDraft()
+        let okSlashColon = slashInColonPass.applyQuickPaste("89.105.210.197:1080:user1:ab/cd/ef")
+        #expect(okSlashColon)
+        #expect(slashInColonPass.host == "89.105.210.197")
+        #expect(slashInColonPass.port == "1080")
+        #expect(slashInColonPass.username == "user1")
+        #expect(slashInColonPass.password == "ab/cd/ef")
+
+        var slashInUriPass = ProxyDraft()
+        let okSlashUri = slashInUriPass.applyQuickPaste("socks5://user1:ab/cd@89.105.210.197:1080/ignored")
+        #expect(okSlashUri)
+        #expect(slashInUriPass.kind == .socks5)
+        #expect(slashInUriPass.host == "89.105.210.197")
+        #expect(slashInUriPass.port == "1080")
+        #expect(slashInUriPass.username == "user1")
+        #expect(slashInUriPass.password == "ab/cd")
+
         var hostPortOnly = ProxyDraft()
         let okWg = hostPortOnly.applyQuickPaste("wireguard://10.8.0.1:51820")
         #expect(okWg)

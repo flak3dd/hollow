@@ -460,11 +460,63 @@ fn connect_socks5(
     };
 
     socks5::write_connect(&mut s, &target, port)?;
-    let rep = socks5::read_reply(&mut s)?;
+    let rep = socks5::read_reply(&mut s).map_err(|e| match e {
+        socks5::WireError::Truncated => ProxyError::Wire(socks5::WireError::ConnectClosed),
+        other => ProxyError::Wire(other),
+    })?;
     if rep != socks5::REP_SUCCEEDED {
         return Err(ProxyError::Wire(socks5::WireError::Refused(rep)));
     }
     Ok(s)
+}
+
+/// Secondary diagnosis when a SOCKS5 endpoint closes the socket with EOF
+/// during the initial greeting (instead of sending `0x05 0xFF` or an HTTP 400).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Socks5GreetingEofHint {
+    /// The server closed on a no-auth greeting (`0x05 0x01 0x00`), but replied
+    /// `0x05 0x02` when offered username/password auth.
+    RequiresUserPass,
+    /// The server closed on binary SOCKS5 bytes, but answered an HTTP `CONNECT`
+    /// request with an `HTTP/` status line.
+    SpeaksHttpConnect,
+}
+
+/// Probes why a SOCKS5 endpoint dropped the TCP stream during the greeting.
+///
+/// Best-effort diagnostic used only by [`crate::probe::test_proxy`]; never
+/// fails the caller if the extra check itself times out or closes.
+pub(crate) fn diagnose_socks5_greeting_eof(
+    upstream: &ProxyConfig,
+    timeout: Duration,
+) -> Option<Socks5GreetingEofHint> {
+    let probe_timeout = timeout.min(Duration::from_secs(4));
+
+    if upstream.credentials.is_none() {
+        if let Ok(mut s) = dial(upstream, probe_timeout) {
+            if socks5::write_greeting(&mut s, &[socks5::METHOD_USERPASS]).is_ok()
+                && matches!(socks5::read_method(&mut s), Ok(socks5::METHOD_USERPASS))
+            {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+                return Some(Socks5GreetingEofHint::RequiresUserPass);
+            }
+        }
+    }
+
+    if let Ok(mut s) = dial(upstream, probe_timeout) {
+        let req = format!(
+            "CONNECT {AUTH_PROBE_AUTHORITY} HTTP/1.1\r\nHost: {AUTH_PROBE_AUTHORITY}\r\n\r\n"
+        );
+        if s.write_all(req.as_bytes()).is_ok() {
+            let mut prefix = [0u8; 5];
+            if s.read_exact(&mut prefix).is_ok() && &prefix == b"HTTP/" {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+                return Some(Socks5GreetingEofHint::SpeaksHttpConnect);
+            }
+        }
+    }
+
+    None
 }
 
 /// SOCKS5 greeting and, when the upstream asks for it, username/password auth.
@@ -491,8 +543,16 @@ fn socks5_negotiate(upstream: &ProxyConfig, s: &mut TcpStream) -> Result<(), Pro
             )
         })?;
         socks5::write_auth(s, &c.username, &c.password)?;
-        if !socks5::read_auth(s)? {
-            return Err(ProxyError::Wire(socks5::WireError::CredentialsRejected));
+        match socks5::read_auth(s) {
+            Ok(true) => {}
+            Ok(false) => return Err(ProxyError::Wire(socks5::WireError::CredentialsRejected)),
+            Err(socks5::WireError::Truncated) => {
+                // Many SOCKS5 servers close the TCP connection immediately on
+                // invalid credentials (or IP-allowlist mismatch) rather than
+                // returning an RFC 1929 [0x01, 0x01] failure frame.
+                return Err(ProxyError::Wire(socks5::WireError::AuthClosed));
+            }
+            Err(e) => return Err(ProxyError::Wire(e)),
         }
     } else if method != socks5::METHOD_NONE {
         return Err(ProxyError::InvalidUpstream(

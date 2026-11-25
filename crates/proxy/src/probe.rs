@@ -151,8 +151,9 @@ fn test_proxy_inner(
     let egress = match resolve_result {
         Ok(egress) => egress,
         Err(err) => {
+            let (stage, tunnel_ok, message) =
+                classify_probe_error(upstream, &err, tcp_ms, timeout);
             let total_ms = started.elapsed().as_millis() as u64;
-            let (stage, tunnel_ok, message) = classify_probe_error(upstream, &err, tcp_ms);
             return ProxyTestReport {
                 ok: false,
                 stage: stage.into(),
@@ -262,6 +263,7 @@ fn classify_probe_error(
     upstream: &ProxyConfig,
     err: &ProxyError,
     tcp_ms: u64,
+    timeout: Duration,
 ) -> (&'static str, bool, String) {
     match err {
         ProxyError::Wire(WireError::CredentialsRejected) => (
@@ -269,6 +271,22 @@ fn classify_probe_error(
             false,
             format!(
                 "TCP reachable ({tcp_ms} ms), but SOCKS5 rejected the username and password."
+            ),
+        ),
+        ProxyError::Wire(WireError::AuthClosed) => (
+            "auth",
+            false,
+            format!(
+                "TCP reachable ({tcp_ms} ms) and SOCKS5 requested username/password auth, but {}:{} closed the connection immediately after receiving the credentials — check your username/password, plan status, or IP allowlist.",
+                upstream.host, upstream.port
+            ),
+        ),
+        ProxyError::Wire(WireError::ConnectClosed) => (
+            "tunnel",
+            false,
+            format!(
+                "TCP reachable ({tcp_ms} ms) and SOCKS5 authentication succeeded, but {}:{} closed the connection during CONNECT — try toggling 'Resolve DNS on the proxy' or check whether the proxy exit is online.",
+                upstream.host, upstream.port
             ),
         ),
         ProxyError::InvalidUpstream(_, reason) if is_auth_reason(reason) => {
@@ -291,6 +309,34 @@ fn classify_probe_error(
                 upstream.host, upstream.port
             ),
         ),
+        ProxyError::Wire(WireError::Truncated) => {
+            match upstream::diagnose_socks5_greeting_eof(upstream, timeout) {
+                Some(upstream::Socks5GreetingEofHint::RequiresUserPass) => (
+                    "auth",
+                    false,
+                    format!(
+                        "TCP reachable ({tcp_ms} ms), and {}:{} requires SOCKS5 username/password authentication, but no credentials are configured.",
+                        upstream.host, upstream.port
+                    ),
+                ),
+                Some(upstream::Socks5GreetingEofHint::SpeaksHttpConnect) => (
+                    "tunnel",
+                    false,
+                    format!(
+                        "TCP reachable ({tcp_ms} ms), but {}:{} replied with HTTP instead of SOCKS5 — try switching Kind to HTTP CONNECT.",
+                        upstream.host, upstream.port
+                    ),
+                ),
+                None => (
+                    "tunnel",
+                    false,
+                    format!(
+                        "TCP reachable ({tcp_ms} ms), but {}:{} closed the connection during the SOCKS5 greeting (check the port, protocol kind, or IP allowlist).",
+                        upstream.host, upstream.port
+                    ),
+                ),
+            }
+        }
         ProxyError::Wire(wire) => (
             "tunnel",
             false,
@@ -561,5 +607,117 @@ mod tests {
         assert!(report.tunnel_ok);
         assert_eq!(report.expectations_matched, Some(false));
         assert!(report.message.contains("AU") && report.message.contains("DE"));
+    }
+
+    #[test]
+    fn socks5_eof_after_auth_is_reported_as_auth_failure() {
+        // Real-world SOCKS5 gateways frequently drop the TCP socket with 0 bytes
+        // instead of replying [0x01, 0x01] on bad credentials or IP-allowlist failure,
+        // and also drop on a no-auth greeting instead of replying [0x05, 0xFF].
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let Ok(offered) = socks5::read_greeting(&mut s) else {
+                    continue;
+                };
+                if !offered.contains(&socks5::METHOD_USERPASS) {
+                    // Close immediately with EOF rather than 0x05 0xFF.
+                    continue;
+                }
+                let _ = socks5::write_method(&mut s, socks5::METHOD_USERPASS);
+                let mut buf = [0u8; 256];
+                let _ = s.read(&mut buf);
+                // Close immediately with EOF rather than 0x01 0x01.
+            }
+        });
+
+        let with_creds = ProxyConfig::new("strict-socks", ProxyKind::Socks5, "127.0.0.1", port)
+            .with_credentials("alice", "wrong");
+        let auth_report =
+            test_proxy_with_geo_url(&with_creds, "http://geo.test/json", Duration::from_secs(3));
+        assert!(!auth_report.ok);
+        assert_eq!(auth_report.stage, "auth", "{}", auth_report.message);
+        assert!(auth_report.tcp_ok);
+        assert!(!auth_report.tunnel_ok);
+        assert!(
+            auth_report
+                .message
+                .contains("closed the connection immediately after receiving the credentials"),
+            "{}",
+            auth_report.message
+        );
+
+        let no_creds = ProxyConfig::new("strict-socks", ProxyKind::Socks5, "127.0.0.1", port);
+        let no_auth_report =
+            test_proxy_with_geo_url(&no_creds, "http://geo.test/json", Duration::from_secs(3));
+        assert!(!no_auth_report.ok);
+        assert_eq!(no_auth_report.stage, "auth", "{}", no_auth_report.message);
+        assert!(
+            no_auth_report
+                .message
+                .contains("requires SOCKS5 username/password authentication"),
+            "{}",
+            no_auth_report.message
+        );
+    }
+
+    #[test]
+    fn socks5_eof_on_http_only_proxy_suggests_http_connect() {
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 256];
+                let Ok(n) = s.read(&mut buf) else { continue };
+                if n > 0 && buf[..n].starts_with(b"CONNECT ") {
+                    let _ = s.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+                }
+                // Non-HTTP bytes (like a SOCKS5 greeting) get silent EOF.
+            }
+        });
+
+        let cfg = ProxyConfig::new("http-silent-eof", ProxyKind::Socks5, "127.0.0.1", port);
+        let report = test_proxy_with_geo_url(&cfg, "http://geo.test/json", Duration::from_secs(3));
+        assert!(!report.ok);
+        assert_eq!(report.stage, "tunnel");
+        assert!(
+            report.message.contains("HTTP CONNECT"),
+            "expected HTTP CONNECT hint, got: {}",
+            report.message
+        );
+    }
+
+    #[test]
+    fn socks5_eof_during_connect_reports_auth_succeeded() {
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let Ok(_) = socks5::read_greeting(&mut s) else {
+                    continue;
+                };
+                let _ = socks5::write_method(&mut s, socks5::METHOD_USERPASS);
+                let mut auth_buf = [0u8; 256];
+                let _ = s.read(&mut auth_buf);
+                let _ = s.write_all(&[socks5::AUTH_VERSION, 0x00]);
+                let _ = socks5::read_connect(&mut s);
+                // Drop right after receiving CONNECT.
+            }
+        });
+
+        let cfg = ProxyConfig::new("drop-connect", ProxyKind::Socks5, "127.0.0.1", port)
+            .with_credentials("bob", "ok");
+        let report = test_proxy_with_geo_url(&cfg, "http://geo.test/json", Duration::from_secs(3));
+        assert!(!report.ok);
+        assert_eq!(report.stage, "tunnel");
+        assert!(
+            report
+                .message
+                .contains("SOCKS5 authentication succeeded")
+                && report.message.contains("during CONNECT"),
+            "{}",
+            report.message
+        );
     }
 }

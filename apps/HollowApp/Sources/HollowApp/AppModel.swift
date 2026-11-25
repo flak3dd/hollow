@@ -2203,10 +2203,6 @@ struct ProxyDraft: Equatable {
             remainder = String(remainder[schemeRange.upperBound...])
         }
 
-        if let slashIdx = remainder.firstIndex(of: "/") {
-            remainder = String(remainder[..<slashIdx])
-        }
-
         var parsedHost = ""
         var parsedPort = 0
         var parsedUser: String?
@@ -2214,7 +2210,10 @@ struct ProxyDraft: Equatable {
 
         if let atIdx = remainder.lastIndex(of: "@") {
             let authPart = String(remainder[..<atIdx])
-            let hostPortPart = String(remainder[remainder.index(after: atIdx)...])
+            var hostPortPart = String(remainder[remainder.index(after: atIdx)...])
+            if let slashIdx = hostPortPart.firstIndex(of: "/") {
+                hostPortPart = String(hostPortPart[..<slashIdx])
+            }
             guard let colonIdx = hostPortPart.lastIndex(of: ":") else { return false }
             let h = String(hostPortPart[..<colonIdx]).trimmingCharacters(in: .whitespaces)
             let pStr = String(hostPortPart[hostPortPart.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
@@ -2234,7 +2233,11 @@ struct ProxyDraft: Equatable {
             let parts = remainder.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
             if parts.count == 2 {
                 let h = parts[0].trimmingCharacters(in: .whitespaces)
-                let pStr = parts[1].trimmingCharacters(in: .whitespaces)
+                var portRaw = parts[1]
+                if let slashIdx = portRaw.firstIndex(of: "/") {
+                    portRaw = String(portRaw[..<slashIdx])
+                }
+                let pStr = portRaw.trimmingCharacters(in: .whitespaces)
                 guard !h.isEmpty, let p = Int(pStr), (1...65535).contains(p) else { return false }
                 parsedHost = h
                 parsedPort = p

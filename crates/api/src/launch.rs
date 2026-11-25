@@ -189,6 +189,7 @@ pub(crate) fn is_proxy_auth_failure(msg: &str) -> bool {
         || lower.contains("demanded credentials")
         || lower.contains("no acceptable authentication method")
         || lower.contains("credentials rejected")
+        || lower.contains("during socks5 authentication")
 }
 
 /// Formats a [`hollow_proxy::ProxyError`] with the proxy's human-readable name
@@ -225,6 +226,13 @@ fn format_proxy_launch_error(
             format!(
                 "proxy '{}' ({}:{}) rejected its stored SOCKS5 username and password — open \
                  Proxies → {} to update its credentials",
+                up.name, up.host, up.port, up.name
+            )
+        }
+        hollow_proxy::ProxyError::Wire(hollow_proxy::socks5::WireError::AuthClosed) => {
+            format!(
+                "proxy '{}' ({}:{}) closed the connection during SOCKS5 authentication — check \
+                 its stored username and password (or IP allowlist) in Proxies → {}",
                 up.name, up.host, up.port, up.name
             )
         }

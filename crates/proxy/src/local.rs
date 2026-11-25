@@ -378,6 +378,7 @@ fn is_transient_upstream_error(e: &ProxyError) -> bool {
         e,
         ProxyError::Io(_)
             | ProxyError::Wire(socks5::WireError::Truncated)
+            | ProxyError::Wire(socks5::WireError::ConnectClosed)
             | ProxyError::Wire(socks5::WireError::Io(_))
             | ProxyError::Wire(socks5::WireError::Refused(
                 socks5::rep::GENERAL_FAILURE
@@ -394,7 +395,9 @@ fn reply_code(e: &ProxyError) -> u8 {
         // The upstream's own verdict is the best information we have.
         ProxyError::Wire(socks5::WireError::Refused(code)) => *code,
         // Credentials that were rejected upstream are not a destination problem.
-        ProxyError::Wire(socks5::WireError::CredentialsRejected) => socks5::rep::NOT_ALLOWED,
+        ProxyError::Wire(
+            socks5::WireError::CredentialsRejected | socks5::WireError::AuthClosed,
+        ) => socks5::rep::NOT_ALLOWED,
         // A destination we refused ourselves. "Not allowed" is exactly what RFC
         // 1928 says this code means, and it is the one case where the caller's
         // request - not the network - is the problem.
