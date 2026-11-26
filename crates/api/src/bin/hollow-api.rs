@@ -18,11 +18,52 @@ use hollow_api::{http, Service};
 use hollow_store::{default_key_sources, resolve_key_with_source, KeySource};
 use tracing_subscriber::EnvFilter;
 
+/// Raises the soft open-file descriptor limit (`RLIMIT_NOFILE`) above macOS
+/// LaunchServices' 256-FD GUI default so proxied browser profiles can hold
+/// hundreds of concurrent TCP tunnels without hitting `EMFILE`.
+#[cfg(unix)]
+fn raise_nofile_limit() {
+    let mut rl = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `rl` is a valid initialized `libc::rlimit` pointer.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) } != 0 {
+        return;
+    }
+    const TARGETS: &[libc::rlim_t] = &[65_536, 10_240, 4_096];
+    let old = rl.rlim_cur;
+    for &wanted in TARGETS {
+        let cap = if rl.rlim_max == libc::RLIM_INFINITY {
+            wanted
+        } else {
+            wanted.min(rl.rlim_max)
+        };
+        if cap <= old {
+            return;
+        }
+        let next = libc::rlimit {
+            rlim_cur: cap,
+            rlim_max: rl.rlim_max,
+        };
+        // SAFETY: `next` is a valid `libc::rlimit` with `rlim_cur <= rlim_max`.
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &next) } == 0 {
+            tracing::info!(from = old, to = cap, "raised open-file descriptor limit");
+            return;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn raise_nofile_limit() {}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
         .init();
+
+    raise_nofile_limit();
 
     let data_root = std::env::var_os("HOLLOW_DATA_DIR")
         .map(std::path::PathBuf::from)

@@ -34,6 +34,9 @@ tower-http = { version = "0.6", features = ["trace"] }
 rmcp = { version = "2.2.0", default-features = false, features = ["server", "transport-io", "macros"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 # Opens the agent runner's scripted-decider constructor, for the e2e tier.
 test-support = []

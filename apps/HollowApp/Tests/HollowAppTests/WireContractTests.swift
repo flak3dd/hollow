@@ -1638,4 +1638,10 @@ struct WireContractTests {
         #expect(identitySettings.acceptLanguages == "de-DE,de;q=0.9")
     }
 
+    @Test("ServerController raises RLIMIT_NOFILE well above macOS Finder 256-FD default")
+    func serverControllerRaisesOpenFileLimit() {
+        let current = ServerController.raiseOpenFileLimit()
+        #expect(current >= 4_096)
+    }
+
 }

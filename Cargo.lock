@@ -671,6 +671,7 @@ dependencies = [
  "hollow-store",
  "hollow-supervisor",
  "hollow-validator",
+ "libc",
  "reqwest",
  "rmcp",
  "rusqlite",
