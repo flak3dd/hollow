@@ -1306,3 +1306,233 @@ fn cross_os_identity_footprint_passes_live_browser_and_validator_audit() {
         let _ = &mut adjusted_settings;
     });
 }
+
+#[test]
+#[ignore = "launches a real Chrome; run with --ignored --test-threads=1"]
+fn synthesis_table_live_browser_proof() {
+    let settings = BrowserSettings {
+        headless: true,
+        hide_automation: true,
+        user_agent: Some(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
+                .into(),
+        ),
+        accept_languages: Some("de-DE,de;q=0.9,en-US;q=0.8".into()),
+        hardware_concurrency: Some(8),
+        device_memory: Some(8),
+        webgl_vendor: Some("Google Inc. (NVIDIA)".into()),
+        webgl_renderer: Some(
+            "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)".into(),
+        ),
+        screen_width: Some(1920),
+        screen_height: Some(1080),
+        canvas_noise: true,
+        audio_noise: true,
+        client_rects_noise: true,
+        media_devices_spoof: true,
+        noise_seed: Some(0x1337_C0DE_5555_AAAA),
+        ..Default::default()
+    };
+    let mut identity = hollow_core::GeoIdentity::new("Europe/Berlin", "de-DE", 52.52, 13.40);
+    identity.claimed_os = hollow_core::ClaimedOs::Windows;
+    let overrides = hollow_core::resolve_post_launch_overrides(&settings, Some(&identity), Some("DE"));
+
+    let h = harness_with_settings(settings);
+    let r = shared_rt();
+    r.block_on(async {
+        hollow_gateway::apply_overrides(&h.client, &overrides)
+            .await
+            .expect("apply overrides");
+        h.client
+            .send("Page.reload", serde_json::json!({}))
+            .await
+            .expect("reload with overrides");
+        tokio::time::sleep(Duration::from_millis(350)).await;
+
+        // 1. Passive CDP stealth proof: without Runtime.enable, console.debug(err)
+        // must NOT trigger a getter on err.stack.
+        let cdp_leak = h
+            .client
+            .evaluate(
+                r#"(() => {
+                    let triggered = false;
+                    const err = new Error();
+                    Object.defineProperty(err, 'stack', {
+                        get() { triggered = true; return ''; }
+                    });
+                    console.debug(err);
+                    return triggered;
+                })()"#,
+            )
+            .await
+            .expect("cdp stealth probe")
+            .value
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        assert!(
+            !cdp_leak,
+            "Runtime.enable console.debug stack getter trap fired — passive CDP stealth broken!"
+        );
+
+        // 2. Cross-realm iframe parity, CSS @media (device-width), real Skia canvas
+        // solid invariance + full/sub-rect parity, Canvas.measureText allowlist,
+        // and speechSynthesis.getVoices() Windows de-DE alignment.
+        let proof = h
+            .client
+            .evaluate(
+                r#"(() => {
+                    const cssMatch = window.matchMedia('(device-width: 1920px)').matches;
+                    const f = document.createElement('iframe');
+                    document.body.appendChild(f);
+                    const cw = f.contentWindow;
+                    const iframePlatform = cw.navigator.platform;
+                    const iframeCores = cw.navigator.hardwareConcurrency;
+                    const iframeScreenW = cw.screen.width;
+                    const cwGetter = Object.getOwnPropertyDescriptor(cw.Navigator.prototype, 'hardwareConcurrency').get;
+                    const iframeNativeToString = cw.Function.prototype.toString.call(cwGetter);
+                    f.remove();
+
+                    // Real Skia solid-fill canvas invariance
+                    const solid = document.createElement('canvas');
+                    solid.width = 24; solid.height = 24;
+                    const sctx = solid.getContext('2d');
+                    sctx.fillStyle = '#123456';
+                    sctx.fillRect(0, 0, 24, 24);
+                    const sd = sctx.getImageData(0, 0, 24, 24).data;
+                    let solidClean = true;
+                    for (let i = 0; i < sd.length; i += 4) {
+                        if (sd[i] !== 0x12 || sd[i+1] !== 0x34 || sd[i+2] !== 0x56 || sd[i+3] !== 0xff) {
+                            solidClean = false; break;
+                        }
+                    }
+
+                    // Real Skia text canvas: full getImageData == sub-rect getImageData
+                    const txt = document.createElement('canvas');
+                    txt.width = 240; txt.height = 60;
+                    const tctx = txt.getContext('2d');
+                    tctx.fillStyle = '#ffffff';
+                    tctx.fillRect(0, 0, 240, 60);
+                    tctx.fillStyle = '#112233';
+                    tctx.font = '24px sans-serif';
+                    tctx.fillText('Hollow Synthesis 2026', 12, 38);
+                    const full = tctx.getImageData(0, 0, 240, 60).data;
+                    const sub = tctx.getImageData(18, 12, 90, 32).data;
+                    let subMatchesFull = true;
+                    for (let r = 0; r < 32 && subMatchesFull; r++) {
+                        for (let c = 0; c < 90; c++) {
+                            const fIdx = ((12 + r) * 240 + (18 + c)) * 4;
+                            const sIdx = (r * 90 + c) * 4;
+                            if (sub[sIdx] !== full[fIdx] || sub[sIdx+1] !== full[fIdx+1] ||
+                                sub[sIdx+2] !== full[fIdx+2] || sub[sIdx+3] !== full[fIdx+3]) {
+                                subMatchesFull = false; break;
+                            }
+                        }
+                    }
+
+                    // Canvas.measureText macOS font stripped on Windows profile
+                    tctx.font = '72px monospace';
+                    const monoW = tctx.measureText('mmmmmmmmmmlli').width;
+                    tctx.font = '72px "Helvetica Neue", monospace';
+                    const macOnWinW = tctx.measureText('mmmmmmmmmmlli').width;
+                    const fontRestored = tctx.font;
+
+                    // speechSynthesis.getVoices() Windows + de-DE default
+                    const voices = speechSynthesis.getVoices();
+                    const hasAppleVoice = voices.some((v) => v.name === 'Samantha' || v.name === 'Alex');
+                    const defVoice = voices.find((v) => v.default === true);
+
+                    return {
+                        cssMatch,
+                        iframePlatform,
+                        iframeCores,
+                        iframeScreenW,
+                        iframeNativeToString,
+                        solidClean,
+                        subMatchesFull,
+                        measureTextBlockedMacFont: Math.abs(macOnWinW - monoW) < 0.001,
+                        fontRestored,
+                        voiceCount: voices.length,
+                        hasAppleVoice,
+                        defaultVoiceName: defVoice ? defVoice.name : null,
+                        defaultVoiceLang: defVoice ? defVoice.lang : null,
+                    };
+                })()"#,
+            )
+            .await
+            .expect("evaluate live synthesis proof")
+            .value
+            .expect("proof json");
+
+        assert_eq!(proof["cssMatch"].as_bool(), Some(true), "CSS @media (device-width) mismatch: {proof}");
+        assert_eq!(proof["iframePlatform"].as_str(), Some("Win32"), "{proof}");
+        assert_eq!(proof["iframeCores"].as_u64(), Some(8), "{proof}");
+        assert_eq!(proof["iframeScreenW"].as_u64(), Some(1920), "{proof}");
+        assert_eq!(
+            proof["iframeNativeToString"].as_str(),
+            Some("function get hardwareConcurrency() { [native code] }"),
+            "{proof}"
+        );
+        assert_eq!(proof["solidClean"].as_bool(), Some(true), "solid canvas modified: {proof}");
+        assert_eq!(proof["subMatchesFull"].as_bool(), Some(true), "sub-rect != full: {proof}");
+        assert_eq!(
+            proof["measureTextBlockedMacFont"].as_bool(),
+            Some(true),
+            "measureText leaked macOS Helvetica Neue width on Windows profile: {proof}"
+        );
+        assert_eq!(proof["hasAppleVoice"].as_bool(), Some(false), "{proof}");
+        assert_eq!(proof["defaultVoiceLang"].as_str(), Some("de-DE"), "{proof}");
+        assert!(
+            proof["defaultVoiceName"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Microsoft Hedda"),
+            "{proof}"
+        );
+
+        // 3. Validator live probe returns ZERO findings on this real Chromium!
+        let snap = hollow_validator::collect::collect(&h.client)
+            .await
+            .expect("collect live snapshot");
+        assert_eq!(snap.iframe_platform.as_deref(), Some("Win32"));
+        assert_eq!(snap.iframe_hardware_concurrency, Some(8));
+        assert_eq!(snap.css_device_width_matches, Some(true));
+        assert_eq!(snap.canvas_solid_invariant, Some(true));
+        assert_eq!(snap.ua_brand_chrome_major, Some(135));
+        let report = hollow_validator::check(
+            &snap,
+            &hollow_validator::Expectation {
+                host_os: "windows".into(),
+                headless_expected: true,
+                software_gpu_expected: false,
+            },
+        );
+        assert!(
+            report.findings.is_empty(),
+            "expected zero validator findings on real Chromium, got: {:?}",
+            report.findings
+        );
+
+        // 4. Observe + human-kinematic click on real Chromium without Runtime.enable!
+        let (page_snap, refs) = h
+            .client
+            .observe(&hollow_cdp::ObserveOptions::default())
+            .await
+            .expect("isolated-world observe without Runtime.enable");
+        let btn = page_snap
+            .elements
+            .iter()
+            .find(|e| e.role == "button")
+            .expect("fixture button");
+        let landed = h
+            .client
+            .click_ref_with_realism(
+                &refs,
+                &btn.id,
+                hollow_cdp::InputRealism::NaturalSeeded { seed: 0x4242 },
+                None,
+            )
+            .await
+            .expect("kinematic click on real Chromium");
+        assert!(landed["x"].as_f64().is_some());
+    });
+}

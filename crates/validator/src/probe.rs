@@ -149,8 +149,56 @@ pub const PROBE: &str = r#"
       : null;
   } catch (e) { out.ua_mobile = null; }
 
-  // `iframe_cdc_properties` is populated asynchronously by `AWAIT_ASYNC`.
+  try {
+    let major = null;
+    if (navigator.userAgentData && Array.isArray(navigator.userAgentData.brands)) {
+      const hit = navigator.userAgentData.brands.find(
+        (b) => b && (b.brand === "Google Chrome" || b.brand === "Chromium")
+      );
+      if (hit && hit.version) {
+        const parsed = parseInt(String(hit.version), 10);
+        if (isFinite(parsed)) major = parsed;
+      }
+    }
+    out.ua_brand_chrome_major = major;
+  } catch (e) { out.ua_brand_chrome_major = null; }
+
+  try {
+    if (typeof window.matchMedia === "function" && typeof screen.width === "number" && screen.width > 0) {
+      out.css_device_width_matches = bool(
+        window.matchMedia("(device-width: " + Math.trunc(screen.width) + "px)").matches
+      );
+    } else {
+      out.css_device_width_matches = null;
+    }
+  } catch (e) { out.css_device_width_matches = null; }
+
+  try {
+    const c = document.createElement("canvas");
+    c.width = 16;
+    c.height = 16;
+    const ctx = c.getContext("2d");
+    if (ctx) {
+      ctx.fillStyle = '#123456';
+      ctx.fillRect(0, 0, 16, 16);
+      const data = ctx.getImageData(0, 0, 16, 16).data;
+      let clean = true;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] !== 0x12 || data[i + 1] !== 0x34 || data[i + 2] !== 0x56 || data[i + 3] !== 0xff) {
+          clean = false;
+          break;
+        }
+      }
+      out.canvas_solid_invariant = clean;
+    } else {
+      out.canvas_solid_invariant = null;
+    }
+  } catch (e) { out.canvas_solid_invariant = null; }
+
+  // `iframe_cdc_properties` and iframe parity fields are populated asynchronously by `AWAIT_ASYNC`.
   out.iframe_cdc_properties = [];
+  out.iframe_platform = null;
+  out.iframe_hardware_concurrency = null;
 
   return JSON.stringify(out);
 })()
@@ -185,6 +233,8 @@ pub const AWAIT_ASYNC: &str = r#"
   } catch (e) { out.permissions_notifications = null; }
 
   out.iframe_cdc_properties = [];
+  out.iframe_platform = null;
+  out.iframe_hardware_concurrency = null;
   try {
     const root = document.body || document.documentElement;
     if (root) {
@@ -197,7 +247,18 @@ pub const AWAIT_ASYNC: &str = r#"
         out.iframe_cdc_properties = w
           ? Object.getOwnPropertyNames(w).filter((n) => n.toLowerCase().startsWith("cdc_"))
           : [];
-      } catch (e) { out.iframe_cdc_properties = []; }
+        out.iframe_platform = w && w.navigator && typeof w.navigator.platform === "string"
+          ? w.navigator.platform
+          : null;
+        out.iframe_hardware_concurrency =
+          w && w.navigator && typeof w.navigator.hardwareConcurrency === "number" && isFinite(w.navigator.hardwareConcurrency)
+            ? Math.trunc(w.navigator.hardwareConcurrency)
+            : null;
+      } catch (e) {
+        out.iframe_cdc_properties = [];
+        out.iframe_platform = null;
+        out.iframe_hardware_concurrency = null;
+      }
       try { f.remove(); } catch (e) { /* already gone */ }
     }
   } catch (e) { out.iframe_cdc_properties = []; }

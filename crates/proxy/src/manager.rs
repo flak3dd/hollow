@@ -62,6 +62,10 @@ pub struct StartOptions {
     /// and proves nothing, so skipping is reasonable. It must never be used to
     /// wave through an expectation that was actually set.
     pub skip_verify: bool,
+    /// When `skip_verify` is true, attempt a bounded non-fatal geo lookup to
+    /// record `observed_egress_ip` for workspace collision checks and cross-IP
+    /// WAF rotation cleanup, without failing launch if the geo service errors.
+    pub observe_egress: bool,
 }
 
 impl Default for StartOptions {
@@ -70,6 +74,7 @@ impl Default for StartOptions {
             timeout: crate::upstream::CONNECT_TIMEOUT,
             geo_url: None,
             skip_verify: false,
+            observe_egress: false,
         }
     }
 }
@@ -79,7 +84,19 @@ impl StartOptions {
     pub fn unverified() -> Self {
         Self {
             skip_verify: true,
+            observe_egress: false,
             ..Default::default()
+        }
+    }
+
+    /// Options for a profile with no egress expectations that still records
+    /// its observed exit IP on a best-effort, non-fatal basis.
+    pub fn observe_only(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            geo_url: None,
+            skip_verify: true,
+            observe_egress: true,
         }
     }
 }
@@ -224,7 +241,26 @@ impl ProxyManager {
         upstream::probe_auth(upstream, opts.timeout)?;
 
         let egress = if opts.skip_verify {
-            None
+            if opts.observe_egress {
+                let observed = match &opts.geo_url {
+                    Some(url) => geo::resolve_through(upstream, url, opts.timeout),
+                    None => geo::resolve_through(upstream, geo::DEFAULT_GEO_URL, opts.timeout),
+                };
+                match observed {
+                    Ok(e) => Some(e),
+                    Err(err) => {
+                        tracing::debug!(
+                            profile = %profile,
+                            proxy = %upstream.id,
+                            %err,
+                            "best-effort egress observation unavailable; continuing launch"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            }
         } else {
             let observed = match &opts.geo_url {
                 Some(url) => geo::resolve_through(upstream, url, opts.timeout)?,
@@ -888,5 +924,34 @@ mod tests {
         m.stop_all();
         assert!(m.active_profiles().is_empty());
         drop((a, b));
+    }
+
+    #[test]
+    fn observe_only_records_egress_without_expectations_and_never_fails_on_geo_error() {
+        let m = ProxyManager::new();
+        // 1. Live mock geo server: observe_only populates egress even with no expectations set.
+        let geo_port = geo_upstream("DE", "198.51.100.77");
+        let cfg = socks_config(geo_port);
+        assert!(Expectations::from_config(&cfg).is_empty());
+        let mut opts = StartOptions::observe_only(Duration::from_secs(3));
+        opts.geo_url = Some("http://geo.test/json".into());
+        let p1 = ProfileId::new();
+        let (h1, _) = m.start(p1, &cfg, &opts).expect("observe_only starts");
+        let observed = h1.egress().expect("egress must be recorded");
+        assert_eq!(observed.ip, "198.51.100.77");
+        assert_eq!(observed.country.as_deref(), Some("DE"));
+        h1.stop();
+
+        // 2. Non-geo upstream (closes immediately on HTTP): observe_only still succeeds cleanly!
+        let plain_port = live_upstream();
+        let plain_cfg = socks_config(plain_port);
+        let mut opts2 = StartOptions::observe_only(Duration::from_millis(500));
+        opts2.geo_url = Some("http://127.0.0.1:1/fail".into());
+        let p2 = ProfileId::new();
+        let (h2, _) = m
+            .start(p2, &plain_cfg, &opts2)
+            .expect("geo failure in observe_only must be non-fatal");
+        assert!(h2.egress().is_none());
+        h2.stop();
     }
 }

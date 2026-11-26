@@ -88,7 +88,9 @@ pub fn has_hardware_footprint(overrides: &PostLaunchOverrides) -> bool {
 /// configured so keyboard layout, OS font allowlists, and Navigator property
 /// version alignment stay coherent with the profile's claimed OS and browser.
 fn needs_footprint_script(overrides: &PostLaunchOverrides) -> bool {
-    has_hardware_footprint(overrides) || overrides.user_agent.is_some()
+    has_hardware_footprint(overrides)
+        || overrides.user_agent.is_some()
+        || overrides.accept_languages.is_some()
 }
 
 /// Applies every override to the client's own target, reporting the first that
@@ -274,6 +276,32 @@ async fn apply_via(
                     session,
                     "Emulation.setTouchEmulationEnabled",
                     json!({ "enabled": true, "maxTouchPoints": 5 }),
+                )
+                .await;
+            }
+        }
+
+        if let (Some(sw), Some(sh)) = (overrides.screen_width, overrides.screen_height) {
+            if sw > 0 && sh > 0 {
+                let mobile = overrides
+                    .user_agent
+                    .as_deref()
+                    .is_some_and(is_mobile_user_agent);
+                // Zero width/height/deviceScaleFactor preserves natural desktop
+                // window resizing while updating Blink's native screen metrics
+                // so CSS `@media (device-width/device-height)` agrees with JS `screen`.
+                let _ = send_via(
+                    client,
+                    session,
+                    "Emulation.setDeviceMetricsOverride",
+                    json!({
+                        "width": 0,
+                        "height": 0,
+                        "deviceScaleFactor": 0,
+                        "mobile": mobile,
+                        "screenWidth": sw,
+                        "screenHeight": sh,
+                    }),
                 )
                 .await;
             }
@@ -1073,11 +1101,25 @@ fn footprint_config_json(overrides: &PostLaunchOverrides) -> serde_json::Value {
     let target_os: Option<&'static str> =
         overrides.user_agent.as_deref().and_then(derive_target_os);
     let chrome_major: Option<u32> = overrides.user_agent.as_deref().and_then(parse_chrome_major);
+    let primary_lang: Option<&str> = overrides
+        .accept_languages
+        .as_deref()
+        .map(primary_locale)
+        .filter(|s| !s.is_empty());
+    let languages: Option<Vec<String>> = overrides.accept_languages.as_deref().map(|langs| {
+        strip_quality_values(langs)
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    });
     json!({
         "userAgent": overrides.user_agent,
         "platform": platform,
         "targetOs": target_os,
         "chromeMajor": chrome_major,
+        "primaryLocale": primary_lang,
+        "languages": languages,
         "cores": overrides.hardware_concurrency,
         "memory": overrides.device_memory,
         "touchPoints": touch_points,
@@ -1096,16 +1138,19 @@ fn footprint_config_json(overrides: &PostLaunchOverrides) -> serde_json::Value {
 
 /// Builds the document-start hardware footprint script for `Page.addScriptToEvaluateOnNewDocument`.
 ///
-/// Returns `None` when no hardware, WebGL, noise, or User-Agent overrides are
-/// enabled so an unconfigured profile injects nothing into pages.
+/// Returns `None` when no hardware, WebGL, noise, locale, or User-Agent overrides
+/// are enabled so an unconfigured profile injects nothing into pages.
 ///
 /// Stores state inside the IIFE closure (and a non-enumerable symbol on
 /// `Function.prototype.toString` rather than any `window` global), uses
 /// concise object-method wrappers so `.prototype` is `undefined` and
-/// `.name`/`.length` match V8 built-ins, protects WebGL canvases from 2D canvas
-/// noise, normalizes `Keyboard.getLayoutMap` to standard 48-key US-QWERTY,
-/// normalizes JS font probes to the claimed OS's stock font set, and aligns
-/// `Navigator.prototype` properties with the claimed Chrome major version.
+/// `.name`/`.length` match V8 built-ins, propagates all patches synchronously to
+/// same-origin `about:blank`/`srcdoc` iframes via `HTMLIFrameElement.prototype`,
+/// uses coordinate-keyed edge-only Canvas 2D/OffscreenCanvas perturbation so
+/// solid-fill canvases stay invariant and `getImageData`/`toDataURL`/`toBlob`
+/// agree bit-for-bit, preserves AudioBuffer silence and `copyFromChannel`
+/// parity, aligns `Canvas.measureText` and DOM font probes to the claimed OS,
+/// and aligns `speechSynthesis.getVoices()` to the claimed OS and locale.
 pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String> {
     if !needs_footprint_script(overrides) {
         return None;
@@ -1121,7 +1166,6 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     existing.apply(nextCfg);
     return;
   }}
-  const nativeToString = Function.prototype.toString;
   const cloaked = new WeakMap();
   const markNative = (fn, name) => {{
     if (typeof fn === 'function') {{
@@ -1129,31 +1173,45 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     }}
     return fn;
   }};
-  const patchedToString = markNative(({{
-    toString() {{
-      if (typeof this === 'function' && cloaked.has(this)) {{
-        return cloaked.get(this);
+  const installToString = (win) => {{
+    if (!win || !win.Function || !win.Function.prototype) return null;
+    const nativeTS = win.Function.prototype.toString;
+    if (nativeTS && nativeTS[STATE_SYM] === state) return nativeTS;
+    const patched = markNative(({{
+      toString() {{
+        if (typeof this === 'function' && cloaked.has(this)) {{
+          return cloaked.get(this);
+        }}
+        return nativeTS.apply(this, arguments);
       }}
-      return nativeToString.apply(this, arguments);
-    }}
-  }}).toString, 'toString');
-  Object.defineProperty(Function.prototype, 'toString', {{
-    value: patchedToString,
-    writable: true,
-    configurable: true,
-    enumerable: false
-  }});
-  const defineGetter = (proto, prop, val) => {{
+    }}).toString, 'toString');
+    Object.defineProperty(win.Function.prototype, 'toString', {{
+      value: patched,
+      writable: true,
+      configurable: true,
+      enumerable: false
+    }});
+    return patched;
+  }};
+  const defineDynamicGetter = (proto, prop, reader) => {{
     if (!proto) return;
-    const rawGetter = Object.getOwnPropertyDescriptor({{ get [prop]() {{ return val; }} }}, prop).get;
-    const getter = markNative(rawGetter, `get ${{prop}}`);
+    const origDesc = Object.getOwnPropertyDescriptor(proto, prop);
+    const origGet = origDesc && typeof origDesc.get === 'function' ? origDesc.get : null;
+    const rawGetter = Object.getOwnPropertyDescriptor({{
+      get [prop]() {{
+        const v = reader(state.cfg, this, origGet);
+        if (v !== undefined) return v;
+        return origGet ? origGet.call(this) : undefined;
+      }}
+    }}, prop).get;
     Object.defineProperty(proto, prop, {{
-      get: getter,
-      enumerable: true,
+      get: markNative(rawGetter, `get ${{prop}}`),
+      enumerable: origDesc ? !!origDesc.enumerable : true,
       configurable: true
     }});
   }};
-  const noisedAudio = new WeakMap();
+  const patchedRealms = new WeakSet();
+  const perturbedAudioChannels = new WeakMap();
   const webglCanvases = new WeakSet();
   const US_QWERTY_ENTRIES = [
     ['Backquote', '`'], ['Digit1', '1'], ['Digit2', '2'], ['Digit3', '3'], ['Digit4', '4'],
@@ -1231,299 +1289,530 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     }}
     return h;
   }};
-  const state = {{
-    cfg: nextCfg,
-    webglPatched: false,
-    canvasPatched: false,
-    audioPatched: false,
-    rectsPatched: false,
-    mediaPatched: false,
-    keyboardPatched: false,
-    fontsPatched: false,
-    apply(cfg) {{
-      this.cfg = cfg;
-      if (typeof Navigator !== 'undefined' && Navigator.prototype) {{
-        if (cfg.userAgent != null) {{
-          defineGetter(Navigator.prototype, 'userAgent', cfg.userAgent);
-          const appVer = cfg.userAgent.startsWith('Mozilla/') ? cfg.userAgent.slice(8) : cfg.userAgent;
-          defineGetter(Navigator.prototype, 'appVersion', appVer);
+  const hashCoord = (x, y, seed) => {{
+    let h = ((seed >>> 0) ^ Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263)) >>> 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+    return (h ^ (h >>> 16)) >>> 0;
+  }};
+  const hashSample = (idx, seed) => {{
+    let h = ((seed >>> 0) ^ Math.imul(idx | 0, 2654435761)) >>> 0;
+    h = Math.imul(h ^ (h >>> 15), 2246822519) >>> 0;
+    return (h ^ (h >>> 13)) >>> 0;
+  }};
+  const perturbImageData = (img, offsetX, offsetY, leftCol) => {{
+    const c = state.cfg;
+    if (!c.canvasNoise || !img || !img.data || img.data.length < 4) return img;
+    const w = img.width | 0;
+    const h = img.height | 0;
+    if (w <= 0 || h <= 0) return img;
+    const d = img.data;
+    const seed = (c.seed >>> 0) || 0x9e3779b9;
+    const ox = offsetX | 0;
+    const oy = offsetY | 0;
+    const orig = new Uint8ClampedArray(d);
+    for (let row = 0; row < h; row++) {{
+      const rowOff = row * w * 4;
+      for (let col = 0; col < w; col++) {{
+        const idx = rowOff + col * 4;
+        const a = orig[idx + 3];
+        if (a === 0) continue;
+        const x = ox + col;
+        const y = oy + row;
+        let isEdge = a < 255;
+        if (!isEdge && x > 0) {{
+          let lr, lg, lb, la;
+          if (col > 0) {{
+            const lIdx = idx - 4;
+            lr = orig[lIdx]; lg = orig[lIdx + 1]; lb = orig[lIdx + 2]; la = orig[lIdx + 3];
+          }} else if (leftCol && leftCol.length >= (row + 1) * 4) {{
+            const lIdx = row * 4;
+            lr = leftCol[lIdx]; lg = leftCol[lIdx + 1]; lb = leftCol[lIdx + 2]; la = leftCol[lIdx + 3];
+          }} else {{
+            lr = orig[idx]; lg = orig[idx + 1]; lb = orig[idx + 2]; la = a;
+          }}
+          if (orig[idx] !== lr || orig[idx + 1] !== lg || orig[idx + 2] !== lb || a !== la) {{
+            isEdge = true;
+          }}
         }}
-        if (cfg.platform != null) defineGetter(Navigator.prototype, 'platform', cfg.platform);
-        if (cfg.cores != null) defineGetter(Navigator.prototype, 'hardwareConcurrency', cfg.cores);
-        if (cfg.memory != null) defineGetter(Navigator.prototype, 'deviceMemory', cfg.memory);
-        if (cfg.touchPoints != null) defineGetter(Navigator.prototype, 'maxTouchPoints', cfg.touchPoints);
-        if (cfg.chromeMajor != null && cfg.chromeMajor < 150) {{
-          try {{ delete Navigator.prototype.cpuPerformance; }} catch (_) {{}}
-        }}
-        if (cfg.chromeMajor != null && cfg.chromeMajor < 132) {{
-          try {{ delete Navigator.prototype.devicePosture; }} catch (_) {{}}
+        if (!isEdge) continue;
+        const hv = hashCoord(x, y, seed);
+        if ((hv & 7) === 0) {{
+          const ch = (hv >>> 3) % 3;
+          d[idx + ch] = (orig[idx + ch] ^ 1) & 0xff;
         }}
       }}
-      if (!this.keyboardPatched && typeof Keyboard !== 'undefined' && Keyboard.prototype && typeof Keyboard.prototype.getLayoutMap === 'function') {{
-        this.keyboardPatched = true;
-        const wrappedGetLayoutMap = markNative(({{
-          getLayoutMap() {{
-            const backing = new Map(US_QWERTY_ENTRIES);
-            const proto = (typeof KeyboardLayoutMap !== 'undefined' && KeyboardLayoutMap.prototype)
-              ? KeyboardLayoutMap.prototype
-              : Object.prototype;
-            const view = Object.create(proto);
-            Object.defineProperties(view, {{
-              size: {{
-                get: markNative(Object.getOwnPropertyDescriptor({{ get size() {{ return backing.size; }} }}, 'size').get, 'get size'),
-                enumerable: true,
-                configurable: true
-              }},
-              get: {{
-                value: markNative(({{ get(k) {{ return backing.get(k); }} }}).get, 'get'),
-                writable: true, enumerable: false, configurable: true
-              }},
-              has: {{
-                value: markNative(({{ has(k) {{ return backing.has(k); }} }}).has, 'has'),
-                writable: true, enumerable: false, configurable: true
-              }},
-              keys: {{
-                value: markNative(({{ keys() {{ return backing.keys(); }} }}).keys, 'keys'),
-                writable: true, enumerable: false, configurable: true
-              }},
-              values: {{
-                value: markNative(({{ values() {{ return backing.values(); }} }}).values, 'values'),
-                writable: true, enumerable: false, configurable: true
-              }},
-              entries: {{
-                value: markNative(({{ entries() {{ return backing.entries(); }} }}).entries, 'entries'),
-                writable: true, enumerable: false, configurable: true
-              }},
-              forEach: {{
-                value: markNative(({{
-                  forEach(cb, thisArg) {{
-                    backing.forEach((v, k) => cb.call(thisArg, v, k, view));
-                  }}
-                }}).forEach, 'forEach'),
-                writable: true, enumerable: false, configurable: true
-              }},
-              [Symbol.iterator]: {{
-                value: markNative(({{ [Symbol.iterator]() {{ return backing.entries(); }} }})[Symbol.iterator], 'entries'),
-                writable: true, enumerable: false, configurable: true
-              }}
-            }});
-            return Promise.resolve(view);
+    }}
+    return img;
+  }};
+  const perturbAudioSamples = (buf, startOffset) => {{
+    const c = state.cfg;
+    if (!c.audioNoise || !buf || !buf.length) return buf;
+    let hasSignal = false;
+    for (let i = 0; i < buf.length; i++) {{
+      if (Math.abs(buf[i]) > 1e-12) {{ hasSignal = true; break; }}
+    }}
+    if (!hasSignal) return buf;
+    const seed = (c.seed >>> 0) || 0x9e3779b9;
+    const base = startOffset | 0;
+    for (let i = 0; i < buf.length; i++) {{
+      const sIdx = base + i;
+      const hv = hashSample(sIdx, seed);
+      if ((hv & 15) === 0) {{
+        const mag = ((hv >>> 4) & 0x0f) - 8;
+        buf[i] += (mag === 0 ? 1 : mag) * 1e-7;
+      }}
+    }}
+    return buf;
+  }};
+  const isLoadedWebFontIn = (doc, candidate) => {{
+    try {{
+      if (doc && doc.fonts) {{
+        for (const face of doc.fonts) {{
+          if (face && face.status === 'loaded') {{
+            const fam = String(face.family || '').replace(/^['"]|['"]$/g, '').trim().toLowerCase();
+            if (fam === candidate) return true;
           }}
-        }}).getLayoutMap, 'getLayoutMap');
-        Object.defineProperty(Keyboard.prototype, 'getLayoutMap', {{
-          value: wrappedGetLayoutMap,
+        }}
+      }}
+    }} catch (_) {{}}
+    return false;
+  }};
+  const normalizeCanvasFont = (fontStr, doc) => {{
+    const os = state.cfg.targetOs;
+    const allow = os && OS_FONTS[os];
+    if (!allow || typeof fontStr !== 'string' || !fontStr.trim()) return null;
+    const m = fontStr.match(/^(.*?\b\d+(?:\.\d+)?(?:px|pt|em|rem|ex|ch|vw|vh|%)(?:\s*\/\s*[^\s]+)?\s+)(.+)$/i);
+    if (!m) return null;
+    const prefix = m[1];
+    const families = m[2].split(',').map((s) => s.trim()).filter(Boolean);
+    if (!families.length) return null;
+    const firstRaw = families[0];
+    const candidate = firstRaw.replace(/^['"]|['"]$/g, '').trim().toLowerCase();
+    if (!candidate || GENERIC_FONTS.has(candidate) || allow.has(candidate) || isLoadedWebFontIn(doc, candidate)) {{
+      return null;
+    }}
+    const fallback = families.slice(1).join(', ') || 'sans-serif';
+    return prefix + fallback;
+  }};
+  const buildVoicesFor = (win, cfg) => {{
+    const os = cfg.targetOs || 'macos';
+    const loc = String(cfg.primaryLocale || 'en-US').trim() || 'en-US';
+    const locLower = loc.toLowerCase();
+    const baseLang = locLower.split('-')[0];
+    const googleVoices = [
+      ['Google US English', 'en-US', false],
+      ['Google UK English Female', 'en-GB', false],
+      ['Google UK English Male', 'en-GB', false],
+      ['Google Deutsch', 'de-DE', false],
+      ['Google español', 'es-ES', false],
+      ['Google français', 'fr-FR', false],
+      ['Google italiano', 'it-IT', false],
+      ['Google Nederlands', 'nl-NL', false],
+      ['Google 日本語', 'ja-JP', false],
+      ['Google 한국의', 'ko-KR', false],
+      ['Google 普通话（中国大陆）', 'zh-CN', false]
+    ];
+    let specs = [];
+    if (os === 'windows') {{
+      const winLocaleVoice = {{
+        'en-gb': ['Microsoft Hazel - English (Great Britain)', 'en-GB', true],
+        'en-au': ['Microsoft Catherine - English (Australia)', 'en-AU', true],
+        'de-de': ['Microsoft Hedda - German (Germany)', 'de-DE', true],
+        'de-at': ['Microsoft Hedda - German (Germany)', 'de-DE', true],
+        'de-ch': ['Microsoft Hedda - German (Germany)', 'de-DE', true],
+        'fr-fr': ['Microsoft Hortense - French (France)', 'fr-FR', true],
+        'es-es': ['Microsoft Helena - Spanish (Spain)', 'es-ES', true],
+        'it-it': ['Microsoft Elsa - Italian (Italy)', 'it-IT', true],
+        'ja-jp': ['Microsoft Haruka - Japanese (Japan)', 'ja-JP', true],
+        'ko-kr': ['Microsoft Heami - Korean (Korea)', 'ko-KR', true],
+        'pt-br': ['Microsoft Maria - Portuguese (Brazil)', 'pt-BR', true],
+        'nl-nl': ['Microsoft Frank - Dutch (Netherlands)', 'nl-NL', true],
+        'zh-cn': ['Microsoft Huihui - Chinese (Simplified, PRC)', 'zh-CN', true]
+      }}[locLower];
+      if (winLocaleVoice) specs.push(winLocaleVoice);
+      specs.push(
+        ['Microsoft David - English (United States)', 'en-US', true],
+        ['Microsoft Mark - English (United States)', 'en-US', true],
+        ['Microsoft Zira - English (United States)', 'en-US', true]
+      );
+      specs = specs.concat(googleVoices);
+    }} else if (os === 'macos') {{
+      specs = [
+        ['Samantha', 'en-US', true],
+        ['Alex', 'en-US', true],
+        ['Daniel', 'en-GB', true],
+        ['Karen', 'en-AU', true],
+        ['Anna', 'de-DE', true],
+        ['Thomas', 'fr-FR', true],
+        ['Monica', 'es-ES', true],
+        ['Alice', 'it-IT', true],
+        ['Xander', 'nl-NL', true],
+        ['Kyoko', 'ja-JP', true],
+        ['Yuna', 'ko-KR', true],
+        ['Tingting', 'zh-CN', true],
+        ['Luciana', 'pt-BR', true]
+      ].concat(googleVoices);
+    }} else {{
+      specs = googleVoices.slice();
+    }}
+    let defaultIdx = specs.findIndex((s) => s[1].toLowerCase() === locLower);
+    if (defaultIdx === -1) defaultIdx = specs.findIndex((s) => s[1].toLowerCase().startsWith(baseLang + '-') || s[1].toLowerCase() === baseLang);
+    if (defaultIdx === -1) defaultIdx = 0;
+    const proto = (win.SpeechSynthesisVoice && win.SpeechSynthesisVoice.prototype) || win.Object.prototype;
+    return specs.map(([name, lang, localService], idx) => {{
+      const v = win.Object.create(proto);
+      const isDefault = idx === defaultIdx;
+      const props = {{ voiceURI: name, name, lang, localService, default: isDefault }};
+      for (const k of Object.keys(props)) {{
+        const val = props[k];
+        const rawGet = Object.getOwnPropertyDescriptor({{ get [k]() {{ return val; }} }}, k).get;
+        Object.defineProperty(v, k, {{
+          get: markNative(rawGet, `get ${{k}}`),
+          enumerable: true,
+          configurable: true
+        }});
+      }}
+      return v;
+    }});
+  }};
+  const patchRealm = (win) => {{
+    if (!win || patchedRealms.has(win)) return;
+    try {{
+      // Touch a property to verify same-origin access before recording.
+      void win.Object;
+    }} catch (_) {{
+      return;
+    }}
+    patchedRealms.add(win);
+    installToString(win);
+    const cfg = state.cfg;
+    if (win.Navigator && win.Navigator.prototype) {{
+      const np = win.Navigator.prototype;
+      if (cfg.userAgent != null) {{
+        defineDynamicGetter(np, 'userAgent', (c) => c.userAgent != null ? c.userAgent : undefined);
+        defineDynamicGetter(np, 'appVersion', (c) => c.userAgent != null ? (c.userAgent.startsWith('Mozilla/') ? c.userAgent.slice(8) : c.userAgent) : undefined);
+      }}
+      if (cfg.platform != null) defineDynamicGetter(np, 'platform', (c) => c.platform != null ? c.platform : undefined);
+      if (cfg.cores != null) defineDynamicGetter(np, 'hardwareConcurrency', (c) => c.cores != null ? c.cores : undefined);
+      if (cfg.memory != null) defineDynamicGetter(np, 'deviceMemory', (c) => c.memory != null ? c.memory : undefined);
+      if (cfg.touchPoints != null) defineDynamicGetter(np, 'maxTouchPoints', (c) => c.touchPoints != null ? c.touchPoints : undefined);
+      if (cfg.chromeMajor != null && cfg.chromeMajor < 150) {{
+        try {{ delete win.Navigator.prototype.cpuPerformance; }} catch (_) {{}}
+      }}
+      if (cfg.chromeMajor != null && cfg.chromeMajor < 132) {{
+        try {{ delete win.Navigator.prototype.devicePosture; }} catch (_) {{}}
+      }}
+    }}
+    if (win.Keyboard && win.Keyboard.prototype && typeof win.Keyboard.prototype.getLayoutMap === 'function') {{
+      const wrappedGetLayoutMap = markNative(({{
+        getLayoutMap() {{
+          const backing = new Map(US_QWERTY_ENTRIES);
+          const proto = (win.KeyboardLayoutMap && win.KeyboardLayoutMap.prototype)
+            ? win.KeyboardLayoutMap.prototype
+            : win.Object.prototype;
+          const view = win.Object.create(proto);
+          Object.defineProperties(view, {{
+            size: {{
+              get: markNative(Object.getOwnPropertyDescriptor({{ get size() {{ return backing.size; }} }}, 'size').get, 'get size'),
+              enumerable: true,
+              configurable: true
+            }},
+            get: {{
+              value: markNative(({{ get(k) {{ return backing.get(k); }} }}).get, 'get'),
+              writable: true, enumerable: false, configurable: true
+            }},
+            has: {{
+              value: markNative(({{ has(k) {{ return backing.has(k); }} }}).has, 'has'),
+              writable: true, enumerable: false, configurable: true
+            }},
+            keys: {{
+              value: markNative(({{ keys() {{ return backing.keys(); }} }}).keys, 'keys'),
+              writable: true, enumerable: false, configurable: true
+            }},
+            values: {{
+              value: markNative(({{ values() {{ return backing.values(); }} }}).values, 'values'),
+              writable: true, enumerable: false, configurable: true
+            }},
+            entries: {{
+              value: markNative(({{ entries() {{ return backing.entries(); }} }}).entries, 'entries'),
+              writable: true, enumerable: false, configurable: true
+            }},
+            forEach: {{
+              value: markNative(({{
+                forEach(cb, thisArg) {{
+                  backing.forEach((v, k) => cb.call(thisArg, v, k, view));
+                }}
+              }}).forEach, 'forEach'),
+              writable: true, enumerable: false, configurable: true
+            }},
+            [Symbol.iterator]: {{
+              value: markNative(({{ [Symbol.iterator]() {{ return backing.entries(); }} }})[Symbol.iterator], 'entries'),
+              writable: true, enumerable: false, configurable: true
+            }}
+          }});
+          return win.Promise.resolve(view);
+        }}
+      }}).getLayoutMap, 'getLayoutMap');
+      Object.defineProperty(win.Keyboard.prototype, 'getLayoutMap', {{
+        value: wrappedGetLayoutMap,
+        writable: true,
+        configurable: true
+      }});
+    }}
+    if ((cfg.targetOs === 'windows' || cfg.targetOs === 'macos') && win.HTMLElement && win.HTMLElement.prototype) {{
+      const wDesc = Object.getOwnPropertyDescriptor(win.HTMLElement.prototype, 'offsetWidth');
+      const hDesc = Object.getOwnPropertyDescriptor(win.HTMLElement.prototype, 'offsetHeight');
+      if (wDesc && typeof wDesc.get === 'function' && hDesc && typeof hDesc.get === 'function') {{
+        const origW = wDesc.get;
+        const origH = hDesc.get;
+        let inMeasure = false;
+        const parseProbe = (el) => {{
+          if (!el || !el.style || el.childElementCount !== 0) return null;
+          const ff = el.style.fontFamily;
+          if (!ff || ff.indexOf(',') === -1) return null;
+          const parts = ff.split(',');
+          if (parts.length !== 2) return null;
+          const fallback = parts[1].trim().toLowerCase();
+          if (!GENERIC_FONTS.has(fallback)) return null;
+          const candidate = parts[0].trim().replace(/^['"]|['"]$/g, '').trim().toLowerCase();
+          if (!candidate || GENERIC_FONTS.has(candidate)) return null;
+          return {{ ff, candidate, fallback }};
+        }};
+        const measureDim = (el, origGetter, isWidth) => {{
+          if (inMeasure) return origGetter.call(el);
+          const os = state.cfg.targetOs;
+          const allow = os && OS_FONTS[os];
+          if (!allow) return origGetter.call(el);
+          const probe = parseProbe(el);
+          if (!probe || isLoadedWebFontIn(win.document, probe.candidate)) return origGetter.call(el);
+          inMeasure = true;
+          try {{
+            const allowed = allow.has(probe.candidate);
+            if (!allowed) {{
+              el.style.fontFamily = probe.fallback;
+              const base = origGetter.call(el);
+              el.style.fontFamily = probe.ff;
+              return base;
+            }}
+            const actual = origGetter.call(el);
+            if (os === 'windows' && isWidth) {{
+              el.style.fontFamily = probe.fallback;
+              const baseW = origW.call(el);
+              const baseH = origH.call(el);
+              el.style.fontFamily = probe.ff;
+              const actualH = origH.call(el);
+              if (actual === baseW && actualH === baseH && actual > 0) {{
+                return actual + 1 + (fontHash(probe.candidate) % 5);
+              }}
+            }}
+            return actual;
+          }} finally {{
+            inMeasure = false;
+          }}
+        }};
+        Object.defineProperty(win.HTMLElement.prototype, 'offsetWidth', {{
+          get: markNative(Object.getOwnPropertyDescriptor({{
+            get offsetWidth() {{ return measureDim(this, origW, true); }}
+          }}, 'offsetWidth').get, 'get offsetWidth'),
+          enumerable: true,
+          configurable: true
+        }});
+        Object.defineProperty(win.HTMLElement.prototype, 'offsetHeight', {{
+          get: markNative(Object.getOwnPropertyDescriptor({{
+            get offsetHeight() {{ return measureDim(this, origH, false); }}
+          }}, 'offsetHeight').get, 'get offsetHeight'),
+          enumerable: true,
+          configurable: true
+        }});
+      }}
+      if (win.FontFaceSet && win.FontFaceSet.prototype && typeof win.FontFaceSet.prototype.check === 'function') {{
+        const origCheck = win.FontFaceSet.prototype.check;
+        Object.defineProperty(win.FontFaceSet.prototype, 'check', {{
+          value: markNative(({{
+            check(font, text) {{
+              const os = state.cfg.targetOs;
+              const allow = os && OS_FONTS[os];
+              if (allow && typeof font === 'string') {{
+                const m = font.match(/(?:^|\s)(?:"([^"]+)"|'([^']+)'|([A-Za-z][A-Za-z0-9 -]+))$/);
+                const fam = (m && (m[1] || m[2] || m[3]) || '').trim().toLowerCase();
+                if (fam && !GENERIC_FONTS.has(fam)) {{
+                  return allow.has(fam);
+                }}
+              }}
+              return origCheck.apply(this, arguments);
+            }}
+          }}).check, 'check'),
           writable: true,
           configurable: true
         }});
       }}
-      if (!this.fontsPatched && (cfg.targetOs === 'windows' || cfg.targetOs === 'macos') && typeof HTMLElement !== 'undefined' && HTMLElement.prototype) {{
-        this.fontsPatched = true;
-        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
-        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
-        if (wDesc && typeof wDesc.get === 'function' && hDesc && typeof hDesc.get === 'function') {{
-          const origW = wDesc.get;
-          const origH = hDesc.get;
-          let inMeasure = false;
-          const parseProbe = (el) => {{
-            if (!el || !el.style || el.childElementCount !== 0) return null;
-            const ff = el.style.fontFamily;
-            if (!ff || ff.indexOf(',') === -1) return null;
-            const parts = ff.split(',');
-            if (parts.length !== 2) return null;
-            const fallback = parts[1].trim().toLowerCase();
-            if (!GENERIC_FONTS.has(fallback)) return null;
-            const candidate = parts[0].trim().replace(/^['"]|['"]$/g, '').trim().toLowerCase();
-            if (!candidate || GENERIC_FONTS.has(candidate)) return null;
-            return {{ ff, candidate, fallback }};
-          }};
-          const isLoadedWebFont = (candidate) => {{
-            try {{
-              if (typeof document !== 'undefined' && document.fonts) {{
-                for (const face of document.fonts) {{
-                  if (face && face.status === 'loaded') {{
-                    const fam = String(face.family || '').replace(/^['"]|['"]$/g, '').trim().toLowerCase();
-                    if (fam === candidate) return true;
-                  }}
-                }}
+      const patchMeasureText = (proto) => {{
+        if (!proto || typeof proto.measureText !== 'function') return;
+        const origMT = proto.measureText;
+        Object.defineProperty(proto, 'measureText', {{
+          value: markNative(({{
+            measureText(text) {{
+              const prevFont = this && typeof this.font === 'string' ? this.font : null;
+              const replacement = prevFont ? normalizeCanvasFont(prevFont, win.document) : null;
+              if (!replacement) return origMT.apply(this, arguments);
+              try {{
+                this.font = replacement;
+                return origMT.apply(this, arguments);
+              }} finally {{
+                this.font = prevFont;
               }}
-            }} catch (_) {{}}
-            return false;
-          }};
-          const measureDim = (el, origGetter, isWidth) => {{
-            if (inMeasure) return origGetter.call(el);
-            const os = state.cfg.targetOs;
-            const allow = os && OS_FONTS[os];
-            if (!allow) return origGetter.call(el);
-            const probe = parseProbe(el);
-            if (!probe || isLoadedWebFont(probe.candidate)) return origGetter.call(el);
-            inMeasure = true;
-            try {{
-              const allowed = allow.has(probe.candidate);
-              if (!allowed) {{
-                el.style.fontFamily = probe.fallback;
-                const base = origGetter.call(el);
-                el.style.fontFamily = probe.ff;
-                return base;
-              }}
-              const actual = origGetter.call(el);
-              if (os === 'windows' && isWidth) {{
-                el.style.fontFamily = probe.fallback;
-                const baseW = origW.call(el);
-                const baseH = origH.call(el);
-                el.style.fontFamily = probe.ff;
-                const actualH = origH.call(el);
-                if (actual === baseW && actualH === baseH && actual > 0) {{
-                  return actual + 1 + (fontHash(probe.candidate) % 5);
-                }}
-              }}
-              return actual;
-            }} finally {{
-              inMeasure = false;
             }}
-          }};
-          Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {{
-            get: markNative(Object.getOwnPropertyDescriptor({{
-              get offsetWidth() {{ return measureDim(this, origW, true); }}
-            }}, 'offsetWidth').get, 'get offsetWidth'),
-            enumerable: true,
-            configurable: true
-          }});
-          Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {{
-            get: markNative(Object.getOwnPropertyDescriptor({{
-              get offsetHeight() {{ return measureDim(this, origH, false); }}
-            }}, 'offsetHeight').get, 'get offsetHeight'),
-            enumerable: true,
-            configurable: true
-          }});
-        }}
-        if (typeof FontFaceSet !== 'undefined' && FontFaceSet.prototype && typeof FontFaceSet.prototype.check === 'function') {{
-          const origCheck = FontFaceSet.prototype.check;
-          Object.defineProperty(FontFaceSet.prototype, 'check', {{
-            value: markNative(({{
-              check(font, text) {{
-                const os = state.cfg.targetOs;
-                const allow = os && OS_FONTS[os];
-                if (allow && typeof font === 'string') {{
-                  const m = font.match(/(?:^|\s)(?:"([^"]+)"|'([^']+)'|([A-Za-z][A-Za-z0-9 -]+))$/);
-                  const fam = (m && (m[1] || m[2] || m[3]) || '').trim().toLowerCase();
-                  if (fam && !GENERIC_FONTS.has(fam)) {{
-                    return allow.has(fam);
-                  }}
-                }}
-                return origCheck.apply(this, arguments);
-              }}
-            }}).check, 'check'),
-            writable: true,
-            configurable: true
-          }});
-        }}
-      }}
-      if (typeof NetworkInformation !== 'undefined' && NetworkInformation.prototype) {{
-        defineGetter(NetworkInformation.prototype, 'downlink', 10);
-        defineGetter(NetworkInformation.prototype, 'effectiveType', '4g');
-        defineGetter(NetworkInformation.prototype, 'rtt', 50);
-        defineGetter(NetworkInformation.prototype, 'saveData', false);
-      }}
-      if ((cfg.screenWidth != null || cfg.screenHeight != null) && typeof Screen !== 'undefined' && Screen.prototype) {{
-        const sw = cfg.screenWidth != null ? cfg.screenWidth : window.screen.width;
-        const sh = cfg.screenHeight != null ? cfg.screenHeight : window.screen.height;
-        const ah = Math.max(100, sh - (cfg.taskbarInset || 0));
-        defineGetter(Screen.prototype, 'width', sw);
-        defineGetter(Screen.prototype, 'height', sh);
-        defineGetter(Screen.prototype, 'availWidth', sw);
-        defineGetter(Screen.prototype, 'availHeight', ah);
-        defineGetter(Screen.prototype, 'availTop', 0);
-        defineGetter(Screen.prototype, 'availLeft', 0);
-        defineGetter(Screen.prototype, 'colorDepth', 24);
-        defineGetter(Screen.prototype, 'pixelDepth', 24);
-        defineGetter(window, 'screenX', 0);
-        defineGetter(window, 'screenY', 0);
-        defineGetter(window, 'screenLeft', 0);
-        defineGetter(window, 'screenTop', 0);
-      }}
-      if (!this.webglPatched && (cfg.webglVendor != null || cfg.webglRenderer != null)) {{
-        this.webglPatched = true;
-        const patchWebGL = (proto) => {{
-          if (!proto || typeof proto.getParameter !== 'function') return;
-          const orig = proto.getParameter;
-          const wrapped = markNative(({{
-            getParameter(pname) {{
-              const c = state.cfg;
-              if (pname === 37445 && c.webglVendor != null) return c.webglVendor;
-              if (pname === 37446 && c.webglRenderer != null) return c.webglRenderer;
-              return orig.apply(this, arguments);
+          }}).measureText, 'measureText'),
+          writable: true,
+          configurable: true
+        }});
+      }};
+      if (win.CanvasRenderingContext2D) patchMeasureText(win.CanvasRenderingContext2D.prototype);
+      if (win.OffscreenCanvasRenderingContext2D) patchMeasureText(win.OffscreenCanvasRenderingContext2D.prototype);
+    }}
+    if (cfg.targetOs != null || cfg.primaryLocale != null) {{
+      const synthProto = win.SpeechSynthesis && win.SpeechSynthesis.prototype;
+      const synthObj = win.speechSynthesis;
+      const patchVoicesTarget = (target) => {{
+        if (!target || typeof target.getVoices !== 'function') return;
+        Object.defineProperty(target, 'getVoices', {{
+          value: markNative(({{
+            getVoices() {{
+              return buildVoicesFor(win, state.cfg);
             }}
-          }}).getParameter, 'getParameter');
-          Object.defineProperty(proto, 'getParameter', {{
-            value: wrapped,
-            writable: true,
-            configurable: true
-          }});
-        }};
-        if (typeof WebGLRenderingContext !== 'undefined') patchWebGL(WebGLRenderingContext.prototype);
-        if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext.prototype);
-      }}
-      if (!this.canvasPatched && cfg.canvasNoise && typeof CanvasRenderingContext2D !== 'undefined') {{
-        this.canvasPatched = true;
-        if (typeof HTMLCanvasElement !== 'undefined' && typeof HTMLCanvasElement.prototype.getContext === 'function') {{
-          const origGetContext = HTMLCanvasElement.prototype.getContext;
-          Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {{
-            value: markNative(({{
-              getContext(type) {{
-                const res = origGetContext.apply(this, arguments);
-                if (res && typeof type === 'string' && type.toLowerCase().indexOf('webgl') !== -1) {{
-                  webglCanvases.add(this);
-                }}
-                return res;
-              }}
-            }}).getContext, 'getContext'),
-            writable: true,
-            configurable: true
-          }});
-        }}
-        const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
-        const perturbImageData = (img) => {{
-          const c = state.cfg;
-          if (!c.canvasNoise || !img || !img.data || img.data.length < 4) return img;
-          let s = (c.seed >>> 0) || 0x9e3779b9;
-          const step = Math.max(4, ((s & 0x3f) + 8) * 4);
-          for (let i = 0; i < img.data.length; i += step) {{
-            s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
-            img.data[i] = (img.data[i] ^ (s & 1)) & 0xff;
+          }}).getVoices, 'getVoices'),
+          writable: true,
+          configurable: true
+        }});
+      }};
+      if (synthProto) patchVoicesTarget(synthProto);
+      else if (synthObj) patchVoicesTarget(synthObj);
+    }}
+    if (win.NetworkInformation && win.NetworkInformation.prototype) {{
+      defineDynamicGetter(win.NetworkInformation.prototype, 'downlink', () => 10);
+      defineDynamicGetter(win.NetworkInformation.prototype, 'effectiveType', () => '4g');
+      defineDynamicGetter(win.NetworkInformation.prototype, 'rtt', () => 50);
+      defineDynamicGetter(win.NetworkInformation.prototype, 'saveData', () => false);
+    }}
+    if ((cfg.screenWidth != null || cfg.screenHeight != null) && win.Screen && win.Screen.prototype) {{
+      const sp = win.Screen.prototype;
+      defineDynamicGetter(sp, 'width', (c) => c.screenWidth != null ? c.screenWidth : undefined);
+      defineDynamicGetter(sp, 'height', (c) => c.screenHeight != null ? c.screenHeight : undefined);
+      defineDynamicGetter(sp, 'availWidth', (c) => c.screenWidth != null ? c.screenWidth : undefined);
+      defineDynamicGetter(sp, 'availHeight', (c, self, origGet) => {{
+        const h = c.screenHeight != null ? c.screenHeight : (origGet ? origGet.call(self) : undefined);
+        return h != null ? Math.max(100, h - (c.taskbarInset || 0)) : undefined;
+      }});
+      defineDynamicGetter(sp, 'availTop', () => 0);
+      defineDynamicGetter(sp, 'availLeft', () => 0);
+      defineDynamicGetter(sp, 'colorDepth', () => 24);
+      defineDynamicGetter(sp, 'pixelDepth', () => 24);
+      defineDynamicGetter(win, 'screenX', () => 0);
+      defineDynamicGetter(win, 'screenY', () => 0);
+      defineDynamicGetter(win, 'screenLeft', () => 0);
+      defineDynamicGetter(win, 'screenTop', () => 0);
+    }}
+    if (cfg.webglVendor != null || cfg.webglRenderer != null) {{
+      const patchWebGL = (proto) => {{
+        if (!proto || typeof proto.getParameter !== 'function') return;
+        const orig = proto.getParameter;
+        const wrapped = markNative(({{
+          getParameter(pname) {{
+            const c = state.cfg;
+            if (pname === 37445 && c.webglVendor != null) return c.webglVendor;
+            if (pname === 37446 && c.webglRenderer != null) return c.webglRenderer;
+            return orig.apply(this, arguments);
           }}
-          return img;
-        }};
+        }}).getParameter, 'getParameter');
+        Object.defineProperty(proto, 'getParameter', {{
+          value: wrapped,
+          writable: true,
+          configurable: true
+        }});
+      }};
+      if (win.WebGLRenderingContext) patchWebGL(win.WebGLRenderingContext.prototype);
+      if (win.WebGL2RenderingContext) patchWebGL(win.WebGL2RenderingContext.prototype);
+    }}
+    if (cfg.canvasNoise) {{
+      const trackWebglContext = (proto) => {{
+        if (!proto || typeof proto.getContext !== 'function') return;
+        const origGetContext = proto.getContext;
+        Object.defineProperty(proto, 'getContext', {{
+          value: markNative(({{
+            getContext(type) {{
+              const res = origGetContext.apply(this, arguments);
+              if (res && typeof type === 'string' && type.toLowerCase().indexOf('webgl') !== -1) {{
+                webglCanvases.add(this);
+              }}
+              return res;
+            }}
+          }}).getContext, 'getContext'),
+          writable: true,
+          configurable: true
+        }});
+      }};
+      if (win.HTMLCanvasElement) trackWebglContext(win.HTMLCanvasElement.prototype);
+      if (win.OffscreenCanvas) trackWebglContext(win.OffscreenCanvas.prototype);
+
+      const patch2dGetImageData = (proto) => {{
+        if (!proto || typeof proto.getImageData !== 'function') return null;
+        const origGetImageData = proto.getImageData;
         const wrappedGetImageData = markNative(({{
           getImageData(sx, sy, sw, sh) {{
-            return perturbImageData(origGetImageData.apply(this, arguments));
+            const img = origGetImageData.apply(this, arguments);
+            if (!state.cfg.canvasNoise || !img) return img;
+            const nsx = Math.trunc(Number(sx) || 0);
+            const nsy = Math.trunc(Number(sy) || 0);
+            const nsw = Math.trunc(Number(sw) || 0);
+            const nsh = Math.trunc(Number(sh) || 0);
+            const rx = nsw < 0 ? nsx + nsw : nsx;
+            const ry = nsh < 0 ? nsy + nsh : nsy;
+            const rh = Math.abs(nsh);
+            let leftCol = null;
+            if (rx > 0 && rh > 0) {{
+              try {{
+                leftCol = origGetImageData.call(this, rx - 1, ry, 1, rh).data;
+              }} catch (_) {{}}
+            }}
+            return perturbImageData(img, rx, ry, leftCol);
           }}
         }}).getImageData, 'getImageData');
-        Object.defineProperty(CanvasRenderingContext2D.prototype, 'getImageData', {{
+        Object.defineProperty(proto, 'getImageData', {{
           value: wrappedGetImageData,
           writable: true,
           configurable: true
         }});
-        const cloneNoisedCanvas = (sourceCanvas) => {{
-          if (!sourceCanvas || webglCanvases.has(sourceCanvas) || sourceCanvas.width <= 0 || sourceCanvas.height <= 0 || typeof document === 'undefined') return null;
-          try {{
-            const clone = document.createElement('canvas');
-            clone.width = sourceCanvas.width;
-            clone.height = sourceCanvas.height;
-            const cctx = clone.getContext('2d');
-            if (!cctx) return null;
-            cctx.drawImage(sourceCanvas, 0, 0);
-            const w = Math.min(clone.width, 16);
-            const h = Math.min(clone.height, 16);
-            const img = origGetImageData.call(cctx, 0, 0, w, h);
-            perturbImageData(img);
-            cctx.putImageData(img, 0, 0);
-            return clone;
-          }} catch (_) {{
-            return null;
-          }}
-        }};
-        if (typeof HTMLCanvasElement !== 'undefined') {{
-          const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+        return origGetImageData;
+      }};
+
+      const origGetImageData = win.CanvasRenderingContext2D
+        ? patch2dGetImageData(win.CanvasRenderingContext2D.prototype)
+        : null;
+      if (win.OffscreenCanvasRenderingContext2D) {{
+        patch2dGetImageData(win.OffscreenCanvasRenderingContext2D.prototype);
+      }}
+
+      const cloneNoisedCanvas = (sourceCanvas) => {{
+        if (!sourceCanvas || webglCanvases.has(sourceCanvas) || sourceCanvas.width <= 0 || sourceCanvas.height <= 0 || !win.document || !origGetImageData) return null;
+        if (sourceCanvas.width * sourceCanvas.height > 4194304) return null;
+        try {{
+          const clone = win.document.createElement('canvas');
+          clone.width = sourceCanvas.width;
+          clone.height = sourceCanvas.height;
+          const cctx = clone.getContext('2d');
+          if (!cctx) return null;
+          cctx.drawImage(sourceCanvas, 0, 0);
+          const img = origGetImageData.call(cctx, 0, 0, clone.width, clone.height);
+          perturbImageData(img, 0, 0, null);
+          cctx.putImageData(img, 0, 0);
+          return clone;
+        }} catch (_) {{
+          return null;
+        }}
+      }};
+      if (win.HTMLCanvasElement && win.HTMLCanvasElement.prototype) {{
+        const origToDataURL = win.HTMLCanvasElement.prototype.toDataURL;
+        if (typeof origToDataURL === 'function') {{
           const wrappedToDataURL = markNative(({{
             toDataURL() {{
               if (state.cfg.canvasNoise && !webglCanvases.has(this)) {{
@@ -1533,193 +1822,241 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
               return origToDataURL.apply(this, arguments);
             }}
           }}).toDataURL, 'toDataURL');
-          Object.defineProperty(HTMLCanvasElement.prototype, 'toDataURL', {{
+          Object.defineProperty(win.HTMLCanvasElement.prototype, 'toDataURL', {{
             value: wrappedToDataURL,
             writable: true,
             configurable: true
           }});
-          if (typeof HTMLCanvasElement.prototype.toBlob === 'function') {{
-            const origToBlob = HTMLCanvasElement.prototype.toBlob;
-            const wrappedToBlob = markNative(({{
-              toBlob(callback) {{
-                if (state.cfg.canvasNoise && !webglCanvases.has(this)) {{
-                  const clone = cloneNoisedCanvas(this);
-                  if (clone) return origToBlob.apply(clone, arguments);
-                }}
-                return origToBlob.apply(this, arguments);
-              }}
-            }}).toBlob, 'toBlob');
-            Object.defineProperty(HTMLCanvasElement.prototype, 'toBlob', {{
-              value: wrappedToBlob,
-              writable: true,
-              configurable: true
-            }});
-          }}
         }}
-      }}
-      if (!this.audioPatched && cfg.audioNoise && typeof AudioBuffer !== 'undefined' && AudioBuffer.prototype) {{
-        this.audioPatched = true;
-        const perturbAudio = (buf) => {{
-          const c = state.cfg;
-          if (!c.audioNoise || !buf || !buf.length || noisedAudio.get(buf) === c.seed) return buf;
-          noisedAudio.set(buf, c.seed);
-          let s = (c.seed >>> 0) || 0x9e3779b9;
-          const step = Math.max(1, (s & 0x1f) + 7);
-          for (let i = 0; i < buf.length; i += step) {{
-            s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
-            buf[i] += ((s & 0x0f) - 8) * 1e-7;
-          }}
-          return buf;
-        }};
-        const origGetChannelData = AudioBuffer.prototype.getChannelData;
-        const wrappedGetChannelData = markNative(({{
-          getChannelData(channel) {{
-            return perturbAudio(origGetChannelData.apply(this, arguments));
-          }}
-        }}).getChannelData, 'getChannelData');
-        Object.defineProperty(AudioBuffer.prototype, 'getChannelData', {{
-          value: wrappedGetChannelData,
-          writable: true,
-          configurable: true
-        }});
-        if (typeof AudioBuffer.prototype.copyFromChannel === 'function') {{
-          const origCopyFrom = AudioBuffer.prototype.copyFromChannel;
-          const wrappedCopyFrom = markNative(({{
-            copyFromChannel(destination, channelNumber) {{
-              origCopyFrom.apply(this, arguments);
-              perturbAudio(destination);
+        if (typeof win.HTMLCanvasElement.prototype.toBlob === 'function') {{
+          const origToBlob = win.HTMLCanvasElement.prototype.toBlob;
+          const wrappedToBlob = markNative(({{
+            toBlob(callback) {{
+              if (state.cfg.canvasNoise && !webglCanvases.has(this)) {{
+                const clone = cloneNoisedCanvas(this);
+                if (clone) return origToBlob.apply(clone, arguments);
+              }}
+              return origToBlob.apply(this, arguments);
             }}
-          }}).copyFromChannel, 'copyFromChannel');
-          Object.defineProperty(AudioBuffer.prototype, 'copyFromChannel', {{
-            value: wrappedCopyFrom,
+          }}).toBlob, 'toBlob');
+          Object.defineProperty(win.HTMLCanvasElement.prototype, 'toBlob', {{
+            value: wrappedToBlob,
             writable: true,
             configurable: true
           }});
         }}
       }}
-      if (!this.rectsPatched && cfg.clientRectsNoise && typeof Element !== 'undefined' && typeof DOMRect !== 'undefined') {{
-        this.rectsPatched = true;
-        const perturbRect = (r) => {{
-          const c = state.cfg;
-          if (!c.clientRectsNoise || !r || (r.width === 0 && r.height === 0)) return r;
-          const delta = (((c.seed & 0xff) - 128) || 7) * 1e-6;
-          return new DOMRect(r.x + delta, r.y + delta, r.width + delta, r.height + delta);
-        }};
-        const patchRects = (proto) => {{
-          if (!proto) return;
-          if (typeof proto.getBoundingClientRect === 'function') {{
-            const origBCR = proto.getBoundingClientRect;
-            const wrappedBCR = markNative(({{
-              getBoundingClientRect() {{
-                return perturbRect(origBCR.apply(this, arguments));
-              }}
-            }}).getBoundingClientRect, 'getBoundingClientRect');
-            Object.defineProperty(proto, 'getBoundingClientRect', {{
-              value: wrappedBCR,
-              writable: true,
-              configurable: true
-            }});
+    }}
+    if (cfg.audioNoise && win.AudioBuffer && win.AudioBuffer.prototype) {{
+      const origGetChannelData = win.AudioBuffer.prototype.getChannelData;
+      const wrappedGetChannelData = markNative(({{
+        getChannelData(channel) {{
+          const buf = origGetChannelData.apply(this, arguments);
+          const ch = channel | 0;
+          let map = perturbedAudioChannels.get(this);
+          if (!map) {{ map = new Map(); perturbedAudioChannels.set(this, map); }}
+          if (map.get(ch) !== state.cfg.seed) {{
+            map.set(ch, state.cfg.seed);
+            perturbAudioSamples(buf, 0);
           }}
-          if (typeof proto.getClientRects === 'function') {{
-            const origCR = proto.getClientRects;
-            const wrappedCR = markNative(({{
-              getClientRects() {{
-                const list = origCR.apply(this, arguments);
-                if (!state.cfg.clientRectsNoise || !list || !list.length) return list;
-                const rects = [];
-                for (let i = 0; i < list.length; i++) {{
-                  rects.push(perturbRect(list[i]));
-                }}
-                const fakeProto = typeof DOMRectList !== 'undefined' ? DOMRectList.prototype : Array.prototype;
-                const fakeList = Object.create(fakeProto);
-                for (let i = 0; i < rects.length; i++) {{
-                  Object.defineProperty(fakeList, i, {{ value: rects[i], enumerable: true, configurable: true }});
-                }}
-                const lenDesc = Object.getOwnPropertyDescriptor({{ get length() {{ return rects.length; }} }}, 'length');
-                Object.defineProperty(fakeList, 'length', {{
-                  get: markNative(lenDesc.get, 'get length'),
-                  enumerable: true,
-                  configurable: true
-                }});
-                Object.defineProperty(fakeList, 'item', {{
-                  value: markNative(({{ item(index) {{ return rects[index >>> 0] || null; }} }}).item, 'item'),
-                  enumerable: true,
-                  configurable: true
-                }});
-                if (typeof Symbol !== 'undefined' && Symbol.iterator) {{
-                  Object.defineProperty(fakeList, Symbol.iterator, {{
-                    value: markNative(({{ [Symbol.iterator]() {{ return rects[Symbol.iterator](); }} }})[Symbol.iterator], 'values'),
-                    enumerable: false,
-                    configurable: true
-                  }});
-                }}
-                return fakeList;
-              }}
-            }}).getClientRects, 'getClientRects');
-            Object.defineProperty(proto, 'getClientRects', {{
-              value: wrappedCR,
-              writable: true,
-              configurable: true
-            }});
+          return buf;
+        }}
+      }}).getChannelData, 'getChannelData');
+      Object.defineProperty(win.AudioBuffer.prototype, 'getChannelData', {{
+        value: wrappedGetChannelData,
+        writable: true,
+        configurable: true
+      }});
+      if (typeof win.AudioBuffer.prototype.copyFromChannel === 'function') {{
+        const origCopyFrom = win.AudioBuffer.prototype.copyFromChannel;
+        const wrappedCopyFrom = markNative(({{
+          copyFromChannel(destination, channelNumber, startInChannel) {{
+            origCopyFrom.apply(this, arguments);
+            const ch = channelNumber | 0;
+            const map = perturbedAudioChannels.get(this);
+            if (!map || map.get(ch) !== state.cfg.seed) {{
+              perturbAudioSamples(destination, startInChannel | 0);
+            }}
           }}
-        }};
-        patchRects(Element.prototype);
-        if (typeof Range !== 'undefined') patchRects(Range.prototype);
-      }}
-      if (!this.mediaPatched && cfg.mediaDevicesSpoof && typeof MediaDevices !== 'undefined' && MediaDevices.prototype) {{
-        this.mediaPatched = true;
-        const origEnumerate = MediaDevices.prototype.enumerateDevices;
-        const wrappedEnumerate = markNative(({{
-          enumerateDevices() {{
-            const c = state.cfg;
-            if (!c.mediaDevicesSpoof) return origEnumerate.apply(this, arguments);
-            const mkDevice = (kind) => {{
-              const proto = (typeof MediaDeviceInfo !== 'undefined' && MediaDeviceInfo.prototype) ? MediaDeviceInfo.prototype : Object.prototype;
-              const obj = Object.create(proto);
-              Object.defineProperties(obj, {{
-                deviceId: {{ value: '', enumerable: true }},
-                kind: {{ value: kind, enumerable: true }},
-                label: {{ value: '', enumerable: true }},
-                groupId: {{ value: '', enumerable: true }},
-                toJSON: {{
-                  value: markNative(({{
-                    toJSON() {{
-                      return {{ deviceId: '', kind, label: '', groupId: '' }};
-                    }}
-                  }}).toJSON, 'toJSON'),
-                  enumerable: false
-                }}
-              }});
-              return obj;
-            }};
-            return Promise.resolve([
-              mkDevice('audioinput'),
-              mkDevice('videoinput'),
-              mkDevice('audiooutput')
-            ]);
-          }}
-        }}).enumerateDevices, 'enumerateDevices');
-        Object.defineProperty(MediaDevices.prototype, 'enumerateDevices', {{
-          value: wrappedEnumerate,
+        }}).copyFromChannel, 'copyFromChannel');
+        Object.defineProperty(win.AudioBuffer.prototype, 'copyFromChannel', {{
+          value: wrappedCopyFrom,
           writable: true,
           configurable: true
         }});
       }}
     }}
+    if (cfg.clientRectsNoise && win.Element && win.DOMRect) {{
+      const perturbRect = (r) => {{
+        const c = state.cfg;
+        if (!c.clientRectsNoise || !r || (r.width === 0 && r.height === 0)) return r;
+        const s = (c.seed >>> 0) || 0x9e3779b9;
+        const dx = (((s & 0xff) - 128) || 7) * 1e-6;
+        const dy = ((((s >>> 8) & 0xff) - 128) || -5) * 1e-6;
+        const dw = r.width > 0 ? ((((s >>> 16) & 0x7f) - 64) || 3) * 1e-6 : 0;
+        const dh = r.height > 0 ? ((((s >>> 23) & 0x7f) - 64) || -3) * 1e-6 : 0;
+        return new win.DOMRect(r.x + dx, r.y + dy, Math.max(0, r.width + dw), Math.max(0, r.height + dh));
+      }};
+      const patchRects = (proto) => {{
+        if (!proto) return;
+        if (typeof proto.getBoundingClientRect === 'function') {{
+          const origBCR = proto.getBoundingClientRect;
+          const wrappedBCR = markNative(({{
+            getBoundingClientRect() {{
+              return perturbRect(origBCR.apply(this, arguments));
+            }}
+          }}).getBoundingClientRect, 'getBoundingClientRect');
+          Object.defineProperty(proto, 'getBoundingClientRect', {{
+            value: wrappedBCR,
+            writable: true,
+            configurable: true
+          }});
+        }}
+        if (typeof proto.getClientRects === 'function') {{
+          const origCR = proto.getClientRects;
+          const wrappedCR = markNative(({{
+            getClientRects() {{
+              const list = origCR.apply(this, arguments);
+              if (!state.cfg.clientRectsNoise || !list || !list.length) return list;
+              const rects = [];
+              for (let i = 0; i < list.length; i++) {{
+                rects.push(perturbRect(list[i]));
+              }}
+              const fakeProto = win.DOMRectList ? win.DOMRectList.prototype : win.Array.prototype;
+              const fakeList = win.Object.create(fakeProto);
+              for (let i = 0; i < rects.length; i++) {{
+                Object.defineProperty(fakeList, i, {{ value: rects[i], enumerable: true, configurable: true }});
+              }}
+              const lenDesc = Object.getOwnPropertyDescriptor({{ get length() {{ return rects.length; }} }}, 'length');
+              Object.defineProperty(fakeList, 'length', {{
+                get: markNative(lenDesc.get, 'get length'),
+                enumerable: true,
+                configurable: true
+              }});
+              Object.defineProperty(fakeList, 'item', {{
+                value: markNative(({{ item(index) {{ return rects[index >>> 0] || null; }} }}).item, 'item'),
+                enumerable: true,
+                configurable: true
+              }});
+              if (typeof Symbol !== 'undefined' && Symbol.iterator) {{
+                Object.defineProperty(fakeList, Symbol.iterator, {{
+                  value: markNative(({{ [Symbol.iterator]() {{ return rects[Symbol.iterator](); }} }})[Symbol.iterator], 'values'),
+                  enumerable: false,
+                  configurable: true
+                }});
+              }}
+              return fakeList;
+            }}
+          }}).getClientRects, 'getClientRects');
+          Object.defineProperty(proto, 'getClientRects', {{
+            value: wrappedCR,
+            writable: true,
+            configurable: true
+          }});
+        }}
+      }};
+      patchRects(win.Element.prototype);
+      if (win.Range) patchRects(win.Range.prototype);
+    }}
+    if (cfg.mediaDevicesSpoof && win.MediaDevices && win.MediaDevices.prototype) {{
+      const origEnumerate = win.MediaDevices.prototype.enumerateDevices;
+      const wrappedEnumerate = markNative(({{
+        enumerateDevices() {{
+          const c = state.cfg;
+          if (!c.mediaDevicesSpoof) return origEnumerate.apply(this, arguments);
+          const mkDevice = (kind) => {{
+            const proto = (win.MediaDeviceInfo && win.MediaDeviceInfo.prototype) ? win.MediaDeviceInfo.prototype : win.Object.prototype;
+            const obj = win.Object.create(proto);
+            Object.defineProperties(obj, {{
+              deviceId: {{ value: '', enumerable: true }},
+              kind: {{ value: kind, enumerable: true }},
+              label: {{ value: '', enumerable: true }},
+              groupId: {{ value: '', enumerable: true }},
+              toJSON: {{
+                value: markNative(({{
+                  toJSON() {{
+                    return {{ deviceId: '', kind, label: '', groupId: '' }};
+                  }}
+                }}).toJSON, 'toJSON'),
+                enumerable: false
+              }}
+            }});
+            return obj;
+          }};
+          return win.Promise.resolve([
+            mkDevice('audioinput'),
+            mkDevice('videoinput'),
+            mkDevice('audiooutput')
+          ]);
+        }}
+      }}).enumerateDevices, 'enumerateDevices');
+      Object.defineProperty(win.MediaDevices.prototype, 'enumerateDevices', {{
+        value: wrappedEnumerate,
+        writable: true,
+        configurable: true
+      }});
+    }}
+    if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype) {{
+      const cwDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow');
+      if (cwDesc && typeof cwDesc.get === 'function') {{
+        const origCW = cwDesc.get;
+        Object.defineProperty(win.HTMLIFrameElement.prototype, 'contentWindow', {{
+          get: markNative(Object.getOwnPropertyDescriptor({{
+            get contentWindow() {{
+              const cw = origCW.call(this);
+              if (cw && cw !== win) {{
+                try {{ patchRealm(cw); }} catch (_) {{}}
+              }}
+              return cw;
+            }}
+          }}, 'contentWindow').get, 'get contentWindow'),
+          enumerable: !!cwDesc.enumerable,
+          configurable: true
+        }});
+      }}
+      const cdDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentDocument');
+      if (cdDesc && typeof cdDesc.get === 'function') {{
+        const origCD = cdDesc.get;
+        Object.defineProperty(win.HTMLIFrameElement.prototype, 'contentDocument', {{
+          get: markNative(Object.getOwnPropertyDescriptor({{
+            get contentDocument() {{
+              const cd = origCD.call(this);
+              if (cd && cd.defaultView && cd.defaultView !== win) {{
+                try {{ patchRealm(cd.defaultView); }} catch (_) {{}}
+              }}
+              return cd;
+            }}
+          }}, 'contentDocument').get, 'get contentDocument'),
+          enumerable: !!cdDesc.enumerable,
+          configurable: true
+        }});
+      }}
+    }}
   }};
-  Object.defineProperty(patchedToString, STATE_SYM, {{
-    value: state,
-    configurable: true,
-    enumerable: false,
-    writable: false
-  }});
+  const state = {{
+    cfg: nextCfg,
+    apply(cfg) {{
+      this.cfg = cfg;
+      patchRealm(window);
+    }}
+  }};
+  const rootToString = installToString(window);
+  if (rootToString) {{
+    Object.defineProperty(rootToString, STATE_SYM, {{
+      value: state,
+      configurable: true,
+      enumerable: false,
+      writable: false
+    }});
+  }}
   state.apply(nextCfg);
 }})();"#
     ))
 }
 
-/// Builds a worker-safe footprint script (`WorkerNavigator` and `OffscreenCanvas`
-/// WebGL) evaluated in Dedicated, Shared, and Service Worker contexts.
+/// Builds a worker-safe footprint script (`WorkerNavigator`, `OffscreenCanvas`
+/// 2D invariant-preserving noise, and WebGL) evaluated in Dedicated, Shared,
+/// and Service Worker contexts.
 pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<String> {
     if !needs_footprint_script(overrides) {
         return None;
@@ -1764,6 +2101,10 @@ pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<
     if (cfg.platform != null) defineGetter(WorkerNavigator.prototype, 'platform', cfg.platform);
     if (cfg.cores != null) defineGetter(WorkerNavigator.prototype, 'hardwareConcurrency', cfg.cores);
     if (cfg.memory != null) defineGetter(WorkerNavigator.prototype, 'deviceMemory', cfg.memory);
+    if (Array.isArray(cfg.languages) && cfg.languages.length > 0) {{
+      defineGetter(WorkerNavigator.prototype, 'language', cfg.languages[0]);
+      defineGetter(WorkerNavigator.prototype, 'languages', Object.freeze(cfg.languages.slice()));
+    }}
     if (cfg.chromeMajor != null && cfg.chromeMajor < 150) {{
       try {{ delete WorkerNavigator.prototype.cpuPerformance; }} catch (_) {{}}
     }}
@@ -1786,6 +2127,72 @@ pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<
     }};
     if (typeof WebGLRenderingContext !== 'undefined') patchGL(WebGLRenderingContext.prototype);
     if (typeof WebGL2RenderingContext !== 'undefined') patchGL(WebGL2RenderingContext.prototype);
+  }}
+  if (cfg.canvasNoise && typeof OffscreenCanvasRenderingContext2D !== 'undefined' && OffscreenCanvasRenderingContext2D.prototype && typeof OffscreenCanvasRenderingContext2D.prototype.getImageData === 'function') {{
+    const hashCoord = (x, y, seed) => {{
+      let h = ((seed >>> 0) ^ Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263)) >>> 0;
+      h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+      return (h ^ (h >>> 16)) >>> 0;
+    }};
+    const origGetImageData = OffscreenCanvasRenderingContext2D.prototype.getImageData;
+    Object.defineProperty(OffscreenCanvasRenderingContext2D.prototype, 'getImageData', {{
+      value: markNative(({{
+        getImageData(sx, sy, sw, sh) {{
+          const img = origGetImageData.apply(this, arguments);
+          if (!img || !img.data || img.data.length < 4) return img;
+          const w = img.width | 0;
+          const h = img.height | 0;
+          if (w <= 0 || h <= 0) return img;
+          const nsx = Math.trunc(Number(sx) || 0);
+          const nsy = Math.trunc(Number(sy) || 0);
+          const nsw = Math.trunc(Number(sw) || 0);
+          const nsh = Math.trunc(Number(sh) || 0);
+          const rx = nsw < 0 ? nsx + nsw : nsx;
+          const ry = nsh < 0 ? nsy + nsh : nsy;
+          const rh = Math.abs(nsh);
+          let leftCol = null;
+          if (rx > 0 && rh > 0) {{
+            try {{ leftCol = origGetImageData.call(this, rx - 1, ry, 1, rh).data; }} catch (_) {{}}
+          }}
+          const d = img.data;
+          const orig = new Uint8ClampedArray(d);
+          const seed = (cfg.seed >>> 0) || 0x9e3779b9;
+          for (let row = 0; row < h; row++) {{
+            const rowOff = row * w * 4;
+            for (let col = 0; col < w; col++) {{
+              const idx = rowOff + col * 4;
+              const a = orig[idx + 3];
+              if (a === 0) continue;
+              const x = rx + col;
+              const y = ry + row;
+              let isEdge = a < 255;
+              if (!isEdge && x > 0) {{
+                let lr, lg, lb, la;
+                if (col > 0) {{
+                  const lIdx = idx - 4;
+                  lr = orig[lIdx]; lg = orig[lIdx + 1]; lb = orig[lIdx + 2]; la = orig[lIdx + 3];
+                }} else if (leftCol && leftCol.length >= (row + 1) * 4) {{
+                  const lIdx = row * 4;
+                  lr = leftCol[lIdx]; lg = leftCol[lIdx + 1]; lb = leftCol[lIdx + 2]; la = leftCol[lIdx + 3];
+                }} else {{
+                  lr = orig[idx]; lg = orig[idx + 1]; lb = orig[idx + 2]; la = a;
+                }}
+                if (orig[idx] !== lr || orig[idx + 1] !== lg || orig[idx + 2] !== lb || a !== la) isEdge = true;
+              }}
+              if (!isEdge) continue;
+              const hv = hashCoord(x, y, seed);
+              if ((hv & 7) === 0) {{
+                const ch = (hv >>> 3) % 3;
+                d[idx + ch] = (orig[idx + ch] ^ 1) & 0xff;
+              }}
+            }}
+          }}
+          return img;
+        }}
+      }}).getImageData, 'getImageData'),
+      writable: true,
+      configurable: true
+    }});
   }}
 }})();"#
     ))
@@ -2101,12 +2508,406 @@ mod tests {
         assert!(script.contains("\"chromeMajor\":134"));
         assert!(script.contains("US_QWERTY_ENTRIES"));
         assert!(script.contains("KeyboardLayoutMap"));
-        assert!(script.contains("delete Navigator.prototype.cpuPerformance"));
+        assert!(script.contains("delete win.Navigator.prototype.cpuPerformance"));
         assert!(script.contains("webglCanvases"));
         assert!(script.contains("OS_FONTS"));
         assert!(script.contains("offsetWidth"));
 
         let worker_script = build_worker_footprint_script(&o).expect("worker script");
         assert!(worker_script.contains("delete WorkerNavigator.prototype.cpuPerformance"));
+    }
+
+    #[test]
+    fn footprint_script_covers_iframe_parity_measure_text_voices_and_edge_canvas_noise() {
+        let o = PostLaunchOverrides {
+            user_agent: Some(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
+                    .into(),
+            ),
+            accept_languages: Some("de-DE,de;q=0.9,en-US;q=0.8".into()),
+            hardware_concurrency: Some(8),
+            screen_width: Some(1920),
+            screen_height: Some(1080),
+            canvas_noise: true,
+            audio_noise: true,
+            noise_seed: Some(0xDEAD_BEEF_CAFE_BABE),
+            ..Default::default()
+        };
+        let script = build_footprint_script(&o).expect("script");
+        assert!(script.contains("\"primaryLocale\":\"de-DE\""));
+        assert!(script.contains("HTMLIFrameElement"));
+        assert!(script.contains("contentWindow"));
+        assert!(script.contains("patchRealm"));
+        assert!(script.contains("hashCoord"));
+        assert!(script.contains("normalizeCanvasFont"));
+        assert!(script.contains("measureText"));
+        assert!(script.contains("buildVoicesFor"));
+        assert!(script.contains("Microsoft Hedda"));
+
+        let worker_script = build_worker_footprint_script(&o).expect("worker script");
+        assert!(worker_script.contains("OffscreenCanvasRenderingContext2D"));
+        assert!(worker_script.contains("hashCoord"));
+        assert!(worker_script.contains("\"de-DE\""));
+    }
+
+    #[test]
+    fn footprint_and_worker_scripts_execute_invariants_in_v8() {
+        let o = PostLaunchOverrides {
+            user_agent: Some(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
+                    .into(),
+            ),
+            accept_languages: Some("de-DE,de;q=0.9,en-US;q=0.8".into()),
+            hardware_concurrency: Some(8),
+            device_memory: Some(8),
+            webgl_vendor: Some("Google Inc. (NVIDIA)".into()),
+            webgl_renderer: Some(
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)".into(),
+            ),
+            screen_width: Some(1920),
+            screen_height: Some(1080),
+            canvas_noise: true,
+            audio_noise: true,
+            client_rects_noise: true,
+            media_devices_spoof: true,
+            noise_seed: Some(0x1337_C0DE_4242_9999),
+            ..Default::default()
+        };
+        let main_script = build_footprint_script(&o).expect("main script");
+        let worker_script = build_worker_footprint_script(&o).expect("worker script");
+        let mut o2 = o.clone();
+        o2.noise_seed = Some(0x9999_4242_C0DE_1337);
+        let main_script_seed2 = build_footprint_script(&o2).expect("seed2 script");
+
+        // Run a real V8 harness via `node` when available on the host so JS syntax,
+        // solid-fill canvas invariance, sub-rect/full/worker canvas parity, audio silence
+        // & copyFromChannel parity, iframe synchronous parity, measureText font allowlist,
+        // and speechSynthesis voice alignment are proven against a real JS engine.
+        let Ok(node_check) = std::process::Command::new("node").arg("--version").output() else {
+            return;
+        };
+        if !node_check.status.success() {
+            return;
+        }
+
+        let harness = r#"
+const vm = require('vm');
+const assert = require('assert');
+const fs = require('fs');
+const mainScript = fs.readFileSync(process.argv[2], 'utf8');
+const workerScript = fs.readFileSync(process.argv[3], 'utf8');
+const seed2Script = fs.readFileSync(process.argv[4], 'utf8');
+
+function makeMockRealm(hostPlatform, hostCores, hostScreenW) {
+  const ctxObj = {};
+  const ctx = vm.createContext(ctxObj);
+  vm.runInContext(`
+    class DOMRect {
+      constructor(x=0,y=0,w=0,h=0) {
+        this.x = x; this.y = y; this.width = w; this.height = h;
+        this.left = x; this.top = y; this.right = x + w; this.bottom = y + h;
+      }
+    }
+    class DOMRectList {}
+    class Navigator {}
+    Object.defineProperties(Navigator.prototype, {
+      platform: { get() { return ${JSON.stringify(hostPlatform)}; }, configurable: true, enumerable: true },
+      hardwareConcurrency: { get() { return ${hostCores}; }, configurable: true, enumerable: true },
+      deviceMemory: { get() { return 16; }, configurable: true, enumerable: true },
+      userAgent: { get() { return "HostUA"; }, configurable: true, enumerable: true },
+      appVersion: { get() { return "HostApp"; }, configurable: true, enumerable: true },
+      maxTouchPoints: { get() { return 0; }, configurable: true, enumerable: true },
+      cpuPerformance: { get() { return 1; }, configurable: true, enumerable: true }
+    });
+    class Screen {}
+    Object.defineProperties(Screen.prototype, {
+      width: { get() { return ${hostScreenW}; }, configurable: true, enumerable: true },
+      height: { get() { return 900; }, configurable: true, enumerable: true },
+      availWidth: { get() { return ${hostScreenW}; }, configurable: true, enumerable: true },
+      availHeight: { get() { return 875; }, configurable: true, enumerable: true }
+    });
+    class WebGLRenderingContext {}
+    WebGLRenderingContext.prototype.getParameter = function(p) { return p === 37446 ? "Apple M4" : "Apple"; };
+    class WebGL2RenderingContext {}
+    WebGL2RenderingContext.prototype.getParameter = function(p) { return p === 37446 ? "Apple M4" : "Apple"; };
+    class SpeechSynthesisVoice {}
+    class SpeechSynthesis {}
+    SpeechSynthesis.prototype.getVoices = function() { return [{ name: "Samantha", lang: "en-US", default: true }]; };
+    class HTMLElement {}
+    Object.defineProperties(HTMLElement.prototype, {
+      offsetWidth: { get() { return 100; }, configurable: true, enumerable: true },
+      offsetHeight: { get() { return 20; }, configurable: true, enumerable: true }
+    });
+    class FontFaceSet {}
+    FontFaceSet.prototype.check = function() { return true; };
+    class CanvasRenderingContext2D {
+      constructor(w, h, pixels) {
+        this._w = w; this._h = h; this._pixels = pixels; this.font = '16px sans-serif';
+        this.seenFonts = [];
+      }
+      drawImage(src) {
+        this._w = src.width; this._h = src.height;
+        this._pixels = new Uint8ClampedArray(src._ctx._pixels);
+      }
+      putImageData(img) {
+        this._pixels = new Uint8ClampedArray(img.data);
+      }
+      getImageData(sx, sy, sw, sh) {
+        const out = new Uint8ClampedArray(sw * sh * 4);
+        for (let r = 0; r < sh; r++) {
+          for (let c = 0; c < sw; c++) {
+            const srcIdx = ((sy + r) * this._w + (sx + c)) * 4;
+            const dstIdx = (r * sw + c) * 4;
+            out[dstIdx] = this._pixels[srcIdx];
+            out[dstIdx+1] = this._pixels[srcIdx+1];
+            out[dstIdx+2] = this._pixels[srcIdx+2];
+            out[dstIdx+3] = this._pixels[srcIdx+3];
+          }
+        }
+        return { width: sw, height: sh, data: out };
+      }
+      measureText(txt) {
+        this.seenFonts.push(this.font);
+        return { width: this.font.includes('Helvetica Neue') ? 999 : 42 };
+      }
+    }
+    class OffscreenCanvasRenderingContext2D extends CanvasRenderingContext2D {}
+    class HTMLCanvasElement {
+      constructor(w=32, h=16) {
+        this.width = w; this.height = h;
+        this._ctx = new CanvasRenderingContext2D(w, h, new Uint8ClampedArray(w * h * 4));
+      }
+      getContext(t) { return t === '2d' ? this._ctx : new WebGLRenderingContext(); }
+      toDataURL() { return Array.from(this._ctx._pixels).join(','); }
+      toBlob(cb) { cb(Array.from(this._ctx._pixels).join(',')); }
+    }
+    class AudioBuffer {
+      constructor(samples) { this._samples = new Float32Array(samples); }
+      getChannelData(ch) { return this._samples; }
+      copyFromChannel(dst, ch, start=0) {
+        for (let i = 0; i < dst.length; i++) dst[i] = this._samples[start + i];
+      }
+    }
+    class Element {}
+    Element.prototype.getBoundingClientRect = function() { return new DOMRect(10, 20, 100, 40); };
+    class HTMLIFrameElement {
+      constructor(childWin) { this._cw = childWin; }
+    }
+    Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+      get() { return this._cw; }, configurable: true, enumerable: true
+    });
+    globalThis.window = globalThis;
+    globalThis.Function = Function;
+    globalThis.Object = Object;
+    globalThis.Promise = Promise;
+    globalThis.Array = Array;
+    globalThis.navigator = new Navigator();
+    globalThis.screen = new Screen();
+    globalThis.speechSynthesis = new SpeechSynthesis();
+    globalThis.DOMRect = DOMRect;
+    globalThis.DOMRectList = DOMRectList;
+    globalThis.Navigator = Navigator;
+    globalThis.Screen = Screen;
+    globalThis.WebGLRenderingContext = WebGLRenderingContext;
+    globalThis.WebGL2RenderingContext = WebGL2RenderingContext;
+    globalThis.SpeechSynthesisVoice = SpeechSynthesisVoice;
+    globalThis.SpeechSynthesis = SpeechSynthesis;
+    globalThis.HTMLElement = HTMLElement;
+    globalThis.FontFaceSet = FontFaceSet;
+    globalThis.CanvasRenderingContext2D = CanvasRenderingContext2D;
+    globalThis.OffscreenCanvasRenderingContext2D = OffscreenCanvasRenderingContext2D;
+    globalThis.HTMLCanvasElement = HTMLCanvasElement;
+    globalThis.AudioBuffer = AudioBuffer;
+    globalThis.Element = Element;
+    globalThis.HTMLIFrameElement = HTMLIFrameElement;
+    globalThis.document = {
+      fonts: [],
+      createElement(tag) { return tag === 'canvas' ? new HTMLCanvasElement() : {}; }
+    };
+  `, ctx);
+  return ctx;
+}
+
+// 1. Run main script + verify synchronous child iframe parity
+const win = makeMockRealm("MacIntel", 10, 1440);
+const childWin = makeMockRealm("MacIntel", 10, 1440);
+vm.runInContext(mainScript, win);
+assert.strictEqual(win.navigator.platform, "Win32");
+assert.strictEqual(win.navigator.hardwareConcurrency, 8);
+assert.strictEqual(win.screen.width, 1920);
+assert.strictEqual("cpuPerformance" in win.Navigator.prototype, false);
+
+const iframe = new win.HTMLIFrameElement(childWin);
+const cw = iframe.contentWindow;
+assert.strictEqual(cw.navigator.platform, "Win32", "iframe must synchronously inherit platform");
+assert.strictEqual(cw.navigator.hardwareConcurrency, 8, "iframe must synchronously inherit cores");
+assert.strictEqual(cw.screen.width, 1920, "iframe must synchronously inherit screen.width");
+assert.strictEqual(cw.WebGLRenderingContext.prototype.getParameter(37446).includes("RTX 3060"), true);
+const cwCoreGetter = Object.getOwnPropertyDescriptor(cw.Navigator.prototype, "hardwareConcurrency").get;
+assert.strictEqual(cw.Function.prototype.toString.call(cwCoreGetter), "function get hardwareConcurrency() { [native code] }");
+
+// 2. Solid-fill canvas invariance (0 pixels changed)
+const solidCanvas = new win.HTMLCanvasElement(16, 16);
+for (let i = 0; i < solidCanvas._ctx._pixels.length; i += 4) {
+  solidCanvas._ctx._pixels[i] = 0x12;
+  solidCanvas._ctx._pixels[i+1] = 0x34;
+  solidCanvas._ctx._pixels[i+2] = 0x56;
+  solidCanvas._ctx._pixels[i+3] = 0xff;
+}
+const solidRead = solidCanvas.getContext('2d').getImageData(0, 0, 16, 16).data;
+for (let i = 0; i < solidRead.length; i += 4) {
+  assert.strictEqual(solidRead[i], 0x12);
+  assert.strictEqual(solidRead[i+1], 0x34);
+  assert.strictEqual(solidRead[i+2], 0x56);
+  assert.strictEqual(solidRead[i+3], 0xff);
+}
+assert.strictEqual(solidCanvas.toDataURL(), Array.from(solidCanvas._ctx._pixels).join(','));
+
+// 3. Edge/anti-aliased canvas: full getImageData == sub-rect == 1x1 == toDataURL == Worker OffscreenCanvas
+const W = 40, H = 20;
+const makePattern = () => {
+  const px = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const idx = (y * W + x) * 4;
+      // Gradient + semi-transparent anti-aliased stripe
+      px[idx] = (x * 6) & 0xff;
+      px[idx+1] = (y * 12) & 0xff;
+      px[idx+2] = ((x + y) * 5) & 0xff;
+      px[idx+3] = (x >= 10 && x <= 25) ? 200 : 255;
+    }
+  }
+  return px;
+};
+const patCanvas = new win.HTMLCanvasElement(W, H);
+patCanvas._ctx._pixels = makePattern();
+const full = patCanvas.getContext('2d').getImageData(0, 0, W, H).data;
+const sub = patCanvas.getContext('2d').getImageData(8, 4, 18, 10).data;
+const one = patCanvas.getContext('2d').getImageData(15, 7, 1, 1).data;
+const urlPixels = patCanvas.toDataURL().split(',').map(Number);
+
+let diffsFromRaw = 0;
+const rawPat = makePattern();
+for (let i = 0; i < full.length; i++) if (full[i] !== rawPat[i]) diffsFromRaw++;
+assert.ok(diffsFromRaw > 0, "non-uniform canvas must have deterministic edge perturbations");
+
+// Verify full == toDataURL bit-for-bit
+assert.deepStrictEqual(Array.from(full), urlPixels, "full getImageData and toDataURL must match bit-for-bit");
+// Verify sub-rect == full at every coordinate
+for (let r = 0; r < 10; r++) {
+  for (let c = 0; c < 18; c++) {
+    const fIdx = ((4 + r) * W + (8 + c)) * 4;
+    const sIdx = (r * 18 + c) * 4;
+    assert.deepStrictEqual(Array.from(sub.slice(sIdx, sIdx + 4)), Array.from(full.slice(fIdx, fIdx + 4)));
+  }
+}
+// Verify 1x1 == full
+const pIdx = (7 * W + 15) * 4;
+assert.deepStrictEqual(Array.from(one), Array.from(full.slice(pIdx, pIdx + 4)));
+
+// Verify Worker OffscreenCanvas matches Main Window bit-for-bit
+const workerCtx = vm.createContext({});
+vm.runInContext(`
+  class WorkerNavigator {}
+  class OffscreenCanvasRenderingContext2D {
+    constructor(w, h, px) { this._w = w; this._h = h; this._pixels = px; }
+    getImageData(sx, sy, sw, sh) {
+      const out = new Uint8ClampedArray(sw * sh * 4);
+      for (let r = 0; r < sh; r++) for (let c = 0; c < sw; c++) {
+        const s = ((sy+r)*this._w + (sx+c))*4, d = (r*sw+c)*4;
+        out[d]=this._pixels[s]; out[d+1]=this._pixels[s+1]; out[d+2]=this._pixels[s+2]; out[d+3]=this._pixels[s+3];
+      }
+      return { width: sw, height: sh, data: out };
+    }
+  }
+  globalThis.WorkerNavigator = WorkerNavigator;
+  globalThis.OffscreenCanvasRenderingContext2D = OffscreenCanvasRenderingContext2D;
+  globalThis.navigator = new WorkerNavigator();
+`, workerCtx);
+vm.runInContext(workerScript, workerCtx);
+assert.strictEqual(workerCtx.navigator.platform, "Win32");
+assert.strictEqual(workerCtx.navigator.language, "de-DE");
+const wOff = new workerCtx.OffscreenCanvasRenderingContext2D(W, H, makePattern());
+const wFull = wOff.getImageData(0, 0, W, H).data;
+assert.deepStrictEqual(Array.from(wFull), Array.from(full), "Worker OffscreenCanvas must match Window Canvas2D bit-for-bit");
+
+// Verify different seed produces different output
+const win2 = makeMockRealm("MacIntel", 10, 1440);
+vm.runInContext(seed2Script, win2);
+const pat2 = new win2.HTMLCanvasElement(W, H);
+pat2._ctx._pixels = makePattern();
+const full2 = pat2.getContext('2d').getImageData(0, 0, W, H).data;
+assert.notDeepStrictEqual(Array.from(full2), Array.from(full), "different seeds must yield distinct canvas readbacks");
+
+// 4. Audio silence invariance & copyFromChannel parity (no double perturbation)
+const silent = new win.AudioBuffer(new Float32Array(64));
+const silentOut = silent.getChannelData(0);
+assert.ok(Array.from(silentOut).every((x) => x === 0), "silent audio buffer must stay untouched");
+
+const signalRaw = Float32Array.from({ length: 128 }, (_, i) => Math.sin(i * 0.1));
+const audioA = new win.AudioBuffer(signalRaw);
+const audioB = new win.AudioBuffer(signalRaw);
+const dstBefore = new Float32Array(32);
+audioB.copyFromChannel(dstBefore, 0, 20);
+const chDataA = audioA.getChannelData(0);
+const dstAfter = new Float32Array(32);
+audioA.copyFromChannel(dstAfter, 0, 20);
+for (let i = 0; i < 32; i++) {
+  assert.strictEqual(dstBefore[i], chDataA[20 + i], "copyFromChannel before getChannelData must match");
+  assert.strictEqual(dstAfter[i], chDataA[20 + i], "copyFromChannel after getChannelData must not double-perturb");
+}
+
+// 5. Canvas.measureText font allowlist (blocks macOS font on Windows profile, restores ctx.font)
+const mtCtx = patCanvas.getContext('2d');
+mtCtx.font = '72px "Helvetica Neue", monospace';
+const mBlocked = mtCtx.measureText("Hello");
+assert.strictEqual(mBlocked.width, 42, "macOS font Helvetica Neue must fall back on Windows profile");
+assert.strictEqual(mtCtx.font, '72px "Helvetica Neue", monospace', "ctx.font must be restored");
+mtCtx.font = '72px "Segoe UI", sans-serif';
+mtCtx.measureText("Hello");
+assert.strictEqual(mtCtx.seenFonts[mtCtx.seenFonts.length - 1], '72px "Segoe UI", sans-serif');
+
+// 6. speechSynthesis.getVoices() OS + de-DE locale alignment
+const voices = win.speechSynthesis.getVoices();
+assert.ok(voices.length >= 10);
+assert.ok(voices.every((v) => v.name !== "Samantha"), "Apple voices must not leak on Windows profile");
+const defVoice = voices.find((v) => v.default === true);
+assert.ok(defVoice && defVoice.lang === "de-DE" && defVoice.name.includes("Microsoft Hedda"));
+
+// 7. DOMRect mathematical identities
+const el = new win.Element();
+const rect = el.getBoundingClientRect();
+assert.strictEqual(rect.right, rect.left + rect.width);
+assert.strictEqual(rect.bottom, rect.top + rect.height);
+"#;
+
+        let dir = std::env::temp_dir().join(format!(
+            "hollow-v8-proof-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let p_main = dir.join("main.js");
+        let p_worker = dir.join("worker.js");
+        let p_seed2 = dir.join("seed2.js");
+        let p_harness = dir.join("harness.js");
+        std::fs::write(&p_main, main_script).unwrap();
+        std::fs::write(&p_worker, worker_script).unwrap();
+        std::fs::write(&p_seed2, main_script_seed2).unwrap();
+        std::fs::write(&p_harness, harness).unwrap();
+
+        let out = std::process::Command::new("node")
+            .arg(&p_harness)
+            .arg(&p_main)
+            .arg(&p_worker)
+            .arg(&p_seed2)
+            .output()
+            .expect("spawn node");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "V8 footprint proof harness failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

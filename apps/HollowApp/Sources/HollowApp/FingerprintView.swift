@@ -404,6 +404,27 @@ struct FingerprintView: View {
                             }
                         }
 
+                        if let stage = c.storage.lifecycleStage {
+                            let stageTint: Color = switch stage {
+                            case .mature: Palette.live
+                            case .warming, .dayZeroCold: Palette.starting
+                            case .syntheticBurst, .storageDecoupled, .routeRotatedStaleWaf: Palette.failed
+                            }
+                            HStack(spacing: 6) {
+                                Text("Storage Lifecycle:")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                Text(stage.label)
+                                    .font(.system(.caption2, design: .monospaced, weight: .semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(stageTint.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(stageTint)
+                                Spacer()
+                            }
+                            .padding(.top, 2)
+                        }
+
                         if !c.storage.wafTokens.isEmpty, let onPurgeWafTokens {
                             HStack {
                                 Text("\(c.storage.wafTokens.count) WAF clearance token(s) detected on profile")

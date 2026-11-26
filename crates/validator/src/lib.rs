@@ -175,6 +175,16 @@ pub struct Snapshot {
     pub ua_mobile: Option<bool>,
     /// Whether a fresh same-origin iframe had `cdc_`-prefixed properties.
     pub iframe_cdc_properties: Vec<String>,
+    /// `navigator.platform` read from a fresh same-origin iframe (cross-realm parity).
+    pub iframe_platform: Option<String>,
+    /// `navigator.hardwareConcurrency` read from a fresh same-origin iframe.
+    pub iframe_hardware_concurrency: Option<u32>,
+    /// Whether `window.matchMedia('(device-width: ...)')` agrees with `screen.width`.
+    pub css_device_width_matches: Option<bool>,
+    /// Whether a solid-fill Canvas 2D readback remained bit-exact (no tamper noise on solid fills).
+    pub canvas_solid_invariant: Option<bool>,
+    /// Major Chromium version reported in `navigator.userAgentData.brands`.
+    pub ua_brand_chrome_major: Option<u32>,
 }
 
 /// What the browser ought to look like, for this host.
@@ -293,6 +303,9 @@ pub fn check(snapshot: &Snapshot, expect: &Expectation) -> Report {
     screen(snapshot, &mut f);
     languages(snapshot, &mut f);
     app_version(snapshot, &mut f);
+    cross_realm_parity(snapshot, &mut f);
+    canvas_solid_invariance(snapshot, &mut f);
+    ua_brand_version_parity(snapshot, &mut f);
 
     f.sort_by(|a, b| {
         b.severity
@@ -639,6 +652,93 @@ fn ua_brands(s: &Snapshot, out: &mut Vec<Finding>) {
     }
 }
 
+fn cross_realm_parity(s: &Snapshot, out: &mut Vec<Finding>) {
+    if let (Some(main_p), Some(iframe_p)) = (&s.platform, &s.iframe_platform) {
+        if main_p != iframe_p {
+            out.push(
+                Finding::new(
+                    "realm.iframe_platform_mismatch",
+                    Severity::Fatal,
+                    "a fresh same-origin iframe reports a different navigator.platform than the top window",
+                )
+                .observed(format!("top={main_p}, iframe={iframe_p}"))
+                .expected("identical platform across main window and same-origin iframes")
+                .remedy("ensure footprint overrides propagate synchronously to newly created iframes"),
+            );
+        }
+    }
+    if let (Some(main_c), Some(iframe_c)) = (s.hardware_concurrency, s.iframe_hardware_concurrency) {
+        if main_c != iframe_c {
+            out.push(
+                Finding::new(
+                    "realm.iframe_hardware_mismatch",
+                    Severity::Warning,
+                    "a fresh same-origin iframe reports a different hardwareConcurrency than the top window",
+                )
+                .observed(format!("top={main_c}, iframe={iframe_c}"))
+                .expected("identical hardwareConcurrency across realms")
+                .remedy("ensure hardware overrides propagate synchronously to same-origin iframes"),
+            );
+        }
+    }
+    if s.css_device_width_matches == Some(false) {
+        out.push(
+            Finding::new(
+                "realm.css_screen_mismatch",
+                Severity::Warning,
+                "CSS @media (device-width) disagrees with window.screen.width",
+            )
+            .observed(format!("screen.width={:?}, matchMedia=false", s.screen_width))
+            .expected("matchMedia('(device-width: ...)') to match screen.width")
+            .remedy("apply Emulation.setDeviceMetricsOverride alongside Screen prototype overrides"),
+        );
+    }
+}
+
+fn canvas_solid_invariance(s: &Snapshot, out: &mut Vec<Finding>) {
+    if s.canvas_solid_invariant == Some(false) {
+        out.push(
+            Finding::new(
+                "entropy.canvas_solid_tamper",
+                Severity::Fatal,
+                "a solid-color Canvas 2D readback had modified pixels, revealing unconditional noise injection",
+            )
+            .observed("solid fill altered")
+            .expected("bit-exact solid fill pixels")
+            .remedy("restrict canvas noise to anti-aliased and edge-transition pixels"),
+        );
+    }
+}
+
+fn ua_brand_version_parity(s: &Snapshot, out: &mut Vec<Finding>) {
+    let (Some(ua), Some(brand_major)) = (&s.user_agent, s.ua_brand_chrome_major) else {
+        return;
+    };
+    let Some(pos) = ua.find("Chrome/") else {
+        return;
+    };
+    let rest = &ua[pos + 7..];
+    let Some(ua_major) = rest
+        .split(['.', ' ', ';', ')'])
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+    else {
+        return;
+    };
+    if ua_major != brand_major {
+        out.push(
+            Finding::new(
+                "os.ua_brand_version_mismatch",
+                Severity::Fatal,
+                "Chrome major version in User-Agent disagrees with navigator.userAgentData.brands",
+            )
+            .observed(format!("UA Chrome/{ua_major}, brand version {brand_major}"))
+            .expected("matching Chrome major versions across UA and Client Hints")
+            .remedy("keep User-Agent and userAgentMetadata brand versions synchronized"),
+        );
+    }
+}
+
 /// Checks that `navigator.userAgentData.platform` (Client Hints) agrees with the user agent.
 ///
 /// Fingerprinting sites such as AmIUnique cross-check `Sec-CH-UA-Platform` and
@@ -962,6 +1062,11 @@ mod tests {
             ua_platform: Some("macOS".into()),
             ua_mobile: Some(false),
             iframe_cdc_properties: vec![],
+            iframe_platform: Some("MacIntel".into()),
+            iframe_hardware_concurrency: Some(10),
+            css_device_width_matches: Some(true),
+            canvas_solid_invariant: Some(true),
+            ua_brand_chrome_major: Some(120),
         }
     }
 
@@ -1357,5 +1462,45 @@ mod tests {
             r.findings.len()
         );
         assert!(!r.is_clean());
+    }
+
+    #[test]
+    fn cross_realm_iframe_css_canvas_and_ua_brand_version_checks_fire_accurately() {
+        let mut s = clean();
+        s.iframe_platform = Some("Win32".into()); // contradicts MacIntel top window
+        s.iframe_hardware_concurrency = Some(16); // contradicts top window cores
+        s.css_device_width_matches = Some(false);
+        s.canvas_solid_invariant = Some(false);
+        s.ua_brand_chrome_major = Some(133); // contradicts Chrome/120 in clean()
+        let r = report(&s);
+        assert_eq!(
+            severity_of(&r, "realm.iframe_platform_mismatch"),
+            Some(Severity::Fatal)
+        );
+        assert_eq!(
+            severity_of(&r, "realm.iframe_hardware_mismatch"),
+            Some(Severity::Warning)
+        );
+        assert_eq!(
+            severity_of(&r, "realm.css_screen_mismatch"),
+            Some(Severity::Warning)
+        );
+        assert_eq!(
+            severity_of(&r, "entropy.canvas_solid_tamper"),
+            Some(Severity::Fatal)
+        );
+        assert_eq!(
+            severity_of(&r, "os.ua_brand_version_mismatch"),
+            Some(Severity::Fatal)
+        );
+
+        // When all aligned, zero findings!
+        let mut ok = clean();
+        ok.iframe_platform = ok.platform.clone();
+        ok.iframe_hardware_concurrency = ok.hardware_concurrency;
+        ok.css_device_width_matches = Some(true);
+        ok.canvas_solid_invariant = Some(true);
+        ok.ua_brand_chrome_major = Some(120);
+        assert!(report(&ok).is_clean(), "aligned snapshot must be clean");
     }
 }

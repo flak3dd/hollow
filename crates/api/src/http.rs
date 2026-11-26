@@ -1109,6 +1109,7 @@ async fn launch_profile(
         },
         None => None,
     };
+    let previous_egress_ip = profile.observed_egress_ip.clone();
     match s
         .launcher
         .launch(&profile, upstream.as_ref(), identity.as_ref(), req.themed)
@@ -1125,6 +1126,16 @@ async fn launch_profile(
             // while the profile was stopped) before responding, so the jar is
             // ready when the caller gets its launch answer.
             crate::cookies::apply_staged(&s.service, &s.launcher, &id).await;
+            // If the exit IP rotated since the last launch, selectively purge
+            // stale IP/TLS-bound WAF clearance tokens while preserving logins
+            // before navigating to the homepage.
+            crate::cookies::purge_stale_waf_on_route_rotation(
+                &s.launcher,
+                &id,
+                previous_egress_ip.as_deref(),
+                l.egress_ip.as_deref(),
+            )
+            .await;
             s.launcher
                 .open_homepage(&id, profile.settings.homepage.as_deref())
                 .await;

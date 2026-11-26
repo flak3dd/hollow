@@ -351,17 +351,29 @@ impl Toolset {
             None => None,
         };
         let themed = args.themed;
+        let previous_egress_ip = profile.observed_egress_ip.clone();
         match self
             .launcher
             .launch(&profile, upstream.as_ref(), identity.as_ref(), themed)
             .await
         {
             Ok(l) => {
+                let _ = self
+                    .service
+                    .record_observed_egress_ip(&id, l.egress_ip.clone())
+                    .await;
                 // The browser is up: drain staged cookie imports (an import
                 // made while the profile was stopped) before navigating to the
                 // homepage so overrides and cookies are active before the first
                 // network request.
                 crate::cookies::apply_staged(&self.service, &self.launcher, &id).await;
+                crate::cookies::purge_stale_waf_on_route_rotation(
+                    &self.launcher,
+                    &id,
+                    previous_egress_ip.as_deref(),
+                    l.egress_ip.as_deref(),
+                )
+                .await;
                 self.launcher
                     .open_homepage(&id, profile.settings.homepage.as_deref())
                     .await;

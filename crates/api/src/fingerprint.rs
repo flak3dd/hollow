@@ -181,12 +181,20 @@ pub async fn audit_coherence_with_options(
         None => None,
     };
 
-    // --- Gate G6: Workspace IP & Dedicated Proxy Collision ---
+    // --- Gate G6: Workspace IP & Dedicated Proxy Collision + Fleet Seed Anti-Correlation ---
     let mut colliding = Vec::new();
     let mut shared_endpoint = None;
+    let mut colliding_seed_profiles = Vec::new();
     for other in &all_profiles {
         if other.id == profile.id {
             continue;
+        }
+        if let (Some(seed_a), Some(seed_b)) =
+            (profile.settings.noise_seed, other.settings.noise_seed)
+        {
+            if seed_a == seed_b {
+                colliding_seed_profiles.push(other.name.clone());
+            }
         }
         if let (Some(ip_a), Some(ip_b)) = (
             profile.observed_egress_ip.as_deref(),
@@ -217,8 +225,27 @@ pub async fn audit_coherence_with_options(
     };
 
     // --- Thorough Static Browser, Network, Geo & Entropy Hygiene Audit ---
-    let audit_findings =
+    let mut audit_findings =
         collect_profile_audit_findings(&profile, proxy.as_ref(), identity.as_ref(), host_os());
+    if let Some(seed) = profile.settings.noise_seed {
+        if !colliding_seed_profiles.is_empty() {
+            audit_findings.push(CoherenceAuditFinding {
+                id: "duplicate_noise_seed".into(),
+                category: "entropy".into(),
+                severity: "warning".into(),
+                title: "Duplicate entropy noise seed shared with sibling profile".into(),
+                detail: format!(
+                    "Persistent noise_seed ({seed}) is identical to: {}. Profiles sharing a seed emit identical Canvas, Web Audio, and ClientRects noise signatures.",
+                    colliding_seed_profiles.join(", ")
+                ),
+                auto_fixable: true,
+                fix_action: Some(
+                    "Assign a unique 64-bit noise_seed that does not collide with any sibling profile."
+                        .into(),
+                ),
+            });
+        }
+    }
     let static_fatal_count = audit_findings
         .iter()
         .filter(|f| f.category == "browser" && f.severity == "fatal")
@@ -555,6 +582,7 @@ pub const FIXABLE_FINDINGS: &[&str] = &[
     "proxy_geo_sync_disabled",
     "hide_automation_disabled",
     "headless_ua_leak",
+    "ua_version_stale",
     "ua_os_mismatch",
     "ua_host_os_mismatch",
     "timezone_language_mismatch",
@@ -564,6 +592,7 @@ pub const FIXABLE_FINDINGS: &[&str] = &[
     "invalid_hardware_specs",
     "screen_bounds_incoherent",
     "entropy_defenses_incomplete",
+    "duplicate_noise_seed",
     "stale_waf_tokens",
 ];
 
@@ -710,6 +739,8 @@ async fn fix_coherence(
         .to_ascii_lowercase();
 
     let headless_ua_leak = ua_lower.contains("headless") && !settings.headless;
+    let ua_version_stale = parse_chrome_major_ua(settings.user_agent.as_deref().unwrap_or_default())
+        .is_some_and(|major| major < 120);
     let ua_os_mismatch = !ua_lower.is_empty() && detect_ua_os(&ua_lower) != Some(target_os);
     let gpu_os_mismatch = is_gpu_contradicting_os(target_os, &vendor_lower, &renderer_lower);
     let software_gpu = is_software_renderer(&renderer_lower);
@@ -719,6 +750,7 @@ async fn fix_coherence(
         coherent_os_blueprint(target_os);
 
     if (wants("headless_ua_leak") && headless_ua_leak)
+        || (wants("ua_version_stale") && ua_version_stale)
         || (wants("ua_os_mismatch") && ua_os_mismatch)
     {
         settings.user_agent = Some(default_ua.into());
@@ -770,7 +802,7 @@ async fn fix_coherence(
         ));
     }
 
-    // 7. Per-profile deterministic 64-bit entropy seed & noise defenses
+    // 7. Per-profile deterministic 64-bit entropy seed & fleet anti-correlation
     let any_noise = settings.canvas_noise
         || settings.audio_noise
         || settings.client_rects_noise
@@ -783,11 +815,33 @@ async fn fix_coherence(
         applied_fixes
             .push("Enabled Canvas, Web Audio, ClientRects & MediaDevices entropy defenses".into());
     }
+    let used_seeds: std::collections::HashSet<u64> =
+        if wants("entropy_defenses_incomplete") || wants("duplicate_noise_seed") {
+            service
+                .list_profiles()
+                .await?
+                .into_iter()
+                .filter(|other| other.id != *id)
+                .filter_map(|other| other.settings.noise_seed)
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
     if wants("entropy_defenses_incomplete") && settings.noise_seed.is_none() {
-        let seed = derive_stable_noise_seed(id);
+        let seed = derive_unique_noise_seed(id, &used_seeds);
         settings.noise_seed = Some(seed);
         applied_fixes.push(format!(
             "Assigned persistent 64-bit profile noise seed ({seed})"
+        ));
+    } else if wants("duplicate_noise_seed")
+        && settings
+            .noise_seed
+            .is_some_and(|seed| used_seeds.contains(&seed))
+    {
+        let seed = derive_unique_noise_seed(id, &used_seeds);
+        settings.noise_seed = Some(seed);
+        applied_fixes.push(format!(
+            "Reassigned unique 64-bit noise_seed ({seed}) to eliminate sibling profile collision"
         ));
     }
 
@@ -969,6 +1023,21 @@ fn collect_profile_audit_findings(
             auto_fixable: true,
             fix_action: Some("Replace with a coherent non-headless Chrome 158 User-Agent.".into()),
         });
+    }
+    if let Some(major) = parse_chrome_major_ua(s.user_agent.as_deref().unwrap_or_default()) {
+        if major < 120 {
+            out.push(CoherenceAuditFinding {
+                id: "ua_version_stale".into(),
+                category: "browser".into(),
+                severity: "warning".into(),
+                title: "Stale Chromium major version in User-Agent".into(),
+                detail: format!(
+                    "User-Agent claims Chrome/{major}, which drifts far behind modern Chromium TLS/HTTP2 and JS APIs."
+                ),
+                auto_fixable: true,
+                fix_action: Some("Update User-Agent to a modern Chrome 158 string.".into()),
+            });
+        }
     }
 
     // 6. OS <-> WebGL GPU parity & software renderer
@@ -1475,6 +1544,12 @@ fn coherent_os_blueprint(target_os: &str) -> (&'static str, &'static str, &'stat
     }
 }
 
+fn parse_chrome_major_ua(ua: &str) -> Option<u32> {
+    let pos = ua.find("Chrome/")?;
+    let rest = &ua[pos + 7..];
+    rest.split(['.', ' ', ';', ')']).next()?.parse::<u32>().ok()
+}
+
 fn derive_stable_noise_seed(id: &ProfileId) -> u64 {
     // FNV-1a 64-bit hash of the profile UUID so each profile gets a unique,
     // deterministic, non-zero seed without needing extra RNG dependencies.
@@ -1488,6 +1563,19 @@ fn derive_stable_noise_seed(id: &ProfileId) -> u64 {
     } else {
         hash
     }
+}
+
+fn derive_unique_noise_seed(id: &ProfileId, used: &std::collections::HashSet<u64>) -> u64 {
+    let mut candidate = derive_stable_noise_seed(id);
+    while candidate == 0 || used.contains(&candidate) {
+        // SplitMix64 step guarantees full 64-bit period and avoids sibling collisions.
+        candidate = candidate.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = candidate;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        candidate = z ^ (z >> 31);
+    }
+    candidate
 }
 
 #[cfg(test)]
@@ -1739,5 +1827,107 @@ mod tests {
             "expected Android label, got: {}",
             host_mismatch.detail
         );
+    }
+
+    #[test]
+    fn stale_chrome_user_agent_is_flagged_as_auto_fixable() {
+        let mut profile = Profile::new("stale-ua".into()).unwrap();
+        profile.settings.user_agent = Some(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/98.0.4758.102 Safari/537.36"
+                .into(),
+        );
+        let findings = collect_profile_audit_findings(&profile, None, None, "macos");
+        let stale = findings
+            .iter()
+            .find(|f| f.id == "ua_version_stale")
+            .expect("expected ua_version_stale finding for Chrome/98");
+        assert!(stale.auto_fixable);
+        assert!(FIXABLE_FINDINGS.contains(&"ua_version_stale"));
+    }
+
+    #[tokio::test]
+    async fn duplicate_noise_seed_across_sibling_profiles_is_detected_and_auto_fixed() {
+        let tmp = std::env::temp_dir().join(format!(
+            "hollow-fleet-seed-{}-{}",
+            std::process::id(),
+            ProfileId::new()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let secrets = std::sync::Arc::new(hollow_store::SecretBox::new(
+            &hollow_store::MasterKey::from_bytes([5u8; 32]),
+        ));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        let service = Service::new(
+            conn,
+            secrets,
+            std::sync::Arc::new(crate::appearance::Appearance::transient()),
+        );
+        let launcher = Launcher::new(tmp.clone());
+
+        let shared_seed = 0x5555_AAAA_1234_5678u64;
+        let mut s_a = BrowserSettings::default();
+        s_a.canvas_noise = true;
+        s_a.noise_seed = Some(shared_seed);
+        let a = service.create_profile("alpha".into()).await.unwrap();
+        let a = service
+            .update_profile(
+                &a.id,
+                ProfileSpec {
+                    name: a.name.clone(),
+                    color: None,
+                    geometry: None,
+                    settings: Some(s_a.clone()),
+                    proxy_id: None,
+                    identity_id: None,
+                    proxy_required: None,
+                },
+            )
+            .await
+            .unwrap();
+        let b = service.create_profile("beta".into()).await.unwrap();
+        let b = service
+            .update_profile(
+                &b.id,
+                ProfileSpec {
+                    name: b.name.clone(),
+                    color: None,
+                    geometry: None,
+                    settings: Some(s_a),
+                    proxy_id: None,
+                    identity_id: None,
+                    proxy_required: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let before = audit_coherence(&service, &launcher, &b.id).await.unwrap();
+        let dup = before
+            .audit_findings
+            .iter()
+            .find(|f| f.id == "duplicate_noise_seed")
+            .expect("expected duplicate_noise_seed finding");
+        assert!(dup.auto_fixable);
+        assert!(dup.detail.contains("alpha"));
+
+        let fixed = fix_coherence_finding(&service, &launcher, &b.id, "duplicate_noise_seed")
+            .await
+            .unwrap();
+        let new_seed = fixed
+            .profile
+            .settings
+            .noise_seed
+            .expect("reassigned seed");
+        assert_ne!(new_seed, shared_seed);
+        assert_ne!(new_seed, a.settings.noise_seed.unwrap());
+        assert!(
+            !fixed
+                .report
+                .audit_findings
+                .iter()
+                .any(|f| f.id == "duplicate_noise_seed"),
+            "finding must clear after reassigning unique seed"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

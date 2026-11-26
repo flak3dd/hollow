@@ -1353,7 +1353,8 @@ struct WireContractTests {
             "indexed_db_present": false,
             "storage_decoupled": false,
             "waf_tokens": [],
-            "is_day_zero_cold": true
+            "is_day_zero_cold": true,
+            "lifecycle_stage": "day_zero_cold"
           },
           "workspace_collision": {
             "shared_endpoint": null,
@@ -1387,6 +1388,7 @@ struct WireContractTests {
         }
         """#.utf8)
         let extReport = try decoder.decode(CoherenceReport.self, from: extJson)
+        #expect(extReport.storage.lifecycleStage == .dayZeroCold)
         #expect(extReport.externalScores.count == 1)
         let ami = extReport.externalScores[0]
         #expect(ami.source == "amiunique.org")

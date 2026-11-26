@@ -181,6 +181,14 @@ fn verifies_egress(upstream: &hollow_core::ProxyConfig) -> bool {
     upstream.expected_country.is_some() || upstream.expected_ip.is_some()
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed == "127.0.0.1"
+        || trimmed == "::1"
+        || trimmed == "[::1]"
+}
+
 /// True when a proxy launch error string indicates missing or rejected upstream
 /// authentication (HTTP 407 or SOCKS5 auth rejection).
 pub(crate) fn is_proxy_auth_failure(msg: &str) -> bool {
@@ -754,8 +762,13 @@ impl Launcher {
             Some(up) => {
                 let opts = if verifies_egress(up) {
                     StartOptions::default()
-                } else {
+                } else if is_loopback_host(&up.host) {
                     StartOptions::unverified()
+                } else {
+                    // Best-effort bounded egress observation records `observed_egress_ip`
+                    // for Gate G6 collision detection and cross-IP WAF rotation cleanup
+                    // without ever blocking launch if a geo endpoint throttles.
+                    StartOptions::observe_only(Duration::from_secs(4))
                 };
                 let (handle, _bound) = self
                     .proxies

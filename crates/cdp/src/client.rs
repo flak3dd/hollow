@@ -752,4 +752,108 @@ mod tests {
         let out = c.send("Page.enable", json!({})).await.unwrap();
         assert_eq!(out["fine"], json!(true));
     }
+
+    /// Passive CDP stealth proof: `CdpClient::setup()` must enable `Page`
+    /// without ever invoking `Runtime.enable`, avoiding page-side Error/console
+    /// serialization traps.
+    #[tokio::test]
+    async fn setup_enables_page_without_leaking_runtime_enable() {
+        let methods = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&methods);
+        let s = Server::start(move |v| {
+            if let Some(m) = v.get("method").and_then(|m| m.as_str()) {
+                seen.lock().unwrap().push(m.to_string());
+            }
+            match v.get("id").and_then(|i| i.as_i64()) {
+                Some(id) => vec![json!({"id": id, "result": {}})],
+                None => vec![],
+            }
+        })
+        .await;
+        let c = CdpClient::connect(&s.url()).await.unwrap();
+        c.setup().await.unwrap();
+
+        let recorded = methods.lock().unwrap().clone();
+        assert_eq!(recorded, vec!["Page.enable"]);
+        assert!(
+            !recorded.iter().any(|m| m == "Runtime.enable"),
+            "setup() must never send Runtime.enable: {recorded:?}"
+        );
+    }
+
+    /// Human-kinematics wire proof: `click_ref_with_realism(NaturalSeeded)`
+    /// must emit a curved multi-step Bezier pointer approach and a real non-zero
+    /// dwell between `mousePressed` and `mouseReleased`.
+    #[tokio::test]
+    async fn natural_seeded_click_emits_bezier_curve_and_human_press_dwell() {
+        let events = Arc::new(std::sync::Mutex::new(
+            Vec::<(String, f64, f64, std::time::Instant)>::new(),
+        ));
+        let seen = Arc::clone(&events);
+        let s = Server::start(move |v| {
+            let id = v.get("id").and_then(|i| i.as_i64());
+            let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
+            match (id, method) {
+                (Some(id), "Runtime.callFunctionOn") => {
+                    let decl = v
+                        .pointer("/params/functionDeclaration")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or("");
+                    if decl.contains("isConnected") {
+                        vec![json!({"id": id, "result": {"result": {"value": "btn"}}})]
+                    } else {
+                        vec![json!({"id": id, "result": {"result": {"value": {"x": 420.0, "y": 260.0, "w": 120.0, "h": 44.0}}}})]
+                    }
+                }
+                (Some(id), "Input.dispatchMouseEvent") => {
+                    let kind = v
+                        .pointer("/params/type")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let x = v.pointer("/params/x").and_then(|n| n.as_f64()).unwrap_or(0.0);
+                    let y = v.pointer("/params/y").and_then(|n| n.as_f64()).unwrap_or(0.0);
+                    seen.lock()
+                        .unwrap()
+                        .push((kind, x, y, std::time::Instant::now()));
+                    vec![json!({"id": id, "result": {}})]
+                }
+                (Some(id), _) => vec![json!({"id": id, "result": {}})],
+                (None, _) => vec![],
+            }
+        })
+        .await;
+
+        let c = CdpClient::connect(&s.url()).await.unwrap();
+        let table = crate::page::RefTable::with_test_ref("e1", "obj-1");
+        let landed = c
+            .click_ref_with_realism(
+                &table,
+                "e1",
+                crate::page::InputRealism::NaturalSeeded { seed: 0xBEEF_1234 },
+                None,
+            )
+            .await
+            .expect("kinematic click");
+        assert!(landed["x"].as_f64().is_some());
+
+        let log = events.lock().unwrap().clone();
+        let moves: Vec<(f64, f64)> = log
+            .iter()
+            .filter(|(k, _, _, _)| k == "mouseMoved")
+            .map(|(_, x, y, _)| (*x, *y))
+            .collect();
+        assert!(
+            moves.len() >= 6,
+            "expected multi-step Bezier move, got {} mouseMoved events",
+            moves.len()
+        );
+        let pressed = log.iter().find(|(k, _, _, _)| k == "mousePressed").unwrap();
+        let released = log.iter().find(|(k, _, _, _)| k == "mouseReleased").unwrap();
+        let dwell = released.3.saturating_duration_since(pressed.3);
+        assert!(
+            dwell >= Duration::from_millis(30),
+            "human click dwell too short: {dwell:?}"
+        );
+    }
 }

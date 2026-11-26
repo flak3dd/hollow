@@ -75,11 +75,13 @@ pub struct ElementBox {
 impl CdpClient {
     /// Enables the domains Hollow's verbs depend on.
     ///
-    /// `Page.enable` must precede navigation for load events to fire, and
-    /// `Runtime.enable` is required before `Runtime.evaluate` on most targets.
+    /// Only `Page.enable` is sent (needed for navigation load events and
+    /// `Page.createIsolatedWorld`). `Runtime.enable` is intentionally omitted:
+    /// `Runtime.evaluate` and `Runtime.callFunctionOn` work without it, and
+    /// enabling the Runtime domain exposes CDP attachment to passive page-side
+    /// traps (`Error.prepareStackTrace` / `console.debug` getter probes).
     pub async fn setup(&self) -> Result<()> {
         self.send("Page.enable", json!({})).await?;
-        self.send("Runtime.enable", json!({})).await?;
         Ok(())
     }
 

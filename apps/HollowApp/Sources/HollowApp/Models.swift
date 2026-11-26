@@ -1959,6 +1959,26 @@ struct WafTokenFinding: Decodable, Equatable, Sendable {
     let staleCrossIp: Bool
 }
 
+enum StorageLifecycleStage: String, Decodable, Equatable, Sendable {
+    case dayZeroCold = "day_zero_cold"
+    case warming
+    case mature
+    case syntheticBurst = "synthetic_burst"
+    case storageDecoupled = "storage_decoupled"
+    case routeRotatedStaleWaf = "route_rotated_stale_waf"
+
+    var label: String {
+        switch self {
+        case .dayZeroCold: "Day-0 Cold"
+        case .warming: "Warming"
+        case .mature: "Mature"
+        case .syntheticBurst: "Synthetic Burst"
+        case .storageDecoupled: "Decoupled Storage"
+        case .routeRotatedStaleWaf: "Stale WAF (IP Rotated)"
+        }
+    }
+}
+
 struct StorageForensics: Decodable, Equatable, Sendable {
     let cookiesDbFound: Bool
     let totalCookies: Int
@@ -1973,6 +1993,7 @@ struct StorageForensics: Decodable, Equatable, Sendable {
     let storageDecoupled: Bool
     let wafTokens: [WafTokenFinding]
     let isDayZeroCold: Bool
+    let lifecycleStage: StorageLifecycleStage?
 }
 
 struct WorkspaceIpCollision: Decodable, Equatable, Sendable {
