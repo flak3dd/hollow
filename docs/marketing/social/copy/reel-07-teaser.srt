@@ -1,0 +1,39 @@
+1
+00:00:00,000 --> 00:00:03,500
+Every profile gets its own browser.
+
+2
+00:00:03,500 --> 00:00:05,300
+Stage 1 - the engine: stock Chromium, discovered or vendored.
+
+3
+00:00:05,300 --> 00:00:07,100
+Stage 2 - dynamic branding: a bundle built for this profile, stamp-verified.
+
+4
+00:00:07,100 --> 00:00:08,900
+Stage 3 - the session: isolated cookies, encrypted proxy, clean locks.
+
+5
+00:00:08,900 --> 00:00:10,700
+Stage 4 - the identity surface: timezone, locale, geo, UA - applied per target.
+
+6
+00:00:10,700 --> 00:00:12,500
+Stage 5 - supervision: every tab and iframe inherits it before first navigation.
+
+7
+00:00:12,500 --> 00:00:14,300
+Stage 6 - the trust matrix: ten coherence gates, graded, auto-repaired.
+
+8
+00:00:14,300 --> 00:00:16,100
+Stage 7 - observation: WAF headers and cookie flips, seen from outside the page.
+
+9
+00:00:16,100 --> 00:00:18,300
+11.0 VETO to 76.6 READY - one click.
+
+10
+00:00:18,300 --> 00:00:20,933
+Hollow. Every profile, its own world. hollowbrowser.com

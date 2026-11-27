@@ -92,6 +92,10 @@ icon:
 bundle config="release":
     ./apps/HollowApp/Scripts/bundle.sh {{config}}
 
+# Build, Developer-ID sign, notarize, staple, and package Hollow-macOS.{zip,dmg}.
+notarize:
+    ./apps/HollowApp/Scripts/notarize.sh
+
 # Rust pre-commit gate plus Swift app tests.
 check-app: check app-test
 
@@ -105,3 +109,11 @@ install-app: bundle
 	cp -R "$src" "$dst"
 	xattr -dr com.apple.quarantine "$dst" 2>/dev/null || true
 	echo "Installed $dst — open from Applications; rebuilds of the repo build/ copy will not use that grant until you reinstall."
+
+# Regenerate the Dynamic Build media kit (SVG masters -> static PNGs).
+media-render:
+    python3 docs/marketing/brand/sources/gen.py
+
+# Rebuild the Reel 7 "Dynamic Build" teaser MP4 from the freshly rendered kit.
+media-teaser: media-render
+    ./docs/marketing/brand/sources/build_teaser.sh
