@@ -25,7 +25,7 @@ use crate::upstream::{open_tunnel, Destination};
 use hollow_core::ProxyConfig;
 use serde::{Deserialize, Serialize};
 use std::io::{ErrorKind, Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Where traffic actually emerges, as seen through a tunnel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,16 +72,74 @@ impl Expectations {
 }
 
 /// A response from an ip-geo service.
+///
+/// Separate optional fields avoid serde duplicate-field failures on providers
+/// (such as `api.ip.sb` and `ifconfig.co`) that return both a full `"country"`
+/// name and a two-letter ISO `"country_code"` / `"country_iso"`.
 #[derive(Debug, Deserialize)]
 struct GeoReply {
+    status: Option<String>,
+    message: Option<String>,
     #[serde(alias = "ip", alias = "query")]
     ip: String,
-    #[serde(alias = "country", alias = "country_code", alias = "countryCode")]
+    country_code: Option<String>,
+    #[serde(rename = "countryCode")]
+    country_code_camel: Option<String>,
+    country_iso: Option<String>,
     country: Option<String>,
     #[serde(alias = "city")]
     city: Option<String>,
-    #[serde(alias = "asn", alias = "as")]
     asn: Option<StringOrNum>,
+    #[serde(rename = "as")]
+    as_field: Option<StringOrNum>,
+    org: Option<String>,
+}
+
+impl GeoReply {
+    fn resolved_country(&self) -> Option<String> {
+        let candidate = self
+            .country_code
+            .as_deref()
+            .or(self.country_code_camel.as_deref())
+            .or(self.country_iso.as_deref())
+            .or(self.country.as_deref())?;
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_uppercase())
+        }
+    }
+
+    fn resolved_asn(&self) -> Option<String> {
+        if let Some(a) = &self.as_field {
+            let s = a.to_string();
+            let t = s.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+        if let Some(org) = &self.org {
+            let t = org.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+        if let Some(a) = &self.asn {
+            return match a {
+                StringOrNum::Num(n) => Some(format!("AS{n}")),
+                StringOrNum::Text(s) => {
+                    let t = s.trim();
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(t.to_string())
+                    }
+                }
+            };
+        }
+        None
+    }
 }
 
 /// Some services return the ASN as a string, others as a number.
@@ -103,6 +161,16 @@ impl std::fmt::Display for StringOrNum {
 
 /// The default endpoint used to ask "where am I".
 pub const DEFAULT_GEO_URL: &str = "https://ipinfo.io/json";
+
+/// Ordered fallback geo endpoints tried when a provider rate-limits (`429`) or
+/// returns an unparseable reply. Upstream proxy/auth/tunnel errors fail fast
+/// without falling through the list.
+pub const FALLBACK_GEO_URLS: &[&str] = &[
+    DEFAULT_GEO_URL,
+    "https://api.ip.sb/geoip",
+    "https://ifconfig.co/json",
+    "http://ip-api.com/json/?fields=status,query,countryCode,city,as",
+];
 
 /// How long to allow for the whole resolve.
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -144,16 +212,21 @@ pub fn resolve_through(
     )?;
     let path_str = path.as_deref().unwrap_or("/");
 
+    // Tunnel is already established; any TLS or HTTP exchange failure from here
+    // on belongs to the geo endpoint rather than the upstream proxy handshake,
+    // so classify it as `ProxyError::Geo` to allow fallback providers to run.
     let raw = if is_https {
         let server_name = rustls::pki_types::ServerName::try_from(host_only)
             .map_err(|e| ProxyError::Geo(format!("invalid TLS server name: {e}")))?;
         let conn = rustls::ClientConnection::new(tls_config(), server_name)
             .map_err(|e| ProxyError::Geo(format!("TLS init failed: {e}")))?;
         let mut tls = rustls::StreamOwned::new(conn, s);
-        exchange_http(&mut tls, &hostport, path_str)?
+        exchange_http(&mut tls, &hostport, path_str)
+            .map_err(|e| ProxyError::Geo(format!("geo request failed: {e}")))?
     } else {
         let mut plain = s;
-        exchange_http(&mut plain, &hostport, path_str)?
+        exchange_http(&mut plain, &hostport, path_str)
+            .map_err(|e| ProxyError::Geo(format!("geo request failed: {e}")))?
     };
 
     let text = String::from_utf8_lossy(&raw);
@@ -188,12 +261,40 @@ pub fn resolve_through(
     };
     let reply: GeoReply = serde_json::from_str(body.trim())
         .map_err(|e| ProxyError::Geo(format!("could not parse geo reply: {e}")))?;
+    if let Some(status) = reply.status.as_deref() {
+        if !status.eq_ignore_ascii_case("success") {
+            let detail = reply
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or("unsuccessful status");
+            return Err(ProxyError::Geo(format!(
+                "geo endpoint reported status '{status}': {detail}"
+            )));
+        }
+    }
+    let ip = reply.ip.trim().to_string();
+    if ip.is_empty() {
+        return Err(ProxyError::Geo("geo endpoint returned an empty IP".into()));
+    }
+
+    let country = reply.resolved_country();
+    let asn = reply.resolved_asn();
+    let city = reply.city.and_then(|c| {
+        let t = c.trim();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t.to_string())
+        }
+    });
 
     Ok(Egress {
-        ip: reply.ip,
-        country: reply.country.map(|c| c.to_uppercase()),
-        city: reply.city,
-        asn: reply.asn.map(|a| a.to_string()),
+        ip,
+        country,
+        city,
+        asn,
     })
 }
 
@@ -261,9 +362,54 @@ fn decode_chunked(mut input: &str) -> Option<String> {
     }
 }
 
-/// Resolves through [`DEFAULT_GEO_URL`].
+/// Resolves through [`FALLBACK_GEO_URLS`] within a shared total `timeout` budget.
+///
+/// Upstream proxy errors (TCP, auth, SOCKS5/CONNECT refusal) fail fast on the
+/// first attempt rather than retrying against secondary geo hosts. Only
+/// geo-endpoint errors (e.g. HTTP 429 rate limits, post-tunnel drops, or
+/// unparseable provider responses) fall back to the next provider.
+pub fn resolve_with_timeout(
+    upstream: &ProxyConfig,
+    timeout: Duration,
+) -> Result<Egress, ProxyError> {
+    resolve_with_urls(upstream, FALLBACK_GEO_URLS, timeout)
+}
+
+pub(crate) fn resolve_with_urls(
+    upstream: &ProxyConfig,
+    urls: &[&str],
+    timeout: Duration,
+) -> Result<Egress, ProxyError> {
+    let deadline = Instant::now() + timeout;
+    let per_attempt_cap = (timeout / 2).max(Duration::from_millis(250));
+    let mut last_geo_err: Option<ProxyError> = None;
+    for (idx, url) in urls.iter().enumerate() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let is_last = idx + 1 == urls.len();
+        let attempt_timeout = if is_last {
+            remaining
+        } else {
+            remaining.min(per_attempt_cap)
+        };
+        match resolve_through(upstream, url, attempt_timeout) {
+            Ok(egress) => return Ok(egress),
+            Err(err @ ProxyError::Geo(_)) => {
+                tracing::debug!(url, error = %err, "geo provider failed; trying next fallback");
+                last_geo_err = Some(err);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_geo_err
+        .unwrap_or_else(|| ProxyError::Geo("all geo endpoints failed or timed out".into())))
+}
+
+/// Resolves through [`FALLBACK_GEO_URLS`] with [`RESOLVE_TIMEOUT`].
 pub fn resolve(upstream: &ProxyConfig) -> Result<Egress, ProxyError> {
-    resolve_through(upstream, DEFAULT_GEO_URL, RESOLVE_TIMEOUT)
+    resolve_with_timeout(upstream, RESOLVE_TIMEOUT)
 }
 
 /// Resolves and enforces the expectations, returning the observed egress.
@@ -491,27 +637,46 @@ mod tests {
 
     #[test]
     fn the_reply_parses_from_every_alias_shape() {
-        // ipinfo-style
+        // ipinfo-style (uses `org` for ASN)
         let r: GeoReply = serde_json::from_str(
-            r#"{"ip":"1.2.3.4","city":"Sydney","region":"NSW","country":"AU","org":"AS123"}"#,
+            r#"{"ip":"1.2.3.4","city":"Sydney","region":"NSW","country":"AU","org":"AS123 Example ISP"}"#,
         )
         .unwrap();
         assert_eq!(r.ip, "1.2.3.4");
         assert_eq!(r.city.as_deref(), Some("Sydney"));
-        assert_eq!(r.country.as_deref(), Some("AU"));
+        assert_eq!(r.resolved_country().as_deref(), Some("AU"));
+        assert_eq!(r.resolved_asn().as_deref(), Some("AS123 Example ISP"));
 
-        // ipapi-style, numeric asn
-        let r: GeoReply =
-            serde_json::from_str(r#"{"query":"5.6.7.8","country_code":"DE","asn":64500}"#).unwrap();
+        // api.ip.sb-style: carries BOTH full `"country"` name and ISO `"country_code"`
+        let r: GeoReply = serde_json::from_str(
+            r#"{"ip":"5.6.7.8","country":"Australia","country_code":"AU","city":"Melbourne","asn":4804}"#,
+        )
+        .unwrap();
         assert_eq!(r.ip, "5.6.7.8");
-        assert_eq!(r.asn.unwrap().to_string(), "64500");
+        assert_eq!(r.resolved_country().as_deref(), Some("AU"));
+        assert_eq!(r.resolved_asn().as_deref(), Some("AS4804"));
+
+        // ifconfig.co-style: carries BOTH `"country"` and `"country_iso"`
+        let r: GeoReply = serde_json::from_str(
+            r#"{"ip":"9.9.9.9","country":"Germany","country_iso":"de","city":"Frankfurt"}"#,
+        )
+        .unwrap();
+        assert_eq!(r.resolved_country().as_deref(), Some("DE"));
+
+        // ip-api-style: uses `"query"`, `"countryCode"`, and `"as"`
+        let r: GeoReply = serde_json::from_str(
+            r#"{"status":"success","query":"8.8.8.8","countryCode":"US","city":"Ashburn","as":"AS15169 Google LLC"}"#,
+        )
+        .unwrap();
+        assert_eq!(r.ip, "8.8.8.8");
+        assert_eq!(r.resolved_country().as_deref(), Some("US"));
+        assert_eq!(r.resolved_asn().as_deref(), Some("AS15169 Google LLC"));
     }
 
     #[test]
     fn country_is_upper_cased_on_parse() {
         let r: GeoReply = serde_json::from_str(r#"{"ip":"1.2.3.4","country":"au"}"#).unwrap();
-        assert_eq!(r.country.as_deref(), Some("au"));
-        // Resolution upper-cases it, so the final value is "AU".
+        assert_eq!(r.resolved_country().as_deref(), Some("AU"));
     }
 
     #[test]
@@ -529,5 +694,81 @@ mod tests {
         let err = require_plain(head).unwrap_err();
         assert!(matches!(err, ProxyError::Geo(_)));
         assert!(err.to_string().contains("compressed"), "{err}");
+    }
+
+    #[test]
+    fn ip_api_fail_status_and_post_tunnel_drops_fall_back_cleanly() {
+        use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+        use std::thread;
+
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = s.read(&mut buf) else { continue };
+                if n == 0 {
+                    continue;
+                }
+                let connect_req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let _ = s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
+                let Ok(n2) = s.read(&mut buf) else { continue };
+                if n2 == 0 {
+                    continue;
+                }
+                if connect_req.contains("drop.test") {
+                    // Simulate geo provider dropping connection after tunnel opens.
+                    drop(s);
+                } else if connect_req.contains("fail.test") {
+                    let body =
+                        r#"{"status":"fail","message":"reserved range","query":"127.0.0.1"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                } else {
+                    let body =
+                        r#"{"ip":"198.51.100.42","country_code":"AU","city":"Sydney","asn":4804}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let cfg = hollow_core::ProxyConfig::new(
+            "fallback-test",
+            hollow_core::ProxyKind::Http,
+            "127.0.0.1",
+            port,
+        );
+
+        // Standalone fail status must error as Geo, not succeed with empty country.
+        let fail_err =
+            resolve_through(&cfg, "http://fail.test/json", Duration::from_secs(2)).unwrap_err();
+        assert!(matches!(fail_err, ProxyError::Geo(_)), "got {fail_err:?}");
+        assert!(
+            fail_err.to_string().contains("reserved range"),
+            "{fail_err}"
+        );
+
+        // Post-tunnel drop + fail status must both fall through to the 3rd healthy provider.
+        let egress = resolve_with_urls(
+            &cfg,
+            &[
+                "http://drop.test/json",
+                "http://fail.test/json",
+                "http://ok.test/json",
+            ],
+            Duration::from_secs(3),
+        )
+        .expect("should fall back to healthy geo provider");
+        assert_eq!(egress.ip, "198.51.100.42");
+        assert_eq!(egress.country.as_deref(), Some("AU"));
     }
 }

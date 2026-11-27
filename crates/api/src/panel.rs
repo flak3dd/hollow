@@ -185,4 +185,37 @@ mod tests {
         assert_eq!(h["x-frame-options"], "DENY");
         assert!(h.contains_key(header::CONTENT_SECURITY_POLICY));
     }
+
+    #[test]
+    fn profile_and_proxy_deletes_require_confirmation_dialog() {
+        assert!(TEMPLATE.contains(r#"<dialog id="confirm-dialog""#));
+        assert!(TEMPLATE.contains("function confirmDestructive("));
+
+        for (route, label) in [
+            (
+                r#"api("DELETE", "/profiles/""#,
+                r#"confirmLabel: "Delete profile""#,
+            ),
+            (
+                r#"api("DELETE", "/proxies/""#,
+                r#"confirmLabel: "Delete proxy""#,
+            ),
+        ] {
+            let delete_idx = TEMPLATE
+                .find(route)
+                .unwrap_or_else(|| panic!("missing delete call {route}"));
+            let window = &TEMPLATE[delete_idx.saturating_sub(650)..delete_idx];
+            assert!(
+                window.contains("await confirmDestructive(") && window.contains(label),
+                "delete call {route} must be gated by confirmDestructive with {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn proxies_panel_exposes_live_server_proxy_test() {
+        assert!(
+            TEMPLATE.contains(r#"api("POST", "/proxies/" + encodeURIComponent(p.id) + "/test")"#)
+        );
+    }
 }

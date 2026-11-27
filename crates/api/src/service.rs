@@ -120,6 +120,10 @@ impl ProxyView {
     }
 }
 
+fn same_proxy_endpoint(a: &ProxyConfig, b: &ProxyConfig) -> bool {
+    a.host.trim().eq_ignore_ascii_case(b.host.trim()) && a.port == b.port
+}
+
 /// A proxy as supplied by a client, credentials included.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 pub struct ProxyInput {
@@ -496,7 +500,8 @@ impl Service {
 
     /// Replaces a proxy. Credentials are replaced wholesale by default,
     /// including with nothing: sending no password clears it unless
-    /// `preserve_credentials` is explicitly set to `true`.
+    /// `preserve_credentials` is explicitly set to `true` for the same host
+    /// and port.
     pub async fn update_proxy(
         &self,
         id: &ProxyId,
@@ -510,6 +515,12 @@ impl Service {
                 Ok(stored) => stored,
                 Err(e) => return Err(credential_error(id, &proxy_label(&store, id), e)),
             };
+            if !same_proxy_endpoint(&config, &existing.config) {
+                return Err(ApiError::BadRequest(
+                    "stored credentials cannot be reused for a different host or port; re-enter username and password or disable preserve_credentials"
+                        .into(),
+                ));
+            }
             config.credentials = existing.config.credentials;
         } else {
             store.get_summary(id).map_err(ApiError::from)?;
@@ -542,6 +553,73 @@ impl Service {
         }
         store.delete(id).map_err(ApiError::from)?;
         Ok(())
+    }
+
+    /// Probes a saved proxy (using its sealed credentials, or an optional
+    /// unsaved draft override) through TCP, proxy handshake/auth, tunnel,
+    /// live egress IP/geo lookup, and expectation matching.
+    pub async fn test_proxy(
+        &self,
+        id: &ProxyId,
+        draft: Option<ProxyInput>,
+    ) -> Result<hollow_proxy::ProxyTestReport, ApiError> {
+        let config = {
+            let conn = self.conn.lock().await;
+            let store = ProxyStore::new(&conn, &self.secrets);
+            match draft {
+                None => {
+                    let stored = match store.get_with_credentials(id) {
+                        Ok(stored) => stored,
+                        Err(e) => return Err(credential_error(id, &proxy_label(&store, id), e)),
+                    };
+                    stored.config
+                }
+                Some(input) => {
+                    let mut cfg = input.to_config(*id)?;
+                    if input.preserve_credentials
+                        && input.username.is_none()
+                        && input.password.is_none()
+                    {
+                        let existing = match store.get_with_credentials(id) {
+                            Ok(stored) => stored,
+                            Err(e) => {
+                                return Err(credential_error(id, &proxy_label(&store, id), e))
+                            }
+                        };
+                        if !same_proxy_endpoint(&cfg, &existing.config) {
+                            return Err(ApiError::BadRequest(
+                                "stored credentials cannot be reused for a different host or port; re-enter username and password or disable preserve_credentials"
+                                    .into(),
+                            ));
+                        }
+                        cfg.credentials = existing.config.credentials;
+                    } else {
+                        store.get_summary(id).map_err(ApiError::from)?;
+                    }
+                    cfg
+                }
+            }
+        };
+        Self::run_proxy_probe(config).await
+    }
+
+    /// Probes an unsaved proxy draft without persisting it.
+    pub async fn test_proxy_input(
+        &self,
+        input: ProxyInput,
+    ) -> Result<hollow_proxy::ProxyTestReport, ApiError> {
+        let config = input.to_config(ProxyId::new())?;
+        Self::run_proxy_probe(config).await
+    }
+
+    async fn run_proxy_probe(
+        config: ProxyConfig,
+    ) -> Result<hollow_proxy::ProxyTestReport, ApiError> {
+        tokio::task::spawn_blocking(move || {
+            hollow_proxy::test_proxy(&config, std::time::Duration::from_secs(12))
+        })
+        .await
+        .map_err(|e| ApiError::Internal(format!("proxy probe task failed: {e}")))
     }
 
     // ---- identities ----

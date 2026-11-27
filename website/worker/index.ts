@@ -561,6 +561,19 @@ export default {
     try {
       const url = new URL(request.url);
 
+      if (url.pathname === "/google0c977c446dda27b3.html") {
+        const body = "google-site-verification: google0c977c446dda27b3.html";
+        return applySecurityHeaders(
+          new Response(request.method === "HEAD" ? null : body, {
+            status: 200,
+            headers: {
+              "Content-Type": "text/html; charset=utf-8",
+              "Cache-Control": "public, max-age=300",
+            },
+          })
+        );
+      }
+
       if (url.pathname === "/api/health") {
         return applySecurityHeaders(
           new Response(

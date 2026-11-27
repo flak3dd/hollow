@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="Hollow Browser horizontal logo for light backgrounds">
+  <defs>
+    <linearGradient id="plate-light" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1b1e26"/>
+      <stop offset="55%" stop-color="#111319"/>
+      <stop offset="100%" stop-color="#08090c"/>
+    </linearGradient>
+    <linearGradient id="hex-light" gradientUnits="userSpaceOnUse" x1="512" y1="236" x2="512" y2="788">
+      <stop offset="0%" stop-color="#a3b8ff"/>
+      <stop offset="100%" stop-color="#5b79f2"/>
+    </linearGradient>
+  </defs>
+
+  <!-- App squircle mark -->
+  <g transform="translate(48, 50) scale(0.21484375)">
+    <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="url(#plate-light)"/>
+    <g fill="url(#hex-light)" stroke="url(#hex-light)" stroke-width="12" stroke-linejoin="round">
+      <polygon points="598.6,462.0 512.0,412.0 425.4,462.0 425.4,562.0 512.0,612.0 598.6,562.0"/>
+      <polygon points="794.3,462.0 707.7,412.0 621.1,462.0 621.1,562.0 707.7,612.0 794.3,562.0"/>
+      <polygon points="696.5,631.5 609.9,581.5 523.3,631.5 523.3,731.5 609.9,781.5 696.5,731.5"/>
+      <polygon points="500.7,631.5 414.1,581.5 327.5,631.5 327.5,731.5 414.1,781.5 500.7,731.5"/>
+      <polygon points="402.9,462.0 316.3,412.0 229.7,462.0 229.7,562.0 316.3,612.0 402.9,562.0"/>
+      <polygon points="500.7,292.5 414.1,242.5 327.5,292.5 327.5,392.5 414.1,442.5 500.7,392.5"/>
+      <polygon points="696.5,292.5 609.9,242.5 523.3,292.5 523.3,392.5 609.9,442.5 696.5,392.5"/>
+    </g>
+  </g>
+
+  <!-- Wordmark -->
+  <text x="304" y="176" fill="#111319" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', sans-serif" font-size="112" font-weight="700" letter-spacing="10">HOLLOW</text>
+  <text x="308" y="226" fill="#3a56c8" font-family="'JetBrains Mono', 'SF Mono', ui-monospace, monospace" font-size="28" font-weight="600" letter-spacing="11">BROWSER</text>
+</svg>

@@ -18,7 +18,13 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "html_handling": "auto-trailing-slash",
-    "run_worker_first": ["/api/*", "/downloads/*", "/orders", "/404"]
+    "run_worker_first": [
+      "/api/*",
+      "/downloads/*",
+      "/orders",
+      "/404",
+      "/google0c977c446dda27b3.html"
+    ]
   },
   "r2_buckets": [
     {

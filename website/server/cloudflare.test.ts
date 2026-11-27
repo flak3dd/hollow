@@ -305,4 +305,16 @@ describe("cloudflare worker handler", () => {
       expect(res.headers.get("X-Robots-Tag")).toBeNull();
     }
   });
+
+  it("serves the Google Search Console verification file directly with HTTP 200", async () => {
+    const res = await worker.fetch(
+      new Request("https://hollow.example/google0c977c446dda27b3.html"),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("text/html");
+    expect(res.headers.get("X-Robots-Tag")).toBeNull();
+    expect(await res.text()).toBe("google-site-verification: google0c977c446dda27b3.html");
+  });
 });

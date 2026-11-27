@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import Stripe from "stripe";
-import { purchaseRouter, SALES_RELEASE_READY } from "./purchase";
+import { buildCheckoutSessionParams, PRODUCT_KEY, purchaseRouter, SALES_RELEASE_READY } from "./purchase";
 import { stripeWebhook } from "./stripeWebhook";
 import type { TrpcContext } from "./_core/context";
 import type { Request, Response } from "express";
@@ -23,6 +23,18 @@ describe("purchase launch gate", () => {
     const caller = purchaseRouter.createCaller({ ...context, user: null });
     await expect(caller.history()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
     await expect(caller.createCheckout({ browserOrigin: "https://example.test" })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  });
+  it("builds valid Stripe subscription checkout params with 7-day trial under subscription_data", () => {
+    const params = buildCheckoutSessionParams(user, "price_test_monthly", "https://example.test");
+    expect(params.mode).toBe("subscription");
+    expect(params.customer_email).toBe(user.email);
+    expect(params.subscription_data?.trial_period_days).toBe(7);
+    expect(params.subscription_data?.metadata).toMatchObject({
+      user_id: String(user.id),
+      product_key: PRODUCT_KEY,
+      price_id: "price_test_monthly",
+    });
+    expect("trial_period_days" in params).toBe(false);
   });
 });
 

@@ -122,11 +122,11 @@ const profileSettingScreens = [
     name: "Coherence & Inspector",
     title: "4-Pillar Coherence Audit, WAF Purge & 27-Check Inspector.",
     description:
-      "Run the 4-Pillar, 7-Gate Multiplicative Coherence & Hygiene Audit (offline or live via CDP) to score IP/Network, Transport Wire, Browser/Hardware, and Storage Maturity, catch cross-profile IP collisions, selectively purge stale WAF clearance tokens without losing login cookies, and inspect 27 live browser signals.",
+      "Run the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit (offline or live via CDP) to score IP/Network, Transport Wire, Browser/Hardware, and Storage Maturity, catch cross-profile IP collisions, selectively purge stale WAF clearance tokens without losing login cookies, and inspect 27 live browser signals.",
     image: "/manus-storage/screen-profile-fingerprint.webp",
     alt: "Hollow macOS Fingerprint Inspector showing live browser snapshot, zero inconsistencies reported, and 27-check catalog",
     label: "PROFILE → FINGERPRINT TAB · OFFLINE PREVIEW CAPTURE",
-    chips: ["4-Pillar · 7-Gate Audit", "Selective WAF Purge", "27 Live CDP Checks", "IP Collision Guard"],
+    chips: ["4-Pillar · 10-Gate Audit", "Selective WAF Purge", "27 Live CDP Checks", "IP Collision Guard"],
   },
 ];
 
@@ -176,9 +176,9 @@ const profileSettingSpecs = [
   {
     icon: ScanSearch,
     kicker: "COHERENCE & HYGIENE",
-    title: "4-Pillar, 7-Gate Coherence Audit & WAF purge",
+    title: "4-Pillar, 10-Gate Coherence Audit & WAF purge",
     text: "Score every profile across IP/Network, Transport Wire, Browser/Hardware, and Storage Maturity—offline or live via CDP. Detect cross-profile IP collisions, audit cookie-jar age and maturity, and selectively purge stale Cloudflare/DataDome/Akamai WAF clearance tokens while keeping real login cookies intact.",
-    tags: ["4-Pillar · 7-Gate", "Storage Forensics", "Selective WAF Purge"],
+    tags: ["4-Pillar · 10-Gate", "Storage Forensics", "Selective WAF Purge"],
   },
   {
     icon: Archive,
@@ -273,7 +273,7 @@ const automationLayers = [
   {
     n: "03",
     icon: Workflow,
-    title: "65 Native MCP Tools (hollow-mcp)",
+    title: "63 Native MCP Tools (hollow-mcp)",
     text: "Expose Hollow over stdio MCP to Claude Desktop, Cursor, Codex, or custom AI agents. Create and launch profiles, configure proxies and geo identities, stage cookies, inspect fingerprints, fill vault secrets, and drive browser tabs natively.",
     meta: "STDIO MCP · CLAUDE / CURSOR / CODEX",
   },
@@ -303,7 +303,7 @@ const automationLayers = [
 const mcpSnippet = `{
   "mcpServers": {
     "hollow": {
-      "command": "/Applications/Hollow.app/Contents/MacOS/hollow-mcp",
+      "command": "/Applications/Hollow.app/Contents/Resources/hollow-mcp",
       "env": { "HOLLOW_API_URL": "http://127.0.0.1:8787" }
     }
   }
@@ -314,24 +314,24 @@ const capabilities = [
   { n: "02", icon: Cpu, title: "30 crowd presets.", text: "Apply 16 hardware blueprints and 30 Chrome 157/158 & Edge 157/158 presets across macOS, Windows, Linux, and Android." },
   { n: "03", icon: Fingerprint, title: "Signal alignment.", text: "Align Navigator properties, PCI-ID WebGL renderers, OS JS font allowlists, 48-key keyboard layout, and 64-bit noise seeds." },
   { n: "04", icon: Cookie, title: "Cookie Studio.", text: "Import and export Netscape or JSON jars, stage encrypted cookies offline, and search, delete, or clear cookies live." },
-  { n: "05", icon: ScanSearch, title: "Coherence & WAF purge.", text: "Run the 4-Pillar, 7-Gate Coherence Audit, detect IP collisions, and purge stale WAF clearance tokens while keeping logins." },
+  { n: "05", icon: ScanSearch, title: "Coherence & WAF purge.", text: "Run the 4-Pillar, 10-Gate Coherence Audit with 1-click Quick Fix, detect IP collisions, and purge stale WAF clearance tokens while keeping logins." },
   { n: "06", icon: Globe2, title: "Geo identities.", text: "Bundle timezone, Accept-Language, GPS coordinates, and claimed OS—with optional sync to verified proxy egress country." },
   { n: "07", icon: Cable, title: "Proxy route locks.", text: "Attach HTTP CONNECT or SOCKS5h proxies with encrypted write-only credentials, Require proxy locks, and verified egress IP capture." },
   { n: "08", icon: Archive, title: "Portable archives.", text: "Export stopped profiles (with settings, staged cookies, and route locks) to archives, inspect manifests, and import cleanly." },
   { n: "09", icon: KeyRound, title: "Origin-pinned Vault.", text: "Store encrypted credentials and TOTP secrets injected locally only on matching origins—never exposed to LLM prompts." },
   { n: "10", icon: Activity, title: "Agent & health probe.", text: "Run local Profile Agents with live SSE step_started/task_finished streams, non-JSON diagnostics, and /agent/config/health checks." },
   { n: "11", icon: Radio, title: "Sessions & Playbooks.", text: "Use 14 typed CDP verbs, filtered JSON/HTTP Network Taps, and record-and-replay Hybrid Playbooks with quarantined selector heals." },
-  { n: "12", icon: TerminalSquare, title: "65 MCP tools & Fleets.", text: "Connect Claude Desktop, Cursor, or Codex over stdio MCP, orchestrate Fleet Batches, and mint profile-scoped hlw_tok_ API tokens." },
+  { n: "12", icon: TerminalSquare, title: "63 MCP tools & Fleets.", text: "Connect Claude Desktop, Cursor, or Codex over stdio MCP, orchestrate Fleet Batches, and mint profile-scoped hlw_tok_ API tokens." },
 ];
 
 const faqs = [
-  { q: "What is Hollow?", a: "Hollow is a browser workspace with anti-detect-oriented profile controls, user-agent and fingerprint settings, 4-Pillar Coherence Audits, selective WAF token purging, encrypted cookies, portable archives, proxies, an origin-pinned Secret Vault, and AI/MCP automation tools for macOS and Windows." },
+  { q: "What is Hollow?", a: "Hollow is a local-first isolated browser workspace with per-profile user-agent and fingerprint controls, 4-Pillar, 10-Gate Coherence Audits with 1-click Quick Fix, selective WAF token purging, encrypted cookies, portable archives, proxies, an origin-pinned Secret Vault, and AI/MCP automation tools for macOS and Windows." },
   { q: "Can I customise user agents and fingerprint signals?", a: "Profiles support 16 curated hardware blueprints and 30 crowd-blending Chrome 157/158 & Edge 157/158 presets, custom user-agent strings with Sec-CH-UA alignment, Navigator, JS font allowlist, and 48-key keyboard layout alignment, CPU/RAM/PCI-ID WebGL/screen settings, and deterministic 64-bit noise controls. The 27-check fingerprint inspector checks a running profile for inconsistencies; it does not certify stealth." },
-  { q: "What is the 4-Pillar Coherence Audit and selective WAF token purge?", a: "Hollow evaluates each profile offline or live via CDP across four pillars—IP & Network, Transport Wire, Browser & Hardware, and Storage Maturity—using 7 multiplicative gates plus workspace IP-collision checks. Selective WAF purge clears stale third-party clearance tokens (such as Cloudflare, DataDome, or Akamai) while preserving your site login cookies." },
+  { q: "What is the 4-Pillar Coherence Audit and selective WAF token purge?", a: "Hollow evaluates each profile offline or live via CDP across four pillars—IP & Network, Transport Wire, Browser & Hardware, and Storage Maturity—using 10 multiplicative gates plus workspace IP-collision checks, a Short Audit Report, and one-click Quick Fix Config. Selective WAF purge clears stale third-party clearance tokens (such as Cloudflare, DataDome, or Akamai) while preserving your site login cookies." },
   { q: "How do proxies, route locks and geo identities work?", a: "Each profile supports HTTP CONNECT and SOCKS5h proxies with encrypted write-only credentials and automatic retry on transient upstream drops. Launch persists the verified egress IP onto the profile, Require proxy prevents accidental direct launches, non-proxied WebRTC UDP and QUIC are suppressed automatically, and Geo Identities bundle timezone, language and GPS coordinates." },
   { q: "How do Portable Profile Archives and the Origin-Pinned Secret Vault work?", a: "Stopped profiles can be exported to portable archives (preserving settings, fingerprint seeds, geo identities, staged cookies, and Require proxy locks) and inspected before import. The Secret Vault encrypts usernames, passwords, TOTP secrets, and tokens pinned to allowed origins so automation injects them locally without exposing plaintext to vision models." },
   { q: "How does cookie management work?", a: "You can import Netscape or JSON cookie files. In a running profile, you can inspect, delete, clear or export cookies. Imports made while the profile is stopped are encrypted in offline staging and hydrated via CDP before the next launch." },
-  { q: "What automation tools are included?", a: "Hollow ships with a built-in Profile Agent (with live step_started/task_finished SSE streaming, non-JSON HTTP diagnostic capture, and one-click /agent/config/health endpoint probes for Ollama, vLLM, LM Studio, OpenRouter, OpenAI and Browser Use Cloud), stateful CDP sessions with 14 typed verbs and filtered Network Taps, record-and-replay Hybrid Playbooks with quarantined selector heals, Fleet Batches, a 65-tool stdio MCP server (hollow-mcp), a built-in localhost web panel, and a loopback REST API (127.0.0.1:8787) with scoped hlw_tok_ tokens." },
+  { q: "What automation tools are included?", a: "Hollow ships with a built-in Profile Agent (with live step_started/task_finished SSE streaming, non-JSON HTTP diagnostic capture, and one-click /agent/config/health endpoint probes for Ollama, vLLM, LM Studio, OpenRouter, OpenAI and Browser Use Cloud), stateful CDP sessions with 14 typed verbs and filtered Network Taps, record-and-replay Hybrid Playbooks with quarantined selector heals, Fleet Batches, a 63-tool stdio MCP server (hollow-mcp), a built-in localhost web panel, and a loopback REST API (127.0.0.1:8787) with scoped hlw_tok_ tokens." },
   { q: "Can I download Hollow today?", a: "There is an unsigned developer preview for Macs with Apple silicon (M1 or later). It isn’t notarised by Apple, so macOS warns you the first time you open it: Control-click Hollow.app and choose Open. A Windows version is planned but isn’t available yet." },
   { q: "When can I purchase a subscription?", a: "Paid checkout is not active yet. The planned subscription is US$9.99 per month, with an access key intended after purchase." },
   { q: "Does Hollow guarantee anonymity or bypass detection?", a: "No. Hollow is designed for profile separation and configuration visibility; it does not guarantee anonymity or bypass of third-party detection. Always verify the behavior of your own setup." },
@@ -840,7 +840,7 @@ function Home() {
           <div className="hero-inner section-wrap">
             <div className="hero-copy">
               <span className="eyebrow">
-                <span className="eyebrow-dot" /> COMPLETE ANTI-DETECT BROWSER WITH AI INTEGRATION FOR AUTOMATION
+                <span className="eyebrow-dot" /> ISOLATED BROWSER WORKSPACE · COHERENCE DIAGNOSTICS &amp; AI AUTOMATION
               </span>
               <h1>
                 Your browser.
@@ -848,8 +848,8 @@ function Home() {
                 <span>Your identity.</span>
               </h1>
               <p>
-                Shape your browser profiles with custom user agents, hardware &amp; WebGL footprints, encrypted cookies,
-                built-in AI agents and 65 MCP tools—all in one native workspace.
+                Shape isolated browser profiles with custom user agents, hardware &amp; WebGL footprints, 10-gate
+                coherence diagnostics, encrypted cookies, built-in AI agents and 63 MCP tools—all in one local-first workspace.
               </p>
               <div className="hero-actions">
                 <a href={DOWNLOADS.macOS.href} download={DOWNLOADS.macOS.filename} className="button primary">
@@ -876,10 +876,10 @@ function Home() {
         <div className="signal-strip">
           <div className="section-wrap signal-inner">
             <span>
-              <CircleDot size={15} /> ANTI-DETECT PROFILE CONTROLS &amp; AI AUTOMATION
+              <CircleDot size={15} /> PROFILE ISOLATION, SIGNAL ALIGNMENT &amp; AI AUTOMATION
             </span>
             <span className="signal-right">
-              FINGERPRINTS <i /> PROXIES <i /> PROFILE AGENTS <i /> 65 MCP TOOLS
+              FINGERPRINTS <i /> PROXIES <i /> PROFILE AGENTS <i /> 63 MCP TOOLS
             </span>
           </div>
         </div>
@@ -897,7 +897,7 @@ function Home() {
               <div className="cap-heading">
                 <div>
                   <span className="eyebrow">
-                    <span className="eyebrow-dot" /> ANTI-DETECT, MADE VISIBLE
+                    <span className="eyebrow-dot" /> COHERENCE, MADE VISIBLE
                   </span>
                   <h2>
                     Your profile.
@@ -946,16 +946,7 @@ function Home() {
                 <span />
               </div>
               <div>
-                <h2>
-                  Control the signals.
-                  <br />
-                  <span>Understand the limits.</span>
-                </h2>
-                <p>
-                  Hollow puts anti-detect-oriented profile controls and diagnostic checks in your hands. Configuring
-                  browser signals does not guarantee anonymity or bypass of third-party detection; verify each setup
-                  before relying on it.
-                </p>
+                <h2>Control the signals.</h2>
                 <a href="#questions" className="text-link bright">
                   A little more about Hollow <ArrowUpRight size={16} />
                 </a>

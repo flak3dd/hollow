@@ -116,10 +116,12 @@ fn router_with_schedules(
                 .delete(delete_vault_secret),
         )
         .route("/proxies", get(list_proxies).post(create_proxy))
+        .route("/proxies/test", post(test_proxy_draft))
         .route(
             "/proxies/{id}",
             get(get_proxy).put(update_proxy).delete(delete_proxy),
         )
+        .route("/proxies/{id}/test", post(test_proxy_saved))
         .route("/identities", get(list_identities).post(create_identity))
         .route(
             "/identities/{id}",
@@ -629,6 +631,39 @@ async fn delete_proxy(State(s): State<AppState>, Path(id): Path<String>) -> Resp
     }
     match s.service.delete_proxy(&id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn test_proxy_saved(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let id = match parse_proxy_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    let draft = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        None
+    } else {
+        match serde_json::from_slice::<ProxyInput>(&body) {
+            Ok(input) => Some(input),
+            Err(e) => {
+                return ApiError::BadRequest(format!("invalid proxy test body: {e}"))
+                    .into_response()
+            }
+        }
+    };
+    match s.service.test_proxy(&id, draft).await {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn test_proxy_draft(State(s): State<AppState>, Json(input): Json<ProxyInput>) -> Response {
+    match s.service.test_proxy_input(input).await {
+        Ok(report) => Json(report).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -4873,6 +4908,139 @@ mod delete_profile_tests {
             !fixed_json["applied_fixes"].as_array().unwrap().is_empty(),
             "applied_fixes should list concrete updates"
         );
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn proxy_test_routes_verify_saved_and_draft_proxies() {
+        use std::io::{Read, Write};
+        use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+
+        // Loopback HTTP proxy responder that requires Basic auth and rejects
+        // requests with HTTP 407 so tests never rely on external internet.
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(
+                    b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\n\r\n",
+                );
+            }
+        });
+
+        let (handle, token, _dir) = boot().await;
+        let addr = handle.local_addr();
+        let auth = format!("Bearer {token}");
+
+        // 1. Create a saved credentialed proxy pointing at the 407 responder.
+        let created = send(
+            addr,
+            "POST",
+            "/proxies",
+            &auth,
+            Some(&serde_json::json!({
+                "name": "joefortune",
+                "kind": "http",
+                "host": "127.0.0.1",
+                "port": proxy_port,
+                "username": "alice",
+                "password": "wrong"
+            })),
+        )
+        .await;
+        assert_eq!(created.0, 201, "{}", created.1);
+        let proxy_id = serde_json::from_str::<serde_json::Value>(&created.1).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 2. POST /proxies/{id}/test must detect the 407 auth rejection, not report TCP-only OK.
+        let tested = send(
+            addr,
+            "POST",
+            &format!("/proxies/{proxy_id}/test"),
+            &auth,
+            None,
+        )
+        .await;
+        assert_eq!(tested.0, 200, "{}", tested.1);
+        let report: serde_json::Value = serde_json::from_str(&tested.1).unwrap();
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["stage"], "auth");
+        assert_eq!(report["tcp_ok"], true);
+        assert_eq!(report["tunnel_ok"], false);
+        assert_eq!(report["auth_used"], true);
+        assert!(
+            report["message"].as_str().unwrap().contains("407"),
+            "expected 407 diagnosis, got: {report}"
+        );
+
+        // 3. POST /proxies/{id}/test with draft body & preserve_credentials keeps stored auth.
+        let tested_draft_saved = send(
+            addr,
+            "POST",
+            &format!("/proxies/{proxy_id}/test"),
+            &auth,
+            Some(&serde_json::json!({
+                "name": "joefortune",
+                "kind": "http",
+                "host": "127.0.0.1",
+                "port": proxy_port,
+                "preserve_credentials": true
+            })),
+        )
+        .await;
+        assert_eq!(tested_draft_saved.0, 200, "{}", tested_draft_saved.1);
+        let draft_saved_report: serde_json::Value =
+            serde_json::from_str(&tested_draft_saved.1).unwrap();
+        assert_eq!(draft_saved_report["stage"], "auth");
+        assert_eq!(draft_saved_report["auth_used"], true);
+
+        // 4. POST /proxies/{id}/test must refuse preserve_credentials when host or port changes
+        //    so sealed write-only credentials cannot be redirected to another endpoint.
+        let redirected = send(
+            addr,
+            "POST",
+            &format!("/proxies/{proxy_id}/test"),
+            &auth,
+            Some(&serde_json::json!({
+                "name": "joefortune",
+                "kind": "http",
+                "host": "127.0.0.1",
+                "port": proxy_port.wrapping_add(1).max(1),
+                "preserve_credentials": true
+            })),
+        )
+        .await;
+        assert_eq!(redirected.0, 400, "{}", redirected.1);
+        assert!(
+            redirected.1.contains("different host or port"),
+            "expected endpoint-mismatch rejection, got: {}",
+            redirected.1
+        );
+
+        // 5. POST /proxies/test probes an unsaved draft without storing it.
+        let tested_unsaved = send(
+            addr,
+            "POST",
+            "/proxies/test",
+            &auth,
+            Some(&serde_json::json!({
+                "name": "unsaved",
+                "kind": "http",
+                "host": "127.0.0.1",
+                "port": proxy_port
+            })),
+        )
+        .await;
+        assert_eq!(tested_unsaved.0, 200, "{}", tested_unsaved.1);
+        let unsaved_report: serde_json::Value = serde_json::from_str(&tested_unsaved.1).unwrap();
+        assert_eq!(unsaved_report["ok"], false);
+        assert_eq!(unsaved_report["stage"], "auth");
+        assert_eq!(unsaved_report["auth_used"], false);
 
         handle.shutdown().await;
     }

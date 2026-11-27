@@ -1280,4 +1280,102 @@ struct WireContractTests {
         #expect(fix.report.shortReport.contains("89.5/100"))
     }
 
+    @Test("ProxyTestReport decodes full multi-stage probe payload")
+    func decodesProxyTestReport() throws {
+        let json = Data(#"""
+        {
+          "ok": true,
+          "stage": "ok",
+          "tcp_ms": 84,
+          "total_ms": 412,
+          "tcp_ok": true,
+          "tunnel_ok": true,
+          "auth_used": true,
+          "egress": {
+            "ip": "203.0.113.7",
+            "country": "AU",
+            "city": "Sydney",
+            "asn": "AS4804 Optus"
+          },
+          "expectations_matched": true,
+          "message": "Verified via HTTP CONNECT + auth in 412 ms (TCP 84 ms) · Exit 203.0.113.7 (Sydney, AU · AS4804 Optus)."
+        }
+        """#.utf8)
+        let report = try decoder.decode(ProxyTestReport.self, from: json)
+        #expect(report.ok)
+        #expect(report.stage == "ok")
+        #expect(report.tcpMs == 84)
+        #expect(report.totalMs == 412)
+        #expect(report.tcpOk)
+        #expect(report.tunnelOk)
+        #expect(report.authUsed)
+        #expect(report.egress?.ip == "203.0.113.7")
+        #expect(report.egress?.country == "AU")
+        #expect(report.egress?.city == "Sydney")
+        #expect(report.egress?.asn == "AS4804 Optus")
+        #expect(report.expectationsMatched == true)
+    }
+
+    @Test("editing a saved credentialed proxy preserves stored credentials by default")
+    func savedCredentialedProxyPreservesCredentialsByDefault() throws {
+        let json = """
+        {
+          "id": "8a1b0c3d-2e4f-4a6b-8c0d-1e2f3a4b5c6d",
+          "name": "joefortune",
+          "kind": "http",
+          "host": "proxy.example.com",
+          "port": 8080,
+          "socks_remote_dns": false,
+          "expected_country": "AU",
+          "expected_ip": null,
+          "has_credentials": true
+        }
+        """
+        let proxy = try decoder.decode(ProxyView.self, from: Data(json.utf8))
+        var draft = ProxyDraft(proxy: proxy)
+        draft.expectedCountry = "US"
+
+        #expect(draft.preserveStoredCredentials)
+        #expect(!draft.clearsStoredCredentials)
+        let input = try #require(draft.input)
+        #expect(input.preserveCredentials)
+        let encoded = String(decoding: try encoder.encode(input), as: UTF8.self)
+        #expect(encoded.contains(#""preserve_credentials":true"#))
+
+        draft.preserveStoredCredentials = false
+        #expect(draft.clearsStoredCredentials)
+        #expect(draft.input?.preserveCredentials == false)
+    }
+
+    @Test("quick-pasting a different host without credentials disables preserveStoredCredentials")
+    func quickPasteDifferentHostDisablesPreserveCredentials() throws {
+        let json = """
+        {
+          "id": "8a1b0c3d-2e4f-4a6b-8c0d-1e2f3a4b5c6d",
+          "name": "joefortune",
+          "kind": "http",
+          "host": "proxy.example.com",
+          "port": 8080,
+          "socks_remote_dns": false,
+          "expected_country": null,
+          "expected_ip": null,
+          "has_credentials": true
+        }
+        """
+        let proxy = try decoder.decode(ProxyView.self, from: Data(json.utf8))
+        var draft = ProxyDraft(proxy: proxy)
+        #expect(draft.preserveStoredCredentials)
+
+        // Same host & port keeps preserveStoredCredentials intact.
+        let sameEndpointParsed = draft.applyQuickPaste("socks5://proxy.example.com:8080")
+        #expect(sameEndpointParsed)
+        #expect(draft.preserveStoredCredentials)
+
+        // Switching to a different host without credentials must stop preserving old credentials.
+        let otherEndpointParsed = draft.applyQuickPaste("http://other.example.net:9090")
+        #expect(otherEndpointParsed)
+        #expect(!draft.preserveStoredCredentials)
+        #expect(draft.input?.preserveCredentials == false)
+    }
+
 }

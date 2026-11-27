@@ -27,7 +27,13 @@ export async function stripeWebhook(req: Request, res: Response) {
       session = found.data[0];
     }
     let order: { userId: number; sessionId: string; priceId: string; paymentId: string | null; customerId: string | null } | undefined;
-    if (session && session.mode === "payment" && session.payment_status === "paid" && session.metadata?.product_key === PRODUCT_KEY) {
+    if (
+      session &&
+      session.metadata?.product_key === PRODUCT_KEY &&
+      ((session.mode === "payment" && session.payment_status === "paid") ||
+        (session.mode === "subscription" &&
+          (session.payment_status === "paid" || session.payment_status === "no_payment_required")))
+    ) {
       const userId = Number(session.metadata.user_id);
       const priceId = session.metadata.price_id;
       const validId = Number.isSafeInteger(userId) && userId > 0 && session.client_reference_id === String(userId);
