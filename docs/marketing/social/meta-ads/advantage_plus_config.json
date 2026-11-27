@@ -1,0 +1,459 @@
+{
+  "schema_version": "1.0.0",
+  "brand": {
+    "name": "Hollow Browser",
+    "campaign_prefix": "[Hollow]",
+    "rule_prefix": "[Hollow AutoRule]",
+    "landing_origin": "https://hollowbrowser.com",
+    "early_access_path": "/early-access",
+    "download_path": "/#availability",
+    "url_tags": "utm_source={{site_source_name}}&utm_medium=paid_social&utm_campaign={{campaign.name}}&utm_content={{ad.name}}&utm_term={{placement}}",
+    "policy_guardrails": {
+      "threads_max_body_chars": 1000,
+      "max_hashtags": 5,
+      "forbidden_phrases": [
+        "100% undetectable",
+        "ban-proof",
+        "bypass security",
+        "evade bans",
+        "guaranteed unbannable",
+        "beat anti-bot",
+        "circumvent detection"
+      ]
+    }
+  },
+  "defaults": {
+    "graph_api_version": "v22.0",
+    "initial_entity_status": "PAUSED",
+    "currency": "USD",
+    "attribution_spec": [
+      { "event_type": "CLICK_THROUGH", "window_days": 7 },
+      { "event_type": "VIEW_THROUGH", "window_days": 1 }
+    ],
+    "advantage_audience": {
+      "countries": ["US", "CA", "GB", "AU", "DE", "NL", "CH", "SG"],
+      "age_min": 21,
+      "age_max": 65,
+      "targeting_automation": {
+        "advantage_audience": 1
+      }
+    },
+    "degrees_of_freedom_spec": {
+      "creative_features_spec": {
+        "standard_enhancements": { "enroll_status": "OPT_IN" },
+        "image_touchups": { "enroll_status": "OPT_IN" },
+        "text_optimizations": { "enroll_status": "OPT_IN" },
+        "inline_comment": { "enroll_status": "OPT_IN" },
+        "image_uncrop": { "enroll_status": "OPT_OUT" }
+      }
+    },
+    "placement_customization_profiles": {
+      "feed_4x5": {
+        "publisher_platforms": ["facebook", "instagram", "threads"],
+        "facebook_positions": ["feed"],
+        "instagram_positions": ["stream", "explore", "explore_home"],
+        "threads_positions": ["threads_stream"]
+      },
+      "stories_reels_9x16": {
+        "publisher_platforms": ["facebook", "instagram"],
+        "facebook_positions": ["story", "facebook_reels"],
+        "instagram_positions": ["story", "reels"]
+      },
+      "square_1x1": {
+        "publisher_platforms": ["facebook"],
+        "facebook_positions": ["right_hand_column", "marketplace"]
+      },
+      "link_191x1": {
+        "publisher_platforms": ["facebook", "audience_network"],
+        "facebook_positions": ["search"],
+        "audience_network_positions": ["classic"]
+      }
+    }
+  },
+  "campaigns": [
+    {
+      "key": "advplus_leads_preview",
+      "name": "[Hollow] Adv+ Leads — macOS Preview & Early Access",
+      "objective": "OUTCOME_LEADS",
+      "buying_type": "AUCTION",
+      "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
+      "daily_budget_cents": 6000,
+      "special_ad_categories": [],
+      "advantage_campaign_budget": true,
+      "adsets": [
+        {
+          "key": "broad_operators_adv_audience",
+          "name": "Adv+ Audience + Placements (FB / IG / Threads) — Tier-1 Operators",
+          "optimization_goal": "OFFSITE_CONVERSIONS",
+          "cold_start_optimization_goal": "LANDING_PAGE_VIEWS",
+          "billing_event": "IMPRESSIONS",
+          "conversion_event": "LEAD",
+          "advantage_placements": true,
+          "ads": [
+            {
+              "key": "pod_01_motion_dual_aspect",
+              "name": "Pod 01 — Motion Cut (9x16 Reels + 4x5 Feed/Threads)",
+              "format": "ADVANTAGE_PLUS_VIDEO",
+              "destination_path": "/early-access",
+              "call_to_action": "SIGN_UP",
+              "primary_texts": [
+                "Run isolated Chromium profiles on macOS where every signal agrees. Hollow pairs a 10-gate coherence & hygiene auditor with Keychain-sealed secrets and 70 native MCP tools — 100% local on your Mac.",
+                "Stop paying $99–$149/mo to rent 10 cloud-metered browser profiles. Hollow stores unlimited isolated profiles locally on Apple silicon with pre-flight route locks and one-click Quick Fix."
+              ],
+              "headlines": [
+                "Isolated Browser Profiles for macOS",
+                "Every Signal Agrees — 10-Gate Coherence Audit",
+                "Unlimited Local Profiles + 70 MCP Tools"
+              ],
+              "descriptions": [
+                "Native Rust + SwiftUI workspace. Join Early Access.",
+                "Local-first profile isolation & AI automation."
+              ],
+              "videos": {
+                "feed_4x5": {
+                  "video_path": "docs/marketing/social/reels/promo-hollow-feed-4x5.mp4",
+                  "thumbnail_path": "docs/marketing/social/reels/promo-hollow-feed-4x5-cover.png"
+                },
+                "stories_reels_9x16": {
+                  "video_path": "docs/marketing/social/reels/promo-hollow-reels-9x16.mp4",
+                  "thumbnail_path": "docs/marketing/social/reels/promo-hollow-reels-9x16-cover.png"
+                }
+              }
+            },
+            {
+              "key": "pod_02_midnight_coherence_gate",
+              "name": "Pod 02 — Midnight Atlas: Isolation, Route Lock & Quick-Fix",
+              "format": "ADVANTAGE_PLUS_MULTI_ASPECT_IMAGE",
+              "destination_path": "/early-access",
+              "call_to_action": "LEARN_MORE",
+              "primary_texts": [
+                "Changing a User-Agent string alone leaves mismatches across WebGL, Client Hints, timezone, and exit IP. Hollow's pre-flight coherence gate audits 10 deterministic checks before a window even opens.",
+                "Verify HTTP CONNECT and SOCKS5h proxy exits, align locale & timezone to exit geography, and repair profile drift in one click with Hollow on macOS."
+              ],
+              "headlines": [
+                "Pre-Flight 10-Gate Coherence Auditor",
+                "SOCKS5h Route Lock + One-Click Quick Fix",
+                "Isolated Chromium Profiles on Apple Silicon"
+              ],
+              "descriptions": [
+                "Diagnostic fingerprint & cookie hygiene studio.",
+                "100% local profile storage on macOS."
+              ],
+              "placement_images": [
+                {
+                  "concept": "01-isolated-profiles",
+                  "feed_4x5": "docs/marketing/social/meta-packs/4x5-feed/midnight-01-seven-worlds-sculpture-4x5.png",
+                  "stories_reels_9x16": "docs/marketing/social/meta-packs/9x16-stories-reels/midnight-01-seven-worlds-sculpture-9x16.png",
+                  "square_1x1": "docs/marketing/social/meta-packs/1x1-carousel/midnight-01-seven-worlds-sculpture-1x1.png",
+                  "link_191x1": "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-01-seven-worlds-sculpture-1200x628.png"
+                },
+                {
+                  "concept": "06-coherence-quickfix",
+                  "feed_4x5": "docs/marketing/social/meta-packs/4x5-feed/midnight-06-pre-flight-switch-quickfix-4x5.png",
+                  "stories_reels_9x16": "docs/marketing/social/meta-packs/9x16-stories-reels/midnight-06-pre-flight-switch-quickfix-9x16.png",
+                  "square_1x1": "docs/marketing/social/meta-packs/1x1-carousel/midnight-06-pre-flight-switch-quickfix-1x1.png",
+                  "link_191x1": "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-06-pre-flight-switch-quickfix-1200x628.png"
+                }
+              ]
+            },
+            {
+              "key": "pod_03_alabaster_swiss_agency",
+              "name": "Pod 03 — Alabaster Swiss Hardware: Geo Dial & Cookie Sieve",
+              "format": "ADVANTAGE_PLUS_MULTI_ASPECT_IMAGE",
+              "destination_path": "/early-access",
+              "call_to_action": "SIGN_UP",
+              "primary_texts": [
+                "Built for multi-region QA engineers, e-commerce ops, and agencies managing client workspaces. Stage Netscape/JSON cookie jars offline and clear stale WAF tokens without losing active logins.",
+                "Precision browser isolation engineered like desktop hardware: Geo-matched timezone & Accept-Language dials, deterministic hardware blueprints, and encrypted local archives."
+              ],
+              "headlines": [
+                "Multi-Region QA & Agency Browser Studio",
+                "Offline Cookie Grader + Selective Hygiene",
+                "Precision Browser Isolation for macOS"
+              ],
+              "descriptions": [
+                "Unlimited local profiles. Planned $9.99/mo.",
+                "Zero vendor cloud sync — Keychain-sealed."
+              ],
+              "placement_images": [
+                {
+                  "concept": "05-horology-geo-dial",
+                  "feed_4x5": "docs/marketing/social/meta-packs/4x5-feed/alabaster-05-horology-geo-dial-4x5.png",
+                  "stories_reels_9x16": "docs/marketing/social/meta-packs/9x16-stories-reels/alabaster-05-horology-geo-dial-9x16.png",
+                  "square_1x1": "docs/marketing/social/meta-packs/1x1-carousel/alabaster-05-horology-geo-dial-1x1.png",
+                  "link_191x1": "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-05-horology-geo-dial-1200x628.png"
+                },
+                {
+                  "concept": "07-optical-sieve-cookies",
+                  "feed_4x5": "docs/marketing/social/meta-packs/4x5-feed/alabaster-07-optical-sieve-cookies-4x5.png",
+                  "stories_reels_9x16": "docs/marketing/social/meta-packs/9x16-stories-reels/alabaster-07-optical-sieve-cookies-9x16.png",
+                  "square_1x1": "docs/marketing/social/meta-packs/1x1-carousel/alabaster-07-optical-sieve-cookies-1x1.png",
+                  "link_191x1": "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-07-optical-sieve-cookies-1200x628.png"
+                }
+              ]
+            },
+            {
+              "key": "pod_04_mcp_developer_automation",
+              "name": "Pod 04 — 70 Native MCP Tools & Autonomous Local Agents",
+              "format": "ADVANTAGE_PLUS_MULTI_ASPECT_IMAGE",
+              "destination_path": "/early-access",
+              "call_to_action": "LEARN_MORE",
+              "primary_texts": [
+                "Connect Claude Code, Cursor, or Codex directly to isolated browser profiles with 70 native stdio MCP tools (`hollow-mcp`), or run local Ollama / vLLM / OpenRouter agents inside each profile.",
+                "Autonomous browser workflows with human-in-the-loop pause/resume, declarative completion proofs, and XChaCha20-Poly1305 Keychain vault storage on macOS."
+              ],
+              "headlines": [
+                "70 Native MCP Tools for Claude & Cursor",
+                "Local AI Agents Inside Isolated Profiles",
+                "Rust + SwiftUI Browser Automation Studio"
+              ],
+              "descriptions": [
+                "Connect stdio MCP or loopback REST in seconds.",
+                "Built for AI builders & automation engineers."
+              ],
+              "placement_images": [
+                {
+                  "concept": "09-alabaster-mcp-patchbay",
+                  "feed_4x5": "docs/marketing/social/meta-packs/4x5-feed/alabaster-09-modular-patchbay-mcp-4x5.png",
+                  "stories_reels_9x16": "docs/marketing/social/meta-packs/9x16-stories-reels/alabaster-09-modular-patchbay-mcp-9x16.png",
+                  "square_1x1": "docs/marketing/social/meta-packs/1x1-carousel/alabaster-09-modular-patchbay-mcp-1x1.png",
+                  "link_191x1": "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-09-modular-patchbay-mcp-1200x628.png"
+                },
+                {
+                  "concept": "08-midnight-agent-cadence",
+                  "feed_4x5": "docs/marketing/social/meta-packs/4x5-feed/midnight-08-kinetic-pendulum-cadence-4x5.png",
+                  "stories_reels_9x16": "docs/marketing/social/meta-packs/9x16-stories-reels/midnight-08-kinetic-pendulum-cadence-9x16.png",
+                  "square_1x1": "docs/marketing/social/meta-packs/1x1-carousel/midnight-08-kinetic-pendulum-cadence-1x1.png",
+                  "link_191x1": "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-08-kinetic-pendulum-cadence-1200x628.png"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "advplus_sales_pro_workspace",
+      "name": "[Hollow] Adv+ Sales — Pro Workspace ($9.99/mo Flat)",
+      "objective": "OUTCOME_SALES",
+      "smart_promotion_type_optional": "AUTOMATED_SHOPPING_ADS",
+      "buying_type": "AUCTION",
+      "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
+      "daily_budget_cents": 9000,
+      "existing_customer_budget_percentage": 10,
+      "special_ad_categories": [],
+      "advantage_campaign_budget": true,
+      "adsets": [
+        {
+          "key": "pro_subscription_full_funnel",
+          "name": "Adv+ Sales Full-Funnel — StartTrial / Subscribe ($9.99/mo)",
+          "optimization_goal": "OFFSITE_CONVERSIONS",
+          "cold_start_optimization_goal": "LANDING_PAGE_VIEWS",
+          "billing_event": "IMPRESSIONS",
+          "conversion_event": "START_TRIAL",
+          "advantage_placements": true,
+          "ads": [
+            {
+              "key": "pod_05_vault_pricing_contrast",
+              "name": "Pod 05 — $9.99/mo Flat Unlimited Local Profiles vs Cloud Suites",
+              "format": "ADVANTAGE_PLUS_MULTI_ASPECT_IMAGE",
+              "destination_path": "/#availability",
+              "call_to_action": "DOWNLOAD",
+              "primary_texts": [
+                "Why pay $99–$149/mo for cloud profile limits when your own Mac has the compute? Hollow gives you unlimited local profiles, Keychain-encrypted archives, 10-gate coherence checks, and 70 MCP tools for a flat $9.99/mo.",
+                "Your cookies and proxy credentials belong in macOS Keychain — not on a third-party vendor's cloud database. Try the Hollow macOS Apple silicon developer preview today."
+              ],
+              "headlines": [
+                "Unlimited Local Profiles — $9.99/mo Flat",
+                "Zero Cloud Profile Caps. Keychain-Sealed.",
+                "Native macOS Workspace in Rust + SwiftUI"
+              ],
+              "descriptions": [
+                "7-day trial on release · Developer preview live.",
+                "Apple silicon native. Zero cloud tax."
+              ],
+              "placement_images": [
+                {
+                  "concept": "10-alabaster-titanium-vault",
+                  "feed_4x5": "docs/marketing/social/meta-packs/4x5-feed/alabaster-10-titanium-vault-macos-4x5.png",
+                  "stories_reels_9x16": "docs/marketing/social/meta-packs/9x16-stories-reels/alabaster-10-titanium-vault-macos-9x16.png",
+                  "square_1x1": "docs/marketing/social/meta-packs/1x1-carousel/alabaster-10-titanium-vault-macos-1x1.png",
+                  "link_191x1": "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-10-titanium-vault-macos-1200x628.png"
+                },
+                {
+                  "concept": "02-alabaster-silicon-blueprint",
+                  "feed_4x5": "docs/marketing/social/meta-packs/4x5-feed/alabaster-02-silicon-blueprint-loupe-4x5.png",
+                  "stories_reels_9x16": "docs/marketing/social/meta-packs/9x16-stories-reels/alabaster-02-silicon-blueprint-loupe-9x16.png",
+                  "square_1x1": "docs/marketing/social/meta-packs/1x1-carousel/alabaster-02-silicon-blueprint-loupe-1x1.png",
+                  "link_191x1": "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-02-silicon-blueprint-loupe-1200x628.png"
+                }
+              ]
+            },
+            {
+              "key": "pod_06_five_card_architecture_carousel",
+              "name": "Pod 06 — 5-Card 1x1 Carousel (FB / IG / Threads Architecture Tour)",
+              "format": "CAROUSEL_1X1",
+              "destination_path": "/#inside",
+              "call_to_action": "LEARN_MORE",
+              "primary_text": "Five layers of isolated browser engineering in one native macOS workspace: Isolated Chromium vaults, Hardware & WebGL blueprints, SOCKS5h proxy wire probes, Pre-flight coherence Quick-Fix, and 70 MCP tools.",
+              "cards": [
+                {
+                  "headline": "1. True Profile Isolation",
+                  "description": "Separate storage, cache & noise seeds",
+                  "image_path": "docs/marketing/social/meta-packs/1x1-carousel/alabaster-01-seven-worlds-sculpture-1x1.png",
+                  "destination_path": "/#inside"
+                },
+                {
+                  "headline": "2. Hardware & WebGL Studio",
+                  "description": "Aligned UA, Sec-CH-UA, GPU & cores",
+                  "image_path": "docs/marketing/social/meta-packs/1x1-carousel/alabaster-02-silicon-blueprint-loupe-1x1.png",
+                  "destination_path": "/#profile-settings"
+                },
+                {
+                  "headline": "3. Proxy Wire Probe",
+                  "description": "Verified HTTP CONNECT & SOCKS5h exits",
+                  "image_path": "docs/marketing/social/meta-packs/1x1-carousel/alabaster-04-titanium-conduit-probe-1x1.png",
+                  "destination_path": "/#profile-settings"
+                },
+                {
+                  "headline": "4. 10-Gate Quick-Fix",
+                  "description": "Pre-flight coherence audit & repair",
+                  "image_path": "docs/marketing/social/meta-packs/1x1-carousel/alabaster-06-pre-flight-switch-quickfix-1x1.png",
+                  "destination_path": "/#profile-settings"
+                },
+                {
+                  "headline": "5. 70 Native MCP Tools",
+                  "description": "Drive profiles from Claude & Cursor",
+                  "image_path": "docs/marketing/social/meta-packs/1x1-carousel/alabaster-09-modular-patchbay-mcp-1x1.png",
+                  "destination_path": "/#automation"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "automated_rules": [
+    {
+      "key": "rule_01_bleeder_kill_switch",
+      "name": "[Hollow AutoRule 01] Bleeder Kill Switch — Spend > $25 With 0 Conversions",
+      "description": "Pauses any Hollow ad spending over $25.00 in the last 7 days with >= 1,500 impressions and zero tracked conversions.",
+      "schedule_type": "SEMI_HOURLY",
+      "entity_type": "AD",
+      "time_preset": "LAST_7D",
+      "filters": [
+        { "field": "campaign.name", "operator": "CONTAIN", "value": "[Hollow]" },
+        { "field": "spent", "operator": "GREATER_THAN", "value": 2500 },
+        { "field": "impressions", "operator": "GREATER_THAN", "value": 1500 },
+        { "field": "offsite_conversion.fb_pixel_lead", "operator": "LESS_THAN", "value": 1 }
+      ],
+      "execution_type": "PAUSE",
+      "send_notification": true
+    },
+    {
+      "key": "rule_02_cpa_ceiling_guardrail",
+      "name": "[Hollow AutoRule 02] CPA Ceiling Guardrail — Pause Ad Above $12.00 CPL",
+      "description": "Pauses any Hollow ad in the last 3 days once impressions >= 4,000, spend > $30.00, and Cost Per Lead exceeds $12.00.",
+      "schedule_type": "SEMI_HOURLY",
+      "entity_type": "AD",
+      "time_preset": "LAST_3D",
+      "filters": [
+        { "field": "campaign.name", "operator": "CONTAIN", "value": "[Hollow]" },
+        { "field": "impressions", "operator": "GREATER_THAN", "value": 4000 },
+        { "field": "spent", "operator": "GREATER_THAN", "value": 3000 },
+        { "field": "cost_per_offsite_conversion.fb_pixel_lead", "operator": "GREATER_THAN", "value": 1200 }
+      ],
+      "execution_type": "PAUSE",
+      "send_notification": true
+    },
+    {
+      "key": "rule_03_creative_fatigue_detector",
+      "name": "[Hollow AutoRule 03] Creative Fatigue Rotation — Freq > 3.2 & CTR < 0.80%",
+      "description": "Detects fatigued creative pods over 7 days and pauses them so Advantage+ shifts auction weight to fresher Midnight/Alabaster pods.",
+      "schedule_type": "DAILY",
+      "entity_type": "AD",
+      "time_preset": "LAST_7D",
+      "filters": [
+        { "field": "campaign.name", "operator": "CONTAIN", "value": "[Hollow]" },
+        { "field": "impressions", "operator": "GREATER_THAN", "value": 8000 },
+        { "field": "frequency", "operator": "GREATER_THAN", "value": 3.2 },
+        { "field": "website_ctr", "operator": "LESS_THAN", "value": 0.8 }
+      ],
+      "execution_type": "PAUSE",
+      "send_notification": true
+    },
+    {
+      "key": "rule_04_winner_surf_scale_up",
+      "name": "[Hollow AutoRule 04] Advantage+ Winner Surf-Scale — +20% CBO Budget (48h Cooldown)",
+      "description": "Scales Advantage+ Campaign daily budget by +20% (capped at $250/day, max once every 48h) when >= 5 leads land at <= $8.00 CPL over the last 3 days.",
+      "schedule_type": "DAILY",
+      "entity_type": "CAMPAIGN",
+      "time_preset": "LAST_3D",
+      "filters": [
+        { "field": "campaign.name", "operator": "CONTAIN", "value": "[Hollow]" },
+        { "field": "offsite_conversion.fb_pixel_lead", "operator": "GREATER_THAN", "value": 4 },
+        { "field": "cost_per_offsite_conversion.fb_pixel_lead", "operator": "LESS_THAN", "value": 800 }
+      ],
+      "execution_type": "CHANGE_CAMPAIGN_BUDGET",
+      "change_spec": {
+        "amount": 20,
+        "unit": "PERCENTAGE",
+        "limit": 25000
+      },
+      "action_frequency_minutes": 2880,
+      "send_notification": true
+    },
+    {
+      "key": "rule_05_efficiency_soft_trim",
+      "name": "[Hollow AutoRule 05] Efficiency Trim — -15% CBO Budget When CPL > $10.00",
+      "description": "Softly trims Advantage+ Campaign daily budget by -15% (floored at $30/day, max once every 24h) when 3-day CPL drifts above $10.00 without resetting the learning phase.",
+      "schedule_type": "DAILY",
+      "entity_type": "CAMPAIGN",
+      "time_preset": "LAST_3D",
+      "filters": [
+        { "field": "campaign.name", "operator": "CONTAIN", "value": "[Hollow]" },
+        { "field": "spent", "operator": "GREATER_THAN", "value": 6000 },
+        { "field": "cost_per_offsite_conversion.fb_pixel_lead", "operator": "GREATER_THAN", "value": 1000 }
+      ],
+      "execution_type": "CHANGE_CAMPAIGN_BUDGET",
+      "change_spec": {
+        "amount": -15,
+        "unit": "PERCENTAGE",
+        "limit": 3000
+      },
+      "action_frequency_minutes": 1440,
+      "send_notification": true
+    },
+    {
+      "key": "rule_06_late_attribution_reviver",
+      "name": "[Hollow AutoRule 06] Late-Attribution Winner Reviver — Unpause If 7d CPL <= $8.50",
+      "description": "Automatically unpauses an ad that was paused intraday if delayed 7d_click / 1d_view conversions bring its 7-day CPL under $8.50 with >= 2 conversions.",
+      "schedule_type": "DAILY",
+      "entity_type": "AD",
+      "time_preset": "LAST_7D",
+      "filters": [
+        { "field": "campaign.name", "operator": "CONTAIN", "value": "[Hollow]" },
+        { "field": "effective_status", "operator": "IN", "value": ["PAUSED"] },
+        { "field": "offsite_conversion.fb_pixel_lead", "operator": "GREATER_THAN", "value": 1 },
+        { "field": "cost_per_offsite_conversion.fb_pixel_lead", "operator": "LESS_THAN", "value": 850 }
+      ],
+      "execution_type": "UNPAUSE",
+      "send_notification": true
+    },
+    {
+      "key": "rule_07_daily_spend_circuit_breaker",
+      "name": "[Hollow AutoRule 07] Runaway Spend Circuit Breaker — Pause Campaign > $300 Today",
+      "description": "Hard intraday safety circuit breaker: pauses any Hollow campaign if single-day spend exceeds $300.00.",
+      "schedule_type": "SEMI_HOURLY",
+      "entity_type": "CAMPAIGN",
+      "time_preset": "TODAY",
+      "filters": [
+        { "field": "campaign.name", "operator": "CONTAIN", "value": "[Hollow]" },
+        { "field": "spent", "operator": "GREATER_THAN", "value": 30000 }
+      ],
+      "execution_type": "PAUSE",
+      "send_notification": true
+    }
+  ]
+}

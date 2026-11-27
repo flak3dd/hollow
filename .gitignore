@@ -52,3 +52,9 @@ api.token
 # Offline Cargo vendor cache (regenerable via `cargo vendor`).
 /vendor/
 
+# Meta Ads API credentials and live deployment state.
+docs/marketing/social/meta-ads/.env
+docs/marketing/social/meta-ads/build/deployed_state.json
+docs/marketing/social/meta-ads/build/uploaded_media_cache.json
+
+

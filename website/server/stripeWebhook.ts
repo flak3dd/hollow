@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import type Stripe from "stripe";
 import { processedStripeEvents, purchases, users } from "../drizzle/schema";
 import { getDb } from "./db";
+import { dispatchStripeOrderToMetaCapi } from "./metaCapi";
 import { PRODUCT_KEY, stripeClient } from "./purchase";
 
 /** Exact raw request bytes must be supplied before express.json middleware. */
@@ -26,7 +27,20 @@ export async function stripeWebhook(req: Request, res: Response) {
       const found = await stripeClient().checkout.sessions.list({ payment_intent: payment.id, limit: 1 });
       session = found.data[0];
     }
-    let order: { userId: number; sessionId: string; priceId: string; paymentId: string | null; customerId: string | null } | undefined;
+    let order: {
+      userId: number;
+      sessionId: string;
+      priceId: string;
+      paymentId: string | null;
+      customerId: string | null;
+      licenseStatus: "trialing" | "active";
+      customerEmail: string | null;
+      amountCents: number | null;
+      currency: string | null;
+      fbc: string | null;
+      fbclid: string | null;
+      fbp: string | null;
+    } | undefined;
     if (
       session &&
       session.metadata?.product_key === PRODUCT_KEY &&
@@ -42,13 +56,44 @@ export async function stripeWebhook(req: Request, res: Response) {
       if (!buyer) throw new Error("Purchase buyer not found.");
       const lineItems = await stripeClient().checkout.sessions.listLineItems(session.id, { limit: 10 });
       if (lineItems.data.length !== 1 || lineItems.data[0].price?.id !== priceId || lineItems.data[0].quantity !== 1) throw new Error("Purchase price mismatch.");
-      order = { userId, sessionId: session.id, priceId, paymentId: typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id ?? null, customerId: typeof session.customer === "string" ? session.customer : session.customer?.id ?? null };
+      order = {
+        userId,
+        sessionId: session.id,
+        priceId,
+        paymentId: typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id ?? null,
+        customerId: typeof session.customer === "string" ? session.customer : session.customer?.id ?? null,
+        licenseStatus: session.payment_status === "no_payment_required" ? "trialing" : "active",
+        customerEmail:
+          session.customer_details?.email ??
+          session.customer_email ??
+          session.metadata?.customer_email ??
+          null,
+        amountCents: session.amount_total ?? null,
+        currency: session.currency ?? null,
+        fbc: session.metadata?.fbc ?? null,
+        fbclid: session.metadata?.fbclid ?? null,
+        fbp: session.metadata?.fbp ?? null,
+      };
     }
     // Both records are durable and unique: retries cannot create a second purchase.
     await db.transaction(async tx => {
       await tx.insert(processedStripeEvents).values({ eventId: event.id, eventType: event.type }).onDuplicateKeyUpdate({ set: { eventId: event.id } });
       if (order) await tx.insert(purchases).values({ userId: order.userId, stripeCheckoutSessionId: order.sessionId, stripePriceId: order.priceId, stripePaymentIntentId: order.paymentId, stripeCustomerId: order.customerId, status: "paid", fulfillmentStatus: "pending" }).onDuplicateKeyUpdate({ set: { stripeCheckoutSessionId: order.sessionId } });
     });
+    if (order) {
+      void dispatchStripeOrderToMetaCapi({
+        stripeEventId: event.id,
+        eventCreatedSec: event.created,
+        userId: order.userId,
+        licenseStatus: order.licenseStatus,
+        customerEmail: order.customerEmail,
+        amountCents: order.amountCents,
+        currency: order.currency,
+        fbc: order.fbc,
+        fbclid: order.fbclid,
+        fbp: order.fbp,
+      });
+    }
     // No license or download is issued: delivery is not implemented or approved.
     return res.status(200).json({ received: true });
   } catch (error) {
