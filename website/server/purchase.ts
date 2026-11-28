@@ -36,10 +36,17 @@ function salesSetup() {
   return { price, origin: origin.origin };
 }
 
+export interface CheckoutAttribution {
+  fbc?: string;
+  fbclid?: string;
+  fbp?: string;
+}
+
 export function buildCheckoutSessionParams(
   user: { id: number; email?: string | null; name?: string | null },
   price: string,
-  origin: string
+  origin: string,
+  attribution?: CheckoutAttribution
 ): Stripe.Checkout.SessionCreateParams {
   return {
     mode: "subscription",
@@ -61,6 +68,9 @@ export function buildCheckoutSessionParams(
       price_id: price,
       ...(user.email ? { customer_email: user.email } : {}),
       ...(user.name ? { customer_name: user.name } : {}),
+      ...(attribution?.fbc ? { fbc: attribution.fbc.slice(0, 255) } : {}),
+      ...(attribution?.fbclid ? { fbclid: attribution.fbclid.slice(0, 255) } : {}),
+      ...(attribution?.fbp ? { fbp: attribution.fbp.slice(0, 255) } : {}),
     },
     success_url: `${origin}/orders?checkout=processing`,
     cancel_url: `${origin}/orders?checkout=cancelled`,
@@ -69,15 +79,28 @@ export function buildCheckoutSessionParams(
 
 export const purchaseRouter = router({
   availability: publicProcedure.query(() => ({ available: SALES_RELEASE_READY && process.env.HOLLOW_SALES_ENABLED === "true" && !!process.env.HOLLOW_STRIPE_PRICE_ID && !!process.env.HOLLOW_PUBLIC_ORIGIN })),
-  createCheckout: protectedProcedure.input(z.object({ browserOrigin: z.string().url() })).mutation(async ({ ctx, input }) => {
-    const { price, origin } = salesSetup();
-    if (input.browserOrigin !== origin) throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid checkout origin." });
-    const session = await stripeClient().checkout.sessions.create(
-      buildCheckoutSessionParams(ctx.user, price, origin)
-    );
-    if (!session.url) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Checkout could not be opened." });
-    return { url: session.url };
-  }),
+  createCheckout: protectedProcedure
+    .input(
+      z.object({
+        browserOrigin: z.string().url(),
+        fbclid: z.string().max(255).optional(),
+        fbc: z.string().max(255).optional(),
+        fbp: z.string().max(255).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { price, origin } = salesSetup();
+      if (input.browserOrigin !== origin) throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid checkout origin." });
+      const session = await stripeClient().checkout.sessions.create(
+        buildCheckoutSessionParams(ctx.user, price, origin, {
+          fbclid: input.fbclid,
+          fbc: input.fbc,
+          fbp: input.fbp,
+        })
+      );
+      if (!session.url) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Checkout could not be opened." });
+      return { url: session.url };
+    }),
   history: protectedProcedure.query(async ({ ctx }) => {
     const db = await getDb();
     if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Purchase history is temporarily unavailable." });

@@ -1687,6 +1687,13 @@ struct AgentsView: View {
         ("list_batches", "List fleet batches"),
         ("get_batch", "Read a fleet batch's partition status"),
         ("cancel_batch", "Cancel a running fleet batch"),
+        ("test_proxy", "Run a multi-stage live proxy probe"),
+        ("profile_coherence_audit", "Run the 4-Pillar, 10-Gate Coherence Audit"),
+        ("profile_coherence_fix", "Auto-repair profile coherence & hygiene settings"),
+        ("profile_coherence_history", "List persisted coherence audit history"),
+        ("profile_purge_waf_cookies", "Purge stale WAF clearance cookies selectively"),
+        ("inspect_cookies", "Grade a cookie jar (A–D) before import"),
+        ("set_profile_lifecycle", "Update profile lifecycle state or cooldown"),
     ]
 
     private var toolsList: some View {

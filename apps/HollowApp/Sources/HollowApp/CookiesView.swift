@@ -42,8 +42,12 @@ struct CookiesView: View {
     /// Returns cookie bytes for the chosen format, or `nil` on failure.
     let onExport: (CookieExportFormat) async -> Data?
     var onLaunchAndLoad: (() -> Void)? = nil
+    var inspection: CookieJarInspection? = nil
+    var isGrading: Bool = false
+    var onInspect: ((Data) -> Void)? = nil
 
     @State private var showingFilePicker = false
+    @State private var showingGradePicker = false
     @State private var showingClearConfirm = false
     @State private var searchText = ""
     @State private var showSkipped = false
@@ -159,6 +163,10 @@ struct CookiesView: View {
                     if !isImporting, let result = importResult {
                         importReport(result)
                     }
+
+                    if let inspection {
+                        inspectionReport(inspection)
+                    }
                 }
             }
         }
@@ -213,6 +221,9 @@ struct CookiesView: View {
                 HStack(spacing: 8) {
                     loadButton
                     importButton
+                    if onInspect != nil {
+                        gradeButton
+                    }
                     exportMenu
                     clearButton
                 }
@@ -220,6 +231,9 @@ struct CookiesView: View {
                     HStack(spacing: 8) {
                         loadButton
                         importButton
+                        if onInspect != nil {
+                            gradeButton
+                        }
                     }
                     HStack(spacing: 8) {
                         exportMenu
@@ -229,6 +243,9 @@ struct CookiesView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     loadButton
                     importButton
+                    if onInspect != nil {
+                        gradeButton
+                    }
                     exportMenu
                     clearButton
                 }
@@ -273,6 +290,19 @@ struct CookiesView: View {
         } message: {
             Text("This removes every cookie from the running browser. The browser will lose all logged-in sessions.")
         }
+        .fileImporter(
+            isPresented: $showingGradePicker,
+            allowedContentTypes: [.json, .plainText, .data],
+            allowsMultipleSelection: false
+        ) { result in
+            if case let .success(urls) = result, let url = urls.first {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: url) {
+                    onInspect?(data)
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -306,6 +336,17 @@ struct CookiesView: View {
         .buttonStyle(SlabButtonStyle(tint: Palette.accent))
         // A stopped profile stages the file for its next launch.
         .disabled(isImporting)
+    }
+
+    private var gradeButton: some View {
+        Button {
+            showingGradePicker = true
+        } label: {
+            Label(isGrading ? "Grading…" : "Grade jar…", systemImage: "checkmark.seal")
+        }
+        .buttonStyle(SlabButtonStyle(tint: Palette.live))
+        .disabled(isGrading || isImporting)
+        .help("Inspect a Netscape or JSON cookie file before import (checks expiry, WAF tokens & TTL bursts)")
     }
 
     private var exportMenu: some View {
@@ -437,6 +478,55 @@ struct CookiesView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(Palette.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    private func inspectionReport(_ info: CookieJarInspection) -> some View {
+        let tint: Color = switch info.grade {
+        case "A": Palette.live
+        case "B": Palette.accent
+        case "C": Palette.starting
+        default: Palette.failed
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("GRADE \(info.grade)")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(tint.opacity(0.16), in: Capsule())
+                    .foregroundStyle(tint)
+                Text(String(format: "%.1f / 100 · %@ · %d valid (%d domains)", info.score, info.format.uppercased(), info.validCookies, info.distinctDomains))
+                    .font(Typo.small.weight(.medium))
+                    .foregroundStyle(Palette.text)
+                Spacer()
+                if let clean = info.sanitizedNetscape, !clean.isEmpty,
+                   (info.expiredCount > 0 || !info.wafTokens.isEmpty) {
+                    Button {
+                        onImport(Data(clean.utf8))
+                    } label: {
+                        Label("Import Clean (Strip WAF & Expired)", systemImage: "sparkles")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+                    .disabled(isImporting)
+                }
+            }
+            Text("\(info.persistentCookieCount) persistent · \(info.sessionCookieCount) session · \(info.expiredCount) expired · \(info.wafTokens.count) WAF clearance")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+            ForEach(info.warnings, id: \.self) { warning in
+                Text("• \(warning)")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.starting)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Palette.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(tint.opacity(0.3), lineWidth: 1)
+        )
     }
 
     private var loading: some View {

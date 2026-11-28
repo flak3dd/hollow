@@ -175,9 +175,11 @@ struct FingerprintView: View {
     var isFixingCoherence: Bool = false
     var lastCoherenceFix: CoherenceFixResult? = nil
     var isPurgingWaf: Bool = false
+    var history: [MatrixRunRow] = []
     var onAuditCoherence: (() -> Void)? = nil
     var onFixCoherence: (() -> Void)? = nil
     var onPurgeWafTokens: (() -> Void)? = nil
+    var onLoadHistory: (() -> Void)? = nil
 
     @State private var showAllChecks = false
     @State private var showAllGates = false
@@ -225,6 +227,9 @@ struct FingerprintView: View {
             Card {
                 checklist
             }
+        }
+        .task(id: profileId) {
+            onLoadHistory?()
         }
         .onChange(of: profileId) { _, _ in
             showAllChecks = false
@@ -409,6 +414,41 @@ struct FingerprintView: View {
                             }
                             .padding(.top, 4)
                         }
+                    }
+
+                    if !history.isEmpty {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Recent persisted audits (\(min(history.count, 5)))")
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(Palette.textDim)
+                            ForEach(Array(history.prefix(5))) { row in
+                                let rowTint: Color = switch row.band {
+                                case "ready": Palette.live
+                                case "caution": Palette.starting
+                                default: Palette.failed
+                                }
+                                HStack(spacing: 8) {
+                                    Text(String(format: "%.1f", row.score))
+                                        .font(Typo.monoSmall.weight(.bold))
+                                        .foregroundStyle(rowTint)
+                                        .frame(width: 40, alignment: .leading)
+                                    Text(row.mode.uppercased())
+                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Palette.inset, in: Capsule())
+                                        .foregroundStyle(Palette.textDim)
+                                    Text("G×\(String(format: "%.2f", row.gateMultiplier))")
+                                        .font(Typo.monoSmall)
+                                        .foregroundStyle(Palette.textFaint)
+                                    Spacer()
+                                    Text(String(row.createdAt.prefix(19)).replacingOccurrences(of: "T", with: " "))
+                                        .font(Typo.monoSmall)
+                                        .foregroundStyle(Palette.textFaint)
+                                }
+                            }
+                        }
+                        .padding(.top, 4)
                     }
                 }
             }

@@ -222,6 +222,52 @@ impl CdpClient {
         }
     }
 
+    /// Scrolls with optional human-cadence inertia wheel bursts.
+    pub async fn scroll_with_realism(
+        &self,
+        target: ScrollTarget,
+        loc: Option<&Locator>,
+        dx: f64,
+        dy: f64,
+        realism: crate::page::InputRealism,
+    ) -> Result<()> {
+        match realism {
+            crate::page::InputRealism::Instant => self.scroll(target, loc, dx, dy).await,
+            crate::page::InputRealism::NaturalSeeded { seed } => {
+                // Split into 5 ease-out inertia steps with subtle seeded variance.
+                const WEIGHTS: [f64; 5] = [0.30, 0.26, 0.20, 0.14, 0.10];
+                let mut rng = seed ^ (dx.to_bits() ^ dy.to_bits().rotate_left(17));
+                let mut next_u64 = || -> u64 {
+                    rng = rng
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    rng
+                };
+                let mut rem_x = dx;
+                let mut rem_y = dy;
+                for (i, w) in WEIGHTS.iter().enumerate() {
+                    let (sx, sy) = if i + 1 == WEIGHTS.len() {
+                        (rem_x, rem_y)
+                    } else {
+                        let jitter =
+                            0.94 + ((next_u64() >> 40) as f64 / (1u64 << 24) as f64) * 0.12;
+                        let step_x = (dx * w * jitter).round();
+                        let step_y = (dy * w * jitter).round();
+                        rem_x -= step_x;
+                        rem_y -= step_y;
+                        (step_x, step_y)
+                    };
+                    self.scroll(target, loc, sx, sy).await?;
+                    if i + 1 < WEIGHTS.len() {
+                        let pause_ms = 12 + (next_u64() % 15);
+                        tokio::time::sleep(std::time::Duration::from_millis(pause_ms)).await;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// Scrolls to the top or bottom of the page.
     pub async fn scroll_to_edge(&self, bottom: bool) -> Result<()> {
         let expr = if bottom {

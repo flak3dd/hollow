@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import Stripe from "stripe";
 import { buildCheckoutSessionParams, PRODUCT_KEY, purchaseRouter, SALES_RELEASE_READY } from "./purchase";
+import { isWellFormedLicenseKey, maskLicenseKey, mintLicenseKey } from "./license";
 import { stripeWebhook } from "./stripeWebhook";
 import type { TrpcContext } from "./_core/context";
 import type { Request, Response } from "express";
@@ -35,6 +36,13 @@ describe("purchase launch gate", () => {
       price_id: "price_test_monthly",
     });
     expect("trial_period_days" in params).toBe(false);
+  });
+  it("mints and validates hlw_lic_ license keys cleanly", () => {
+    const key = mintLicenseKey();
+    expect(key.startsWith("hlw_lic_")).toBe(true);
+    expect(isWellFormedLicenseKey(key)).toBe(true);
+    expect(isWellFormedLicenseKey("invalid_key")).toBe(false);
+    expect(maskLicenseKey(key)).toContain("••••••••");
   });
 });
 

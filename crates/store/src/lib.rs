@@ -13,6 +13,7 @@ use time::OffsetDateTime;
 mod automation;
 mod cookies;
 mod crypto;
+mod diagnostics;
 mod identity;
 mod keys;
 mod proxy;
@@ -26,6 +27,11 @@ pub use automation::{
 };
 pub use cookies::{CookieStagingStore, StagedCookieImport};
 pub use crypto::{CryptoError, MasterKey, SecretBox};
+pub use diagnostics::{
+    get_proxy_probe, list_matrix_runs, list_proxy_probes, record_matrix_run, record_velocity_event,
+    summarize_profile_velocity, upsert_proxy_probe, MatrixRunRow, ProfileVelocitySummary,
+    StoredProxyProbeRow,
+};
 pub use identity::IdentityStore;
 pub use keys::{
     default_key_sources, resolve_key, resolve_key_with_source, EnvKeySource, FileKeySource,
@@ -682,7 +688,67 @@ const MIGRATIONS: &[Migration] = &[
     Migration::sql_only(7, "proxy_required", V7_PROXY_REQUIRED),
     Migration::sql_only(8, "automation_expansion", V8_AUTOMATION_EXPANSION),
     Migration::sql_only(9, "automation_schedules", V9_AUTOMATION_SCHEDULES),
+    Migration::sql_only(
+        10,
+        "diagnostics_and_lifecycle",
+        V10_DIAGNOSTICS_AND_LIFECYCLE,
+    ),
 ];
+
+const V10_DIAGNOSTICS_AND_LIFECYCLE: &str = r#"
+ALTER TABLE profiles ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'quarantined';
+ALTER TABLE profiles ADD COLUMN cooldown_until TEXT;
+
+CREATE TABLE IF NOT EXISTS matrix_runs (
+    id              TEXT PRIMARY KEY NOT NULL,
+    profile_id      TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    mode            TEXT NOT NULL,
+    score           REAL NOT NULL,
+    band            TEXT NOT NULL,
+    l1              REAL NOT NULL,
+    l2              REAL NOT NULL,
+    l3              REAL NOT NULL,
+    l4              REAL NOT NULL,
+    gate_multiplier REAL NOT NULL,
+    card_term       REAL NOT NULL,
+    short_report    TEXT NOT NULL,
+    report_json     TEXT NOT NULL,
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_matrix_runs_profile_created
+    ON matrix_runs(profile_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS proxy_probes (
+    proxy_id       TEXT PRIMARY KEY NOT NULL,
+    tested_at      TEXT NOT NULL,
+    ok             INTEGER NOT NULL,
+    stage          TEXT NOT NULL,
+    tcp_ms         INTEGER,
+    total_ms       INTEGER NOT NULL,
+    egress_ip      TEXT,
+    egress_country TEXT,
+    egress_city    TEXT,
+    egress_asn     TEXT,
+    ip_class       TEXT,
+    message        TEXT NOT NULL,
+    report_json    TEXT NOT NULL,
+    FOREIGN KEY (proxy_id) REFERENCES proxies(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS profile_velocity_events (
+    id         TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    outcome    TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_profile_velocity_profile_created
+    ON profile_velocity_events(profile_id, created_at DESC);
+"#;
 
 /// Recurring schedule rows. The full [`crate::automation::ScheduleSpec`] is
 /// kept as JSON in one column rather than flattened: a schedule is read and
@@ -809,8 +875,9 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
         "INSERT INTO profiles (id, name, identity_id, proxy_id, color,
                                max_width, max_height, min_width, min_height,
                                observed_egress_ip, created_at, updated_at,
-                               browser_settings, proxy_required)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+                               browser_settings, proxy_required,
+                               lifecycle_state, cooldown_until)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
          ON CONFLICT(id) DO UPDATE SET
              name=excluded.name, identity_id=excluded.identity_id,
              proxy_id=excluded.proxy_id,
@@ -820,6 +887,8 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
              observed_egress_ip=excluded.observed_egress_ip,
              browser_settings=excluded.browser_settings,
              proxy_required=excluded.proxy_required,
+             lifecycle_state=excluded.lifecycle_state,
+             cooldown_until=excluded.cooldown_until,
              updated_at=excluded.updated_at",
         params![
             p.id.to_string(),
@@ -839,6 +908,8 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
             // definition of what a setting means.
             serde_json::to_string(&p.settings).unwrap_or_else(|_| "{}".to_string()),
             i64::from(p.proxy_required),
+            p.lifecycle_state.as_str(),
+            p.cooldown_until,
         ],
     )?;
     Ok(())
@@ -859,7 +930,7 @@ pub fn get_profile(conn: &Connection, id: &ProfileId) -> Result<Profile, StoreEr
         "SELECT id, name, identity_id, proxy_id, color,
                 max_width, max_height, min_width, min_height,
                 observed_egress_ip, created_at, updated_at, browser_settings,
-                proxy_required
+                proxy_required, lifecycle_state, cooldown_until
          FROM profiles WHERE id = ?1",
     )?;
     let row = stmt
@@ -887,7 +958,7 @@ pub fn list_profiles(conn: &Connection) -> Result<Vec<Profile>, StoreError> {
         "SELECT id, name, identity_id, proxy_id, color,
                 max_width, max_height, min_width, min_height,
                 observed_egress_ip, created_at, updated_at, browser_settings,
-                proxy_required
+                proxy_required, lifecycle_state, cooldown_until
          FROM profiles ORDER BY name COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([], row_to_profile)?;
@@ -948,6 +1019,10 @@ fn row_to_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
         },
         settings: parse_settings(&row.get::<_, String>(12)?)?,
         observed_egress_ip: row.get(9)?,
+        lifecycle_state: hollow_core::ProfileLifecycleState::from_str_lossy(
+            &row.get::<_, String>(14)?,
+        ),
+        cooldown_until: row.get(15)?,
         created_at: parse_ts(&row.get::<_, String>(10)?),
         updated_at: parse_ts(&row.get::<_, String>(11)?),
     })

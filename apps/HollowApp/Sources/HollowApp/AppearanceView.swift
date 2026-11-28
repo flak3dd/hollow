@@ -11,6 +11,14 @@ struct AppearanceView: View {
     @Bindable var model: AppModel
     @State private var draft: Skin = .default
     @State private var loaded = false
+    @State private var pinnedEngine: String?
+    @State private var localCfT: (bundle: URL, version: String)?
+    @State private var installingEngine = false
+
+    init(model: AppModel, initialPinnedEngine: String? = nil) {
+        self.model = model
+        self._pinnedEngine = State(initialValue: initialPinnedEngine)
+    }
 
     var body: some View {
         ScrollView {
@@ -72,6 +80,8 @@ struct AppearanceView: View {
 
                 preview
 
+                themedEngineCard
+
                 VStack(alignment: .leading, spacing: 10) {
                     SectionLabel(text: "How it applies")
                     Card {
@@ -93,12 +103,115 @@ struct AppearanceView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear {
+            refreshEngineState()
+        }
         .task(id: model.skin) {
             // Seed from the server, but not on every keystroke: the draft is the
             // user's, and Apply is what writes it.
             guard loaded || model.serverState.isRunning else { return }
             draft = model.skin
             loaded = true
+        }
+    }
+
+    private var themedEngineCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Themed browser engine")
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .center, spacing: 8) {
+                        StatusDot(
+                            color: pinnedEngine != nil ? Palette.accent : Palette.starting,
+                            size: 8,
+                            glow: pinnedEngine != nil
+                        )
+                        if let version = pinnedEngine {
+                            Text("Pinned Chrome for Testing \(version)")
+                                .font(Typo.value)
+                                .foregroundStyle(Palette.text)
+                        } else {
+                            Text("No vendored engine pinned")
+                                .font(Typo.value)
+                                .foregroundStyle(Palette.text)
+                        }
+                    }
+
+                    Text("Google Chrome 137+ ignores --load-extension on branded builds. Pinning Chrome for Testing under \(model.server.dataRoot.appendingPathComponent("engines").path) enables themed browser launches.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 9) {
+                        if let local = localCfT, pinnedEngine != local.version {
+                            Button(installingEngine ? "Pinning…" : "Pin installed Chrome for Testing (\(local.version))") {
+                                pinLocalEngine(local)
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                            .disabled(installingEngine)
+                        }
+
+                        Button(installingEngine ? "Installing…" : (pinnedEngine == nil ? "Download Chrome for Testing" : "Update Chrome for Testing")) {
+                            downloadEngine()
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: pinnedEngine == nil && localCfT == nil))
+                        .disabled(installingEngine)
+
+                        Button("Reveal engines folder") {
+                            ThemedEngineInstaller.revealEnginesFolder(in: model.server.dataRoot)
+                        }
+                        .buttonStyle(SlabButtonStyle())
+                    }
+                }
+            }
+        }
+    }
+
+    private func refreshEngineState() {
+        pinnedEngine = ThemedEngineInstaller.pinnedVersion(in: model.server.dataRoot)
+        localCfT = ThemedEngineInstaller.localChromeForTestingBundle()
+    }
+
+    private func pinLocalEngine(_ local: (bundle: URL, version: String)) {
+        installingEngine = true
+        let root = model.server.dataRoot
+        Task {
+            defer {
+                installingEngine = false
+                refreshEngineState()
+            }
+            do {
+                let version = try await Task.detached(priority: .userInitiated) {
+                    try ThemedEngineInstaller.installBundle(local.bundle, version: local.version, into: root)
+                }.value
+                model.banner = Banner(
+                    level: .success,
+                    text: "Pinned Chrome for Testing \(version). Stop any running profile and click Launch themed."
+                )
+            } catch {
+                model.banner = Banner(level: .failure, text: error.localizedDescription)
+            }
+        }
+    }
+
+    private func downloadEngine() {
+        installingEngine = true
+        let root = model.server.dataRoot
+        Task {
+            defer {
+                installingEngine = false
+                refreshEngineState()
+            }
+            do {
+                let version = try await ThemedEngineInstaller.downloadAndInstallLatest(into: root)
+                model.banner = Banner(
+                    level: .success,
+                    text: "Downloaded and pinned Chrome for Testing \(version). Stop any running profile and click Launch themed."
+                )
+            } catch {
+                model.banner = Banner(level: .failure, text: error.localizedDescription)
+            }
         }
     }
 

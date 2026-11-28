@@ -34,6 +34,7 @@
 
 pub mod error;
 pub mod geo;
+pub mod ip_class;
 pub mod local;
 pub mod manager;
 pub mod probe;
@@ -41,7 +42,10 @@ pub mod socks5;
 pub mod upstream;
 
 pub use error::ProxyError;
-pub use geo::{check, resolve, verify, Egress, Expectations};
+pub use geo::{check, resolve, verify, Egress, Expectations, WireTelemetry};
+pub use ip_class::{
+    classify_builtin, classify_egress, classify_with_override_file, IpClass, IpClassification,
+};
 pub use local::{start, LocalEndpoint};
 pub use manager::{ProxyHandle, ProxyManager, StartOptions};
 pub use probe::{test_proxy, test_proxy_with_geo_url, ProxyTestReport};

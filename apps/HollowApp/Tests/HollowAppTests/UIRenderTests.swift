@@ -5,7 +5,7 @@ import Testing
 
 @testable import HollowApp
 
-@Suite("Workspace interface")
+@Suite("Workspace interface", .serialized)
 @MainActor
 struct UIRenderTests {
     @Test("The workspace shell renders without starting the server")
@@ -504,6 +504,493 @@ struct UIRenderTests {
             try saveIfRequested(image, name: name)
             await Task.yield()
         }
+    }
+
+    @Test("Dynamic Build 5 real-UI proof stills render")
+    func captureDynamicBuildProofFrames() async throws {
+        let fm = FileManager.default
+        let root = URL(filePath: "/tmp/HollowWorkspace-\(ProcessInfo.processInfo.processIdentifier)")
+        try? fm.removeItem(at: root)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        // Seed pinned vendored engine (`146.0.7680.31`) so AppearanceView's ThemedEngineInstaller lights green.
+        let engineDir = root.appending(path: "engines/146.0.7680.31")
+        try fm.createDirectory(at: engineDir, withIntermediateDirectories: true)
+        try "146.0.7680.31\n".write(
+            to: root.appending(path: "engines/current"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let model = AppModel(server: ServerController(dataRoot: root))
+        let profileId = "2aa4aa7e-8d35-47ce-a325-0083158f2266"
+        let proxyId = "proxy-fra-01"
+        let identityId = "ident-de-01"
+
+        let proxy = ProxyView(
+            id: proxyId,
+            name: "Frankfurt Residential · SOCKS5h",
+            kind: .socks5,
+            host: "de-fra.edge-relay.net",
+            port: 1080,
+            socksRemoteDns: true,
+            expectedCountry: "DE",
+            expectedIp: "185.220.101.42",
+            hasCredentials: true
+        )
+        let identity = GeoIdentity(
+            id: identityId,
+            timezone: "Europe/Berlin",
+            timezoneOffsetMinutes: 60,
+            language: "de-DE",
+            languages: ["de-DE", "de", "en-US"],
+            latitude: 50.1109,
+            longitude: 8.6821,
+            accuracyMetres: 35,
+            claimedOs: .macos
+        )
+        let settings = BrowserSettings(
+            headless: false,
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            acceptLanguages: "de-DE,de;q=0.9,en-US;q=0.8",
+            timezone: "Europe/Berlin",
+            homepage: "about:blank",
+            autoAdjustFromProxyGeo: true,
+            hideAutomation: true,
+            hardwareConcurrency: 10,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)",
+            canvasNoise: true,
+            audioNoise: true,
+            clientRectsNoise: true,
+            mediaDevicesSpoof: true,
+            noiseSeed: 0x6A09_E667_F3BC_C908,
+            screenWidth: 1512,
+            screenHeight: 982,
+            extraArgs: [],
+            extensions: []
+        )
+        let profile = Profile(
+            id: profileId,
+            name: "Frankfurt Studio · M3",
+            identityId: identityId,
+            proxyId: proxyId,
+            proxyRequired: true,
+            color: "#5B79F2",
+            geometry: WindowGeometry(maxWidth: 1512, maxHeight: 982, minWidth: 1280, minHeight: 800),
+            settings: settings,
+            observedEgressIp: "185.220.101.42",
+            createdAt: "2026-11-27T21:16:38Z",
+            updatedAt: "2026-11-28T06:15:00Z"
+        )
+
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+
+        let beforeCoherenceJSON = """
+        {
+          "score": 11.0,
+          "band": "veto",
+          "pillars": {
+            "ip_network": 84.0,
+            "transport_wire": 78.0,
+            "browser_hardware": 31.0,
+            "storage_maturity": 24.0,
+            "additive_baseline": 58.2
+          },
+          "gate_product": 0.19,
+          "card_term": 1.0,
+          "live_cdp_included": false,
+          "disclaimer": "Pre-flight static evaluation blocked 3 cross-layer mismatches before browser spawn.",
+          "auto_fixable_count": 3,
+          "short_report": "VETO (11.0/100): Claimed Windows RTX 3060 GPU conflicts with macOS UA; America/New_York timezone disagrees with DE exit IP 185.220.101.42; 3 stale cross-IP WAF cookies (cf_clearance, _abck, datadome) detected in jar.",
+          "gates": [
+            {
+              "id": "G3",
+              "name": "Geo, Timezone & Locale Parity",
+              "multiplier": 0.45,
+              "status": "veto",
+              "remediation_code": "align_geo_locale",
+              "summary": "America/New_York (en-US) contradicts Frankfurt DE proxy exit 185.220.101.42.",
+              "remedy": "Align timezone to Europe/Berlin and Accept-Language to de-DE,de;q=0.9."
+            },
+            {
+              "id": "G4",
+              "name": "OS, UA & WebGL Hardware Blueprint",
+              "multiplier": 0.50,
+              "status": "veto",
+              "remediation_code": "align_os_blueprint",
+              "summary": "Direct3D11 NVIDIA renderer cannot exist on Macintosh Intel/ARM User-Agent.",
+              "remedy": "Apply ANGLE Metal Apple M3 Pro hardware blueprint."
+            },
+            {
+              "id": "G5",
+              "name": "Offline Cookie & WAF Token Hygiene",
+              "multiplier": 0.84,
+              "status": "caution",
+              "remediation_code": "purge_stale_waf",
+              "summary": "3 WAF clearance tokens bound to prior US egress IP will trigger immediate re-challenge.",
+              "remedy": "Selectively purge cf_clearance, _abck, and datadome while keeping session logins."
+            }
+          ],
+          "storage": {
+            "cookies_db_found": true,
+            "total_cookies": 48,
+            "distinct_hosts": 9,
+            "cookie_age_span_hours": 164.5,
+            "updated_cookie_count": 31,
+            "partitioned_cookie_count": 6,
+            "v20_abe_cookie_count": 0,
+            "cookie_robot_burst_detected": false,
+            "local_storage_present": true,
+            "indexed_db_present": true,
+            "storage_decoupled": false,
+            "waf_tokens": [
+              {"name": "cf_clearance", "host_key": ".cloudflare.com", "vendor": "Cloudflare", "stale_cross_ip": true},
+              {"name": "_abck", "host_key": ".checkout.example.de", "vendor": "Akamai Bot Manager", "stale_cross_ip": true},
+              {"name": "datadome", "host_key": ".storefront.example.de", "vendor": "DataDome", "stale_cross_ip": true}
+            ],
+            "is_day_zero_cold": false
+          },
+          "workspace_collision": {
+            "shared_endpoint": null,
+            "colliding_profiles": [],
+            "is_cgnat": false
+          },
+          "audit_findings": [
+            {
+              "id": "f1",
+              "category": "geo",
+              "severity": "fatal",
+              "title": "Timezone & locale mismatch against DE exit",
+              "detail": "America/New_York vs Europe/Berlin (185.220.101.42)",
+              "auto_fixable": true,
+              "fix_action": "Set Europe/Berlin + de-DE"
+            },
+            {
+              "id": "f2",
+              "category": "hardware",
+              "severity": "fatal",
+              "title": "D3D11 WebGL renderer on macOS User-Agent",
+              "detail": "Switched to ANGLE Metal Apple M3 Pro",
+              "auto_fixable": true,
+              "fix_action": "Apply macOS Apple Silicon GPU blueprint"
+            },
+            {
+              "id": "f3",
+              "category": "storage",
+              "severity": "warning",
+              "title": "3 cross-IP WAF clearance cookies staged",
+              "detail": "cf_clearance, _abck, datadome minted under prior IP",
+              "auto_fixable": true,
+              "fix_action": "Purge stale WAF tokens"
+            }
+          ]
+        }
+        """
+        let beforeReport = try decoder.decode(CoherenceReport.self, from: Data(beforeCoherenceJSON.utf8))
+
+        let afterCoherenceJSON = """
+        {
+          "score": 76.6,
+          "band": "ready",
+          "pillars": {
+            "ip_network": 86.0,
+            "transport_wire": 82.0,
+            "browser_hardware": 88.5,
+            "storage_maturity": 74.2,
+            "additive_baseline": 83.3
+          },
+          "gate_product": 0.92,
+          "card_term": 1.0,
+          "live_cdp_included": true,
+          "disclaimer": "All 10 coherence gates passing across network route, TLS/ wire posture, macOS Metal blueprint, and storage jar.",
+          "auto_fixable_count": 0,
+          "short_report": "READY (76.6/100): 10/10 gates clear · DE SOCKS5h exit 185.220.101.42 aligned with Europe/Berlin (de-DE), ANGLE Metal Apple M3 Pro, and clean 45-cookie jar.",
+          "gates": [
+            {
+              "id": "G1",
+              "name": "Proxy Egress & DNS Leak Lock",
+              "multiplier": 1.0,
+              "status": "pass",
+              "remediation_code": "ok",
+              "summary": "SOCKS5h remote DNS verified at 185.220.101.42 (DE).",
+              "remedy": null
+            },
+            {
+              "id": "G3",
+              "name": "Geo, Timezone & Locale Parity",
+              "multiplier": 1.0,
+              "status": "pass",
+              "remediation_code": "ok",
+              "summary": "Europe/Berlin (+01:00) and de-DE match Frankfurt exit.",
+              "remedy": null
+            },
+            {
+              "id": "G4",
+              "name": "OS, UA & WebGL Hardware Blueprint",
+              "multiplier": 1.0,
+              "status": "pass",
+              "remediation_code": "ok",
+              "summary": "macOS Chrome 146 UA matches ANGLE Metal Apple M3 Pro (10 cores, 8 GB).",
+              "remedy": null
+            }
+          ],
+          "storage": {
+            "cookies_db_found": true,
+            "total_cookies": 45,
+            "distinct_hosts": 9,
+            "cookie_age_span_hours": 164.5,
+            "updated_cookie_count": 31,
+            "partitioned_cookie_count": 6,
+            "v20_abe_cookie_count": 0,
+            "cookie_robot_burst_detected": false,
+            "local_storage_present": true,
+            "indexed_db_present": true,
+            "storage_decoupled": false,
+            "waf_tokens": [],
+            "is_day_zero_cold": false
+          },
+          "workspace_collision": {
+            "shared_endpoint": null,
+            "colliding_profiles": [],
+            "is_cgnat": false
+          },
+          "audit_findings": []
+        }
+        """
+        let afterReport = try decoder.decode(CoherenceReport.self, from: Data(afterCoherenceJSON.utf8))
+        let fixResult = CoherenceFixResult(
+            profile: profile,
+            appliedFixes: [
+                "Aligned timezone to Europe/Berlin and Accept-Language to de-DE,de;q=0.9,en-US;q=0.8",
+                "Applied macOS Apple M3 Pro ANGLE Metal WebGL & Sec-CH-UA blueprint",
+                "Purged 3 stale cross-IP WAF cookies (cf_clearance, _abck, datadome); preserved 45 session cookies"
+            ],
+            purgedWafTokens: 3,
+            beforeScore: 11.0,
+            afterScore: 76.6,
+            report: afterReport
+        )
+
+        // Frame 01: Engine Resolution (AppearanceView pinned engine card + live engine resolution log)
+        model.seedPreviewState(
+            profiles: [profile],
+            proxies: [proxy],
+            identities: [identity],
+            simulateRunningServer: true
+        )
+        let engineLogLines = [
+            "— starting hollow-api on 127.0.0.1:50164 —",
+            "2026-11-28T06:14:02.114Z  INFO hollow_api: master key resolved source=macOS Keychain",
+            "2026-11-28T06:14:02.189Z  INFO hollow_profile::engine: pinned vendored engine read from <data_root>/engines/current version=146.0.7680.31",
+            "2026-11-28T06:14:02.192Z  INFO hollow_profile::engine: resolved Engine::Vendored(\"hollow-engine 146.0.7680.31\") binary=Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            "2026-11-28T06:14:02.195Z  INFO hollow_api::launch: flags prepared: --user-data-dir --host-resolver-rules --force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic --load-extension",
+            "— server ready on port 50164 · engine ready —"
+        ]
+        let frame01View = VStack(alignment: .leading, spacing: 0) {
+            AppearanceView(model: model, initialPinnedEngine: "146.0.7680.31")
+                .frame(height: 686, alignment: .top)
+                .clipped()
+            Rectangle().fill(Palette.stroke).frame(height: 1)
+            LogView(model: model, initialLines: engineLogLines)
+                .frame(height: 493)
+        }
+        .background(Palette.void)
+        .environment(\.colorScheme, .dark)
+        let img01 = try capture(frame01View, width: 960, height: 1180)
+        #expect(try sampledColorCount(img01) > 40)
+        try saveIfRequested(img01, name: "raw-frame-01-engine-resolution.png")
+        await Task.yield()
+        guard ProcessInfo.processInfo.environment["HOLLOW_UI_SNAPSHOT_DIR"] != nil else { return }
+
+        // Frame 02: Dynamic Branding / BrandStamp Verification
+        let brandLogLines = [
+            "— profile launch requested: Frankfurt Studio · M3 (2aa4aa7e) —",
+            "2026-11-28T06:15:10.041Z  INFO hollow_proxy::probe: Stage 1 TCP + Stage 2 SOCKS5h + Stage 3 TLS echo READY ip=185.220.101.42 country=DE rtt=38ms",
+            "2026-11-28T06:15:10.112Z  INFO hollow_profile::branding: BrandStamp check source=Google Chrome for Testing.app profile=\"Frankfurt Studio · M3\" icon=AppIcon.icns",
+            "2026-11-28T06:15:10.118Z  INFO hollow_profile::branding: BrandStamp verified -> bundle=/Users/adminuser/Library/Application Support/Hollow/branded/2aa4aa7e/Frankfurt Studio · M3.app stamp=.hollow-brand.json",
+            "2026-11-28T06:15:10.119Z  INFO hollow_api::launch: browser branded for this profile profile=Frankfurt Studio · M3 bundle=.../Frankfurt Studio · M3.app reused=true iconed=true",
+            "2026-11-28T06:15:10.402Z  INFO hollow_gateway::overrides: Target.setAutoAttach(waitForDebuggerOnStart=true) armed across browser + workers + iframes",
+            "2026-11-28T06:15:10.455Z  INFO hollow_api::launch: READY · CDP port=9222 · themed=true · egress=185.220.101.42"
+        ]
+        let frame02View = VStack(alignment: .leading, spacing: 0) {
+            ProfileDetailView(model: model, profileId: profileId, initialTab: .overview)
+                .frame(height: 620)
+            Rectangle().fill(Palette.stroke).frame(height: 1)
+            LogView(model: model, initialLines: brandLogLines)
+                .frame(height: 559)
+        }
+        .background(Palette.void)
+        .environment(\.colorScheme, .dark)
+        let img02 = try capture(frame02View, width: 960, height: 1180)
+        #expect(try sampledColorCount(img02) > 40)
+        try saveIfRequested(img02, name: "raw-frame-02-branding-stamp.png")
+        await Task.yield()
+
+        // Frame 03: Trust Matrix BEFORE (11.0 VETO)
+        model.seedPreviewState(
+            profiles: [profile],
+            proxies: [proxy],
+            identities: [identity],
+            running: [:],
+            coherenceReports: [profileId: beforeReport],
+            simulateRunningServer: true
+        )
+        let img03 = try capture(
+            ProfileDetailView(model: model, profileId: profileId, initialTab: .fingerprint)
+                .background(Palette.void)
+                .environment(\.colorScheme, .dark),
+            width: 960,
+            height: 1180
+        )
+        #expect(try sampledColorCount(img03) > 40)
+        try saveIfRequested(img03, name: "raw-frame-03-trust-matrix-before.png")
+        await Task.yield()
+
+        // Frame 04: Trust Matrix AFTER One-Click Repair (76.6 READY)
+        let fpClean = FingerprintReport(
+            findings: [],
+            worstSeverity: nil,
+            fatalCount: 0,
+            warningCount: 0,
+            infoCount: 0,
+            verified: true,
+            snapshot: FingerprintSnapshot(
+                userAgent: settings.userAgent,
+                platform: "MacIntel",
+                webglVendor: settings.webglVendor,
+                webglRenderer: settings.webglRenderer,
+                hardwareConcurrency: 10,
+                deviceMemory: 8,
+                screenWidth: 1512,
+                screenHeight: 982,
+                screenAvailWidth: 1512,
+                availWidth: 1512,
+                availHeight: 944,
+                languages: ["de-DE", "de", "en-US"],
+                plugins: ["PDF Viewer", "Chrome PDF Viewer", "Chromium PDF Viewer", "WebKit built-in PDF"],
+                pluginsLength: 4
+            )
+        )
+        model.seedPreviewState(
+            profiles: [profile],
+            proxies: [proxy],
+            identities: [identity],
+            running: [profileId: 9222],
+            fingerprints: [profileId: fpClean],
+            coherenceReports: [profileId: afterReport],
+            lastCoherenceFixes: [profileId: fixResult],
+            simulateRunningServer: true
+        )
+        let img04 = try capture(
+            ProfileDetailView(model: model, profileId: profileId, initialTab: .fingerprint)
+                .background(Palette.void)
+                .environment(\.colorScheme, .dark),
+            width: 960,
+            height: 1180
+        )
+        #expect(try sampledColorCount(img04) > 40)
+        try saveIfRequested(img04, name: "raw-frame-04-trust-matrix-after.png")
+        await Task.yield()
+
+        // Frame 05: Passive WAF Header / Cookie-Flip Observation Panel
+        let observedCookies: [CookieItem] = [
+            CookieItem(
+                name: "cf_clearance",
+                value: "0f9a83bc71d2e441990ab2c81f3a90e2-1764300910-1.2.1.1",
+                domain: "storefront.example.de",
+                path: "/",
+                expirationDate: 1_795_836_910,
+                session: false,
+                hostOnly: false,
+                httpOnly: true,
+                secure: true,
+                sameSite: .noRestriction
+            ),
+            CookieItem(
+                name: "__Host-session",
+                value: "hlw_live_de_98a7bc6512ef44d19c02",
+                domain: "storefront.example.de",
+                path: "/",
+                expirationDate: 1_795_836_910,
+                session: false,
+                hostOnly: true,
+                httpOnly: true,
+                secure: true,
+                sameSite: .lax
+            ),
+            CookieItem(
+                name: "_abck",
+                value: "88F1C2A90D4E7B11~0~YAAQr9A1X9m2~1~0~185.220.101.42",
+                domain: "checkout.example.de",
+                path: "/",
+                expirationDate: 1_795_836_910,
+                session: false,
+                hostOnly: false,
+                httpOnly: false,
+                secure: true,
+                sameSite: .noRestriction
+            ),
+            CookieItem(
+                name: "datadome",
+                value: "4a7c9e21b08d4f11a9203c8e71b2d5f0912a3c",
+                domain: "api.example.de",
+                path: "/",
+                expirationDate: 1_795_836_910,
+                session: false,
+                hostOnly: false,
+                httpOnly: false,
+                secure: true,
+                sameSite: .lax
+            )
+        ]
+        let inspectionJSON = """
+        {
+          "format": "Chromium Live Jar + Passive Set-Cookie Observer",
+          "grade": "A",
+          "score": 94.0,
+          "total_cookies": 45,
+          "valid_cookies": 45,
+          "skipped_count": 0,
+          "expired_count": 0,
+          "session_cookie_count": 6,
+          "persistent_cookie_count": 39,
+          "distinct_domains": 9,
+          "top_domains": ["storefront.example.de", "checkout.example.de", "api.example.de"],
+          "waf_tokens": [
+            {"name": "cf_clearance", "domain": ".storefront.example.de", "vendor": "Cloudflare Turnstile (Set-Cookie 200 OK · DE)"},
+            {"name": "_abck", "domain": ".checkout.example.de", "vendor": "Akamai Sensor Flip (~0~ -> ~0~ Verified)"},
+            {"name": "datadome", "domain": ".api.example.de", "vendor": "DataDome Header Pass (x-datadome-cid)"}
+          ],
+          "uniform_ttl_burst_suspect": false,
+          "warnings": [],
+          "sanitized_netscape": null,
+          "skipped": []
+        }
+        """
+        let inspection = try decoder.decode(CookieJarInspection.self, from: Data(inspectionJSON.utf8))
+        model.seedPreviewState(
+            profiles: [profile],
+            proxies: [proxy],
+            identities: [identity],
+            running: [profileId: 9222],
+            cookies: [profileId: observedCookies],
+            cookieInspections: [profileId: inspection],
+            simulateRunningServer: true
+        )
+        let img05 = try capture(
+            ProfileDetailView(model: model, profileId: profileId, initialTab: .cookies)
+                .background(Palette.void)
+                .environment(\.colorScheme, .dark),
+            width: 960,
+            height: 1180
+        )
+        #expect(try sampledColorCount(img05) > 40)
+        try saveIfRequested(img05, name: "raw-frame-05-observation-headers.png")
+        await Task.yield()
     }
 
     private func capture<Content: View>(

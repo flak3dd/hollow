@@ -16,7 +16,9 @@ pub use browser_theme::{theme_manifest, Rgb, ThemeColors};
 pub use cookie::{Cookie, CookieFormat, CookieParse, SameSite};
 pub use geo_locale::{apply_proxy_geo_to_settings, locale_for_country, CountryLocale};
 pub use identity::{ClaimedOs, GeoIdentity, IdentityId};
-pub use profile::{Profile, ProfileId, ProfileSummary, WindowColor, WindowGeometry};
+pub use profile::{
+    Profile, ProfileId, ProfileLifecycleState, ProfileSummary, WindowColor, WindowGeometry,
+};
 pub use proxy::{ProxyConfig, ProxyCredentials, ProxyId, ProxyKind};
 pub use skin::{Accent, Density, Radius, Skin, Theme};
 

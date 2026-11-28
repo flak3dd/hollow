@@ -197,15 +197,134 @@ pub async fn audit_coherence(
             }
         }
     }
-    let workspace_collision = WorkspaceIpCollision {
+    let mut workspace_collision = WorkspaceIpCollision {
         shared_endpoint,
         colliding_profiles: colliding,
         is_cgnat: false,
     };
 
+    // --- Stage-0 IP Class & Persisted Wire Echo Telemetry (L1 / L2 / G2 / G6) ---
+    let mut transport_alignment = TransportAlignment::AlignedOrUnprobed;
+    let mut anonymizer_status = AnonymizerStatus::CleanOrUnprobed;
+    let mut extra_findings: Vec<CoherenceAuditFinding> = Vec::new();
+
+    let saved_probe = match profile.proxy_id {
+        Some(pid) => service.get_proxy_probe(&pid).await.ok().flatten(),
+        None => None,
+    };
+    let effective_ip_class = saved_probe
+        .as_ref()
+        .and_then(|r| r.ip_class.or_else(|| r.egress.as_ref().map(|e| e.ip_class)))
+        .or_else(|| {
+            profile
+                .observed_egress_ip
+                .as_deref()
+                .map(|ip| hollow_proxy::classify_egress(ip, None).ip_class)
+        });
+    if let Some(ip_class) = effective_ip_class {
+        if ip_class.is_shared_carrier_nat() {
+            workspace_collision.is_cgnat = true;
+            anonymizer_status = AnonymizerStatus::LowConfidenceCgnat;
+        } else if ip_class.is_high_risk_anonymizer_or_hosting() {
+            anonymizer_status = AnonymizerStatus::HighRiskProxyOrDatacenter;
+            extra_findings.push(CoherenceAuditFinding {
+                id: "egress_hosting_or_anonymizer".into(),
+                category: "network".into(),
+                severity: "warning".into(),
+                title: format!("Exit IP classified as {}", ip_class.label()),
+                detail: format!(
+                    "Stage-0 offline IP/ASN classification marked this exit as {}. Strict anti-bot surfaces score datacenter, VPN, and Tor ASNs lower than residential or mobile exits.",
+                    ip_class.label()
+                ),
+                auto_fixable: false,
+                fix_action: None,
+            });
+        }
+    }
+    if let Some(wire) = saved_probe.as_ref().and_then(|r| r.wire.as_ref()) {
+        if wire.tls_version.as_deref() == Some("TLSv1_2") {
+            transport_alignment = TransportAlignment::TlsOrPqSpoofFail;
+        }
+        if wire.multi_hop_rtt_suspect {
+            extra_findings.push(CoherenceAuditFinding {
+                id: "multi_hop_rtt_suspect".into(),
+                category: "network".into(),
+                severity: "warning".into(),
+                title: "Elevated tunnel round-trip latency ratio".into(),
+                detail: format!(
+                    "Tunnel round-trip ({:?} ms) is disproportionately higher than proxy connect ({:?} ms), characteristic of slow multi-hop backconnect relays.",
+                    wire.round_trip_ms, wire.connect_ms
+                ),
+                auto_fixable: false,
+                fix_action: None,
+            });
+        }
+    }
+
+    if profile.proxy_id.is_some() && !profile.settings.auto_purge_waf_on_egress_change {
+        extra_findings.push(CoherenceAuditFinding {
+            id: "auto_waf_purge_disabled".into(),
+            category: "storage".into(),
+            severity: "info".into(),
+            title: "Auto WAF purge on IP rotation is off".into(),
+            detail: "Enabling automatic WAF token purge clears stale Cloudflare/DataDome/Akamai clearance cookies whenever the proxy exit IP changes on launch.".into(),
+            auto_fixable: true,
+            fix_action: Some("Enable auto_purge_waf_on_egress_change".into()),
+        });
+    }
+
+    // --- Lifecycle State & Live G9 Velocity / Cooldown Wiring ---
+    let velocity = service
+        .summarize_profile_velocity(id)
+        .await
+        .unwrap_or_default();
+    let in_active_cooldown = profile
+        .cooldown_until
+        .as_deref()
+        .and_then(|s| {
+            time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
+        })
+        .is_some_and(|until| until > time::OffsetDateTime::now_utc());
+    let mut card_term_override = None;
+    if profile.lifecycle_state == hollow_core::ProfileLifecycleState::Burned {
+        card_term_override = Some(0.0);
+        extra_findings.push(CoherenceAuditFinding {
+            id: "profile_lifecycle_burned".into(),
+            category: "storage".into(),
+            severity: "fatal".into(),
+            title: "Profile is marked Burned".into(),
+            detail: "This profile's lifecycle state is Burned; retire or replace it rather than reusing its session jar.".into(),
+            auto_fixable: false,
+            fix_action: None,
+        });
+    } else if in_active_cooldown {
+        extra_findings.push(CoherenceAuditFinding {
+            id: "profile_in_cooldown".into(),
+            category: "storage".into(),
+            severity: "warning".into(),
+            title: "Profile is in active velocity cooldown".into(),
+            detail: format!(
+                "Cooldown active until {}. Wait for cooldown expiry before high-sensitivity activity.",
+                profile.cooldown_until.as_deref().unwrap_or("soon")
+            ),
+            auto_fixable: false,
+            fix_action: None,
+        });
+    }
+    let recent_failed_attempts = if in_active_cooldown {
+        Some(velocity.failed_events_1h.max(3))
+    } else if velocity.failed_events_1h > 0 {
+        Some(velocity.failed_events_1h)
+    } else if velocity.total_events_1h >= 8 {
+        Some(1)
+    } else {
+        None
+    };
+
     // --- Thorough Static Browser, Network, Geo & Entropy Hygiene Audit ---
-    let audit_findings =
+    let mut audit_findings =
         collect_profile_audit_findings(&profile, proxy.as_ref(), identity.as_ref());
+    audit_findings.extend(extra_findings);
     let static_fatal_count = audit_findings
         .iter()
         .filter(|f| f.category == "browser" && f.severity == "fatal")
@@ -268,8 +387,8 @@ pub async fn audit_coherence(
         has_proxy: profile.proxy_id.is_some(),
         proxy_required: profile.proxy_required,
         observed_egress_ip: profile.observed_egress_ip.clone(),
-        transport_alignment: TransportAlignment::AlignedOrUnprobed,
-        anonymizer_status: AnonymizerStatus::CleanOrUnprobed,
+        transport_alignment,
+        anonymizer_status,
         geo_locale_alignment,
         live_report,
         static_fatal_count,
@@ -278,13 +397,15 @@ pub async fn audit_coherence(
         workspace_collision,
         dbsc_cross_host_warning: false,
         billing_geo_aligned: None,
-        recent_failed_attempts: None,
+        recent_failed_attempts,
         human_cadence_or_3ds: None,
-        card_term_override: None,
+        card_term_override,
         audit_findings,
     };
 
-    Ok(evaluate_coherence(&input))
+    let report = evaluate_coherence(&input);
+    let _ = service.record_matrix_run(id, &report).await;
+    Ok(report)
 }
 
 /// Result returned by `POST /profiles/{id}/coherence/fix`.
@@ -322,10 +443,14 @@ pub async fn auto_fix_coherence(
     let mut settings = profile.settings.clone();
     let mut proxy_required = profile.proxy_required;
 
-    // 1. Proxy leak lock
+    // 1. Proxy leak lock & automatic WAF purge on egress change
     if profile.proxy_id.is_some() && !proxy_required {
         proxy_required = true;
         applied_fixes.push("Enabled Proxy Required leak lock".into());
+    }
+    if profile.proxy_id.is_some() && !settings.auto_purge_waf_on_egress_change {
+        settings.auto_purge_waf_on_egress_change = true;
+        applied_fixes.push("Enabled automatic WAF token purge on proxy egress IP rotation".into());
     }
 
     // 2. Automation concealment
@@ -478,6 +603,17 @@ pub async fn auto_fix_coherence(
     }
 
     let after = audit_coherence(service, launcher, id).await?;
+    if after.band == hollow_validator::coherence::CoherenceBand::Ready
+        && profile.lifecycle_state == hollow_core::ProfileLifecycleState::Quarantined
+    {
+        if let Ok(promoted) = service
+            .set_profile_lifecycle(id, hollow_core::ProfileLifecycleState::Ready, None)
+            .await
+        {
+            profile = promoted;
+            applied_fixes.push("Promoted profile lifecycle state from Quarantined to Ready".into());
+        }
+    }
     Ok(CoherenceFixResult {
         profile,
         applied_fixes,

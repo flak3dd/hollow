@@ -235,6 +235,19 @@ pub struct BrowserSettings {
     #[serde(default)]
     pub screen_height: Option<u32>,
 
+    /// When true, automatically purge stale WAF clearance cookies (`cf_clearance`,
+    /// `_abck`, `datadome`, `_px3`, etc.) on launch whenever the verified proxy
+    /// egress IP changed since the profile's previous launch, while preserving
+    /// site login cookies.
+    #[serde(default)]
+    pub auto_purge_waf_on_egress_change: bool,
+
+    /// When true, sessions and profile agent tasks default to profile-seeded
+    /// human-cadence pointer paths, keystroke timings, and inertia scroll bursts
+    /// (`InputRealism::NaturalSeeded`) instead of zero-latency synthetic input.
+    #[serde(default)]
+    pub humanize_input: bool,
+
     /// Extra Chrome arguments, subject to [`RESERVED_ARGS`].
     pub extra_args: Vec<String>,
 
@@ -287,6 +300,8 @@ impl Default for BrowserSettings {
             noise_seed: None,
             screen_width: None,
             screen_height: None,
+            auto_purge_waf_on_egress_change: false,
+            humanize_input: false,
             extra_args: Vec::new(),
             extensions: Vec::new(),
         }
@@ -905,6 +920,8 @@ mod tests {
             homepage: Some("https://example.com/".into()),
             auto_adjust_from_proxy_geo: true,
             hide_automation: true,
+            auto_purge_waf_on_egress_change: true,
+            humanize_input: true,
             hardware_concurrency: Some(8),
             device_memory: Some(16),
             webgl_vendor: Some("Google Inc. (NVIDIA)".into()),

@@ -9,6 +9,7 @@
 #
 # Usage:
 #   scripts/fetch-engine.sh                       # latest stable, into $HOLLOW_DATA_DIR
+#   scripts/fetch-engine.sh --from-local          # clone /Applications/Google Chrome for Testing.app if installed
 #   scripts/fetch-engine.sh 154.0.8037.57         # a specific version
 #   HOLLOW_DATA_DIR=/tmp/hollow scripts/fetch-engine.sh
 #
@@ -29,6 +30,11 @@ DOWNLOAD_BASE="https://storage.googleapis.com/chrome-for-testing-public"
 DATA_DIR="${HOLLOW_DATA_DIR:-}"
 VERSION="${1:-}"
 FORCE=0
+FROM_LOCAL=0
+if [[ "$VERSION" == "--from-local" ]]; then
+	FROM_LOCAL=1
+	VERSION=""
+fi
 [[ "${2:-}" == "--force" ]] && FORCE=1
 
 die() {
@@ -46,6 +52,25 @@ need() {
 need curl
 need unzip
 need python3
+
+if (( FROM_LOCAL == 1 )); then
+	for candidate in "/Applications/Google Chrome for Testing.app" "$HOME/Applications/Google Chrome for Testing.app"; do
+		if [[ -x "$candidate/Contents/MacOS/Google Chrome for Testing" ]]; then
+			local_ver="$("$candidate/Contents/MacOS/Google Chrome for Testing" --version | awk '{print $NF}')"
+			[[ -n "$local_ver" ]] || die "could not read version from $candidate"
+			ENGINES_DIR="$DATA_DIR/engines"
+			TARGET="$ENGINES_DIR/$local_ver"
+			rm -rf "$TARGET"
+			mkdir -p "$TARGET"
+			cp -cR "$candidate" "$TARGET/" 2>/dev/null || cp -R "$candidate" "$TARGET/"
+			printf '%s\n' "$local_ver" >"$ENGINES_DIR/current.tmp"
+			mv "$ENGINES_DIR/current.tmp" "$ENGINES_DIR/current"
+			printf 'cloned %s -> %s and pinned %s\n' "$candidate" "$TARGET" "$local_ver"
+			exit 0
+		fi
+	done
+	die "Google Chrome for Testing.app not found in /Applications; run without --from-local to download"
+fi
 
 platform_dir() {
 	local os arch

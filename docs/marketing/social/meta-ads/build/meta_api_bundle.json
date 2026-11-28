@@ -1,0 +1,2201 @@
+{
+  "meta_graph_version": "v22.0",
+  "mode": {
+    "sales_mode": "asc",
+    "cold_start_lpv": false,
+    "initial_status": "PAUSED",
+    "rules_enabled": true
+  },
+  "validation_summary": {
+    "campaigns_count": 2,
+    "ads_count": 6,
+    "rules_count": 7,
+    "unique_media_count": 39,
+    "media_manifest": {
+      "docs/marketing/social/reels/promo-hollow-feed-4x5.mp4": {
+        "type": "video",
+        "slot": "feed_4x5",
+        "bytes": 6650924,
+        "sha256": "bf88f358f7e9141d90f3ebf602b550ebbca08ca06ede2280f63babf83ea8a03f"
+      },
+      "docs/marketing/social/reels/promo-hollow-feed-4x5-cover.png": {
+        "type": "image",
+        "slot": "feed_4x5",
+        "width": 1080,
+        "height": 1350,
+        "bytes": 383084,
+        "sha256": "85f8ac4b1c9001cda33de769275be40c2ff8c1a9f2b737a972314b1f427f9cdf"
+      },
+      "docs/marketing/social/reels/promo-hollow-reels-9x16.mp4": {
+        "type": "video",
+        "slot": "stories_reels_9x16",
+        "bytes": 6794102,
+        "sha256": "fe633bb472564a6351a0011137d3c9fac58e70cc549f432a53679aaff054e371"
+      },
+      "docs/marketing/social/reels/promo-hollow-reels-9x16-cover.png": {
+        "type": "image",
+        "slot": "stories_reels_9x16",
+        "width": 1080,
+        "height": 1920,
+        "bytes": 471363,
+        "sha256": "f4bae8a9e2cca6287217623d784692a5d05bed127d7d80682082217c820fa537"
+      },
+      "docs/marketing/social/meta-packs/4x5-feed/midnight-01-seven-worlds-sculpture-4x5.png": {
+        "type": "image",
+        "slot": "feed_4x5",
+        "width": 1080,
+        "height": 1350,
+        "bytes": 818816,
+        "sha256": "0d637f5f46e185ed3f9b58da6323c35ca1bd4f6fdec8e00eaa938f10137e3cf9"
+      },
+      "docs/marketing/social/meta-packs/9x16-stories-reels/midnight-01-seven-worlds-sculpture-9x16.png": {
+        "type": "image",
+        "slot": "stories_reels_9x16",
+        "width": 1080,
+        "height": 1920,
+        "bytes": 912397,
+        "sha256": "068209cb7e2340df893400af69f3a6197291493a000367a319451484927eb3fa"
+      },
+      "docs/marketing/social/meta-packs/1x1-carousel/midnight-01-seven-worlds-sculpture-1x1.png": {
+        "type": "image",
+        "slot": "square_1x1",
+        "width": 1080,
+        "height": 1080,
+        "bytes": 733050,
+        "sha256": "b2e4b567bd53772d36bdfd7756bcddeac830ec9bb8f8d671687da65c7f3fa35d"
+      },
+      "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-01-seven-worlds-sculpture-1200x628.png": {
+        "type": "image",
+        "slot": "link_191x1",
+        "width": 1200,
+        "height": 628,
+        "bytes": 846929,
+        "sha256": "4689cfadf0f4ad493d3ef9bd6c5e2a2eb241996dc49ca96e1bdea3e83e1622eb"
+      },
+      "docs/marketing/social/meta-packs/4x5-feed/midnight-06-pre-flight-switch-quickfix-4x5.png": {
+        "type": "image",
+        "slot": "feed_4x5",
+        "width": 1080,
+        "height": 1350,
+        "bytes": 693300,
+        "sha256": "8cad5d95967312b2d2e58bd05293c0d64d7295376ce128b4b81c07ad20efcc74"
+      },
+      "docs/marketing/social/meta-packs/9x16-stories-reels/midnight-06-pre-flight-switch-quickfix-9x16.png": {
+        "type": "image",
+        "slot": "stories_reels_9x16",
+        "width": 1080,
+        "height": 1920,
+        "bytes": 785191,
+        "sha256": "d28bea2bb0e9cc2f46d4c29c6a1e7873b0baf722a643c72defbdccf65b756301"
+      },
+      "docs/marketing/social/meta-packs/1x1-carousel/midnight-06-pre-flight-switch-quickfix-1x1.png": {
+        "type": "image",
+        "slot": "square_1x1",
+        "width": 1080,
+        "height": 1080,
+        "bytes": 613490,
+        "sha256": "ae7df0a595f9d786dc412ae8f06d90919c2167e429e50f8d24b252e390f2abb2"
+      },
+      "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-06-pre-flight-switch-quickfix-1200x628.png": {
+        "type": "image",
+        "slot": "link_191x1",
+        "width": 1200,
+        "height": 628,
+        "bytes": 661084,
+        "sha256": "21055f46ec4f70fd2ee790d7502ef1deca17b0c8ecfb9e37f0a1ce6f9a9a1b50"
+      },
+      "docs/marketing/social/meta-packs/4x5-feed/alabaster-05-horology-geo-dial-4x5.png": {
+        "type": "image",
+        "slot": "feed_4x5",
+        "width": 1080,
+        "height": 1350,
+        "bytes": 1860181,
+        "sha256": "4ba9cb5bb942dbaf6219a21b31eb4a0afad7ab65111840a8896f1faa08d0c2cf"
+      },
+      "docs/marketing/social/meta-packs/9x16-stories-reels/alabaster-05-horology-geo-dial-9x16.png": {
+        "type": "image",
+        "slot": "stories_reels_9x16",
+        "width": 1080,
+        "height": 1920,
+        "bytes": 1745449,
+        "sha256": "5b0846090d44cd259a1f58d5f0e57ad5cbaab4b83d1134026c3e851ba8f74d2f"
+      },
+      "docs/marketing/social/meta-packs/1x1-carousel/alabaster-05-horology-geo-dial-1x1.png": {
+        "type": "image",
+        "slot": "square_1x1",
+        "width": 1080,
+        "height": 1080,
+        "bytes": 1197674,
+        "sha256": "94bec2a08679b46daeba49b2d7ae5f1ee7ca1535464f86c6324435625e051656"
+      },
+      "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-05-horology-geo-dial-1200x628.png": {
+        "type": "image",
+        "slot": "link_191x1",
+        "width": 1200,
+        "height": 628,
+        "bytes": 987097,
+        "sha256": "28521cb85d892f01ea38e8d34b579c315d9f405b9d5f19f7196a96f748a46aab"
+      },
+      "docs/marketing/social/meta-packs/4x5-feed/alabaster-07-optical-sieve-cookies-4x5.png": {
+        "type": "image",
+        "slot": "feed_4x5",
+        "width": 1080,
+        "height": 1350,
+        "bytes": 1646266,
+        "sha256": "c276264f9b6e0ea27f390def9cd97305e00804eea34f0cd74162c258bb19304d"
+      },
+      "docs/marketing/social/meta-packs/9x16-stories-reels/alabaster-07-optical-sieve-cookies-9x16.png": {
+        "type": "image",
+        "slot": "stories_reels_9x16",
+        "width": 1080,
+        "height": 1920,
+        "bytes": 1533397,
+        "sha256": "f911165a0b300b3b3bf6202b0fbeb60ffd5da9a1f4fc14a589813e203ccb4295"
+      },
+      "docs/marketing/social/meta-packs/1x1-carousel/alabaster-07-optical-sieve-cookies-1x1.png": {
+        "type": "image",
+        "slot": "square_1x1",
+        "width": 1080,
+        "height": 1080,
+        "bytes": 1077735,
+        "sha256": "2e74c11b75e2d76217b9afc34084b6db3b9bc4856846dfabead793bb89d70604"
+      },
+      "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-07-optical-sieve-cookies-1200x628.png": {
+        "type": "image",
+        "slot": "link_191x1",
+        "width": 1200,
+        "height": 628,
+        "bytes": 830824,
+        "sha256": "c9d3b49ca20ec931b3951850b32e8437110f7e4b04d74a06a6aa7db5dc024f1e"
+      },
+      "docs/marketing/social/meta-packs/4x5-feed/alabaster-09-modular-patchbay-mcp-4x5.png": {
+        "type": "image",
+        "slot": "feed_4x5",
+        "width": 1080,
+        "height": 1350,
+        "bytes": 1876897,
+        "sha256": "7e2971df48202ab7487a2331a3e62662ab2a64131641599ca526aa37a536fc91"
+      },
+      "docs/marketing/social/meta-packs/9x16-stories-reels/alabaster-09-modular-patchbay-mcp-9x16.png": {
+        "type": "image",
+        "slot": "stories_reels_9x16",
+        "width": 1080,
+        "height": 1920,
+        "bytes": 1755783,
+        "sha256": "c8d7909166854e79f3b9226f8b542af737040b66033ae12bc4ef5525ced246bb"
+      },
+      "docs/marketing/social/meta-packs/1x1-carousel/alabaster-09-modular-patchbay-mcp-1x1.png": {
+        "type": "image",
+        "slot": "carousel_1x1",
+        "width": 1080,
+        "height": 1080,
+        "bytes": 1207011,
+        "sha256": "1dc5143d0d1f90f3a6a222d35e44c92140f3410432204932a5860f0aa52a33f8"
+      },
+      "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-09-modular-patchbay-mcp-1200x628.png": {
+        "type": "image",
+        "slot": "link_191x1",
+        "width": 1200,
+        "height": 628,
+        "bytes": 779915,
+        "sha256": "2b9fa32428dfd2ed9304df058bda23cda4c4f1ca2a54f89a40ca080e499ad8f5"
+      },
+      "docs/marketing/social/meta-packs/4x5-feed/midnight-08-kinetic-pendulum-cadence-4x5.png": {
+        "type": "image",
+        "slot": "feed_4x5",
+        "width": 1080,
+        "height": 1350,
+        "bytes": 776071,
+        "sha256": "e2db750974204c016021d69d2cd929eed278d380bb1c9fae3f1fa656df6b2696"
+      },
+      "docs/marketing/social/meta-packs/9x16-stories-reels/midnight-08-kinetic-pendulum-cadence-9x16.png": {
+        "type": "image",
+        "slot": "stories_reels_9x16",
+        "width": 1080,
+        "height": 1920,
+        "bytes": 869378,
+        "sha256": "618116d0441359e485c92adf4f8008be023917cc6851a2021692217293576bbe"
+      },
+      "docs/marketing/social/meta-packs/1x1-carousel/midnight-08-kinetic-pendulum-cadence-1x1.png": {
+        "type": "image",
+        "slot": "square_1x1",
+        "width": 1080,
+        "height": 1080,
+        "bytes": 688612,
+        "sha256": "adb69376d4c9713f9c14b683703b84bf1355a1966601bf7ca99f889d38c7dcaf"
+      },
+      "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-08-kinetic-pendulum-cadence-1200x628.png": {
+        "type": "image",
+        "slot": "link_191x1",
+        "width": 1200,
+        "height": 628,
+        "bytes": 779140,
+        "sha256": "5a85a86fdaf4f94078dd02f24302e8032b0439b8f8c8139439c788e2eb5ea907"
+      },
+      "docs/marketing/social/meta-packs/4x5-feed/alabaster-10-titanium-vault-macos-4x5.png": {
+        "type": "image",
+        "slot": "feed_4x5",
+        "width": 1080,
+        "height": 1350,
+        "bytes": 1602140,
+        "sha256": "b41c3ad699f0f47a9e44b49411085d3e3e4d831e66a355ca19d670174deeb523"
+      },
+      "docs/marketing/social/meta-packs/9x16-stories-reels/alabaster-10-titanium-vault-macos-9x16.png": {
+        "type": "image",
+        "slot": "stories_reels_9x16",
+        "width": 1080,
+        "height": 1920,
+        "bytes": 1499413,
+        "sha256": "de214311daa8d014b333641b5eca18ff7b31ec1d29dd482a9fbe87415695156c"
+      },
+      "docs/marketing/social/meta-packs/1x1-carousel/alabaster-10-titanium-vault-macos-1x1.png": {
+        "type": "image",
+        "slot": "square_1x1",
+        "width": 1080,
+        "height": 1080,
+        "bytes": 1052698,
+        "sha256": "ea523e22469a320ff332732b144c07d98c882548a8963b212ba2b1863372d5a0"
+      },
+      "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-10-titanium-vault-macos-1200x628.png": {
+        "type": "image",
+        "slot": "link_191x1",
+        "width": 1200,
+        "height": 628,
+        "bytes": 818902,
+        "sha256": "554e32a8cb88a1e447adf88254530478cfd6dc7ed06f08ccdadfec1367f71328"
+      },
+      "docs/marketing/social/meta-packs/4x5-feed/alabaster-02-silicon-blueprint-loupe-4x5.png": {
+        "type": "image",
+        "slot": "feed_4x5",
+        "width": 1080,
+        "height": 1350,
+        "bytes": 1461678,
+        "sha256": "d7b41ff6eed1d629e74180dbfeed8a4036807d80c28d394b21b933ea7ceed455"
+      },
+      "docs/marketing/social/meta-packs/9x16-stories-reels/alabaster-02-silicon-blueprint-loupe-9x16.png": {
+        "type": "image",
+        "slot": "stories_reels_9x16",
+        "width": 1080,
+        "height": 1920,
+        "bytes": 1363863,
+        "sha256": "29137da95d753141dad45a97c02e5c6fd4e98d78bc40575fc33b724642df3c52"
+      },
+      "docs/marketing/social/meta-packs/1x1-carousel/alabaster-02-silicon-blueprint-loupe-1x1.png": {
+        "type": "image",
+        "slot": "carousel_1x1",
+        "width": 1080,
+        "height": 1080,
+        "bytes": 968619,
+        "sha256": "32de30417f398243b042344f374863eb8f163130c277242af7cfa6f559642828"
+      },
+      "docs/marketing/social/meta-packs/1.91x1-facebook-link/midnight-02-silicon-blueprint-loupe-1200x628.png": {
+        "type": "image",
+        "slot": "link_191x1",
+        "width": 1200,
+        "height": 628,
+        "bytes": 809018,
+        "sha256": "92e1a42297b6eb3da52a9377dfa5aaf9f5e7c58c1a802ae3db4e0fb788ab0091"
+      },
+      "docs/marketing/social/meta-packs/1x1-carousel/alabaster-01-seven-worlds-sculpture-1x1.png": {
+        "type": "image",
+        "slot": "carousel_1x1",
+        "width": 1080,
+        "height": 1080,
+        "bytes": 1124727,
+        "sha256": "c9997d6a0fee9d538969f71cb6454a3ce4e301ff6c0d52ab0f8843a4a558d857"
+      },
+      "docs/marketing/social/meta-packs/1x1-carousel/alabaster-04-titanium-conduit-probe-1x1.png": {
+        "type": "image",
+        "slot": "carousel_1x1",
+        "width": 1080,
+        "height": 1080,
+        "bytes": 974371,
+        "sha256": "49da28fa7d010ae366338478d71ee7be10d57f25145be8d3f9502699701d34f9"
+      },
+      "docs/marketing/social/meta-packs/1x1-carousel/alabaster-06-pre-flight-switch-quickfix-1x1.png": {
+        "type": "image",
+        "slot": "carousel_1x1",
+        "width": 1080,
+        "height": 1080,
+        "bytes": 1146078,
+        "sha256": "355a67e842daec55de3f86172efed70c883de7ceb987c221cf3423f2d1896c83"
+      }
+    }
+  },
+  "campaigns": [
+    {
+      "key": "advplus_leads_preview",
+      "campaign_payload": {
+        "name": "[Hollow] Adv+ Leads \u2014 macOS Preview & Early Access",
+        "objective": "OUTCOME_LEADS",
+        "buying_type": "AUCTION",
+        "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
+        "daily_budget": 6000,
+        "special_ad_categories": [],
+        "status": "PAUSED"
+      },
+      "adsets": [
+        {
+          "key": "broad_operators_adv_audience",
+          "adset_payload": {
+            "name": "Adv+ Audience + Placements (FB / IG / Threads) \u2014 Tier-1 Operators",
+            "optimization_goal": "OFFSITE_CONVERSIONS",
+            "billing_event": "IMPRESSIONS",
+            "targeting": {
+              "geo_locations": {
+                "countries": [
+                  "US",
+                  "CA",
+                  "GB",
+                  "AU",
+                  "DE",
+                  "NL",
+                  "CH",
+                  "SG"
+                ]
+              },
+              "age_min": 21,
+              "age_max": 65,
+              "targeting_automation": {
+                "advantage_audience": 1
+              }
+            },
+            "status": "PAUSED",
+            "promoted_object": {
+              "pixel_id": "<META_PIXEL_ID>",
+              "custom_event_type": "LEAD"
+            },
+            "attribution_spec": [
+              {
+                "event_type": "CLICK_THROUGH",
+                "window_days": 7
+              },
+              {
+                "event_type": "VIEW_THROUGH",
+                "window_days": 1
+              }
+            ]
+          },
+          "ads": [
+            {
+              "key": "pod_01_motion_dual_aspect",
+              "ad_payload": {
+                "name": "Pod 01 \u2014 Motion Cut (9x16 Reels + 4x5 Feed/Threads)",
+                "status": "PAUSED"
+              },
+              "creative_payload": {
+                "name": "Pod 01 \u2014 Motion Cut (9x16 Reels + 4x5 Feed/Threads) \u2014 Video Creative",
+                "url_tags": "utm_source={{site_source_name}}&utm_medium=paid_social&utm_campaign={{campaign.name}}&utm_content={{ad.name}}&utm_term={{placement}}",
+                "object_story_spec": {
+                  "page_id": "<META_PAGE_ID>"
+                },
+                "asset_feed_spec": {
+                  "ad_formats": [
+                    "SINGLE_VIDEO"
+                  ],
+                  "videos": [
+                    {
+                      "video_id": "<VIDEO_ID:promo-hollow-feed-4x5.mp4>",
+                      "thumbnail_hash": "<IMAGE_HASH:promo-hollow-feed-4x5-cover.png>",
+                      "adlabels": [
+                        {
+                          "name": "vid_pod_01_motion_dual_aspect_feed_4x5"
+                        }
+                      ]
+                    },
+                    {
+                      "video_id": "<VIDEO_ID:promo-hollow-reels-9x16.mp4>",
+                      "thumbnail_hash": "<IMAGE_HASH:promo-hollow-reels-9x16-cover.png>",
+                      "adlabels": [
+                        {
+                          "name": "vid_pod_01_motion_dual_aspect_stories_reels_9x16"
+                        }
+                      ]
+                    }
+                  ],
+                  "bodies": [
+                    {
+                      "text": "Run isolated Chromium profiles on macOS where every signal agrees. Hollow pairs a 10-gate coherence & hygiene auditor with Keychain-sealed secrets and 70 native MCP tools \u2014 100% local on your Mac."
+                    },
+                    {
+                      "text": "Stop paying $99\u2013$149/mo to rent 10 cloud-metered browser profiles. Hollow stores unlimited isolated profiles locally on Apple silicon with pre-flight route locks and one-click Quick Fix."
+                    }
+                  ],
+                  "titles": [
+                    {
+                      "text": "Isolated Browser Profiles for macOS"
+                    },
+                    {
+                      "text": "Every Signal Agrees \u2014 10-Gate Coherence Audit"
+                    },
+                    {
+                      "text": "Unlimited Local Profiles + 70 MCP Tools"
+                    }
+                  ],
+                  "descriptions": [
+                    {
+                      "text": "Native Rust + SwiftUI workspace. Join Early Access."
+                    },
+                    {
+                      "text": "Local-first profile isolation & AI automation."
+                    }
+                  ],
+                  "call_to_action_types": [
+                    "SIGN_UP"
+                  ],
+                  "link_urls": [
+                    {
+                      "website_url": "https://hollowbrowser.com/early-access"
+                    }
+                  ],
+                  "asset_customization_rules": [
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram",
+                          "threads"
+                        ],
+                        "facebook_positions": [
+                          "feed"
+                        ],
+                        "instagram_positions": [
+                          "stream",
+                          "explore",
+                          "explore_home"
+                        ],
+                        "threads_positions": [
+                          "threads_stream"
+                        ]
+                      },
+                      "video_label": {
+                        "name": "vid_pod_01_motion_dual_aspect_feed_4x5"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram"
+                        ],
+                        "facebook_positions": [
+                          "story",
+                          "facebook_reels"
+                        ],
+                        "instagram_positions": [
+                          "story",
+                          "reels"
+                        ]
+                      },
+                      "video_label": {
+                        "name": "vid_pod_01_motion_dual_aspect_stories_reels_9x16"
+                      }
+                    }
+                  ],
+                  "optimization_type": "PLACEMENT"
+                },
+                "degrees_of_freedom_spec": {
+                  "creative_features_spec": {
+                    "standard_enhancements": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "image_touchups": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "text_optimizations": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "inline_comment": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "image_uncrop": {
+                      "enroll_status": "OPT_OUT"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "key": "pod_02_midnight_coherence_gate",
+              "ad_payload": {
+                "name": "Pod 02 \u2014 Midnight Atlas: Isolation, Route Lock & Quick-Fix",
+                "status": "PAUSED"
+              },
+              "creative_payload": {
+                "name": "Pod 02 \u2014 Midnight Atlas: Isolation, Route Lock & Quick-Fix \u2014 Creative",
+                "url_tags": "utm_source={{site_source_name}}&utm_medium=paid_social&utm_campaign={{campaign.name}}&utm_content={{ad.name}}&utm_term={{placement}}",
+                "object_story_spec": {
+                  "page_id": "<META_PAGE_ID>"
+                },
+                "asset_feed_spec": {
+                  "ad_formats": [
+                    "SINGLE_IMAGE"
+                  ],
+                  "images": [
+                    {
+                      "hash": "<IMAGE_HASH:midnight-01-seven-worlds-sculpture-4x5.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_01_isolated_profiles_feed_4x5"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-01-seven-worlds-sculpture-9x16.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_01_isolated_profiles_stories_reels_9x16"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-01-seven-worlds-sculpture-1x1.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_01_isolated_profiles_square_1x1"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-01-seven-worlds-sculpture-1200x628.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_01_isolated_profiles_link_191x1"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-06-pre-flight-switch-quickfix-4x5.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_06_coherence_quickfix_feed_4x5"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-06-pre-flight-switch-quickfix-9x16.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_06_coherence_quickfix_stories_reels_9x16"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-06-pre-flight-switch-quickfix-1x1.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_06_coherence_quickfix_square_1x1"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-06-pre-flight-switch-quickfix-1200x628.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_06_coherence_quickfix_link_191x1"
+                        }
+                      ]
+                    }
+                  ],
+                  "bodies": [
+                    {
+                      "text": "Changing a User-Agent string alone leaves mismatches across WebGL, Client Hints, timezone, and exit IP. Hollow's pre-flight coherence gate audits 10 deterministic checks before a window even opens."
+                    },
+                    {
+                      "text": "Verify HTTP CONNECT and SOCKS5h proxy exits, align locale & timezone to exit geography, and repair profile drift in one click with Hollow on macOS."
+                    }
+                  ],
+                  "titles": [
+                    {
+                      "text": "Pre-Flight 10-Gate Coherence Auditor"
+                    },
+                    {
+                      "text": "SOCKS5h Route Lock + One-Click Quick Fix"
+                    },
+                    {
+                      "text": "Isolated Chromium Profiles on Apple Silicon"
+                    }
+                  ],
+                  "descriptions": [
+                    {
+                      "text": "Diagnostic fingerprint & cookie hygiene studio."
+                    },
+                    {
+                      "text": "100% local profile storage on macOS."
+                    }
+                  ],
+                  "call_to_action_types": [
+                    "LEARN_MORE"
+                  ],
+                  "link_urls": [
+                    {
+                      "website_url": "https://hollowbrowser.com/early-access"
+                    }
+                  ],
+                  "asset_customization_rules": [
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram",
+                          "threads"
+                        ],
+                        "facebook_positions": [
+                          "feed"
+                        ],
+                        "instagram_positions": [
+                          "stream",
+                          "explore",
+                          "explore_home"
+                        ],
+                        "threads_positions": [
+                          "threads_stream"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_01_isolated_profiles_feed_4x5"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram"
+                        ],
+                        "facebook_positions": [
+                          "story",
+                          "facebook_reels"
+                        ],
+                        "instagram_positions": [
+                          "story",
+                          "reels"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_01_isolated_profiles_stories_reels_9x16"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook"
+                        ],
+                        "facebook_positions": [
+                          "right_hand_column",
+                          "marketplace"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_01_isolated_profiles_square_1x1"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "audience_network"
+                        ],
+                        "facebook_positions": [
+                          "search"
+                        ],
+                        "audience_network_positions": [
+                          "classic"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_01_isolated_profiles_link_191x1"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram",
+                          "threads"
+                        ],
+                        "facebook_positions": [
+                          "feed"
+                        ],
+                        "instagram_positions": [
+                          "stream",
+                          "explore",
+                          "explore_home"
+                        ],
+                        "threads_positions": [
+                          "threads_stream"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_06_coherence_quickfix_feed_4x5"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram"
+                        ],
+                        "facebook_positions": [
+                          "story",
+                          "facebook_reels"
+                        ],
+                        "instagram_positions": [
+                          "story",
+                          "reels"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_06_coherence_quickfix_stories_reels_9x16"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook"
+                        ],
+                        "facebook_positions": [
+                          "right_hand_column",
+                          "marketplace"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_06_coherence_quickfix_square_1x1"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "audience_network"
+                        ],
+                        "facebook_positions": [
+                          "search"
+                        ],
+                        "audience_network_positions": [
+                          "classic"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_06_coherence_quickfix_link_191x1"
+                      }
+                    }
+                  ],
+                  "optimization_type": "PLACEMENT"
+                },
+                "degrees_of_freedom_spec": {
+                  "creative_features_spec": {
+                    "standard_enhancements": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "image_touchups": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "text_optimizations": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "inline_comment": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "image_uncrop": {
+                      "enroll_status": "OPT_OUT"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "key": "pod_03_alabaster_swiss_agency",
+              "ad_payload": {
+                "name": "Pod 03 \u2014 Alabaster Swiss Hardware: Geo Dial & Cookie Sieve",
+                "status": "PAUSED"
+              },
+              "creative_payload": {
+                "name": "Pod 03 \u2014 Alabaster Swiss Hardware: Geo Dial & Cookie Sieve \u2014 Creative",
+                "url_tags": "utm_source={{site_source_name}}&utm_medium=paid_social&utm_campaign={{campaign.name}}&utm_content={{ad.name}}&utm_term={{placement}}",
+                "object_story_spec": {
+                  "page_id": "<META_PAGE_ID>"
+                },
+                "asset_feed_spec": {
+                  "ad_formats": [
+                    "SINGLE_IMAGE"
+                  ],
+                  "images": [
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-05-horology-geo-dial-4x5.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_05_horology_geo_dial_feed_4x5"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-05-horology-geo-dial-9x16.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_05_horology_geo_dial_stories_reels_9x16"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-05-horology-geo-dial-1x1.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_05_horology_geo_dial_square_1x1"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-05-horology-geo-dial-1200x628.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_05_horology_geo_dial_link_191x1"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-07-optical-sieve-cookies-4x5.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_07_optical_sieve_cookies_feed_4x5"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-07-optical-sieve-cookies-9x16.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_07_optical_sieve_cookies_stories_reels_9x16"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-07-optical-sieve-cookies-1x1.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_07_optical_sieve_cookies_square_1x1"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-07-optical-sieve-cookies-1200x628.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_07_optical_sieve_cookies_link_191x1"
+                        }
+                      ]
+                    }
+                  ],
+                  "bodies": [
+                    {
+                      "text": "Built for multi-region QA engineers, e-commerce ops, and agencies managing client workspaces. Stage Netscape/JSON cookie jars offline and clear stale WAF tokens without losing active logins."
+                    },
+                    {
+                      "text": "Precision browser isolation engineered like desktop hardware: Geo-matched timezone & Accept-Language dials, deterministic hardware blueprints, and encrypted local archives."
+                    }
+                  ],
+                  "titles": [
+                    {
+                      "text": "Multi-Region QA & Agency Browser Studio"
+                    },
+                    {
+                      "text": "Offline Cookie Grader + Selective Hygiene"
+                    },
+                    {
+                      "text": "Precision Browser Isolation for macOS"
+                    }
+                  ],
+                  "descriptions": [
+                    {
+                      "text": "Unlimited local profiles. Planned $9.99/mo."
+                    },
+                    {
+                      "text": "Zero vendor cloud sync \u2014 Keychain-sealed."
+                    }
+                  ],
+                  "call_to_action_types": [
+                    "SIGN_UP"
+                  ],
+                  "link_urls": [
+                    {
+                      "website_url": "https://hollowbrowser.com/early-access"
+                    }
+                  ],
+                  "asset_customization_rules": [
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram",
+                          "threads"
+                        ],
+                        "facebook_positions": [
+                          "feed"
+                        ],
+                        "instagram_positions": [
+                          "stream",
+                          "explore",
+                          "explore_home"
+                        ],
+                        "threads_positions": [
+                          "threads_stream"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_05_horology_geo_dial_feed_4x5"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram"
+                        ],
+                        "facebook_positions": [
+                          "story",
+                          "facebook_reels"
+                        ],
+                        "instagram_positions": [
+                          "story",
+                          "reels"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_05_horology_geo_dial_stories_reels_9x16"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook"
+                        ],
+                        "facebook_positions": [
+                          "right_hand_column",
+                          "marketplace"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_05_horology_geo_dial_square_1x1"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "audience_network"
+                        ],
+                        "facebook_positions": [
+                          "search"
+                        ],
+                        "audience_network_positions": [
+                          "classic"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_05_horology_geo_dial_link_191x1"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram",
+                          "threads"
+                        ],
+                        "facebook_positions": [
+                          "feed"
+                        ],
+                        "instagram_positions": [
+                          "stream",
+                          "explore",
+                          "explore_home"
+                        ],
+                        "threads_positions": [
+                          "threads_stream"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_07_optical_sieve_cookies_feed_4x5"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram"
+                        ],
+                        "facebook_positions": [
+                          "story",
+                          "facebook_reels"
+                        ],
+                        "instagram_positions": [
+                          "story",
+                          "reels"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_07_optical_sieve_cookies_stories_reels_9x16"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook"
+                        ],
+                        "facebook_positions": [
+                          "right_hand_column",
+                          "marketplace"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_07_optical_sieve_cookies_square_1x1"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "audience_network"
+                        ],
+                        "facebook_positions": [
+                          "search"
+                        ],
+                        "audience_network_positions": [
+                          "classic"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_07_optical_sieve_cookies_link_191x1"
+                      }
+                    }
+                  ],
+                  "optimization_type": "PLACEMENT"
+                },
+                "degrees_of_freedom_spec": {
+                  "creative_features_spec": {
+                    "standard_enhancements": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "image_touchups": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "text_optimizations": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "inline_comment": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "image_uncrop": {
+                      "enroll_status": "OPT_OUT"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "key": "pod_04_mcp_developer_automation",
+              "ad_payload": {
+                "name": "Pod 04 \u2014 70 Native MCP Tools & Autonomous Local Agents",
+                "status": "PAUSED"
+              },
+              "creative_payload": {
+                "name": "Pod 04 \u2014 70 Native MCP Tools & Autonomous Local Agents \u2014 Creative",
+                "url_tags": "utm_source={{site_source_name}}&utm_medium=paid_social&utm_campaign={{campaign.name}}&utm_content={{ad.name}}&utm_term={{placement}}",
+                "object_story_spec": {
+                  "page_id": "<META_PAGE_ID>"
+                },
+                "asset_feed_spec": {
+                  "ad_formats": [
+                    "SINGLE_IMAGE"
+                  ],
+                  "images": [
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-09-modular-patchbay-mcp-4x5.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_09_alabaster_mcp_patchbay_feed_4x5"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-09-modular-patchbay-mcp-9x16.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_09_alabaster_mcp_patchbay_stories_reels_9x16"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-09-modular-patchbay-mcp-1x1.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_09_alabaster_mcp_patchbay_square_1x1"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-09-modular-patchbay-mcp-1200x628.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_09_alabaster_mcp_patchbay_link_191x1"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-08-kinetic-pendulum-cadence-4x5.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_08_midnight_agent_cadence_feed_4x5"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-08-kinetic-pendulum-cadence-9x16.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_08_midnight_agent_cadence_stories_reels_9x16"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-08-kinetic-pendulum-cadence-1x1.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_08_midnight_agent_cadence_square_1x1"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-08-kinetic-pendulum-cadence-1200x628.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_08_midnight_agent_cadence_link_191x1"
+                        }
+                      ]
+                    }
+                  ],
+                  "bodies": [
+                    {
+                      "text": "Connect Claude Code, Cursor, or Codex directly to isolated browser profiles with 70 native stdio MCP tools (`hollow-mcp`), or run local Ollama / vLLM / OpenRouter agents inside each profile."
+                    },
+                    {
+                      "text": "Autonomous browser workflows with human-in-the-loop pause/resume, declarative completion proofs, and XChaCha20-Poly1305 Keychain vault storage on macOS."
+                    }
+                  ],
+                  "titles": [
+                    {
+                      "text": "70 Native MCP Tools for Claude & Cursor"
+                    },
+                    {
+                      "text": "Local AI Agents Inside Isolated Profiles"
+                    },
+                    {
+                      "text": "Rust + SwiftUI Browser Automation Studio"
+                    }
+                  ],
+                  "descriptions": [
+                    {
+                      "text": "Connect stdio MCP or loopback REST in seconds."
+                    },
+                    {
+                      "text": "Built for AI builders & automation engineers."
+                    }
+                  ],
+                  "call_to_action_types": [
+                    "LEARN_MORE"
+                  ],
+                  "link_urls": [
+                    {
+                      "website_url": "https://hollowbrowser.com/early-access"
+                    }
+                  ],
+                  "asset_customization_rules": [
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram",
+                          "threads"
+                        ],
+                        "facebook_positions": [
+                          "feed"
+                        ],
+                        "instagram_positions": [
+                          "stream",
+                          "explore",
+                          "explore_home"
+                        ],
+                        "threads_positions": [
+                          "threads_stream"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_09_alabaster_mcp_patchbay_feed_4x5"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram"
+                        ],
+                        "facebook_positions": [
+                          "story",
+                          "facebook_reels"
+                        ],
+                        "instagram_positions": [
+                          "story",
+                          "reels"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_09_alabaster_mcp_patchbay_stories_reels_9x16"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook"
+                        ],
+                        "facebook_positions": [
+                          "right_hand_column",
+                          "marketplace"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_09_alabaster_mcp_patchbay_square_1x1"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "audience_network"
+                        ],
+                        "facebook_positions": [
+                          "search"
+                        ],
+                        "audience_network_positions": [
+                          "classic"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_09_alabaster_mcp_patchbay_link_191x1"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram",
+                          "threads"
+                        ],
+                        "facebook_positions": [
+                          "feed"
+                        ],
+                        "instagram_positions": [
+                          "stream",
+                          "explore",
+                          "explore_home"
+                        ],
+                        "threads_positions": [
+                          "threads_stream"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_08_midnight_agent_cadence_feed_4x5"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram"
+                        ],
+                        "facebook_positions": [
+                          "story",
+                          "facebook_reels"
+                        ],
+                        "instagram_positions": [
+                          "story",
+                          "reels"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_08_midnight_agent_cadence_stories_reels_9x16"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook"
+                        ],
+                        "facebook_positions": [
+                          "right_hand_column",
+                          "marketplace"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_08_midnight_agent_cadence_square_1x1"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "audience_network"
+                        ],
+                        "facebook_positions": [
+                          "search"
+                        ],
+                        "audience_network_positions": [
+                          "classic"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_08_midnight_agent_cadence_link_191x1"
+                      }
+                    }
+                  ],
+                  "optimization_type": "PLACEMENT"
+                },
+                "degrees_of_freedom_spec": {
+                  "creative_features_spec": {
+                    "standard_enhancements": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "image_touchups": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "text_optimizations": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "inline_comment": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "image_uncrop": {
+                      "enroll_status": "OPT_OUT"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "advplus_sales_pro_workspace",
+      "campaign_payload": {
+        "name": "[Hollow] Adv+ Sales \u2014 Pro Workspace ($9.99/mo Flat)",
+        "objective": "OUTCOME_SALES",
+        "buying_type": "AUCTION",
+        "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
+        "daily_budget": 9000,
+        "special_ad_categories": [],
+        "status": "PAUSED",
+        "smart_promotion_type": "AUTOMATED_SHOPPING_ADS",
+        "existing_customer_budget_percentage": 10
+      },
+      "adsets": [
+        {
+          "key": "pro_subscription_full_funnel",
+          "adset_payload": {
+            "name": "Adv+ Sales Full-Funnel \u2014 StartTrial / Subscribe ($9.99/mo)",
+            "optimization_goal": "OFFSITE_CONVERSIONS",
+            "billing_event": "IMPRESSIONS",
+            "targeting": {
+              "geo_locations": {
+                "countries": [
+                  "US",
+                  "CA",
+                  "GB",
+                  "AU",
+                  "DE",
+                  "NL",
+                  "CH",
+                  "SG"
+                ]
+              },
+              "age_min": 21,
+              "age_max": 65,
+              "targeting_automation": {
+                "advantage_audience": 1
+              }
+            },
+            "status": "PAUSED",
+            "promoted_object": {
+              "pixel_id": "<META_PIXEL_ID>",
+              "custom_event_type": "START_TRIAL"
+            },
+            "attribution_spec": [
+              {
+                "event_type": "CLICK_THROUGH",
+                "window_days": 7
+              },
+              {
+                "event_type": "VIEW_THROUGH",
+                "window_days": 1
+              }
+            ]
+          },
+          "ads": [
+            {
+              "key": "pod_05_vault_pricing_contrast",
+              "ad_payload": {
+                "name": "Pod 05 \u2014 $9.99/mo Flat Unlimited Local Profiles vs Cloud Suites",
+                "status": "PAUSED"
+              },
+              "creative_payload": {
+                "name": "Pod 05 \u2014 $9.99/mo Flat Unlimited Local Profiles vs Cloud Suites \u2014 Creative",
+                "url_tags": "utm_source={{site_source_name}}&utm_medium=paid_social&utm_campaign={{campaign.name}}&utm_content={{ad.name}}&utm_term={{placement}}",
+                "object_story_spec": {
+                  "page_id": "<META_PAGE_ID>"
+                },
+                "asset_feed_spec": {
+                  "ad_formats": [
+                    "SINGLE_IMAGE"
+                  ],
+                  "images": [
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-10-titanium-vault-macos-4x5.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_10_alabaster_titanium_vault_feed_4x5"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-10-titanium-vault-macos-9x16.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_10_alabaster_titanium_vault_stories_reels_9x16"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-10-titanium-vault-macos-1x1.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_10_alabaster_titanium_vault_square_1x1"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-10-titanium-vault-macos-1200x628.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_0_10_alabaster_titanium_vault_link_191x1"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-02-silicon-blueprint-loupe-4x5.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_02_alabaster_silicon_blueprint_feed_4x5"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-02-silicon-blueprint-loupe-9x16.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_02_alabaster_silicon_blueprint_stories_reels_9x16"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:alabaster-02-silicon-blueprint-loupe-1x1.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_02_alabaster_silicon_blueprint_square_1x1"
+                        }
+                      ]
+                    },
+                    {
+                      "hash": "<IMAGE_HASH:midnight-02-silicon-blueprint-loupe-1200x628.png>",
+                      "adlabels": [
+                        {
+                          "name": "img_1_02_alabaster_silicon_blueprint_link_191x1"
+                        }
+                      ]
+                    }
+                  ],
+                  "bodies": [
+                    {
+                      "text": "Why pay $99\u2013$149/mo for cloud profile limits when your own Mac has the compute? Hollow gives you unlimited local profiles, Keychain-encrypted archives, 10-gate coherence checks, and 70 MCP tools for a flat $9.99/mo."
+                    },
+                    {
+                      "text": "Your cookies and proxy credentials belong in macOS Keychain \u2014 not on a third-party vendor's cloud database. Try the Hollow macOS Apple silicon developer preview today."
+                    }
+                  ],
+                  "titles": [
+                    {
+                      "text": "Unlimited Local Profiles \u2014 $9.99/mo Flat"
+                    },
+                    {
+                      "text": "Zero Cloud Profile Caps. Keychain-Sealed."
+                    },
+                    {
+                      "text": "Native macOS Workspace in Rust + SwiftUI"
+                    }
+                  ],
+                  "descriptions": [
+                    {
+                      "text": "7-day trial on release \u00b7 Developer preview live."
+                    },
+                    {
+                      "text": "Apple silicon native. Zero cloud tax."
+                    }
+                  ],
+                  "call_to_action_types": [
+                    "DOWNLOAD"
+                  ],
+                  "link_urls": [
+                    {
+                      "website_url": "https://hollowbrowser.com/#availability"
+                    }
+                  ],
+                  "asset_customization_rules": [
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram",
+                          "threads"
+                        ],
+                        "facebook_positions": [
+                          "feed"
+                        ],
+                        "instagram_positions": [
+                          "stream",
+                          "explore",
+                          "explore_home"
+                        ],
+                        "threads_positions": [
+                          "threads_stream"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_10_alabaster_titanium_vault_feed_4x5"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram"
+                        ],
+                        "facebook_positions": [
+                          "story",
+                          "facebook_reels"
+                        ],
+                        "instagram_positions": [
+                          "story",
+                          "reels"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_10_alabaster_titanium_vault_stories_reels_9x16"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook"
+                        ],
+                        "facebook_positions": [
+                          "right_hand_column",
+                          "marketplace"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_10_alabaster_titanium_vault_square_1x1"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "audience_network"
+                        ],
+                        "facebook_positions": [
+                          "search"
+                        ],
+                        "audience_network_positions": [
+                          "classic"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_0_10_alabaster_titanium_vault_link_191x1"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram",
+                          "threads"
+                        ],
+                        "facebook_positions": [
+                          "feed"
+                        ],
+                        "instagram_positions": [
+                          "stream",
+                          "explore",
+                          "explore_home"
+                        ],
+                        "threads_positions": [
+                          "threads_stream"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_02_alabaster_silicon_blueprint_feed_4x5"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "instagram"
+                        ],
+                        "facebook_positions": [
+                          "story",
+                          "facebook_reels"
+                        ],
+                        "instagram_positions": [
+                          "story",
+                          "reels"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_02_alabaster_silicon_blueprint_stories_reels_9x16"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook"
+                        ],
+                        "facebook_positions": [
+                          "right_hand_column",
+                          "marketplace"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_02_alabaster_silicon_blueprint_square_1x1"
+                      }
+                    },
+                    {
+                      "customization_spec": {
+                        "publisher_platforms": [
+                          "facebook",
+                          "audience_network"
+                        ],
+                        "facebook_positions": [
+                          "search"
+                        ],
+                        "audience_network_positions": [
+                          "classic"
+                        ]
+                      },
+                      "image_label": {
+                        "name": "img_1_02_alabaster_silicon_blueprint_link_191x1"
+                      }
+                    }
+                  ],
+                  "optimization_type": "PLACEMENT"
+                },
+                "degrees_of_freedom_spec": {
+                  "creative_features_spec": {
+                    "standard_enhancements": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "image_touchups": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "text_optimizations": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "inline_comment": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "image_uncrop": {
+                      "enroll_status": "OPT_OUT"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "key": "pod_06_five_card_architecture_carousel",
+              "ad_payload": {
+                "name": "Pod 06 \u2014 5-Card 1x1 Carousel (FB / IG / Threads Architecture Tour)",
+                "status": "PAUSED"
+              },
+              "creative_payload": {
+                "name": "Pod 06 \u2014 5-Card 1x1 Carousel (FB / IG / Threads Architecture Tour) \u2014 Carousel Creative",
+                "url_tags": "utm_source={{site_source_name}}&utm_medium=paid_social&utm_campaign={{campaign.name}}&utm_content={{ad.name}}&utm_term={{placement}}",
+                "object_story_spec": {
+                  "page_id": "<META_PAGE_ID>",
+                  "link_data": {
+                    "message": "Five layers of isolated browser engineering in one native macOS workspace: Isolated Chromium vaults, Hardware & WebGL blueprints, SOCKS5h proxy wire probes, Pre-flight coherence Quick-Fix, and 70 MCP tools.",
+                    "link": "https://hollowbrowser.com/#inside",
+                    "multi_share_optimized": true,
+                    "multi_share_end_card": false,
+                    "child_attachments": [
+                      {
+                        "name": "1. True Profile Isolation",
+                        "description": "Separate storage, cache & noise seeds",
+                        "link": "https://hollowbrowser.com/#inside",
+                        "image_hash": "<IMAGE_HASH:alabaster-01-seven-worlds-sculpture-1x1.png>",
+                        "call_to_action": {
+                          "type": "LEARN_MORE",
+                          "value": {
+                            "link": "https://hollowbrowser.com/#inside"
+                          }
+                        }
+                      },
+                      {
+                        "name": "2. Hardware & WebGL Studio",
+                        "description": "Aligned UA, Sec-CH-UA, GPU & cores",
+                        "link": "https://hollowbrowser.com/#profile-settings",
+                        "image_hash": "<IMAGE_HASH:alabaster-02-silicon-blueprint-loupe-1x1.png>",
+                        "call_to_action": {
+                          "type": "LEARN_MORE",
+                          "value": {
+                            "link": "https://hollowbrowser.com/#profile-settings"
+                          }
+                        }
+                      },
+                      {
+                        "name": "3. Proxy Wire Probe",
+                        "description": "Verified HTTP CONNECT & SOCKS5h exits",
+                        "link": "https://hollowbrowser.com/#profile-settings",
+                        "image_hash": "<IMAGE_HASH:alabaster-04-titanium-conduit-probe-1x1.png>",
+                        "call_to_action": {
+                          "type": "LEARN_MORE",
+                          "value": {
+                            "link": "https://hollowbrowser.com/#profile-settings"
+                          }
+                        }
+                      },
+                      {
+                        "name": "4. 10-Gate Quick-Fix",
+                        "description": "Pre-flight coherence audit & repair",
+                        "link": "https://hollowbrowser.com/#profile-settings",
+                        "image_hash": "<IMAGE_HASH:alabaster-06-pre-flight-switch-quickfix-1x1.png>",
+                        "call_to_action": {
+                          "type": "LEARN_MORE",
+                          "value": {
+                            "link": "https://hollowbrowser.com/#profile-settings"
+                          }
+                        }
+                      },
+                      {
+                        "name": "5. 70 Native MCP Tools",
+                        "description": "Drive profiles from Claude & Cursor",
+                        "link": "https://hollowbrowser.com/#automation",
+                        "image_hash": "<IMAGE_HASH:alabaster-09-modular-patchbay-mcp-1x1.png>",
+                        "call_to_action": {
+                          "type": "LEARN_MORE",
+                          "value": {
+                            "link": "https://hollowbrowser.com/#automation"
+                          }
+                        }
+                      }
+                    ],
+                    "call_to_action": {
+                      "type": "LEARN_MORE",
+                      "value": {
+                        "link": "https://hollowbrowser.com/#inside"
+                      }
+                    }
+                  }
+                },
+                "degrees_of_freedom_spec": {
+                  "creative_features_spec": {
+                    "standard_enhancements": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "image_touchups": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "text_optimizations": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "inline_comment": {
+                      "enroll_status": "OPT_IN"
+                    },
+                    "image_uncrop": {
+                      "enroll_status": "OPT_OUT"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "automated_rules": [
+    {
+      "key": "rule_01_bleeder_kill_switch",
+      "description": "Pauses any Hollow ad spending over $25.00 in the last 7 days with >= 1,500 impressions and zero tracked conversions.",
+      "rule_payload": {
+        "name": "[Hollow AutoRule 01] Bleeder Kill Switch \u2014 Spend > $25 With 0 Conversions",
+        "status": "ENABLED",
+        "schedule_spec": {
+          "schedule_type": "SEMI_HOURLY"
+        },
+        "evaluation_spec": {
+          "evaluation_type": "SCHEDULE",
+          "filters": [
+            {
+              "field": "entity_type",
+              "operator": "EQUAL",
+              "value": "AD"
+            },
+            {
+              "field": "time_preset",
+              "operator": "EQUAL",
+              "value": "LAST_7D"
+            },
+            {
+              "field": "campaign.name",
+              "operator": "CONTAIN",
+              "value": "[Hollow]"
+            },
+            {
+              "field": "spent",
+              "operator": "GREATER_THAN",
+              "value": 2500
+            },
+            {
+              "field": "impressions",
+              "operator": "GREATER_THAN",
+              "value": 1500
+            },
+            {
+              "field": "offsite_conversion.fb_pixel_lead",
+              "operator": "LESS_THAN",
+              "value": 1
+            }
+          ]
+        },
+        "execution_spec": {
+          "execution_type": "PAUSE"
+        }
+      }
+    },
+    {
+      "key": "rule_02_cpa_ceiling_guardrail",
+      "description": "Pauses any Hollow ad in the last 3 days once impressions >= 4,000, spend > $30.00, and Cost Per Lead exceeds $12.00.",
+      "rule_payload": {
+        "name": "[Hollow AutoRule 02] CPA Ceiling Guardrail \u2014 Pause Ad Above $12.00 CPL",
+        "status": "ENABLED",
+        "schedule_spec": {
+          "schedule_type": "SEMI_HOURLY"
+        },
+        "evaluation_spec": {
+          "evaluation_type": "SCHEDULE",
+          "filters": [
+            {
+              "field": "entity_type",
+              "operator": "EQUAL",
+              "value": "AD"
+            },
+            {
+              "field": "time_preset",
+              "operator": "EQUAL",
+              "value": "LAST_3D"
+            },
+            {
+              "field": "campaign.name",
+              "operator": "CONTAIN",
+              "value": "[Hollow]"
+            },
+            {
+              "field": "impressions",
+              "operator": "GREATER_THAN",
+              "value": 4000
+            },
+            {
+              "field": "spent",
+              "operator": "GREATER_THAN",
+              "value": 3000
+            },
+            {
+              "field": "cost_per_offsite_conversion.fb_pixel_lead",
+              "operator": "GREATER_THAN",
+              "value": 1200
+            }
+          ]
+        },
+        "execution_spec": {
+          "execution_type": "PAUSE"
+        }
+      }
+    },
+    {
+      "key": "rule_03_creative_fatigue_detector",
+      "description": "Detects fatigued creative pods over 7 days and pauses them so Advantage+ shifts auction weight to fresher Midnight/Alabaster pods.",
+      "rule_payload": {
+        "name": "[Hollow AutoRule 03] Creative Fatigue Rotation \u2014 Freq > 3.2 & CTR < 0.80%",
+        "status": "ENABLED",
+        "schedule_spec": {
+          "schedule_type": "DAILY"
+        },
+        "evaluation_spec": {
+          "evaluation_type": "SCHEDULE",
+          "filters": [
+            {
+              "field": "entity_type",
+              "operator": "EQUAL",
+              "value": "AD"
+            },
+            {
+              "field": "time_preset",
+              "operator": "EQUAL",
+              "value": "LAST_7D"
+            },
+            {
+              "field": "campaign.name",
+              "operator": "CONTAIN",
+              "value": "[Hollow]"
+            },
+            {
+              "field": "impressions",
+              "operator": "GREATER_THAN",
+              "value": 8000
+            },
+            {
+              "field": "frequency",
+              "operator": "GREATER_THAN",
+              "value": 3.2
+            },
+            {
+              "field": "website_ctr",
+              "operator": "LESS_THAN",
+              "value": 0.8
+            }
+          ]
+        },
+        "execution_spec": {
+          "execution_type": "PAUSE"
+        }
+      }
+    },
+    {
+      "key": "rule_04_winner_surf_scale_up",
+      "description": "Scales Advantage+ Campaign daily budget by +20% (capped at $250/day, max once every 48h) when >= 5 leads land at <= $8.00 CPL over the last 3 days.",
+      "rule_payload": {
+        "name": "[Hollow AutoRule 04] Advantage+ Winner Surf-Scale \u2014 +20% CBO Budget (48h Cooldown)",
+        "status": "ENABLED",
+        "schedule_spec": {
+          "schedule_type": "DAILY"
+        },
+        "evaluation_spec": {
+          "evaluation_type": "SCHEDULE",
+          "filters": [
+            {
+              "field": "entity_type",
+              "operator": "EQUAL",
+              "value": "CAMPAIGN"
+            },
+            {
+              "field": "time_preset",
+              "operator": "EQUAL",
+              "value": "LAST_3D"
+            },
+            {
+              "field": "campaign.name",
+              "operator": "CONTAIN",
+              "value": "[Hollow]"
+            },
+            {
+              "field": "offsite_conversion.fb_pixel_lead",
+              "operator": "GREATER_THAN",
+              "value": 4
+            },
+            {
+              "field": "cost_per_offsite_conversion.fb_pixel_lead",
+              "operator": "LESS_THAN",
+              "value": 800
+            }
+          ]
+        },
+        "execution_spec": {
+          "execution_type": "CHANGE_CAMPAIGN_BUDGET",
+          "execution_options": [
+            {
+              "field": "change_spec",
+              "operator": "EQUAL",
+              "value": {
+                "amount": 20,
+                "unit": "PERCENTAGE",
+                "limit": 25000
+              }
+            },
+            {
+              "field": "action_frequency",
+              "operator": "EQUAL",
+              "value": 2880
+            }
+          ]
+        }
+      }
+    },
+    {
+      "key": "rule_05_efficiency_soft_trim",
+      "description": "Softly trims Advantage+ Campaign daily budget by -15% (floored at $30/day, max once every 24h) when 3-day CPL drifts above $10.00 without resetting the learning phase.",
+      "rule_payload": {
+        "name": "[Hollow AutoRule 05] Efficiency Trim \u2014 -15% CBO Budget When CPL > $10.00",
+        "status": "ENABLED",
+        "schedule_spec": {
+          "schedule_type": "DAILY"
+        },
+        "evaluation_spec": {
+          "evaluation_type": "SCHEDULE",
+          "filters": [
+            {
+              "field": "entity_type",
+              "operator": "EQUAL",
+              "value": "CAMPAIGN"
+            },
+            {
+              "field": "time_preset",
+              "operator": "EQUAL",
+              "value": "LAST_3D"
+            },
+            {
+              "field": "campaign.name",
+              "operator": "CONTAIN",
+              "value": "[Hollow]"
+            },
+            {
+              "field": "spent",
+              "operator": "GREATER_THAN",
+              "value": 6000
+            },
+            {
+              "field": "cost_per_offsite_conversion.fb_pixel_lead",
+              "operator": "GREATER_THAN",
+              "value": 1000
+            }
+          ]
+        },
+        "execution_spec": {
+          "execution_type": "CHANGE_CAMPAIGN_BUDGET",
+          "execution_options": [
+            {
+              "field": "change_spec",
+              "operator": "EQUAL",
+              "value": {
+                "amount": -15,
+                "unit": "PERCENTAGE",
+                "limit": 3000
+              }
+            },
+            {
+              "field": "action_frequency",
+              "operator": "EQUAL",
+              "value": 1440
+            }
+          ]
+        }
+      }
+    },
+    {
+      "key": "rule_06_late_attribution_reviver",
+      "description": "Automatically unpauses an ad that was paused intraday if delayed 7d_click / 1d_view conversions bring its 7-day CPL under $8.50 with >= 2 conversions.",
+      "rule_payload": {
+        "name": "[Hollow AutoRule 06] Late-Attribution Winner Reviver \u2014 Unpause If 7d CPL <= $8.50",
+        "status": "ENABLED",
+        "schedule_spec": {
+          "schedule_type": "DAILY"
+        },
+        "evaluation_spec": {
+          "evaluation_type": "SCHEDULE",
+          "filters": [
+            {
+              "field": "entity_type",
+              "operator": "EQUAL",
+              "value": "AD"
+            },
+            {
+              "field": "time_preset",
+              "operator": "EQUAL",
+              "value": "LAST_7D"
+            },
+            {
+              "field": "campaign.name",
+              "operator": "CONTAIN",
+              "value": "[Hollow]"
+            },
+            {
+              "field": "effective_status",
+              "operator": "IN",
+              "value": [
+                "PAUSED"
+              ]
+            },
+            {
+              "field": "offsite_conversion.fb_pixel_lead",
+              "operator": "GREATER_THAN",
+              "value": 1
+            },
+            {
+              "field": "cost_per_offsite_conversion.fb_pixel_lead",
+              "operator": "LESS_THAN",
+              "value": 850
+            }
+          ]
+        },
+        "execution_spec": {
+          "execution_type": "UNPAUSE"
+        }
+      }
+    },
+    {
+      "key": "rule_07_daily_spend_circuit_breaker",
+      "description": "Hard intraday safety circuit breaker: pauses any Hollow campaign if single-day spend exceeds $300.00.",
+      "rule_payload": {
+        "name": "[Hollow AutoRule 07] Runaway Spend Circuit Breaker \u2014 Pause Campaign > $300 Today",
+        "status": "ENABLED",
+        "schedule_spec": {
+          "schedule_type": "SEMI_HOURLY"
+        },
+        "evaluation_spec": {
+          "evaluation_type": "SCHEDULE",
+          "filters": [
+            {
+              "field": "entity_type",
+              "operator": "EQUAL",
+              "value": "CAMPAIGN"
+            },
+            {
+              "field": "time_preset",
+              "operator": "EQUAL",
+              "value": "TODAY"
+            },
+            {
+              "field": "campaign.name",
+              "operator": "CONTAIN",
+              "value": "[Hollow]"
+            },
+            {
+              "field": "spent",
+              "operator": "GREATER_THAN",
+              "value": 30000
+            }
+          ]
+        },
+        "execution_spec": {
+          "execution_type": "PAUSE"
+        }
+      }
+    }
+  ]
+}

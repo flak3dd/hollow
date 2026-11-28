@@ -42,6 +42,110 @@ export interface Env {
   MANUS_OAUTH_PORTAL_URL?: string;
   MANUS_API_URL?: string;
   MANUS_API_BROWSER_KEY?: string;
+  HOLLOW_LICENSE_SIGNING_SECRET?: string;
+}
+
+interface CfPropertiesLike {
+  country?: string;
+  city?: string;
+  asn?: number;
+  asOrganization?: string;
+  tlsVersion?: string;
+  tlsCipher?: string;
+  httpProtocol?: string;
+  clientTcpRtt?: number;
+  botManagement?: {
+    ja4?: string;
+    ja3Hash?: string;
+  };
+}
+
+function buildEchoResponse(request: Request): Record<string, unknown> {
+  const cf = ((request as Request & { cf?: CfPropertiesLike }).cf ?? {});
+  const ip =
+    request.headers.get("cf-connecting-ip") ??
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
+    "0.0.0.0";
+  const asnLabel =
+    typeof cf.asn === "number"
+      ? cf.asOrganization
+        ? `AS${cf.asn} ${cf.asOrganization}`
+        : `AS${cf.asn}`
+      : null;
+  return {
+    status: "success",
+    ip,
+    country_code: cf.country ?? null,
+    city: cf.city ?? null,
+    asn: typeof cf.asn === "number" ? cf.asn : null,
+    as: asnLabel,
+    tls_version: cf.tlsVersion ?? null,
+    tls_cipher: cf.tlsCipher ?? null,
+    http_protocol: cf.httpProtocol ?? null,
+    client_tcp_rtt_ms: typeof cf.clientTcpRtt === "number" ? cf.clientTcpRtt : null,
+    ja4: cf.botManagement?.ja4 ?? null,
+    ja3_hash: cf.botManagement?.ja3Hash ?? null,
+    headers: {
+      user_agent: request.headers.get("user-agent"),
+      accept_language: request.headers.get("accept-language"),
+      sec_ch_ua: request.headers.get("sec-ch-ua"),
+      sec_ch_ua_platform: request.headers.get("sec-ch-ua-platform"),
+    },
+  };
+}
+
+async function verifySignedLicenseToken(
+  rawKey: string,
+  secret: string
+): Promise<{ valid: boolean; status: string; expiresAt: string | null }> {
+  const trimmed = rawKey.trim();
+  if (!trimmed.startsWith("hlw_lic_")) {
+    return { valid: false, status: "invalid", expiresAt: null };
+  }
+  const rest = trimmed.slice("hlw_lic_".length);
+  const dotIdx = rest.indexOf(".");
+  if (dotIdx <= 0) {
+    return { valid: false, status: "invalid", expiresAt: null };
+  }
+  const payloadB64 = rest.slice(0, dotIdx);
+  const sigHex = rest.slice(dotIdx + 1).toLowerCase();
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const macBuf = await crypto.subtle.sign("HMAC", key, enc.encode(payloadB64));
+  const expectedHex = Array.from(new Uint8Array(macBuf))
+    .map(b => b.toString(16).padStart(2, "0"))
+    .join("");
+  if (sigHex.length !== expectedHex.length) {
+    return { valid: false, status: "invalid", expiresAt: null };
+  }
+  let diff = 0;
+  for (let i = 0; i < expectedHex.length; i++) {
+    diff |= sigHex.charCodeAt(i) ^ expectedHex.charCodeAt(i);
+  }
+  if (diff !== 0) {
+    return { valid: false, status: "invalid", expiresAt: null };
+  }
+  try {
+    const normalizedB64 = payloadB64.replace(/-/g, "+").replace(/_/g, "/");
+    const jsonStr = atob(normalizedB64);
+    const parsed = JSON.parse(jsonStr) as { exp?: number; status?: string };
+    const expiresAt = typeof parsed.exp === "number" ? new Date(parsed.exp * 1000).toISOString() : null;
+    const expired = typeof parsed.exp === "number" && parsed.exp * 1000 <= Date.now();
+    const status = expired ? "canceled" : (parsed.status ?? "active");
+    return {
+      valid: !expired && (status === "active" || status === "trialing"),
+      status,
+      expiresAt,
+    };
+  } catch {
+    return { valid: false, status: "invalid", expiresAt: null };
+  }
 }
 
 const SALES_RELEASE_READY = false;
@@ -586,6 +690,88 @@ export default {
               },
             }
           )
+        );
+      }
+
+      if (url.pathname === "/api/echo") {
+        return applySecurityHeaders(
+          new Response(JSON.stringify(buildEchoResponse(request)), {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "no-store",
+            },
+          })
+        );
+      }
+
+      if (url.pathname === "/api/releases/latest") {
+        return applySecurityHeaders(
+          new Response(
+            JSON.stringify({
+              version: "0.1.0",
+              channel: "preview",
+              macosDownloadUrl: "/downloads/Hollow-macOS.zip",
+              publishedAt: "2026-11-27T00:00:00Z",
+              notes:
+                "10-Gate Coherence Audit, Multi-Stage Proxy Probe, Stage-0 IP-Class Veto, Cookie Jar Grader & 70 MCP Tools",
+            }),
+            {
+              status: 200,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "public, max-age=300",
+              },
+            }
+          )
+        );
+      }
+
+      if (url.pathname === "/api/license/verify") {
+        if (request.method !== "POST") {
+          return applySecurityHeaders(
+            new Response(JSON.stringify({ error: "Method Not Allowed" }), {
+              status: 405,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                Allow: "POST",
+              },
+            })
+          );
+        }
+        let licenseKey = "";
+        try {
+          const parsed = (await request.json()) as { licenseKey?: unknown };
+          if (typeof parsed.licenseKey === "string") licenseKey = parsed.licenseKey;
+        } catch {
+          return applySecurityHeaders(
+            new Response(JSON.stringify({ valid: false, status: "invalid", expiresAt: null }), {
+              status: 400,
+              headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+            })
+          );
+        }
+        if (!env.HOLLOW_LICENSE_SIGNING_SECRET) {
+          return applySecurityHeaders(
+            new Response(
+              JSON.stringify({
+                valid: false,
+                status: SALES_RELEASE_READY ? "unavailable" : "preview_unlocked",
+                expiresAt: null,
+              }),
+              {
+                status: 200,
+                headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+              }
+            )
+          );
+        }
+        const verdict = await verifySignedLicenseToken(licenseKey, env.HOLLOW_LICENSE_SIGNING_SECRET);
+        return applySecurityHeaders(
+          new Response(JSON.stringify(verdict), {
+            status: 200,
+            headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+          })
         );
       }
 

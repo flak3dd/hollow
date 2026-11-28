@@ -317,4 +317,43 @@ describe("cloudflare worker handler", () => {
     expect(res.headers.get("X-Robots-Tag")).toBeNull();
     expect(await res.text()).toBe("google-site-verification: google0c977c446dda27b3.html");
   });
+
+  it("serves wire & geo echo telemetry on /api/echo and release metadata on /api/releases/latest", async () => {
+    const echoReq = new Request("https://hollow.example/api/echo", {
+      headers: {
+        "cf-connecting-ip": "203.0.113.77",
+        "user-agent": "HollowProbe/0.1",
+      },
+    });
+    Object.assign(echoReq, {
+      cf: {
+        country: "AU",
+        city: "Sydney",
+        asn: 4804,
+        asOrganization: "Optus",
+        tlsVersion: "TLSv1.3",
+        httpProtocol: "HTTP/2",
+        clientTcpRtt: 19,
+        botManagement: { ja4: "t13d1516h2_8daaf6152771_e5627efa2ab1" },
+      },
+    });
+    const echoRes = await worker.fetch(echoReq, createTestEnv(), dummyCtx);
+    expect(echoRes.status).toBe(200);
+    const echoJson = (await echoRes.json()) as Record<string, unknown>;
+    expect(echoJson.ip).toBe("203.0.113.77");
+    expect(echoJson.country_code).toBe("AU");
+    expect(echoJson.as).toBe("AS4804 Optus");
+    expect(echoJson.ja4).toBe("t13d1516h2_8daaf6152771_e5627efa2ab1");
+    expect(echoJson.client_tcp_rtt_ms).toBe(19);
+
+    const relRes = await worker.fetch(
+      new Request("https://hollow.example/api/releases/latest"),
+      createTestEnv(),
+      dummyCtx
+    );
+    expect(relRes.status).toBe(200);
+    const relJson = (await relRes.json()) as Record<string, unknown>;
+    expect(relJson.version).toBe("0.1.0");
+    expect(relJson.macosDownloadUrl).toBe("/downloads/Hollow-macOS.zip");
+  });
 });

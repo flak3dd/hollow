@@ -75,6 +75,7 @@ final class AppModel {
     private(set) var fixingCoherence: Set<String> = []
     private(set) var lastCoherenceFixes: [String: CoherenceFixResult] = [:]
     private(set) var purgingWafTokens: Set<String> = []
+    private(set) var coherenceHistory: [String: [MatrixRunRow]] = [:]
     private(set) var proxyTestReports: [String: ProxyTestReport] = [:]
 
     /// Cookies loaded from a running profile, and which profiles have a load
@@ -82,6 +83,8 @@ final class AppModel {
     private(set) var cookies: [String: [CookieItem]] = [:]
     private(set) var loadingCookies: Set<String> = []
     private(set) var importingCookies: Set<String> = []
+    private(set) var gradingCookies: Set<String> = []
+    private(set) var cookieInspections: [String: CookieJarInspection] = [:]
     /// The last import report, so the UI can show what was skipped.
     private(set) var lastImportResult: [String: CookieImportResult] = [:]
 
@@ -156,6 +159,10 @@ final class AppModel {
         agentConfig: AgentConfigView? = nil,
         agentTasks: [AgentTaskView] = [],
         fingerprints: [String: FingerprintReport] = [:],
+        coherenceReports: [String: CoherenceReport] = [:],
+        lastCoherenceFixes: [String: CoherenceFixResult] = [:],
+        cookies: [String: [CookieItem]] = [:],
+        cookieInspections: [String: CookieJarInspection] = [:],
         simulateRunningServer: Bool = false
     ) {
         self.profiles = profiles
@@ -165,6 +172,10 @@ final class AppModel {
         self.agentConfig = agentConfig
         self.agentTasks = agentTasks
         self.fingerprints = fingerprints
+        self.coherenceReports = coherenceReports
+        self.lastCoherenceFixes = lastCoherenceFixes
+        self.cookies = cookies
+        self.cookieInspections = cookieInspections
         self.workspaceDataState = .loaded
         self.selectedProfileId = profiles.first?.id
         if simulateRunningServer {
@@ -245,6 +256,11 @@ final class AppModel {
             identities = (try? await fetchedIdentities) ?? identities
             if let skin = try? await api.getSkin() { self.skin = skin }
             if let cfg = try? await api.getAgentConfig() { self.agentConfig = cfg }
+            if let probes = try? await api.listProxyProbes() {
+                for (id, report) in probes {
+                    proxyTestReports[id] = report
+                }
+            }
             await syncRunningFromServer()
             syncSelection()
             workspaceDataState = .loaded
@@ -941,9 +957,45 @@ final class AppModel {
         defer { checkingCoherence.remove(profileId) }
         do {
             coherenceReports[profileId] = try await api.coherenceAudit(profileId: profileId)
+            if let rows = try? await api.listCoherenceHistory(profileId: profileId) {
+                coherenceHistory[profileId] = rows
+            }
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             banner = Banner(level: .failure, text: "Could not run coherence audit: \(message)")
+        }
+    }
+
+    func loadCoherenceHistory(profileId: String) async {
+        guard let api = server.api else { return }
+        if let rows = try? await api.listCoherenceHistory(profileId: profileId) {
+            coherenceHistory[profileId] = rows
+        }
+    }
+
+    func setProfileLifecycle(
+        profileId: String,
+        state: ProfileLifecycleState,
+        cooldownMinutes: Int? = nil
+    ) async {
+        guard let api = server.api else { return }
+        busy.insert(profileId)
+        defer { busy.remove(profileId) }
+        do {
+            let updated = try await api.setProfileLifecycle(
+                profileId: profileId,
+                state: state,
+                cooldownMinutes: cooldownMinutes
+            )
+            if let idx = profiles.firstIndex(where: { $0.id == updated.id }) {
+                profiles[idx] = updated
+            }
+            banner = Banner(
+                level: state == .burned ? .info : .success,
+                text: "Set \(updated.name) lifecycle to \(state.label)."
+            )
+        } catch {
+            report(error, doing: "update profile lifecycle")
         }
     }
 
@@ -960,6 +1012,9 @@ final class AppModel {
             }
             coherenceReports[profileId] = result.report
             lastCoherenceFixes[profileId] = result
+            if let rows = try? await api.listCoherenceHistory(profileId: profileId) {
+                coherenceHistory[profileId] = rows
+            }
             let count = result.appliedFixes.count
             let restartHint = running[profileId] != nil ? " Restart the browser to apply launch settings." : ""
             banner = Banner(
@@ -1074,6 +1129,23 @@ final class AppModel {
             }
         } catch {
             report(error, doing: "import cookies")
+        }
+    }
+
+    /// Grades a Netscape or JSON cookie file (`A`–`D`) before import.
+    func inspectCookieJar(profileId: String, fileData: Data) async {
+        guard let api = server.api else { return }
+        gradingCookies.insert(profileId)
+        defer { gradingCookies.remove(profileId) }
+        do {
+            let report = try await api.inspectCookieJar(fileData: fileData, stripWaf: true)
+            cookieInspections[profileId] = report
+            banner = Banner(
+                level: (report.grade == "A" || report.grade == "B") ? .success : .info,
+                text: "Cookie jar graded \(report.grade) (\(String(format: "%.1f", report.score))/100 · \(report.validCookies) valid)."
+            )
+        } catch {
+            report(error, doing: "grade cookie jar")
         }
     }
 

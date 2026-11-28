@@ -739,12 +739,12 @@ struct WireContractTests {
         #expect(mcpBinary?.lastPathComponent == "hollow-mcp")
     }
 
-    @Test("MCP tool catalogue lists all 63 server tools")
+    @Test("MCP tool catalogue lists all 70 server tools")
     @MainActor
     func mcpToolsCatalogueParity() {
         let names = Set(AgentsView.mcpTools.map(\.0))
-        #expect(AgentsView.mcpTools.count == 63)
-        #expect(names.count == 63)
+        #expect(AgentsView.mcpTools.count == 70)
+        #expect(names.count == 70)
         for expected in [
             "list_profiles", "get_profile", "create_profile", "update_profile", "delete_profile",
             "launch_profile", "stop_profile", "list_running", "fingerprint_profile",
@@ -763,9 +763,96 @@ struct WireContractTests {
             "list_playbooks", "get_playbook", "create_playbook", "update_playbook", "delete_playbook",
             "run_playbook", "promote_playbook_heals", "discard_playbook_heals",
             "start_batch", "list_batches", "get_batch", "cancel_batch",
+            "test_proxy", "profile_coherence_audit", "profile_coherence_fix",
+            "profile_coherence_history", "profile_purge_waf_cookies",
+            "inspect_cookies", "set_profile_lifecycle",
         ] {
             #expect(names.contains(expected), "missing \(expected)")
         }
+    }
+
+    @Test("decodes proxy wire telemetry, lifecycle state, matrix history, and cookie jar inspection")
+    func decodesDiagnosticsLifecycleAndCookieGrading() throws {
+        let probeJSON = """
+        {
+          "ok": true,
+          "stage": "ok",
+          "tcp_ms": 14,
+          "total_ms": 112,
+          "tcp_ok": true,
+          "tunnel_ok": true,
+          "auth_used": true,
+          "egress": {
+            "ip": "198.51.100.42",
+            "country": "AU",
+            "city": "Sydney",
+            "asn": "AS1221 Telstra",
+            "ip_class": "residential_or_isp"
+          },
+          "ip_class": "residential_or_isp",
+          "wire": {
+            "connect_ms": 14,
+            "round_trip_ms": 96,
+            "tls_version": "TLSv1_3",
+            "alpn_protocol": "h2",
+            "echo_ja4": "t13d1516h2_8daaf6152771_b186095e22b6",
+            "multi_hop_rtt_suspect": false
+          },
+          "expectations_matched": true,
+          "message": "Tunnel verified via 198.51.100.42 (Sydney, AU)"
+        }
+        """
+        let probe = try decoder.decode(ProxyTestReport.self, from: Data(probeJSON.utf8))
+        #expect(probe.ipClass == "residential_or_isp")
+        #expect(probe.wire?.tlsVersion == "TLSv1_3")
+        #expect(probe.wire?.echoJa4 == "t13d1516h2_8daaf6152771_b186095e22b6")
+        #expect(probe.wire?.multiHopRttSuspect == false)
+
+        let inspectionJSON = """
+        {
+          "format": "json",
+          "grade": "B",
+          "score": 82.0,
+          "totalCookies": 5,
+          "validCookies": 5,
+          "skippedCount": 0,
+          "expiredCount": 1,
+          "sessionCookieCount": 1,
+          "persistentCookieCount": 4,
+          "distinctDomains": 2,
+          "topDomains": ["example.com"],
+          "wafTokens": [{"name": "cf_clearance", "domain": "example.com", "vendor": "Cloudflare"}],
+          "uniformTtlBurstSuspect": false,
+          "warnings": ["1 WAF clearance cookie(s) detected"],
+          "sanitizedNetscape": "# Netscape HTTP Cookie File\\n",
+          "skipped": []
+        }
+        """
+        let inspection = try decoder.decode(CookieJarInspection.self, from: Data(inspectionJSON.utf8))
+        #expect(inspection.grade == "B")
+        #expect(inspection.wafTokens.count == 1)
+        #expect(inspection.sanitizedNetscape != nil)
+
+        let historyJSON = """
+        [{
+          "id": "mtx_01",
+          "profile_id": "cbf061a8-5f42-45db-8b28-f29cbf343a86",
+          "created_at": "2026-11-27T10:00:00Z",
+          "mode": "offline",
+          "score": 91.5,
+          "band": "ready",
+          "l1": 95.0,
+          "l2": 90.0,
+          "l3": 92.0,
+          "l4": 88.0,
+          "gate_multiplier": 1.0,
+          "card_term": 1.0,
+          "short_report": "Score 91.5/100 (ready)"
+        }]
+        """
+        let history = try decoder.decode([MatrixRunRow].self, from: Data(historyJSON.utf8))
+        #expect(history.count == 1)
+        #expect(history[0].band == "ready")
     }
 
     @Test("an agent task spec encodes max_steps when set")

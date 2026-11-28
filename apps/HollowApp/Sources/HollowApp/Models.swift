@@ -20,6 +20,24 @@ import Foundation
 /// the UI would like. `identity_id` and friends are genuinely nullable on the
 /// wire, and declaring one non-optional buys nothing except a decode failure
 /// the first time a profile has no identity assigned yet.
+enum ProfileLifecycleState: String, Codable, Hashable, CaseIterable, Sendable {
+    case quarantined
+    case warming
+    case ready
+    case cooldown
+    case burned
+
+    var label: String {
+        switch self {
+        case .quarantined: "Quarantined"
+        case .warming: "Warming"
+        case .ready: "Ready"
+        case .cooldown: "Cooldown"
+        case .burned: "Burned"
+        }
+    }
+}
+
 struct Profile: Codable, Identifiable, Hashable, Sendable {
     let id: String
     var name: String
@@ -30,12 +48,15 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
     var geometry: WindowGeometry
     var settings: BrowserSettings
     var observedEgressIp: String?
+    var lifecycleState: ProfileLifecycleState
+    var cooldownUntil: String?
     let createdAt: String
     let updatedAt: String
 
     enum CodingKeys: String, CodingKey {
         case id, name, identityId, proxyId, proxyRequired
-        case color, geometry, settings, observedEgressIp, createdAt, updatedAt
+        case color, geometry, settings, observedEgressIp
+        case lifecycleState, cooldownUntil, createdAt, updatedAt
     }
 
     init(
@@ -48,6 +69,8 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
         geometry: WindowGeometry,
         settings: BrowserSettings,
         observedEgressIp: String? = nil,
+        lifecycleState: ProfileLifecycleState = .quarantined,
+        cooldownUntil: String? = nil,
         createdAt: String,
         updatedAt: String
     ) {
@@ -60,6 +83,8 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
         self.geometry = geometry
         self.settings = settings
         self.observedEgressIp = observedEgressIp
+        self.lifecycleState = lifecycleState
+        self.cooldownUntil = cooldownUntil
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -75,6 +100,8 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
         geometry = try c.decode(WindowGeometry.self, forKey: .geometry)
         settings = try c.decode(BrowserSettings.self, forKey: .settings)
         observedEgressIp = try c.decodeIfPresent(String.self, forKey: .observedEgressIp)
+        lifecycleState = try c.decodeIfPresent(ProfileLifecycleState.self, forKey: .lifecycleState) ?? .quarantined
+        cooldownUntil = try c.decodeIfPresent(String.self, forKey: .cooldownUntil)
         createdAt = try c.decode(String.self, forKey: .createdAt)
         updatedAt = try c.decode(String.self, forKey: .updatedAt)
     }
@@ -168,6 +195,8 @@ struct BrowserSettings: Codable, Hashable, Sendable {
     /// values alone; an attached Identity still wins at launch.
     var autoAdjustFromProxyGeo: Bool
     var hideAutomation: Bool
+    var autoPurgeWafOnEgressChange: Bool
+    var humanizeInput: Bool
     var hardwareConcurrency: Int?
     var deviceMemory: Int?
     var webglVendor: String?
@@ -231,6 +260,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case headless, userAgent, acceptLanguages, timezone, homepage
         case autoAdjustFromProxyGeo, hideAutomation
+        case autoPurgeWafOnEgressChange, humanizeInput
         case hardwareConcurrency, deviceMemory, webglVendor, webglRenderer
         case canvasNoise, audioNoise, clientRectsNoise, mediaDevicesSpoof, noiseSeed
         case screenWidth, screenHeight
@@ -245,6 +275,8 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         homepage: String? = nil,
         autoAdjustFromProxyGeo: Bool = false,
         hideAutomation: Bool,
+        autoPurgeWafOnEgressChange: Bool = false,
+        humanizeInput: Bool = false,
         hardwareConcurrency: Int? = nil,
         deviceMemory: Int? = nil,
         webglVendor: String? = nil,
@@ -266,6 +298,8 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         self.homepage = homepage
         self.autoAdjustFromProxyGeo = autoAdjustFromProxyGeo
         self.hideAutomation = hideAutomation
+        self.autoPurgeWafOnEgressChange = autoPurgeWafOnEgressChange
+        self.humanizeInput = humanizeInput
         self.hardwareConcurrency = hardwareConcurrency
         self.deviceMemory = deviceMemory
         self.webglVendor = webglVendor
@@ -292,6 +326,8 @@ struct BrowserSettings: Codable, Hashable, Sendable {
             : "about:blank"
         autoAdjustFromProxyGeo = try c.decodeIfPresent(Bool.self, forKey: .autoAdjustFromProxyGeo) ?? false
         hideAutomation = try c.decodeIfPresent(Bool.self, forKey: .hideAutomation) ?? false
+        autoPurgeWafOnEgressChange = try c.decodeIfPresent(Bool.self, forKey: .autoPurgeWafOnEgressChange) ?? false
+        humanizeInput = try c.decodeIfPresent(Bool.self, forKey: .humanizeInput) ?? false
         hardwareConcurrency = try c.decodeIfPresent(Int.self, forKey: .hardwareConcurrency)
         deviceMemory = try c.decodeIfPresent(Int.self, forKey: .deviceMemory)
         webglVendor = try c.decodeIfPresent(String.self, forKey: .webglVendor)
@@ -318,6 +354,8 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         try c.encode(homepage, forKey: .homepage)
         try c.encode(autoAdjustFromProxyGeo, forKey: .autoAdjustFromProxyGeo)
         try c.encode(hideAutomation, forKey: .hideAutomation)
+        try c.encode(autoPurgeWafOnEgressChange, forKey: .autoPurgeWafOnEgressChange)
+        try c.encode(humanizeInput, forKey: .humanizeInput)
         try c.encodeIfPresent(hardwareConcurrency, forKey: .hardwareConcurrency)
         try c.encodeIfPresent(deviceMemory, forKey: .deviceMemory)
         try c.encodeIfPresent(webglVendor, forKey: .webglVendor)
@@ -1128,12 +1166,67 @@ struct ProxyInput: Codable, Sendable {
     var preserveCredentials: Bool = false
 }
 
+/// Wire-level TLS, timing, and echo telemetry observed through a proxy tunnel.
+struct ProxyWireTelemetry: Codable, Hashable, Sendable {
+    var connectMs: Int? = nil
+    var roundTripMs: Int? = nil
+    var tlsVersion: String? = nil
+    var tlsCipher: String? = nil
+    var alpnProtocol: String? = nil
+    var echoJa4: String? = nil
+    var echoHttpProtocol: String? = nil
+    var echoClientTcpRttMs: Int? = nil
+    var multiHopRttSuspect: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case connectMs, roundTripMs, tlsVersion, tlsCipher, alpnProtocol
+        case echoJa4, echoHttpProtocol, echoClientTcpRttMs, multiHopRttSuspect
+    }
+
+    init(
+        connectMs: Int? = nil,
+        roundTripMs: Int? = nil,
+        tlsVersion: String? = nil,
+        tlsCipher: String? = nil,
+        alpnProtocol: String? = nil,
+        echoJa4: String? = nil,
+        echoHttpProtocol: String? = nil,
+        echoClientTcpRttMs: Int? = nil,
+        multiHopRttSuspect: Bool = false
+    ) {
+        self.connectMs = connectMs
+        self.roundTripMs = roundTripMs
+        self.tlsVersion = tlsVersion
+        self.tlsCipher = tlsCipher
+        self.alpnProtocol = alpnProtocol
+        self.echoJa4 = echoJa4
+        self.echoHttpProtocol = echoHttpProtocol
+        self.echoClientTcpRttMs = echoClientTcpRttMs
+        self.multiHopRttSuspect = multiHopRttSuspect
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        connectMs = try c.decodeIfPresent(Int.self, forKey: .connectMs)
+        roundTripMs = try c.decodeIfPresent(Int.self, forKey: .roundTripMs)
+        tlsVersion = try c.decodeIfPresent(String.self, forKey: .tlsVersion)
+        tlsCipher = try c.decodeIfPresent(String.self, forKey: .tlsCipher)
+        alpnProtocol = try c.decodeIfPresent(String.self, forKey: .alpnProtocol)
+        echoJa4 = try c.decodeIfPresent(String.self, forKey: .echoJa4)
+        echoHttpProtocol = try c.decodeIfPresent(String.self, forKey: .echoHttpProtocol)
+        echoClientTcpRttMs = try c.decodeIfPresent(Int.self, forKey: .echoClientTcpRttMs)
+        multiHopRttSuspect = try c.decodeIfPresent(Bool.self, forKey: .multiHopRttSuspect) ?? false
+    }
+}
+
 /// Live egress identity observed through a tested proxy tunnel.
 struct ProxyEgress: Codable, Hashable, Sendable {
     let ip: String
     let country: String?
     let city: String?
     let asn: String?
+    var ipClass: String? = nil
+    var wire: ProxyWireTelemetry? = nil
 }
 
 /// Structured multi-stage diagnostic verdict returned by
@@ -1147,6 +1240,8 @@ struct ProxyTestReport: Codable, Hashable, Sendable {
     let tunnelOk: Bool
     let authUsed: Bool
     let egress: ProxyEgress?
+    var ipClass: String? = nil
+    var wire: ProxyWireTelemetry? = nil
     let expectationsMatched: Bool?
     let message: String
 }
@@ -1775,4 +1870,39 @@ struct WafPurgeResult: Decodable, Equatable, Sendable {
     let purged: [PurgedWafToken]
     let preservedCookieCount: Int
     let mode: String
+}
+
+struct CookieJarInspection: Decodable, Sendable {
+    let format: String
+    let grade: String
+    let score: Double
+    let totalCookies: Int
+    let validCookies: Int
+    let skippedCount: Int
+    let expiredCount: Int
+    let sessionCookieCount: Int
+    let persistentCookieCount: Int
+    let distinctDomains: Int
+    let topDomains: [String]
+    let wafTokens: [PurgedWafToken]
+    let uniformTtlBurstSuspect: Bool
+    let warnings: [String]
+    let sanitizedNetscape: String?
+    let skipped: [SkippedCookie]
+}
+
+struct MatrixRunRow: Decodable, Identifiable, Equatable, Sendable {
+    let id: String
+    let profileId: String
+    let createdAt: String
+    let mode: String
+    let score: Double
+    let band: String
+    let l1: Double
+    let l2: Double
+    let l3: Double
+    let l4: Double
+    let gateMultiplier: Double
+    let cardTerm: Double
+    let shortReport: String
 }

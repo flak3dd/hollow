@@ -2,6 +2,7 @@ import { COOKIE_NAME } from "@shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router } from "./_core/trpc";
+import { licenseRouter } from "./license";
 import { purchaseRouter } from "./purchase";
 
 export const appRouter = router({
@@ -18,6 +19,7 @@ export const appRouter = router({
     }),
   }),
   purchase: purchaseRouter,
+  license: licenseRouter,
 
   // TODO: add feature routers here, e.g.
   // todo: router({

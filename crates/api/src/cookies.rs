@@ -375,6 +375,201 @@ pub async fn purge_waf_tokens(
     })
 }
 
+/// Pre-import diagnostic grade and hygiene summary for a Netscape or JSON cookie file.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieJarInspection {
+    /// Detected file format: `"netscape"` or `"json"`.
+    pub format: String,
+    /// Readiness grade: `"A"`, `"B"`, `"C"`, or `"D"`.
+    pub grade: String,
+    /// Numeric readiness score in `0.0..=100.0`.
+    pub score: f64,
+    pub total_cookies: usize,
+    pub valid_cookies: usize,
+    pub skipped_count: usize,
+    pub expired_count: usize,
+    pub session_cookie_count: usize,
+    pub persistent_cookie_count: usize,
+    pub distinct_domains: usize,
+    pub top_domains: Vec<String>,
+    /// WAF clearance cookies present in the jar that may conflict with a new proxy IP.
+    pub waf_tokens: Vec<PurgedWafToken>,
+    /// True when >= 15 persistent cookies share nearly identical expiry timestamps.
+    pub uniform_ttl_burst_suspect: bool,
+    pub warnings: Vec<String>,
+    /// Optional Netscape export with expired and WAF clearance cookies stripped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sanitized_netscape: Option<String>,
+    pub skipped: Vec<SkippedCookie>,
+}
+
+/// Inspects and grades a Netscape or JSON cookie file (`A`–`D`) without mutating
+/// any profile or browser jar. When `strip_waf` is `true`, also produces a
+/// cleaned `sanitized_netscape` payload with expired and WAF clearance cookies
+/// removed.
+pub fn inspect_cookie_jar(
+    body: &[u8],
+    strip_waf: bool,
+) -> Result<CookieJarInspection, CookieOpError> {
+    check_size(body.len())?;
+    let text = std::str::from_utf8(body)
+        .map_err(|e| CookieOpError::from(ParseError::NotUtf8(e.to_string())))?;
+    let trimmed = text.trim_start();
+    let format = if trimmed.starts_with('[') || trimmed.starts_with('{') {
+        "json"
+    } else {
+        "netscape"
+    };
+    let parsed = parse(text)?;
+    let mut skipped = parsed.skipped;
+    let total_cookies = parsed.cookies.len() + skipped.len();
+
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+
+    let mut validated = Vec::new();
+    let mut sanitized = Vec::new();
+    let mut expired_count = 0usize;
+    let mut session_cookie_count = 0usize;
+    let mut persistent_cookie_count = 0usize;
+    let mut waf_tokens = Vec::new();
+    let mut domain_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut expiry_buckets: std::collections::HashMap<i64, usize> =
+        std::collections::HashMap::new();
+
+    for cookie in parsed.cookies {
+        if let Err(e) = cookie.validate() {
+            skipped.push(SkippedCookie {
+                line: None,
+                name: Some(cookie.name.clone()),
+                reason: e.to_string(),
+            });
+            continue;
+        }
+        let is_expired = !cookie.session
+            && cookie
+                .expiration_date
+                .is_some_and(|exp| exp > 0 && exp < now_unix as i64);
+        if is_expired {
+            expired_count += 1;
+        }
+        match cookie.expiration_date {
+            Some(exp) if !cookie.session && exp > 0 => {
+                persistent_cookie_count += 1;
+                *expiry_buckets.entry(exp / 60).or_insert(0) += 1;
+            }
+            _ => {
+                session_cookie_count += 1;
+            }
+        }
+        let clean_domain = cookie.domain.trim_start_matches('.').to_ascii_lowercase();
+        if !clean_domain.is_empty() {
+            *domain_counts.entry(clean_domain.clone()).or_insert(0) += 1;
+        }
+        let is_waf =
+            if let Some(vendor) = hollow_validator::coherence::waf_clearance_vendor(&cookie.name) {
+                waf_tokens.push(PurgedWafToken {
+                    name: cookie.name.clone(),
+                    domain: clean_domain,
+                    vendor: vendor.into(),
+                });
+                true
+            } else {
+                false
+            };
+
+        if !is_expired && !is_waf {
+            sanitized.push(cookie.clone());
+        }
+        validated.push(cookie);
+    }
+
+    let valid_cookies = validated.len();
+    let skipped_count = skipped.len();
+    let distinct_domains = domain_counts.len();
+    let max_bucket = expiry_buckets.values().copied().max().unwrap_or(0);
+    let uniform_ttl_burst_suspect = max_bucket >= 15;
+
+    let mut domain_vec: Vec<(String, usize)> = domain_counts.into_iter().collect();
+    domain_vec.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let top_domains: Vec<String> = domain_vec.into_iter().take(8).map(|(d, _)| d).collect();
+
+    let mut score = 100.0_f64;
+    let mut warnings = Vec::new();
+
+    if valid_cookies == 0 {
+        score = 0.0;
+        warnings.push("No valid cookies found in file.".into());
+    } else {
+        let expired_ratio = expired_count as f64 / valid_cookies as f64;
+        if expired_count > 0 {
+            let penalty = (expired_ratio * 45.0).min(45.0);
+            score -= penalty;
+            warnings.push(format!(
+                "{expired_count} of {valid_cookies} cookies are already expired ({:.0}%).",
+                expired_ratio * 100.0
+            ));
+        }
+        if !waf_tokens.is_empty() {
+            score -= (waf_tokens.len() as f64 * 6.0).min(20.0);
+            warnings.push(format!(
+                "{} WAF clearance cookie(s) detected — strip before importing onto a new proxy IP.",
+                waf_tokens.len()
+            ));
+        }
+        if uniform_ttl_burst_suspect {
+            score -= 18.0;
+            warnings.push(format!(
+                "Uniform TTL burst pattern: {max_bucket} persistent cookies expire within the same 60-second window."
+            ));
+        }
+        if skipped_count > 0 {
+            score -= ((skipped_count as f64 / total_cookies.max(1) as f64) * 20.0).min(15.0);
+            warnings.push(format!(
+                "{skipped_count} malformed or oversized cookie entry(s) will be skipped."
+            ));
+        }
+        if persistent_cookie_count == 0 && session_cookie_count > 0 {
+            score -= 10.0;
+            warnings.push("All cookies are session-only (no persistent expiry timestamps).".into());
+        }
+    }
+
+    let score = (score.clamp(0.0, 100.0) * 10.0).round() / 10.0;
+    let grade = if score >= 85.0 {
+        "A"
+    } else if score >= 70.0 {
+        "B"
+    } else if score >= 50.0 {
+        "C"
+    } else {
+        "D"
+    };
+
+    Ok(CookieJarInspection {
+        format: format.into(),
+        grade: grade.into(),
+        score,
+        total_cookies,
+        valid_cookies,
+        skipped_count,
+        expired_count,
+        session_cookie_count,
+        persistent_cookie_count,
+        distinct_domains,
+        top_domains,
+        waf_tokens,
+        uniform_ttl_burst_suspect,
+        warnings,
+        sanitized_netscape: strip_waf.then(|| to_netscape(&sanitized)),
+        skipped,
+    })
+}
+
 /// Exports the jar as Netscape text or a JSON array.
 pub async fn export(
     launcher: &Launcher,
@@ -519,5 +714,101 @@ async fn stage_batch_remainder(
         .await
     {
         tracing::warn!(error = %e, "could not re-stage cookies after a transport break");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspect_cookie_jar_grades_healthy_jar_and_strips_waf_and_expired_entries() {
+        let future_exp = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 86_400 * 30) as i64;
+        let netscape = format!(
+            "# Netscape HTTP Cookie File\n\
+             .example.com\tTRUE\t/\tTRUE\t{future_exp}\tsite_pref\tdark\n\
+             .shop.example.com\tTRUE\t/\tTRUE\t{}\tcart_id\tabc123\n",
+            future_exp + 3_600
+        );
+        let clean = inspect_cookie_jar(netscape.as_bytes(), false).unwrap();
+        assert_eq!(clean.format, "netscape");
+        assert_eq!(clean.grade, "A");
+        assert!(clean.score >= 85.0, "got score {}", clean.score);
+        assert_eq!(clean.valid_cookies, 2);
+        assert_eq!(clean.expired_count, 0);
+        assert!(clean.waf_tokens.is_empty());
+        assert!(clean.sanitized_netscape.is_none());
+
+        let mixed_json = serde_json::json!([
+            {
+                "name": "app_locale",
+                "value": "en-AU",
+                "domain": "portal.example.org",
+                "path": "/",
+                "expirationDate": future_exp,
+                "session": false,
+                "hostOnly": true,
+                "httpOnly": false,
+                "secure": true,
+                "sameSite": "lax"
+            },
+            {
+                "name": "cf_clearance",
+                "value": "bound_to_old_ip",
+                "domain": ".portal.example.org",
+                "path": "/",
+                "expirationDate": future_exp,
+                "session": false,
+                "hostOnly": false,
+                "httpOnly": true,
+                "secure": true,
+                "sameSite": "no_restriction"
+            },
+            {
+                "name": "_abck",
+                "value": "sensor_token",
+                "domain": ".portal.example.org",
+                "path": "/",
+                "expirationDate": future_exp,
+                "session": false,
+                "hostOnly": false,
+                "httpOnly": false,
+                "secure": true,
+                "sameSite": "unspecified"
+            },
+            {
+                "name": "stale_token",
+                "value": "expired",
+                "domain": "portal.example.org",
+                "path": "/",
+                "expirationDate": 1_000_000,
+                "session": false,
+                "hostOnly": true,
+                "httpOnly": true,
+                "secure": true,
+                "sameSite": "lax"
+            }
+        ]);
+        let graded = inspect_cookie_jar(mixed_json.to_string().as_bytes(), true).unwrap();
+        assert_eq!(graded.format, "json");
+        assert_eq!(graded.valid_cookies, 4);
+        assert_eq!(graded.expired_count, 1);
+        assert_eq!(graded.waf_tokens.len(), 2);
+        assert!(
+            graded.score < 85.0,
+            "expected penalty, got {}",
+            graded.score
+        );
+        let sanitized = graded
+            .sanitized_netscape
+            .expect("strip_waf=true returns sanitized_netscape");
+        assert!(sanitized.contains("app_locale"));
+        assert!(!sanitized.contains("cf_clearance"));
+        assert!(!sanitized.contains("_abck"));
+        assert!(!sanitized.contains("stale_token"));
     }
 }

@@ -435,8 +435,18 @@ impl SessionHub {
                     .launcher
                     .launch(&profile, upstream.as_ref(), identity.as_ref(), spec.themed)
                     .await
-                    .map_err(|e| SessionError::Browser(e.to_string()))?;
-                crate::cookies::apply_staged(&self.service, &self.launcher, &profile_id).await;
+                    .map_err(|e| {
+                        let svc = Arc::clone(&self.service);
+                        tokio::spawn(async move {
+                            let _ = svc
+                                .record_velocity_event(&profile_id, "launch", "failed")
+                                .await;
+                        });
+                        SessionError::Browser(e.to_string())
+                    })?;
+                self.launcher
+                    .finalize_post_launch(&self.service, &profile, &launched)
+                    .await;
                 launched.debug_port
             }
         };
@@ -459,6 +469,17 @@ impl SessionHub {
             .await
             .unwrap_or_else(|_| target.info.url.clone());
 
+        let effective_realism = match spec.input_realism {
+            InputRealismMode::Instant if profile.settings.humanize_input => {
+                InputRealismMode::NaturalSeeded
+            }
+            other => other,
+        };
+        let _ = self
+            .service
+            .record_velocity_event(&profile_id, "session_open", "ok")
+            .await;
+
         let id = format!("ses_{}", Uuid::new_v4().simple());
         let session = Arc::new(LiveSession {
             id: id.clone(),
@@ -467,7 +488,7 @@ impl SessionHub {
             budget: ActionBudget::new(budget_total),
             lease_ttl: Duration::from_secs(ttl_secs),
             on_expire: spec.on_expire,
-            input_realism: spec.input_realism,
+            input_realism: effective_realism,
             navigation_policy: spec.navigation_policy,
             inner: Mutex::new(SessionState {
                 client,
@@ -875,7 +896,13 @@ impl SessionHub {
                 } else {
                     inner
                         .client
-                        .scroll(ScrollTarget::Window, None, *dx, *dy)
+                        .scroll_with_realism(
+                            ScrollTarget::Window,
+                            None,
+                            *dx,
+                            *dy,
+                            session.input_realism.to_cdp(session.profile_id),
+                        )
                         .await
                         .map_err(|e| SessionError::Browser(e.to_string()))?;
                     ("scroll", format!("scrolled window by ({dx}, {dy})"), None)

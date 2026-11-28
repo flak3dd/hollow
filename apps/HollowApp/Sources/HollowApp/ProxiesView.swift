@@ -463,6 +463,9 @@ struct ProxiesView: View {
                     if let matched = report.expectationsMatched {
                         probePill("Expectations", ok: matched)
                     }
+                    if let rawClass = report.ipClass ?? report.egress?.ipClass {
+                        ipClassPill(rawClass)
+                    }
                 }
 
                 if let egress = report.egress {
@@ -485,6 +488,41 @@ struct ProxiesView: View {
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textFaint)
                                 .lineLimit(1)
+                        }
+                    }
+                }
+
+                if let wire = report.wire {
+                    HStack(spacing: 10) {
+                        if let tls = wire.tlsVersion, !tls.isEmpty {
+                            Text(tls)
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(Palette.textDim)
+                        }
+                        if let alpn = wire.alpnProtocol, !alpn.isEmpty {
+                            Text(alpn.uppercased())
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(Palette.textDim)
+                        }
+                        if let rtt = wire.roundTripMs {
+                            Text("RTT \(rtt) ms")
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(Palette.textDim)
+                        }
+                        if let ja4 = wire.echoJa4, !ja4.isEmpty {
+                            Text("JA4 \(ja4)")
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(Palette.textFaint)
+                                .lineLimit(1)
+                                .textSelection(.enabled)
+                        }
+                        if wire.multiHopRttSuspect {
+                            Text("MULTI-HOP RTT SUSPECT")
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Palette.starting.opacity(0.16), in: Capsule())
+                                .foregroundStyle(Palette.starting)
                         }
                     }
                 }
@@ -540,6 +578,29 @@ struct ProxiesView: View {
         .background(
             Capsule().fill(tint.opacity(0.12))
         )
+    }
+
+    private func ipClassPill(_ raw: String) -> some View {
+        let (label, tint): (String, Color) = switch raw {
+        case "residential_or_isp": ("Residential / ISP", Palette.live)
+        case "mobile": ("Mobile Carrier", Palette.live)
+        case "cgnat": ("Carrier CGNAT", Palette.starting)
+        case "hosting": ("Hosting / Datacenter", Palette.starting)
+        case "vpn_or_proxy": ("VPN / Proxy", Palette.failed)
+        case "tor": ("Tor Exit", Palette.failed)
+        case "bogon_or_private": ("Private / Loopback", Palette.textDim)
+        default: (raw, Palette.textDim)
+        }
+        return HStack(spacing: 4) {
+            Image(systemName: "shield.lefthalf.filled")
+                .font(.system(size: 9))
+            Text(label)
+                .font(Typo.small)
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(tint.opacity(0.14)))
     }
 
     private func quickPasteCard(_ draft: Binding<ProxyDraft>) -> some View {

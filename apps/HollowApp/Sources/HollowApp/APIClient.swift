@@ -227,6 +227,34 @@ struct APIClient: Sendable {
         )
     }
 
+    /// Lists persisted coherence audit history rows (`matrix_runs`) for a profile.
+    func listCoherenceHistory(profileId: String, limit: Int = 10) async throws -> [MatrixRunRow] {
+        try await send(
+            path: "/profiles/\(profileId)/coherence/history",
+            method: "GET",
+            body: Optional<Data>.none,
+            query: [URLQueryItem(name: "limit", value: String(limit))]
+        )
+    }
+
+    private struct SetLifecycleBody: Encodable {
+        let state: ProfileLifecycleState
+        let cooldownMinutes: Int?
+    }
+
+    /// Updates a profile's lifecycle state (`quarantined`, `warming`, `ready`, `cooldown`, `burned`).
+    func setProfileLifecycle(
+        profileId: String,
+        state: ProfileLifecycleState,
+        cooldownMinutes: Int? = nil
+    ) async throws -> Profile {
+        try await send(
+            path: "/profiles/\(profileId)/lifecycle",
+            method: "POST",
+            body: try encoder.encode(SetLifecycleBody(state: state, cooldownMinutes: cooldownMinutes))
+        )
+    }
+
     // MARK: - Proxies and appearance
 
     func listProxies() async throws -> [ProxyView] {
@@ -268,6 +296,15 @@ struct APIClient: Sendable {
         )
     }
 
+    /// Returns the latest persisted multi-stage probe per saved proxy (`GET /proxies/probes`).
+    func listProxyProbes() async throws -> [String: ProxyTestReport] {
+        try await send(
+            path: "/proxies/probes",
+            method: "GET",
+            body: Optional<Data>.none
+        )
+    }
+
     func getSkin() async throws -> Skin {
         try await send(path: "/appearance", method: "GET", body: Optional<Data>.none)
     }
@@ -305,6 +342,16 @@ struct APIClient: Sendable {
             path: "/profiles/\(profileId)/cookies/import",
             method: "POST",
             body: fileData
+        )
+    }
+
+    /// Grades a Netscape or JSON cookie file (`A`–`D`) before import without modifying any jar.
+    func inspectCookieJar(fileData: Data, stripWaf: Bool = true) async throws -> CookieJarInspection {
+        try await send(
+            path: "/cookies/inspect",
+            method: "POST",
+            body: fileData,
+            query: [URLQueryItem(name: "strip_waf", value: stripWaf ? "true" : "false")]
         )
     }
 

@@ -131,6 +131,41 @@ impl Default for WindowGeometry {
     }
 }
 
+/// Operational lifecycle state of a profile across import, warm-up, active use,
+/// velocity cooldown, and retirement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileLifecycleState {
+    #[default]
+    Quarantined,
+    Warming,
+    Ready,
+    Cooldown,
+    Burned,
+}
+
+impl ProfileLifecycleState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Quarantined => "quarantined",
+            Self::Warming => "warming",
+            Self::Ready => "ready",
+            Self::Cooldown => "cooldown",
+            Self::Burned => "burned",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "warming" => Self::Warming,
+            "ready" => Self::Ready,
+            "cooldown" => Self::Cooldown,
+            "burned" => Self::Burned,
+            _ => Self::Quarantined,
+        }
+    }
+}
+
 /// The set of things that vary per profile and must not be shared.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
@@ -156,6 +191,12 @@ pub struct Profile {
     /// Egress IP observed for this profile, cached. `None` until first launch.
     #[serde(default)]
     pub observed_egress_ip: Option<String>,
+    /// Operational lifecycle stage (`quarantined`, `warming`, `ready`, `cooldown`, `burned`).
+    #[serde(default)]
+    pub lifecycle_state: ProfileLifecycleState,
+    /// Optional RFC-3339 timestamp until which the profile is in velocity cooldown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_until: Option<String>,
     // `time`'s derived serde impl serialises a struct, which is unreadable in
     // a manifest. Pin the on-disk form to RFC3339 instead.
     #[serde(with = "time::serde::rfc3339")]
@@ -187,6 +228,8 @@ impl Profile {
             geometry: WindowGeometry::default(),
             settings: BrowserSettings::default(),
             observed_egress_ip: None,
+            lifecycle_state: ProfileLifecycleState::Quarantined,
+            cooldown_until: None,
             created_at: now,
             updated_at: now,
         })
@@ -211,6 +254,10 @@ pub struct ProfileSummary {
     pub color: WindowColor,
     pub running: bool,
     pub observed_egress_ip: Option<String>,
+    #[serde(default)]
+    pub lifecycle_state: ProfileLifecycleState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_until: Option<String>,
 }
 
 impl From<Profile> for ProfileSummary {
@@ -221,6 +268,8 @@ impl From<Profile> for ProfileSummary {
             color: p.color,
             running: false,
             observed_egress_ip: p.observed_egress_ip,
+            lifecycle_state: p.lifecycle_state,
+            cooldown_until: p.cooldown_until,
         }
     }
 }

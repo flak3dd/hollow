@@ -9,10 +9,15 @@ import SwiftUI
 
 struct LogView: View {
     @Bindable var model: AppModel
-    @State private var lines: [String] = []
+    @State private var lines: [String]
     @State private var autoScroll = true
     @State private var filter = ""
     @State private var confirmClear = false
+
+    init(model: AppModel, initialLines: [String] = []) {
+        self.model = model
+        self._lines = State(initialValue: initialLines)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

@@ -21,11 +21,37 @@
 //! sync.
 
 use crate::error::ProxyError;
+use crate::ip_class::{classify_egress, IpClass};
 use crate::upstream::{open_tunnel, Destination};
 use hollow_core::ProxyConfig;
 use serde::{Deserialize, Serialize};
 use std::io::{ErrorKind, Read, Write};
 use std::time::{Duration, Instant};
+
+/// Wire-level timing, TLS handshake, and echo telemetry observed through a proxy tunnel.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireTelemetry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_trip_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_cipher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpn_protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub echo_ja4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub echo_http_protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub echo_client_tcp_rtt_ms: Option<u64>,
+    /// True when tunnel round-trip latency strongly exceeds initial proxy connect
+    /// latency, indicating a likely multi-hop backconnect relay.
+    #[serde(default)]
+    pub multi_hop_rtt_suspect: bool,
+}
 
 /// Where traffic actually emerges, as seen through a tunnel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +61,12 @@ pub struct Egress {
     pub country: Option<String>,
     pub city: Option<String>,
     pub asn: Option<String>,
+    /// Stage-0 offline IP/ASN classification (`residential_or_isp`, `hosting`, `tor`, etc.).
+    #[serde(default)]
+    pub ip_class: IpClass,
+    /// Wire-level TLS, timing, and echo telemetry recorded during tunnel verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire: Option<WireTelemetry>,
 }
 
 impl Egress {
@@ -93,6 +125,9 @@ struct GeoReply {
     #[serde(rename = "as")]
     as_field: Option<StringOrNum>,
     org: Option<String>,
+    ja4: Option<String>,
+    http_protocol: Option<String>,
+    client_tcp_rtt_ms: Option<u64>,
 }
 
 impl GeoReply {
@@ -184,11 +219,12 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
             let mut roots = rustls::RootCertStore::empty();
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
             let provider = Arc::new(rustls::crypto::ring::default_provider());
-            let cfg = rustls::ClientConfig::builder_with_provider(provider)
+            let mut cfg = rustls::ClientConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()
                 .expect("valid default TLS versions")
                 .with_root_certificates(roots)
                 .with_no_client_auth();
+            cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
             Arc::new(cfg)
         })
         .clone()
@@ -205,29 +241,44 @@ pub fn resolve_through(
     let default_scheme_port = if is_https { 443 } else { 80 };
     let (host_only, port) = split_host_port(&hostport, default_scheme_port);
 
+    let connect_started = Instant::now();
     let s = open_tunnel(
         upstream,
         &Destination::host_port(host_only.clone(), port),
         timeout,
     )?;
+    let connect_ms = connect_started.elapsed().as_millis() as u64;
     let path_str = path.as_deref().unwrap_or("/");
 
     // Tunnel is already established; any TLS or HTTP exchange failure from here
     // on belongs to the geo endpoint rather than the upstream proxy handshake,
     // so classify it as `ProxyError::Geo` to allow fallback providers to run.
-    let raw = if is_https {
+    let rtt_started = Instant::now();
+    let (raw, tls_version, tls_cipher, alpn_protocol) = if is_https {
         let server_name = rustls::pki_types::ServerName::try_from(host_only)
             .map_err(|e| ProxyError::Geo(format!("invalid TLS server name: {e}")))?;
         let conn = rustls::ClientConnection::new(tls_config(), server_name)
             .map_err(|e| ProxyError::Geo(format!("TLS init failed: {e}")))?;
         let mut tls = rustls::StreamOwned::new(conn, s);
-        exchange_http(&mut tls, &hostport, path_str)
-            .map_err(|e| ProxyError::Geo(format!("geo request failed: {e}")))?
+        let bytes = exchange_http(&mut tls, &hostport, path_str)
+            .map_err(|e| ProxyError::Geo(format!("geo request failed: {e}")))?;
+        let proto = tls.conn.protocol_version().map(|v| format!("{v:?}"));
+        let cipher = tls
+            .conn
+            .negotiated_cipher_suite()
+            .map(|c| format!("{:?}", c.suite()));
+        let alpn = tls
+            .conn
+            .alpn_protocol()
+            .map(|a| String::from_utf8_lossy(a).into_owned());
+        (bytes, proto, cipher, alpn)
     } else {
         let mut plain = s;
-        exchange_http(&mut plain, &hostport, path_str)
-            .map_err(|e| ProxyError::Geo(format!("geo request failed: {e}")))?
+        let bytes = exchange_http(&mut plain, &hostport, path_str)
+            .map_err(|e| ProxyError::Geo(format!("geo request failed: {e}")))?;
+        (bytes, None, None, None)
     };
+    let round_trip_ms = rtt_started.elapsed().as_millis() as u64;
 
     let text = String::from_utf8_lossy(&raw);
     let (head, raw_body) = text
@@ -290,11 +341,28 @@ pub fn resolve_through(
         }
     });
 
+    let classification = classify_egress(&ip, asn.as_deref());
+    let multi_hop_rtt_suspect =
+        round_trip_ms >= 900 && (connect_ms == 0 || round_trip_ms > connect_ms.saturating_mul(8));
+    let wire = WireTelemetry {
+        connect_ms: Some(connect_ms),
+        round_trip_ms: Some(round_trip_ms),
+        tls_version,
+        tls_cipher,
+        alpn_protocol,
+        echo_ja4: reply.ja4.filter(|s| !s.trim().is_empty()),
+        echo_http_protocol: reply.http_protocol.filter(|s| !s.trim().is_empty()),
+        echo_client_tcp_rtt_ms: reply.client_tcp_rtt_ms,
+        multi_hop_rtt_suspect,
+    };
+
     Ok(Egress {
         ip,
         country,
         city,
         asn,
+        ip_class: classification.ip_class,
+        wire: Some(wire),
     })
 }
 
@@ -372,6 +440,15 @@ pub fn resolve_with_timeout(
     upstream: &ProxyConfig,
     timeout: Duration,
 ) -> Result<Egress, ProxyError> {
+    if let Ok(custom) = std::env::var("HOLLOW_GEO_URL") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            let mut chain = Vec::with_capacity(FALLBACK_GEO_URLS.len() + 1);
+            chain.push(trimmed);
+            chain.extend_from_slice(FALLBACK_GEO_URLS);
+            return resolve_with_urls(upstream, &chain, timeout);
+        }
+    }
     resolve_with_urls(upstream, FALLBACK_GEO_URLS, timeout)
 }
 
@@ -498,6 +575,8 @@ mod tests {
             country: country.map(|c| c.into()),
             city: None,
             asn: None,
+            ip_class: IpClass::Unknown,
+            wire: None,
         }
     }
 

@@ -42,7 +42,7 @@ The entitlements file (`apps/HollowApp/Resources/HollowApp.entitlements`) is
 |---|---|
 | **macOS** | 14 Sonoma or newer (Package.swift platform floor) |
 | **Xcode / CLT** | Xcode 16+ recommended; Swift **6.0** toolchain |
-| **Rust** | Stable (repo pins `rust-toolchain.toml` → `stable` + `rustfmt`/`clippy`). Homebrew `rustc`/`cargo` 1.85+ is fine. |
+| **Rust** | Stable (repo pins `rust-toolchain.toml` → `stable` + `rustfmt`/`clippy`). Homebrew `rustc`/`cargo` 1.89+ is fine (the workspace `rust-version` floor; current dependencies need 1.89). |
 | **just** | Optional but recommended: `brew install just` |
 | **Chrome / Chromium / Brave / Edge** | System browser for live runs; or a vendored engine via `fetch-engine` |
 | **Git** | Clone / build from repo root |

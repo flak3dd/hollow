@@ -287,7 +287,7 @@ struct ProfileDetailView: View {
                     case .overview:
                         footprintSummaryCard(draft: draft)
                         TwoColumnRow {
-                            identityCard(draft: draft)
+                            identityCard(draft: draft, profile: profile)
                         } trailing: {
                             attachmentsAndNetworkCard(draft: draft)
                         }
@@ -348,6 +348,12 @@ struct ProfileDetailView: View {
                                         await model.loadCookies(profileId: profileId)
                                     }
                                 }
+                            },
+                            inspection: CookiesBackend.ready ? model.cookieInspections[profileId] : nil,
+                            isGrading: CookiesBackend.ready && model.gradingCookies.contains(profileId),
+                            onInspect: { data in
+                                guard CookiesBackend.ready else { return }
+                                Task { await model.inspectCookieJar(profileId: profileId, fileData: data) }
                             }
                         )
                         .id(profileId)
@@ -364,6 +370,7 @@ struct ProfileDetailView: View {
                             isFixingCoherence: model.fixingCoherence.contains(profileId),
                             lastCoherenceFix: model.lastCoherenceFixes[profileId],
                             isPurgingWaf: model.purgingWafTokens.contains(profileId),
+                            history: model.coherenceHistory[profileId] ?? [],
                             onAuditCoherence: { Task { await model.auditCoherence(profileId: profileId) } },
                             onFixCoherence: {
                                 Task {
@@ -372,7 +379,8 @@ struct ProfileDetailView: View {
                                     }
                                 }
                             },
-                            onPurgeWafTokens: { Task { await model.purgeWafTokens(profileId: profileId) } }
+                            onPurgeWafTokens: { Task { await model.purgeWafTokens(profileId: profileId) } },
+                            onLoadHistory: { Task { await model.loadCoherenceHistory(profileId: profileId) } }
                         )
                     }
                 }
@@ -520,8 +528,14 @@ struct ProfileDetailView: View {
         }
     }
 
-    private func identityCard(draft: Binding<ProfileDraft>) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private func identityCard(draft: Binding<ProfileDraft>, profile: Profile) -> some View {
+        let lifecycleTint: Color = switch profile.lifecycleState {
+        case .ready: Palette.live
+        case .warming: Palette.accent
+        case .quarantined, .cooldown: Palette.starting
+        case .burned: Palette.failed
+        }
+        return VStack(alignment: .leading, spacing: 12) {
             SectionLabel(text: "Profile")
             Card {
                 VStack(alignment: .leading, spacing: 11) {
@@ -529,6 +543,39 @@ struct ProfileDetailView: View {
                         MonoField(placeholder: "Profile name", text: draft.name)
                             .frame(maxWidth: 280)
                             .accessibilityLabel("Profile name")
+                    }
+                    FieldRow(label: "Lifecycle") {
+                        HStack(spacing: 8) {
+                            PillBadge(text: profile.lifecycleState.label.uppercased(), tint: lifecycleTint)
+                            Menu {
+                                Button("Quarantined") {
+                                    Task { await model.setProfileLifecycle(profileId: profile.id, state: .quarantined) }
+                                }
+                                Button("Warming") {
+                                    Task { await model.setProfileLifecycle(profileId: profile.id, state: .warming) }
+                                }
+                                Button("Ready") {
+                                    Task { await model.setProfileLifecycle(profileId: profile.id, state: .ready) }
+                                }
+                                Button("Cooldown (30 min)") {
+                                    Task { await model.setProfileLifecycle(profileId: profile.id, state: .cooldown, cooldownMinutes: 30) }
+                                }
+                                Divider()
+                                Button("Burned (zero card trust)", role: .destructive) {
+                                    Task { await model.setProfileLifecycle(profileId: profile.id, state: .burned) }
+                                }
+                            } label: {
+                                Label("Set state", systemImage: "chevron.up.chevron.down")
+                                    .slabMenuLabel(tint: Palette.accent)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .disabled(!model.serverState.isRunning || isBusy)
+                            if let until = profile.cooldownUntil, !until.isEmpty {
+                                Text("until \(until.prefix(16))")
+                                    .font(Typo.monoSmall)
+                                    .foregroundStyle(Palette.textFaint)
+                            }
+                        }
                     }
                     FieldRow(label: "Colour") {
                         HStack(spacing: 8) {
@@ -688,6 +735,12 @@ struct ProfileDetailView: View {
                     Text(proxyGeoHelp(draft.wrappedValue))
                         .font(Typo.small)
                         .foregroundStyle(Palette.textFaint)
+
+                    Toggle("Purge stale WAF clearance cookies when exit IP changes", isOn: draft.settings.autoPurgeWafOnEgressChange)
+                        .toggleStyle(.switch)
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.textDim)
+                        .help("Automatically removes IP-bound WAF clearance cookies (cf_clearance, _abck, datadome, _px3) on launch when the proxy exit IP rotates, keeping site login cookies intact.")
 
                     if let identityId = draft.wrappedValue.identityId,
                        let identity = model.identities.first(where: { $0.id == identityId }) {
@@ -1294,6 +1347,11 @@ struct ProfileDetailView: View {
                         .toggleStyle(.switch)
                         .font(Typo.body)
                         .foregroundStyle(Palette.textDim)
+                    Toggle("Humanize session & agent input cadence", isOn: draft.settings.humanizeInput)
+                        .toggleStyle(.switch)
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.textDim)
+                        .help("Uses seeded human-cadence pointer curves, typing jitter, and multi-step inertia wheel bursts during automation sessions and agent runs.")
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 

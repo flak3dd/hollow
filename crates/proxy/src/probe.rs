@@ -13,7 +13,8 @@
 //!    when configured on the proxy.
 
 use crate::error::ProxyError;
-use crate::geo::{self, Egress, Expectations};
+use crate::geo::{self, Egress, Expectations, WireTelemetry};
+use crate::ip_class::IpClass;
 use crate::socks5::WireError;
 use crate::upstream;
 use hollow_core::{ProxyConfig, ProxyKind};
@@ -41,6 +42,12 @@ pub struct ProxyTestReport {
     pub auth_used: bool,
     /// Observed egress IP / country / city / ASN resolved through the tunnel.
     pub egress: Option<Egress>,
+    /// Stage-0 offline IP class (`residential_or_isp`, `hosting`, `vpn_or_proxy`, `tor`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip_class: Option<IpClass>,
+    /// Wire-level TLS, timing, and echo telemetry observed on the probe tunnel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire: Option<WireTelemetry>,
     /// Whether configured expectations matched (`None` if no expectations set).
     pub expectations_matched: Option<bool>,
     /// Concise human-readable verdict or actionable remediation guidance.
@@ -80,6 +87,8 @@ fn test_proxy_inner(
             tunnel_ok: false,
             auth_used,
             egress: None,
+            ip_class: None,
+            wire: None,
             expectations_matched: None,
             message: format!("Invalid proxy configuration: {err}"),
         };
@@ -95,6 +104,8 @@ fn test_proxy_inner(
             tunnel_ok: false,
             auth_used,
             egress: None,
+            ip_class: None,
+            wire: None,
             expectations_matched: None,
             message: format!(
                 "WireGuard ({}:{}) is a layer-3 UDP tunnel and is not supported by Hollow's proxy relay (use HTTP CONNECT or SOCKS5).",
@@ -115,6 +126,8 @@ fn test_proxy_inner(
             tunnel_ok: false,
             auth_used,
             egress: None,
+            ip_class: None,
+            wire: None,
             expectations_matched: None,
             message: format!(
                 "Could not connect to {}:{} over TCP: {err}",
@@ -144,6 +157,8 @@ fn test_proxy_inner(
                 tunnel_ok,
                 auth_used,
                 egress: None,
+                ip_class: None,
+                wire: None,
                 expectations_matched: None,
                 message,
             };
@@ -160,6 +175,8 @@ fn test_proxy_inner(
     };
     let auth_label = if auth_used { " + auth" } else { "" };
     let location = format_egress_summary(&egress);
+    let ip_class = Some(egress.ip_class);
+    let wire = egress.wire.clone();
 
     if expectations.is_empty() {
         return ProxyTestReport {
@@ -171,6 +188,8 @@ fn test_proxy_inner(
             tunnel_ok: true,
             auth_used,
             egress: Some(egress),
+            ip_class,
+            wire,
             expectations_matched: None,
             message: format!(
                 "Verified via {proto}{auth_label} in {total_ms} ms (TCP {tcp_ms} ms) · Exit {location}."
@@ -188,6 +207,8 @@ fn test_proxy_inner(
             tunnel_ok: true,
             auth_used,
             egress: Some(egress),
+            ip_class,
+            wire,
             expectations_matched: Some(true),
             message: format!(
                 "Verified via {proto}{auth_label} in {total_ms} ms (TCP {tcp_ms} ms) · Exit {location} (expectations matched)."
@@ -202,6 +223,8 @@ fn test_proxy_inner(
             tunnel_ok: true,
             auth_used,
             egress: Some(egress),
+            ip_class,
+            wire,
             expectations_matched: Some(false),
             message: format!(
                 "Tunnel & credentials work via {proto}{auth_label} (exit {location}), but {mismatch}."
