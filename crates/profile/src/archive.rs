@@ -351,7 +351,11 @@ pub fn inspect_with(path: &Path, limits: &Limits) -> Result<Inspected, ArchiveEr
             let mut entry = zip
                 .by_index(i)
                 .map_err(|e| ArchiveError::Zip(e.to_string()))?;
-            let name = normalise_entry_name(entry.name());
+            let name = normalise_entry_name(
+                &entry
+                    .name()
+                    .map_err(|e| ArchiveError::Zip(e.to_string()))?,
+            );
             let is_dir = entry.is_dir();
             let is_symlink = entry.is_symlink();
 
@@ -484,7 +488,10 @@ pub fn unpack_with(
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| ArchiveError::Zip(e.to_string()))?
+            .into_owned();
         if name.len() > MAX_ENTRY_NAME_BYTES {
             // Sliced on a character boundary: the name came off a header, so it
             // may be any UTF-8 at all.

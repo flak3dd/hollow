@@ -17,9 +17,9 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "MIT"
-repository = "https://github.com/hollow-browser/hollow"
+repository = "https://github.com/flak3dd/hollow"
 
 [workspace.dependencies]
 hollow-core = { path = "crates/core" }
@@ -36,14 +36,14 @@ hollow-spark = { path = "crates/spark" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Pinned to the same major that rmcp 2.2 re-exports, so the derive a type picks
+# Pinned to the same major that rmcp re-exports, so the derive a type picks
 # up here is the same trait rmcp's tool schemas are generated from. Two
 # versions in the tree would mean every cross-crate JsonSchema bound is unsatisfied.
 schemars = "1.2"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 time = { version = "0.3", features = ["formatting", "parsing", "serde"] }
-rusqlite = "0.32"
+rusqlite = "0.41"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }

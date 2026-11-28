@@ -217,9 +217,8 @@ fn hex_val(b: u8) -> Result<u8, CryptoError> {
 }
 
 fn hex_decode(s: &str) -> Result<Vec<u8>, CryptoError> {
-    // `% 2` rather than `is_multiple_of`, which is stable only from 1.87 and
-    // this crate's MSRV is 1.85.
-    if s.len() % 2 != 0 {
+    // `is_multiple_of` is stable from 1.87; the workspace MSRV is 1.89.
+    if !s.len().is_multiple_of(2) {
         return Err(CryptoError::Malformed);
     }
     let b = s.as_bytes();

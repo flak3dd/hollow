@@ -133,6 +133,11 @@ pub struct ScheduleSpec {
     /// Or: run every N seconds inside the launch window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat_window_secs: Option<u64>,
+    /// Optional randomizable firing jitter window (`0..=3600` seconds) added on
+    /// top of the cadence so recurring tasks do not fire on rigid second
+    /// boundaries.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub jitter_secs: u64,
     /// Optional `{start, end}` RFC-3339 bounds the schedule may fire in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_window: Option<LaunchWindow>,
@@ -148,6 +153,10 @@ pub struct ScheduleSpec {
     pub job_reconnect: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 /// RFC-3339 bounds a schedule may fire in. `end` exclusive.
@@ -227,6 +236,11 @@ impl ScheduleSpec {
         }
         for p in &self.positions {
             p.validate()?;
+        }
+        if self.jitter_secs > 3_600 {
+            return Err(ScheduleError::BadRequest(
+                "jitter_secs must be at most 3600 seconds".into(),
+            ));
         }
         if let Some(k) = &self.idempotency_key {
             if k.trim().len() > 128 {
@@ -547,7 +561,7 @@ impl ScheduleCoordinator {
                     .filter(|(fp, _)| fp == &spec_fp)
                     .map(|(_, ts)| *ts)
             };
-            if !due_now(&schedule.spec, now, last_unix) {
+            if !due_now_with_id(&schedule.id, &schedule.spec, now, last_unix) {
                 continue;
             }
             self.last_fired
@@ -586,6 +600,37 @@ impl ScheduleCoordinator {
             self.record_run(row).await;
         }
     }
+}
+
+/// Deterministic per-cycle jitter offset in `0..=spec.jitter_secs` seeded from
+/// the schedule id and the previous fire timestamp so jitter stays stable across
+/// polling ticks within a single cycle while varying across cycles and schedules.
+fn cycle_jitter_secs(schedule_id: &str, jitter_secs: u64, cycle_seed: i64) -> i64 {
+    if jitter_secs == 0 {
+        return 0;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (cycle_seed as u64);
+    for b in schedule_id.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    (h % (jitter_secs + 1)) as i64
+}
+
+fn due_now_with_id(
+    schedule_id: &str,
+    spec: &ScheduleSpec,
+    now: time::OffsetDateTime,
+    last_fired_unix: Option<i64>,
+) -> bool {
+    if spec.jitter_secs > 0 {
+        if let Some(last) = last_fired_unix {
+            let jitter = cycle_jitter_secs(schedule_id, spec.jitter_secs, last);
+            let shifted = now - time::Duration::seconds(jitter);
+            return due_now(spec, shifted, Some(last));
+        }
+    }
+    due_now(spec, now, last_fired_unix)
 }
 
 /// Whether `spec`'s launch window and cadence (`repeat_window_secs` or
@@ -707,7 +752,7 @@ fn cron_field_matches(field: &str, value: u32, min: u32, max: u32) -> bool {
             }
             (v, max)
         };
-        if value >= start && value <= end && (value - start) % step == 0 {
+        if value >= start && value <= end && (value - start).is_multiple_of(step) {
             return true;
         }
     }
@@ -1006,6 +1051,41 @@ mod tests {
             &daily,
             t0 + time::Duration::hours(24),
             Some(t0.unix_timestamp())
+        ));
+    }
+
+    #[test]
+    fn jitter_secs_validates_bounds_and_offsets_repeat_cadence() {
+        let mut bad = spec();
+        bad.jitter_secs = 3_601;
+        assert!(bad.validate().is_err());
+
+        let mut jittered = spec();
+        jittered.cronish = None;
+        jittered.repeat_window_secs = Some(300);
+        jittered.jitter_secs = 120;
+        assert!(jittered.validate().is_ok());
+
+        let t0 = time::OffsetDateTime::parse(
+            "2026-11-24T10:15:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        // First fire has no prior timestamp, so it is due immediately.
+        assert!(due_now_with_id("sch_alpha", &jittered, t0, None));
+        // Well before base window: never due.
+        assert!(!due_now_with_id(
+            "sch_alpha",
+            &jittered,
+            t0 + time::Duration::seconds(120),
+            Some(t0.unix_timestamp()),
+        ));
+        // Once base window + max jitter has elapsed, guaranteed due.
+        assert!(due_now_with_id(
+            "sch_alpha",
+            &jittered,
+            t0 + time::Duration::seconds(421),
+            Some(t0.unix_timestamp()),
         ));
     }
 }

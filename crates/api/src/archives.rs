@@ -369,7 +369,7 @@ fn read_user_agent_from_zip(archive: &Path) -> Option<String> {
     let mut candidates: Vec<(u8, String)> = Vec::new();
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).ok()?;
-        let name = entry.name().to_string();
+        let name = entry.name().ok()?.into_owned();
         let base = name
             .rsplit('/')
             .next()

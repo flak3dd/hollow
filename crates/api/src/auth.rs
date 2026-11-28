@@ -330,15 +330,15 @@ impl std::fmt::Debug for Auth {
 /// Length still leaks, which is why the token is a fixed 32 bytes and encodes to
 /// a fixed-length string. That keeps this a token comparison rather than a
 /// password one.
+/// Compares two secrets without an early exit on the first differing byte.
+///
+/// Delegates to `subtle`, whose comparison is written to resist the optimiser
+/// turning it back into a short-circuiting loop. Lengths are not secret here
+/// (every token is fixed-width hex), and `subtle` returns false for unequal
+/// lengths without inspecting the contents.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    use subtle::ConstantTimeEq;
+    a.ct_eq(b).into()
 }
 
 /// Where the API token lives inside the data root.
