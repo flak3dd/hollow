@@ -94,6 +94,15 @@ struct APIClient: Sendable {
         return URLSession(configuration: config)
     }()
 
+    /// Dedicated long-lived session for SSE event streams (`GET /agent/events`).
+    private static let sseSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 300
+        config.timeoutIntervalForResource = 86_400
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
     /// Chrome launch/stop can take well over 10s while the engine starts.
     private static let longSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -103,17 +112,9 @@ struct APIClient: Sendable {
         return URLSession(configuration: config)
     }()
 
-    private let decoder: JSONDecoder = {
-        let d = JSONDecoder()
-        d.keyDecodingStrategy = .convertFromSnakeCase
-        return d
-    }()
+    private let decoder: JSONDecoder = HollowWireCoding.makeDecoder()
 
-    private let encoder: JSONEncoder = {
-        let e = JSONEncoder()
-        e.keyEncodingStrategy = .convertToSnakeCase
-        return e
-    }()
+    private let encoder: JSONEncoder = HollowWireCoding.makeEncoder()
 
     // MARK: - Lifecycle
 
@@ -204,7 +205,8 @@ struct APIClient: Sendable {
         try await send(
             path: "/profiles/\(profileId)/coherence",
             method: "GET",
-            body: Optional<Data>.none
+            body: Optional<Data>.none,
+            longRunning: true
         )
     }
 
@@ -213,7 +215,8 @@ struct APIClient: Sendable {
         try await send(
             path: "/profiles/\(profileId)/coherence/fix",
             method: "POST",
-            body: Optional<Data>.none
+            body: Optional<Data>.none,
+            longRunning: true
         )
     }
 
@@ -462,6 +465,208 @@ struct APIClient: Sendable {
         )
     }
 
+    func yieldTask(id: String, reason: String? = nil) async throws -> AgentTaskView {
+        try await send(
+            path: "/tasks/\(id)/yield",
+            method: "POST",
+            body: try encoder.encode(YieldTaskBody(reason: reason))
+        )
+    }
+
+    func nudgeTask(id: String, message: String) async throws -> AgentTaskView {
+        try await send(
+            path: "/tasks/\(id)/nudge",
+            method: "POST",
+            body: try encoder.encode(NudgeTaskBody(message: message))
+        )
+    }
+
+    /// Streams workspace-wide live agent SSE events (`GET /agent/events`).
+    /// Parses raw UTF-8 newline boundaries directly so blank `\n\n` frame delimiters
+    /// flush events immediately without `AsyncLineSequence` empty-line elision.
+    func streamAgentEvents(
+        onConnected: (@Sendable () async -> Void)? = nil,
+        onEvent: @Sendable (String, String) async -> Void
+    ) async throws {
+        let url = baseURL.appending(path: "/agent/events")
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+
+        let (bytes, response) = try await Self.sseSession.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw HollowAPIError.server(status: status, message: "SSE stream refused (\(status))")
+        }
+        await onConnected?()
+
+        var lineBuffer = Data()
+        var currentEvent = "message"
+        var dataLines: [String] = []
+
+        for try await byte in bytes {
+            if Task.isCancelled { break }
+            if byte == 0x0A { // '\n'
+                if lineBuffer.last == 0x0D {
+                    lineBuffer.removeLast()
+                }
+                let line = String(decoding: lineBuffer, as: UTF8.self)
+                lineBuffer.removeAll(keepingCapacity: true)
+
+                if line.isEmpty {
+                    if !dataLines.isEmpty {
+                        let payload = dataLines.joined(separator: "\n")
+                        await onEvent(currentEvent, payload)
+                    }
+                    currentEvent = "message"
+                    dataLines.removeAll(keepingCapacity: true)
+                } else if line.hasPrefix(":") {
+                    // SSE keep-alive comment
+                    continue
+                } else if line.hasPrefix("event:") {
+                    currentEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                } else if line.hasPrefix("data:") {
+                    var value = String(line.dropFirst(5))
+                    if value.hasPrefix(" ") {
+                        value.removeFirst()
+                    }
+                    dataLines.append(value)
+                }
+            } else {
+                lineBuffer.append(byte)
+            }
+        }
+    }
+
+    func listProfileTabs(profileId: String) async throws -> [ProfileTabView] {
+        try await send(
+            path: "/profiles/\(profileId)/tabs",
+            method: "GET",
+            body: Optional<Data>.none
+        )
+    }
+
+    func listVaultSecretChips() async throws -> [VaultSecretChipView] {
+        try await send(path: "/vault/secrets", method: "GET", body: Optional<Data>.none)
+    }
+
+    func listPlaybooks() async throws -> [PlaybookSummaryView] {
+        try await send(path: "/playbooks", method: "GET", body: Optional<Data>.none)
+    }
+
+    func runPlaybook(
+        profileId: String,
+        playbookId: String,
+        params: [String: String] = [:]
+    ) async throws -> PlaybookRunResponseView {
+        try await send(
+            path: "/profiles/\(profileId)/playbooks/\(playbookId)/run",
+            method: "POST",
+            body: try encoder.encode(RunPlaybookBody(params: params)),
+            longRunning: true
+        )
+    }
+
+    func deletePlaybook(id: String) async throws {
+        _ = try await raw(path: "/playbooks/\(id)", method: "DELETE", body: nil)
+    }
+
+    func promotePlaybookHeals(playbookId: String, healIds: [String] = []) async throws -> PlaybookSummaryView {
+        try await send(
+            path: "/playbooks/\(playbookId)/promote-heals",
+            method: "POST",
+            body: try encoder.encode(PromoteHealsBody(healIds: healIds))
+        )
+    }
+
+    func discardPlaybookHeals(playbookId: String) async throws -> PlaybookSummaryView {
+        try await send(
+            path: "/playbooks/\(playbookId)/heals",
+            method: "DELETE",
+            body: Optional<Data>.none
+        )
+    }
+
+    func createVaultSecret(_ input: VaultSecretInputModel) async throws -> VaultSecretChipView {
+        try await send(path: "/vault/secrets", method: "POST", body: try encoder.encode(input))
+    }
+
+    func updateVaultSecret(id: String, input: VaultSecretInputModel) async throws -> VaultSecretChipView {
+        try await send(path: "/vault/secrets/\(id)", method: "PUT", body: try encoder.encode(input))
+    }
+
+    func deleteVaultSecret(id: String) async throws {
+        _ = try await raw(path: "/vault/secrets/\(id)", method: "DELETE", body: nil)
+    }
+
+    func listBatches() async throws -> [BatchViewModel] {
+        try await send(path: "/batches", method: "GET", body: Optional<Data>.none)
+    }
+
+    func startBatch(_ spec: BatchSpecInputModel) async throws -> BatchViewModel {
+        try await send(path: "/batches", method: "POST", body: try encoder.encode(spec))
+    }
+
+    func cancelBatch(id: String) async throws -> BatchViewModel {
+        try await send(path: "/batches/\(id)/cancel", method: "POST", body: Optional<Data>.none)
+    }
+
+    func listSchedules() async throws -> [ScheduleViewModel] {
+        try await send(path: "/agent/schedules", method: "GET", body: Optional<Data>.none)
+    }
+
+    func upsertSchedule(_ spec: ScheduleSpecModel) async throws -> ScheduleViewModel {
+        try await send(path: "/agent/schedules", method: "POST", body: try encoder.encode(spec))
+    }
+
+    func setScheduleActive(id: String, active: Bool) async throws -> ScheduleViewModel {
+        struct ActiveBody: Encodable { let active: Bool }
+        return try await send(
+            path: "/agent/schedules/\(id)/active",
+            method: "PUT",
+            body: try encoder.encode(ActiveBody(active: active))
+        )
+    }
+
+    func deleteSchedule(id: String) async throws {
+        _ = try await raw(path: "/agent/schedules/\(id)", method: "DELETE", body: nil)
+    }
+
+    func getAgentBudget() async throws -> AgentBudgetModel {
+        try await send(path: "/agent/budget", method: "GET", body: Optional<Data>.none)
+    }
+
+    func listScopedTokens() async throws -> [ScopedTokenViewModel] {
+        try await send(path: "/auth/tokens", method: "GET", body: Optional<Data>.none)
+    }
+
+    func mintScopedToken(_ input: ScopedTokenInputModel) async throws -> MintedScopedTokenModel {
+        try await send(path: "/auth/tokens", method: "POST", body: try encoder.encode(input))
+    }
+
+    func revokeScopedToken(id: String) async throws {
+        _ = try await raw(path: "/auth/tokens/\(id)", method: "DELETE", body: nil)
+    }
+
+    func listProfileOriginTrust(profileId: String) async throws -> [OriginTrustModel] {
+        try await send(
+            path: "/profiles/\(profileId)/trust",
+            method: "GET",
+            body: Optional<Data>.none
+        )
+    }
+
+    func resetProfileOriginTrust(profileId: String, origin: String? = nil) async throws {
+        let q = origin.map { [URLQueryItem(name: "origin", value: $0)] } ?? []
+        _ = try await raw(
+            path: "/profiles/\(profileId)/trust",
+            method: "DELETE",
+            body: nil,
+            query: q
+        )
+    }
+
     func getAgentConfig() async throws -> AgentConfigView {
         try await send(path: "/agent/config", method: "GET", body: Optional<Data>.none)
     }
@@ -472,6 +677,136 @@ struct APIClient: Sendable {
 
     func setAgentConfig(_ input: AgentConfigInput) async throws -> AgentConfigView {
         try await send(path: "/agent/config", method: "PUT", body: try encoder.encode(input))
+    }
+
+    // MARK: - Zero-Knowledge Cloud Vault
+
+    func getCloudSyncStatus() async throws -> CloudSyncStatusModel {
+        try await send(path: "/cloud-sync/status", method: "GET", body: Optional<Data>.none)
+    }
+
+    func generateCloudVaultKey() async throws -> GeneratedVaultKeyModel {
+        try await send(path: "/cloud-sync/generate-key", method: "POST", body: Optional<Data>.none)
+    }
+
+    func updateCloudSyncConfig(_ input: CloudSyncConfigInputModel) async throws -> CloudSyncStatusModel {
+        try await send(
+            path: "/cloud-sync/config",
+            method: "PUT",
+            body: try encoder.encode(input),
+            longRunning: true
+        )
+    }
+
+    func disconnectCloudSync() async throws -> CloudSyncStatusModel {
+        try await send(path: "/cloud-sync/config", method: "DELETE", body: Optional<Data>.none)
+    }
+
+    func pushCloudSync() async throws -> CloudSyncRunResultModel {
+        try await send(
+            path: "/cloud-sync/push",
+            method: "POST",
+            body: Optional<Data>.none,
+            longRunning: true
+        )
+    }
+
+    func pullCloudSync() async throws -> CloudSyncRunResultModel {
+        try await send(
+            path: "/cloud-sync/pull",
+            method: "POST",
+            body: Optional<Data>.none,
+            longRunning: true
+        )
+    }
+
+    func listCloudLeases() async throws -> [CloudLeaseModel] {
+        try await send(path: "/cloud-sync/leases", method: "GET", body: Optional<Data>.none)
+    }
+
+    func forceReleaseCloudLease(profileId: String) async throws {
+        _ = try await raw(path: "/cloud-sync/leases/\(profileId)", method: "DELETE", body: nil)
+    }
+
+    // MARK: - Mirrored Focus Browser & Continuous-Learning Memory Cloud Env
+
+    func getProfileAgentMirror(profileId: String) async throws -> AgentMirrorFrameModel {
+        try await send(
+            path: "/profiles/\(profileId)/agent-mirror",
+            method: "GET",
+            body: Optional<Data>.none
+        )
+    }
+
+    func getAgentMemoryBank(
+        profileId: String? = nil,
+        origin: String? = nil,
+        kind: String? = nil,
+        query: String? = nil,
+        limit: Int = 60
+    ) async throws -> AgentMemoryBankModel {
+        var q: [URLQueryItem] = [URLQueryItem(name: "limit", value: "\(limit)")]
+        if let profileId, !profileId.isEmpty {
+            q.append(URLQueryItem(name: "profile_id", value: profileId))
+        }
+        if let origin, !origin.isEmpty {
+            q.append(URLQueryItem(name: "origin", value: origin))
+        }
+        if let kind, !kind.isEmpty {
+            q.append(URLQueryItem(name: "kind", value: kind))
+        }
+        if let query, !query.isEmpty {
+            q.append(URLQueryItem(name: "q", value: query))
+        }
+        return try await send(
+            path: "/agent/memory",
+            method: "GET",
+            body: Optional<Data>.none,
+            query: q
+        )
+    }
+
+    func createAgentMemory(_ input: CreateAgentMemoryInputModel) async throws -> AgentMemoryItemModel {
+        try await send(
+            path: "/agent/memory",
+            method: "POST",
+            body: try encoder.encode(input)
+        )
+    }
+
+    func deleteAgentMemory(id: String) async throws {
+        _ = try await raw(path: "/agent/memory/\(id)", method: "DELETE", body: nil)
+    }
+
+    func clearAgentMemories(origin: String? = nil) async throws {
+        struct ClearBody: Encodable { let origin: String? }
+        _ = try await raw(
+            path: "/agent/memory/clear",
+            method: "POST",
+            body: try encoder.encode(ClearBody(origin: origin))
+        )
+    }
+
+    func getAgentMemoryEnv() async throws -> AgentMemoryEnvModel {
+        try await send(path: "/agent/memory/env", method: "GET", body: Optional<Data>.none)
+    }
+
+    func updateAgentMemoryEnv(_ input: AgentMemoryEnvInputModel) async throws -> AgentMemoryEnvModel {
+        try await send(
+            path: "/agent/memory/env",
+            method: "PUT",
+            body: try encoder.encode(input),
+            longRunning: true
+        )
+    }
+
+    func syncAgentMemoryCloud() async throws -> AgentMemorySyncResultModel {
+        try await send(
+            path: "/agent/memory/sync",
+            method: "POST",
+            body: Optional<Data>.none,
+            longRunning: true
+        )
     }
 
     // MARK: - Transport

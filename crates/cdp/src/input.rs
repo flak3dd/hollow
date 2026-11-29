@@ -79,6 +79,43 @@ impl Key {
             Key::Char(c) => c.to_string(),
         }
     }
+
+    /// The physical USB HID `KeyboardEvent.code` string (`KeyA`, `Digit1`, `Space`, ...).
+    fn physical_code(&self) -> String {
+        match self {
+            Key::Enter => "Enter".into(),
+            Key::Tab => "Tab".into(),
+            Key::Escape => "Escape".into(),
+            Key::Backspace => "Backspace".into(),
+            Key::Delete => "Delete".into(),
+            Key::Space => "Space".into(),
+            Key::ArrowUp => "ArrowUp".into(),
+            Key::ArrowDown => "ArrowDown".into(),
+            Key::ArrowLeft => "ArrowLeft".into(),
+            Key::ArrowRight => "ArrowRight".into(),
+            Key::Home => "Home".into(),
+            Key::End => "End".into(),
+            Key::PageUp => "PageUp".into(),
+            Key::PageDown => "PageDown".into(),
+            Key::Char(c) => match c {
+                'a'..='z' | 'A'..='Z' => format!("Key{}", c.to_ascii_uppercase()),
+                '0'..='9' => format!("Digit{c}"),
+                ' ' => "Space".into(),
+                '-' | '_' => "Minus".into(),
+                '=' | '+' => "Equal".into(),
+                '[' | '{' => "BracketLeft".into(),
+                ']' | '}' => "BracketRight".into(),
+                '\\' | '|' => "Backslash".into(),
+                ';' | ':' => "Semicolon".into(),
+                '\'' | '"' => "Quote".into(),
+                ',' | '<' => "Comma".into(),
+                '.' | '>' => "Period".into(),
+                '/' | '?' => "Slash".into(),
+                '`' | '~' => "Backquote".into(),
+                _ => "Unidentified".into(),
+            },
+        }
+    }
 }
 
 /// Modifiers for a key press.
@@ -133,7 +170,7 @@ impl CdpClient {
     pub async fn press(&self, key: &Key, mods: Modifiers) -> Result<()> {
         let base = json!({
             "key": key.dom_key(),
-            "code": key.dom_key(),
+            "code": key.physical_code(),
             "windowsVirtualKeyCode": key.code(),
             "nativeVirtualKeyCode": key.code(),
             "modifiers": mods.bits(),

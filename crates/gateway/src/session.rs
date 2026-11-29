@@ -476,7 +476,13 @@ impl SessionManager {
                 return Err(SessionManagerError::BrowserExited(e.to_string()));
             }
         };
-        let client = CdpClient::connect(&target.ws_url).await?;
+        let client = match CdpClient::connect(&target.ws_url).await {
+            Ok(c) => c,
+            Err(e) => {
+                self.unwind(port, instance);
+                return Err(e.into());
+            }
+        };
         Ok((target, client))
     }
 

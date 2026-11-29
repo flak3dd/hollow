@@ -17,17 +17,9 @@ import Testing
 
 @testable import HollowApp
 
-private let decoder: JSONDecoder = {
-    let d = JSONDecoder()
-    d.keyDecodingStrategy = .convertFromSnakeCase
-    return d
-}()
+private let decoder: JSONDecoder = HollowWireCoding.makeDecoder()
 
-private let encoder: JSONEncoder = {
-    let e = JSONEncoder()
-    e.keyEncodingStrategy = .convertToSnakeCase
-    return e
-}()
+private let encoder: JSONEncoder = HollowWireCoding.makeEncoder()
 
 /// Captured from `POST /profiles` on a profile created with a name, colour,
 /// user agent, language and time zone, and no geometry.
@@ -941,12 +933,22 @@ struct WireContractTests {
 
     @Test("HardwareFootprintPreset applies coherent settings and round-trips snake_case JSON")
     func hardwareFootprintPresetsRoundTrip() throws {
-        #expect(HardwareFootprintPreset.all.count == 16)
+        #expect(HardwareFootprintPreset.macosPresets.count == 15)
+        #expect(HardwareFootprintPreset.windowsPresets.count == 15)
+        #expect(HardwareFootprintPreset.mobilePresets.count == 15)
+        #expect(HardwareFootprintPreset.linuxPresets.count == 3)
+        #expect(HardwareFootprintPreset.desktopPresets.count == 33)
+        #expect(HardwareFootprintPreset.all.count == 48)
         #expect(HardwareFootprintPreset.commonPool.count == 30)
         let allIds = HardwareFootprintPreset.catalog.map(\.id)
         #expect(allIds.count == HardwareFootprintPreset.all.count + HardwareFootprintPreset.commonPool.count)
         for item in HardwareFootprintPreset.catalog {
-            #expect(item.userAgent.contains("Chrome/"))
+            #expect(item.userAgent.contains("Chrome/146.0.0.0"))
+            #expect(!item.userAgent.contains("Chrome/157"))
+            #expect(!item.userAgent.contains("Chrome/158"))
+            if item.userAgent.contains("Edg/") {
+                #expect(item.userAgent.contains("Edg/146.0.0.0"))
+            }
             #expect(item.hardwareConcurrency >= 4 && item.hardwareConcurrency <= 32)
             #expect(item.deviceMemory == 8)
             #expect(item.windowWidth > 0 && item.windowHeight > 0)
@@ -1027,7 +1029,10 @@ struct WireContractTests {
 
         // Verify all UserAgentPresets are Chromium-compatible and carry 8GB common footprints
         for uaPreset in UserAgentPreset.all {
-            #expect(uaPreset.userAgent.contains("Chrome/"))
+            #expect(uaPreset.userAgent.contains("Chrome/146.0.0.0"))
+            #expect(!uaPreset.userAgent.contains("Chrome/157"))
+            #expect(!uaPreset.userAgent.contains("Chrome/158"))
+            #expect(uaPreset.footprint.userAgent.contains("Chrome/146.0.0.0"))
             #expect(uaPreset.footprint.deviceMemory == 8)
             #expect(uaPreset.footprint.hardwareConcurrency == 8)
         }
@@ -1253,6 +1258,7 @@ struct WireContractTests {
             {"id": "G10", "name": "3DS & human cadence", "multiplier": 1.0, "status": "pass", "remediation_code": "OK", "summary": "neutral", "remedy": null}
           ],
           "card_term": 1.0,
+          "crowd_similarity_pct": 94.0,
           "storage": {
             "cookies_db_found": true,
             "total_cookies": 12,
@@ -1274,6 +1280,24 @@ struct WireContractTests {
             "is_cgnat": false
           },
           "live_cdp_included": true,
+          "amiunique": {
+            "checked": true,
+            "reachable": true,
+            "url": "https://amiunique.org/fingerprint",
+            "verdict": "Consistent desktop Chrome fingerprint",
+            "is_unique": false,
+            "http_user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            "js_user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            "http_accept_language": "en-US,en;q=0.9",
+            "js_languages": ["en-US", "en"],
+            "sec_ch_ua_platform": "\"macOS\"",
+            "js_platform": "MacIntel",
+            "timezone": "America/New_York",
+            "webgl_vendor": "Google Inc. (Apple)",
+            "webgl_renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+            "screen_resolution": "1512×982 · 24-bit",
+            "anomalies": []
+          },
           "disclaimer": "Heuristic pre-flight."
         }
         """#.utf8)
@@ -1282,7 +1306,11 @@ struct WireContractTests {
         #expect(report.gates.count == 10)
         #expect(report.gates.last?.id == "G10")
         #expect(report.cardTerm == 1.0)
+        #expect(report.crowdSimilarityPct == 94.0)
         #expect(report.liveCdpIncluded == true)
+        #expect(report.amiunique?.reachable == true)
+        #expect(report.amiunique?.httpAcceptLanguage == "en-US,en;q=0.9")
+        #expect(report.amiunique?.jsPlatform == "MacIntel")
         #expect(report.auditFindings.isEmpty)
         #expect(report.autoFixableCount == 0)
     }
@@ -1379,13 +1407,15 @@ struct WireContractTests {
           "tunnel_ok": true,
           "auth_used": true,
           "egress": {
-            "ip": "203.0.113.7",
+            "ip": "123.208.217.91",
             "country": "AU",
-            "city": "Sydney",
-            "asn": "AS4804 Optus"
+            "city": "Perth",
+            "region": "Western Australia",
+            "timezone": "Australia/Perth",
+            "asn": "AS135887 Belong"
           },
           "expectations_matched": true,
-          "message": "Verified via HTTP CONNECT + auth in 412 ms (TCP 84 ms) · Exit 203.0.113.7 (Sydney, AU · AS4804 Optus)."
+          "message": "Verified via HTTP CONNECT + auth in 412 ms (TCP 84 ms) · Exit 123.208.217.91 (Perth, AU · Australia/Perth · AS135887 Belong)."
         }
         """#.utf8)
         let report = try decoder.decode(ProxyTestReport.self, from: json)
@@ -1396,10 +1426,12 @@ struct WireContractTests {
         #expect(report.tcpOk)
         #expect(report.tunnelOk)
         #expect(report.authUsed)
-        #expect(report.egress?.ip == "203.0.113.7")
+        #expect(report.egress?.ip == "123.208.217.91")
         #expect(report.egress?.country == "AU")
-        #expect(report.egress?.city == "Sydney")
-        #expect(report.egress?.asn == "AS4804 Optus")
+        #expect(report.egress?.city == "Perth")
+        #expect(report.egress?.region == "Western Australia")
+        #expect(report.egress?.timezone == "Australia/Perth")
+        #expect(report.egress?.asn == "AS135887 Belong")
         #expect(report.expectationsMatched == true)
     }
 
@@ -1463,6 +1495,520 @@ struct WireContractTests {
         #expect(otherEndpointParsed)
         #expect(!draft.preserveStoredCredentials)
         #expect(draft.input?.preserveCredentials == false)
+    }
+
+    @Test("decodes profile tabs, vault chips, and encodes co-pilot task spec options")
+    func coPilotModelsRoundTrip() throws {
+        let tabsJSON = """
+        [
+          {"id": "TAB_1", "url": "https://app.example.com", "title": "Dashboard", "focused": true, "background": false}
+        ]
+        """
+        let tabs = try decoder.decode([ProfileTabView].self, from: Data(tabsJSON.utf8))
+        #expect(tabs.count == 1)
+        #expect(tabs[0].focused)
+        #expect(tabs[0].title == "Dashboard")
+
+        let vaultJSON = """
+        [
+          {"id": "vs_1", "alias": "github", "primary_origin": "https://github.com", "handles": ["{{secret:github.username}}", "{{secret:github.password}}"]}
+        ]
+        """
+        let chips = try decoder.decode([VaultSecretChipView].self, from: Data(vaultJSON.utf8))
+        #expect(chips.count == 1)
+        #expect(chips[0].alias == "github")
+        #expect(chips[0].handles.count == 2)
+
+        let spec = AgentTaskSpec(
+            task: "Compare @Tab1 and sign in with @vault:github",
+            url: nil,
+            maxSteps: 12,
+            credentials: [],
+            requireActionApproval: true,
+            targetTabId: "TAB_1"
+        )
+        let encoded = String(decoding: try encoder.encode(spec), as: UTF8.self)
+        #expect(encoded.contains(#""require_action_approval":true"#))
+        #expect(encoded.contains(#""target_tab_id":"TAB_1""#))
+    }
+
+    @Test("decodes 3-stop agent_presence dial, task workspace, and learned origin trust")
+    func calmBrowserPresenceWorkspaceAndTrustRoundTrip() throws {
+        var settings = BrowserSettings.default
+        #expect(settings.agentPresence == .whisper)
+        settings.agentPresence = .coPilot
+        let encodedSettings = String(decoding: try encoder.encode(settings), as: UTF8.self)
+        #expect(encodedSettings.contains(#""agent_presence":"co_pilot""#))
+        let decodedSettings = try decoder.decode(BrowserSettings.self, from: Data(encodedSettings.utf8))
+        #expect(decodedSettings.agentPresence == .coPilot)
+
+        let trustJSON = """
+        [
+          {
+            "profile_id": "cbf061a8-5f42-45db-8b28-f29cbf343a86",
+            "origin": "https://shop.example.com",
+            "autonomy_tier": "auto_reversible",
+            "clean_runs": 4,
+            "undo_count": 0,
+            "yield_count": 0,
+            "muted_triggers": ["form_error"],
+            "updated_at": "2026-11-29T00:00:00Z"
+          }
+        ]
+        """
+        let trust = try decoder.decode([OriginTrustModel].self, from: Data(trustJSON.utf8))
+        #expect(trust.count == 1)
+        #expect(trust[0].tierLabel == "AUTO + ⌘Z")
+        #expect(trust[0].mutedTriggers == ["form_error"])
+
+        let taskJSON = """
+        {
+          "id": "11111111-2222-3333-4444-555555555555",
+          "profile_id": "cbf061a8-5f42-45db-8b28-f29cbf343a86",
+          "state": "running",
+          "task": "Compare Tokyo flights",
+          "steps": [],
+          "workspace": {
+            "task_id": "11111111-2222-3333-4444-555555555555",
+            "profile_id": "cbf061a8-5f42-45db-8b28-f29cbf343a86",
+            "goal": "Compare Tokyo flights",
+            "milestones": [{"label": "Check ANA", "done": true}, {"label": "Check JAL", "done": false}],
+            "entities": [{"key": "ANA", "value": "$710", "source_url": "https://ana.example", "raw_quote": "Total $710", "verified": true}],
+            "updated_at": "2026-11-29T00:00:00Z"
+          },
+          "created_at": "2026-11-29T00:00:00Z",
+          "updated_at": "2026-11-29T00:00:00Z"
+        }
+        """
+        let task = try decoder.decode(AgentTaskView.self, from: Data(taskJSON.utf8))
+        #expect(task.workspace?.doneCount == 1)
+        #expect(task.workspace?.entities.first?.verified == true)
+    }
+
+    @Test("decodes studio automation contracts: playbooks with heals, batches, schedules, budget, scoped tokens, and 19+ verb actions")
+    @MainActor
+    func decodesStudioAutomationContracts() throws {
+        let playbookJSON = """
+        {
+          "id": "pb_1",
+          "name": "Expedia Flight Search",
+          "description": "Parameterized flight lookup",
+          "version": 3,
+          "parameters": [{"name": "city", "description": "Destination", "required": true, "default_value": "Tokyo"}],
+          "steps": [
+            {"step": "navigate", "url": "https://example.com"},
+            {"step": "fill", "locator": "role=textbox[name='Destination']", "value": "{{param.city}}"}
+          ],
+          "on_locator_miss": "heal_and_quarantine",
+          "pending_heals": [
+            {
+              "heal_id": "h_1",
+              "step_index": 1,
+              "original_locator": "#dest",
+              "proposed_locator": "role=textbox[name='Destination']",
+              "matched_role": "textbox",
+              "matched_name": "Destination",
+              "observed_url": "https://example.com",
+              "created_at": "2026-11-29T00:00:00Z"
+            }
+          ]
+        }
+        """
+        let pb = try decoder.decode(PlaybookSummaryView.self, from: Data(playbookJSON.utf8))
+        #expect(pb.parameters?.first?.name == "city")
+        #expect(pb.steps?.count == 2)
+        #expect(pb.pendingHeals?.count == 1)
+        #expect(pb.pendingHeals?.first?.matchedRole == "textbox")
+
+        let batchJSON = """
+        {
+          "id": "batch_1",
+          "name": "Morning Fleet Check",
+          "state": "running",
+          "concurrency": 2,
+          "partitions": [
+            {"profile_id": "p1", "state": "done", "task_id": "t1", "expected_egress_ip": "198.51.100.1", "error": null}
+          ],
+          "succeeded_count": 1,
+          "failed_count": 0,
+          "created_at": "2026-11-29T00:00:00Z",
+          "updated_at": "2026-11-29T00:00:05Z"
+        }
+        """
+        let batch = try decoder.decode(BatchViewModel.self, from: Data(batchJSON.utf8))
+        #expect(batch.isLive)
+        #expect(batch.succeededCount == 1)
+
+        let schedJSON = """
+        {
+          "id": "sc_1",
+          "name": "Hourly Check",
+          "profile_id": "p1",
+          "active": true,
+          "spec": {"name": "Hourly Check", "profile_id": "p1", "task": "Verify inbox", "cronish": "hourly", "jitter_secs": 30},
+          "created_at": "2026-11-29T00:00:00Z",
+          "updated_at": "2026-11-29T00:00:00Z"
+        }
+        """
+        let sched = try decoder.decode(ScheduleViewModel.self, from: Data(schedJSON.utf8))
+        #expect(sched.cadenceLabel == "cron: hourly")
+        #expect(sched.spec.jitterSecs == 30)
+
+        let budgetJSON = """
+        {"active_tasks": 1, "max_concurrent_tasks": 8, "open_sessions": 2, "max_concurrent_sessions": 16, "batch_concurrency": 4, "batch_concurrency_max": 8}
+        """
+        let budget = try decoder.decode(AgentBudgetModel.self, from: Data(budgetJSON.utf8))
+        #expect(budget.maxConcurrentTasks == 8)
+        #expect(budget.openSessions == 2)
+
+        let tokenJSON = """
+        {
+          "id": "tok_1",
+          "name": "ci-runner",
+          "token_prefix": "hlw_tok_abcd",
+          "allowed_profiles": [],
+          "capabilities": {
+            "observe": true, "session_act": true, "run_tasks": true, "run_playbooks": true,
+            "run_batches": false, "manage_profiles": false, "delete_profiles": false,
+            "manage_proxies": false, "manage_cookies": true, "manage_vault": false,
+            "fingerprint": true, "appearance": false
+          },
+          "rate_limit_per_min": 120,
+          "expires_at": null,
+          "created_at": "2026-11-29T00:00:00Z",
+          "last_used_at": null
+        }
+        """
+        let tok = try decoder.decode(ScopedTokenViewModel.self, from: Data(tokenJSON.utf8))
+        #expect(tok.tokenPrefix == "hlw_tok_abcd")
+        #expect(tok.capabilities.runTasks)
+        #expect(!tok.capabilities.manageVault)
+
+        let stageStepJSON = """
+        {"action": "stage_fills", "fields": [{"reference": "e4", "label": "Email", "value": "ops@example.com"}]}
+        """
+        let stageAction = try decoder.decode(AgentAction.self, from: Data(stageStepJSON.utf8))
+        #expect(stageAction.fields?.first?.reference == "e4")
+        #expect(stageAction.targetSummary == "1 field diff(s)")
+        #expect(AgentsView.mcpTools.count == 70)
+
+        let cloudStatusJSON = """
+        {
+          "configured": true,
+          "enabled": true,
+          "provider": "s3_compatible",
+          "tenant_id": "zurich-ops-01",
+          "device_id": "dev-1",
+          "device_name": "MacBook-Pro",
+          "endpoint_url": "https://acct.r2.cloudflarestorage.com",
+          "s3_bucket": "hollow-vault",
+          "s3_region": "auto",
+          "s3_access_key_id": "AKIA123",
+          "local_folder_path": null,
+          "has_encryption_key": true,
+          "has_account_token": false,
+          "has_s3_secret_key": true,
+          "scopes": {
+            "playbooks": true,
+            "workspaces_and_trust": true,
+            "schedules": true,
+            "profiles_and_routes": true,
+            "vault_secrets": true,
+            "clean_cookies": false
+          },
+          "enforce_lease_lock": true,
+          "auto_sync_on_stop": true,
+          "last_synced_at": "2026-11-29T05:00:00Z",
+          "last_revision": 4,
+          "last_snapshot_bytes": 18420,
+          "last_error": null
+        }
+        """
+        let cloudStatus = try decoder.decode(CloudSyncStatusModel.self, from: Data(cloudStatusJSON.utf8))
+        #expect(cloudStatus.provider == .s3Compatible)
+        #expect(cloudStatus.lastRevision == 4)
+        #expect(cloudStatus.hasEncryptionKey)
+    }
+
+    @Test("decodes Phase 1 & 2 agent telemetry: token usage, failure_kind, step frames, SSE events, and endpoint v2 capabilities")
+    func decodesAgentV2TelemetryAndEndpointContracts() throws {
+        let richTaskJSON = """
+        {
+          "id": "22222222-3333-4444-5555-666666666666",
+          "profile_id": "cbf061a8-5f42-45db-8b28-f29cbf343a86",
+          "state": "failed",
+          "task": "Extract account statement",
+          "failure_kind": "provider_error",
+          "usage": {
+            "prompt_tokens": 1840,
+            "completion_tokens": 220,
+            "total_tokens": 2060,
+            "estimated_cost_usd": 0.00125
+          },
+          "steps": [
+            {
+              "index": 1,
+              "action": {"action": "click", "reference": "e4", "thought": "Open statements tab"},
+              "outcome": "clicked e4",
+              "duration_ms": 845,
+              "usage": {"prompt_tokens": 920, "completion_tokens": 110, "total_tokens": 1030},
+              "screenshot_data_url": "data:image/png;base64,iVBORw0KGgo="
+            }
+          ],
+          "created_at": "2026-11-29T06:00:00Z",
+          "updated_at": "2026-11-29T06:00:04Z"
+        }
+        """
+        let richTask = try decoder.decode(AgentTaskView.self, from: Data(richTaskJSON.utf8))
+        #expect(richTask.failureKind == "provider_error")
+        #expect(richTask.failureKindLabel == "PROVIDER ERROR")
+        #expect(richTask.usage?.totalTokens == 2060)
+        #expect(richTask.totalDurationMs == 845)
+        #expect(richTask.steps.first?.usage?.promptTokens == 920)
+        #expect(richTask.steps.first?.screenshotDataUrl?.hasPrefix("data:image/png;base64,") == true)
+
+        let sseJSON = """
+        {"seq": 4, "task_id": "22222222-3333-4444-5555-666666666666", "kind": "operator_nudge", "state": "running", "step_index": null, "detail": "Prefer annual tab", "timestamp": "2026-11-29T06:00:02Z"}
+        """
+        let sse = try decoder.decode(AgentSSEEventModel.self, from: Data(sseJSON.utf8))
+        #expect(sse.kind == "operator_nudge")
+        #expect(sse.detail == "Prefer annual tab")
+
+        let cfgJSON = """
+        {
+          "base_url": "http://100.67.13.78:9999/v1",
+          "model": "DGX",
+          "has_api_key": false,
+          "timeout_secs": 180,
+          "structured_outputs": true,
+          "vision_enabled": true,
+          "context_window_tokens": 65536,
+          "endpoints": [
+            {
+              "id": "dgx-1",
+              "name": "DGX Spark",
+              "base_url": "http://100.67.13.78:9999/v1",
+              "model": "DGX",
+              "has_api_key": false,
+              "timeout_secs": 180,
+              "structured_outputs": true,
+              "vision_enabled": true,
+              "context_window_tokens": 65536
+            }
+          ],
+          "active_endpoint_id": "dgx-1"
+        }
+        """
+        let cfg = try decoder.decode(AgentConfigView.self, from: Data(cfgJSON.utf8))
+        #expect(cfg.visionEnabled == true)
+        #expect(cfg.contextWindowTokens == 65_536)
+        #expect(cfg.endpoints.first?.timeoutSecs == 180)
+    }
+
+    @Test("decodes Mirrored Focus Browser frame and Per-Account Memory Cloud contracts")
+    func decodesMirrorFrameAndMemoryCloudContracts() throws {
+        let mirrorJSON = """
+        {
+          "profile_id": "cbf061a8-5f42-45db-8b28-f29cbf343a86",
+          "browser_running": true,
+          "url": "https://whoer.net/",
+          "title": "Find and check my IP address",
+          "viewport_width": 1440.0,
+          "viewport_height": 900.0,
+          "frame_data_url": "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+          "active_task_id": "22222222-3333-4444-5555-666666666666",
+          "task_state": "running",
+          "step_index": 2,
+          "max_steps": 24,
+          "active_action_label": "click e7",
+          "active_thought": "Expand disguise details card",
+          "focus_reticle": {
+            "x": 420.0,
+            "y": 310.0,
+            "width": 160.0,
+            "height": 42.0,
+            "cursor_x": 500.0,
+            "cursor_y": 331.0,
+            "action_verb": "click",
+            "ref_id": "e7",
+            "label": "More details",
+            "updated_at_ms": 1764400000123
+          },
+          "recalled_memories": ["FAST PATH: Expand details tab directly"],
+          "memory_account_id": "acct-alpha-01",
+          "captured_at_ms": 1764400000200
+        }
+        """
+        let mirror = try decoder.decode(AgentMirrorFrameModel.self, from: Data(mirrorJSON.utf8))
+        #expect(mirror.browserRunning)
+        #expect(mirror.focusReticle?.refId == "e7")
+        #expect(mirror.focusReticle?.cursorX == 500.0)
+        #expect(mirror.recalledMemoryLabels.count == 1)
+        #expect(mirror.memoryAccountId == "acct-alpha-01")
+
+        let bankJSON = """
+        {
+          "env": {
+            "account_id": "acct-alpha-01",
+            "provider": "encrypted_cloud_folder",
+            "endpoint_url": "https://memory.hollowbrowser.com",
+            "effective_folder_path": "/tmp/hollow-mem/acct-alpha-01",
+            "env_override_active": false,
+            "auto_recall": true,
+            "auto_learn": true,
+            "auto_cloud_sync": true,
+            "encryption_armed": true,
+            "has_api_token": false,
+            "last_synced_at": "2026-11-29T01:00:00Z",
+            "last_revision": 3,
+            "last_encrypted_bytes": 1240,
+            "last_error": null,
+            "env_vars_template": "HOLLOW_MEMORY_ACCOUNT_ID=acct-alpha-01"
+          },
+          "stats": {
+            "account_id": "acct-alpha-01",
+            "total_memories": 4,
+            "distinct_origins": 2,
+            "fast_paths_count": 2,
+            "pitfalls_count": 1,
+            "total_recalls": 14,
+            "total_successes": 12,
+            "avg_confidence": 0.91,
+            "avg_steps_learned": 3.5,
+            "estimated_speedup_pct": 48.0
+          },
+          "memories": [
+            {
+              "id": "mem-1",
+              "account_id": "acct-alpha-01",
+              "profile_id": "cbf061a8-5f42-45db-8b28-f29cbf343a86",
+              "origin": "https://whoer.net",
+              "kind": "fast_path",
+              "trigger_keywords": "whoer anonymity disguise",
+              "title": "Inspect anonymity score",
+              "content": "Navigate to https://whoer.net/ and read main score card directly (2 steps).",
+              "confidence": 0.95,
+              "recall_count": 9,
+              "success_count": 8,
+              "fail_count": 0,
+              "avg_steps_to_complete": 2.0,
+              "source_task_id": "22222222-3333-4444-5555-666666666666",
+              "created_at": "2026-11-29T00:50:00Z",
+              "updated_at": "2026-11-29T01:00:00Z",
+              "last_recalled_at": "2026-11-29T01:00:00Z"
+            }
+          ]
+        }
+        """
+        let bank = try decoder.decode(AgentMemoryBankModel.self, from: Data(bankJSON.utf8))
+        #expect(bank.env.accountId == "acct-alpha-01")
+        #expect(bank.stats.totalMemories == 4)
+        #expect(bank.stats.estimatedSpeedupPct == 48.0)
+        #expect(bank.memories.first?.kind == .fastPath)
+        #expect(bank.memories.first?.recallCount == 9)
+    }
+
+    @Test("LocalEndpointInput and AgentConfigInput encode cost_per_1m_* snake_case keys")
+    func localEndpointAndAgentConfigEncodeCostPer1mSnakeCase() throws {
+        let endpoint = LocalEndpointInput(
+            id: "ep-1",
+            name: "OpenRouter",
+            baseUrl: "https://openrouter.ai/api/v1",
+            model: "qwen/qwen-2.5-vl-72b",
+            apiKey: "sk-or-test",
+            timeoutSecs: 180,
+            structuredOutputs: true,
+            visionEnabled: true,
+            contextWindowTokens: 65_536,
+            costPer1mInputUsd: 0.25,
+            costPer1mOutputUsd: 1.25
+        )
+        let epData = try encoder.encode(endpoint)
+        let epObj = try #require(JSONSerialization.jsonObject(with: epData) as? [String: Any])
+        #expect(epObj["id"] as? String == "ep-1")
+        #expect(epObj["name"] as? String == "OpenRouter")
+        #expect(epObj["base_url"] as? String == "https://openrouter.ai/api/v1")
+        #expect(epObj["model"] as? String == "qwen/qwen-2.5-vl-72b")
+        #expect(epObj["api_key"] as? String == "sk-or-test")
+        #expect(epObj["timeout_secs"] as? Int == 180)
+        #expect(epObj["structured_outputs"] as? Bool == true)
+        #expect(epObj["vision_enabled"] as? Bool == true)
+        #expect(epObj["context_window_tokens"] as? Int == 65_536)
+        #expect(epObj["cost_per_1m_input_usd"] as? Double == 0.25)
+        #expect(epObj["cost_per_1m_output_usd"] as? Double == 1.25)
+        #expect(epObj["cost_per1m_input_usd"] == nil)
+        #expect(epObj["cost_per1m_output_usd"] == nil)
+
+        let decodedEp = try decoder.decode(LocalEndpointInput.self, from: epData)
+        #expect(decodedEp.baseUrl == "https://openrouter.ai/api/v1")
+        #expect(decodedEp.costPer1mInputUsd == 0.25)
+        #expect(decodedEp.costPer1mOutputUsd == 1.25)
+
+        let cfgUpdate = AgentConfigInput(
+            baseUrl: "https://openrouter.ai/api/v1",
+            model: "qwen/qwen-2.5-vl-72b",
+            apiKey: "sk-or-test",
+            endpoints: [endpoint],
+            activeEndpointId: "ep-1",
+            timeoutSecs: 180,
+            structuredOutputs: true,
+            visionEnabled: true,
+            contextWindowTokens: 65_536,
+            costPer1mInputUsd: 0.25,
+            costPer1mOutputUsd: 1.25
+        )
+        let cfgData = try encoder.encode(cfgUpdate)
+        let cfgObj = try #require(JSONSerialization.jsonObject(with: cfgData) as? [String: Any])
+        #expect(cfgObj["active_endpoint_id"] as? String == "ep-1")
+        #expect(cfgObj["cost_per_1m_input_usd"] as? Double == 0.25)
+        #expect(cfgObj["cost_per_1m_output_usd"] as? Double == 1.25)
+        #expect(cfgObj["cost_per1m_input_usd"] == nil)
+        #expect(cfgObj["cost_per1m_output_usd"] == nil)
+
+        let decodedCfg = try decoder.decode(AgentConfigInput.self, from: cfgData)
+        #expect(decodedCfg.activeEndpointId == "ep-1")
+        #expect(decodedCfg.costPer1mInputUsd == 0.25)
+        #expect(decodedCfg.costPer1mOutputUsd == 1.25)
+        #expect(decodedCfg.endpoints?.first?.costPer1mInputUsd == 0.25)
+    }
+
+    @Test("HardwareFootprintPreset catalog uses Chrome/146 and syncs ProfileDraft geometry between Mobile and Desktop")
+    func hardwareFootprintPresetChrome146AndDraftGeometrySync() throws {
+        for preset in HardwareFootprintPreset.all + HardwareFootprintPreset.commonPool {
+            #expect(preset.userAgent.contains("Chrome/146.0.0.0"), "preset \(preset.id) must target Chrome/146")
+            #expect(!preset.userAgent.contains("Chrome/157"), "preset \(preset.id) drifted to Chrome/157")
+            #expect(!preset.userAgent.contains("Chrome/158"), "preset \(preset.id) drifted to Chrome/158")
+            if preset.userAgent.contains("Edg/") {
+                #expect(preset.userAgent.contains("Edg/146.0.0.0"), "preset \(preset.id) must target Edg/146")
+            }
+        }
+
+        var draft = ProfileDraft()
+        draft.name = "Blueprint Geometry Sync"
+        draft.geometry.minWidth = 1280
+        draft.geometry.minHeight = 800
+
+        let mobile = try #require(HardwareFootprintPreset.all.first { $0.id == "android-galaxy-s24" })
+        mobile.apply(to: &draft)
+        #expect(draft.settings.screenWidth == 384)
+        #expect(draft.settings.screenHeight == 832)
+        #expect(draft.geometry.maxWidth == 384)
+        #expect(draft.geometry.maxHeight == 832)
+        #expect(draft.geometry.minWidth == nil)
+        #expect(draft.geometry.minHeight == nil)
+        #expect(draft.isValid)
+        #expect(draft.spec.geometry?.maxWidth == 384)
+        #expect(draft.spec.geometry?.maxHeight == 832)
+
+        let desktop = try #require(HardwareFootprintPreset.all.first { $0.id == "win11-rtx3060" })
+        desktop.apply(to: &draft)
+        #expect(draft.settings.screenWidth == 1920)
+        #expect(draft.settings.screenHeight == 1080)
+        #expect(draft.geometry.maxWidth == 1920)
+        #expect(draft.geometry.maxHeight == 1080)
+        #expect(draft.isValid)
+        #expect(draft.spec.geometry?.maxWidth == 1920)
+        #expect(draft.spec.geometry?.maxHeight == 1080)
     }
 
 }

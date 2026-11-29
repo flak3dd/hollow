@@ -403,22 +403,419 @@ const TABLE: &[(&str, CountryLocale)] = &[
 /// `false` (and leaves `settings` unchanged) when the toggle is off, the
 /// country is missing, or the country is not in the table — see module docs
 /// ("When geo is unknown").
-pub fn apply_proxy_geo_to_settings(
-    settings: &mut crate::BrowserSettings,
+/// Structured geo hint from a proxy upstream or live egress lookup.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProxyGeoHint<'a> {
+    pub country: Option<&'a str>,
+    /// Exact IANA timezone observed by the geo service (e.g. `Australia/Perth`, `America/Los_Angeles`).
+    pub timezone: Option<&'a str>,
+    pub region: Option<&'a str>,
+    pub city: Option<&'a str>,
+}
+
+/// True when `tz` is a syntactically valid IANA timezone identifier (e.g.
+/// `Australia/Perth`, `America/Argentina/Buenos_Aires`, or `UTC`).
+pub fn is_valid_iana_timezone(tz: &str) -> bool {
+    let t = tz.trim();
+    if t.is_empty() || t.len() > 64 {
+        return false;
+    }
+    if t.eq_ignore_ascii_case("UTC") || t.eq_ignore_ascii_case("GMT") {
+        return true;
+    }
+    if !t
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'))
+    {
+        return false;
+    }
+    let mut parts = t.split('/');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let Some(second) = parts.next() else {
+        return false;
+    };
+    !first.is_empty() && !second.is_empty() && parts.all(|p| !p.is_empty())
+}
+
+/// Infers a city/region-specific IANA timezone for multi-timezone countries
+/// (`AU`, `US`, `CA`, `BR`, `MX`, `ID`, `RU`) when a minimal geo provider
+/// returns `country` + `city`/`region` without an explicit `timezone` field.
+pub fn infer_iana_timezone_from_city_region(
     country: Option<&str>,
+    region: Option<&str>,
+    city: Option<&str>,
+) -> Option<&'static str> {
+    let cc = country?.trim().to_ascii_uppercase();
+    let city_l = city.unwrap_or_default().trim().to_ascii_lowercase();
+    let reg_l = region.unwrap_or_default().trim().to_ascii_lowercase();
+    if city_l.is_empty() && reg_l.is_empty() {
+        return None;
+    }
+    let has = |needle: &str| city_l.contains(needle) || reg_l.contains(needle);
+    let eq_reg = |code: &str| reg_l == code;
+
+    match cc.as_str() {
+        "AU" => {
+            if has("perth")
+                || has("fremantle")
+                || has("mandurah")
+                || has("bunbury")
+                || has("western australia")
+                || eq_reg("wa")
+            {
+                Some("Australia/Perth")
+            } else if has("darwin")
+                || has("alice springs")
+                || has("northern territory")
+                || eq_reg("nt")
+            {
+                Some("Australia/Darwin")
+            } else if has("adelaide") || has("south australia") || eq_reg("sa") {
+                Some("Australia/Adelaide")
+            } else if has("brisbane")
+                || has("gold coast")
+                || has("sunshine coast")
+                || has("cairns")
+                || has("townsville")
+                || has("queensland")
+                || eq_reg("qld")
+            {
+                Some("Australia/Brisbane")
+            } else if has("hobart") || has("launceston") || has("tasmania") || eq_reg("tas") {
+                Some("Australia/Hobart")
+            } else if has("melbourne")
+                || has("geelong")
+                || has("ballarat")
+                || has("victoria")
+                || eq_reg("vic")
+            {
+                Some("Australia/Melbourne")
+            } else if has("sydney")
+                || has("newcastle")
+                || has("wollongong")
+                || has("canberra")
+                || has("new south wales")
+                || eq_reg("nsw")
+                || eq_reg("act")
+            {
+                Some("Australia/Sydney")
+            } else {
+                None
+            }
+        }
+        "US" => {
+            if has("honolulu") || has("hawaii") || eq_reg("hi") {
+                Some("Pacific/Honolulu")
+            } else if has("anchorage")
+                || has("juneau")
+                || has("fairbanks")
+                || has("alaska")
+                || eq_reg("ak")
+            {
+                Some("America/Anchorage")
+            } else if has("phoenix")
+                || has("tucson")
+                || has("scottsdale")
+                || has("mesa")
+                || has("arizona")
+                || eq_reg("az")
+            {
+                Some("America/Phoenix")
+            } else if has("los angeles")
+                || has("san francisco")
+                || has("san jose")
+                || has("san diego")
+                || has("sacramento")
+                || has("oakland")
+                || has("seattle")
+                || has("portland")
+                || has("las vegas")
+                || has("california")
+                || has("oregon")
+                || has("nevada")
+                || eq_reg("ca")
+                || eq_reg("wa")
+                || eq_reg("or")
+                || eq_reg("nv")
+                || (reg_l == "washington")
+            {
+                Some("America/Los_Angeles")
+            } else if has("denver")
+                || has("boulder")
+                || has("salt lake")
+                || has("albuquerque")
+                || has("boise")
+                || has("cheyenne")
+                || has("colorado")
+                || has("utah")
+                || has("new mexico")
+                || has("idaho")
+                || has("montana")
+                || has("wyoming")
+                || eq_reg("co")
+                || eq_reg("ut")
+                || eq_reg("nm")
+                || eq_reg("id")
+                || eq_reg("mt")
+                || eq_reg("wy")
+            {
+                Some("America/Denver")
+            } else if has("chicago")
+                || has("dallas")
+                || has("houston")
+                || has("austin")
+                || has("san antonio")
+                || has("minneapolis")
+                || has("st. louis")
+                || has("saint louis")
+                || has("kansas city")
+                || has("nashville")
+                || has("memphis")
+                || has("new orleans")
+                || has("milwaukee")
+                || has("oklahoma city")
+                || has("omaha")
+                || has("illinois")
+                || has("texas")
+                || has("minnesota")
+                || has("missouri")
+                || has("wisconsin")
+                || has("louisiana")
+                || has("tennessee")
+                || has("alabama")
+                || has("iowa")
+                || has("kansas")
+                || has("oklahoma")
+                || has("arkansas")
+                || has("mississippi")
+                || has("nebraska")
+                || eq_reg("il")
+                || eq_reg("tx")
+                || eq_reg("mn")
+                || eq_reg("mo")
+                || eq_reg("wi")
+                || eq_reg("la")
+                || eq_reg("tn")
+            {
+                Some("America/Chicago")
+            } else if has("new york")
+                || has("boston")
+                || has("miami")
+                || has("atlanta")
+                || has("ashburn")
+                || has("philadelphia")
+                || has("charlotte")
+                || has("detroit")
+                || has("orlando")
+                || has("tampa")
+                || has("pittsburgh")
+                || has("columbus")
+                || has("cleveland")
+                || has("indianapolis")
+                || has("raleigh")
+                || has("virginia")
+                || has("florida")
+                || has("georgia")
+                || has("massachusetts")
+                || has("pennsylvania")
+                || has("new jersey")
+                || has("north carolina")
+                || has("michigan")
+                || has("ohio")
+                || has("maryland")
+                || eq_reg("ny")
+                || eq_reg("va")
+                || eq_reg("fl")
+                || eq_reg("ga")
+                || eq_reg("ma")
+                || eq_reg("pa")
+                || eq_reg("nj")
+                || eq_reg("nc")
+                || eq_reg("mi")
+                || eq_reg("oh")
+                || (city_l == "washington" && (eq_reg("dc") || has("district of columbia")))
+            {
+                Some("America/New_York")
+            } else {
+                None
+            }
+        }
+        "CA" => {
+            if has("vancouver")
+                || has("victoria")
+                || has("surrey")
+                || has("burnaby")
+                || has("british columbia")
+                || eq_reg("bc")
+            {
+                Some("America/Vancouver")
+            } else if has("calgary") || has("edmonton") || has("alberta") || eq_reg("ab") {
+                Some("America/Edmonton")
+            } else if has("regina") || has("saskatoon") || has("saskatchewan") || eq_reg("sk") {
+                Some("America/Regina")
+            } else if has("winnipeg") || has("manitoba") || eq_reg("mb") {
+                Some("America/Winnipeg")
+            } else if has("halifax")
+                || has("moncton")
+                || has("nova scotia")
+                || has("new brunswick")
+                || eq_reg("ns")
+                || eq_reg("nb")
+            {
+                Some("America/Halifax")
+            } else if has("st. john") || has("newfoundland") || eq_reg("nl") {
+                Some("America/St_Johns")
+            } else if has("toronto")
+                || has("ottawa")
+                || has("montreal")
+                || has("mississauga")
+                || has("ontario")
+                || has("quebec")
+                || eq_reg("on")
+                || eq_reg("qc")
+            {
+                Some("America/Toronto")
+            } else {
+                None
+            }
+        }
+        "BR" => {
+            if has("manaus") || has("amazonas") {
+                Some("America/Manaus")
+            } else if has("cuiaba") || has("campo grande") || has("mato grosso") {
+                Some("America/Cuiaba")
+            } else if has("recife")
+                || has("fortaleza")
+                || has("salvador")
+                || has("pernambuco")
+                || has("ceara")
+                || has("bahia")
+            {
+                Some("America/Fortaleza")
+            } else if has("sao paulo")
+                || has("são paulo")
+                || has("rio de janeiro")
+                || has("brasilia")
+                || has("belo horizonte")
+                || has("curitiba")
+            {
+                Some("America/Sao_Paulo")
+            } else {
+                None
+            }
+        }
+        "MX" => {
+            if has("tijuana") || has("mexicali") || has("baja california") {
+                Some("America/Tijuana")
+            } else if has("cancun") || has("quintana roo") {
+                Some("America/Cancun")
+            } else if has("hermosillo") || has("sonora") {
+                Some("America/Hermosillo")
+            } else if has("mazatlan") || has("culiacan") || has("sinaloa") {
+                Some("America/Mazatlan")
+            } else if has("mexico city") || has("guadalajara") || has("monterrey") {
+                Some("America/Mexico_City")
+            } else {
+                None
+            }
+        }
+        "ID" => {
+            if has("makassar") || has("denpasar") || has("bali") {
+                Some("Asia/Makassar")
+            } else if has("jayapura") || has("papua") {
+                Some("Asia/Jayapura")
+            } else if has("jakarta") || has("surabaya") || has("bandung") {
+                Some("Asia/Jakarta")
+            } else {
+                None
+            }
+        }
+        "RU" => {
+            if has("vladivostok") {
+                Some("Asia/Vladivostok")
+            } else if has("novosibirsk") {
+                Some("Asia/Novosibirsk")
+            } else if has("yekaterinburg") || has("ekaterinburg") {
+                Some("Asia/Yekaterinburg")
+            } else if has("kaliningrad") {
+                Some("Europe/Kaliningrad")
+            } else if has("moscow") || has("petersburg") {
+                Some("Europe/Moscow")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Resolves the best `(timezone, accept_language)` pair from a [`ProxyGeoHint`],
+/// preferring the exact probed city-level IANA timezone (e.g. `Australia/Perth`,
+/// `America/Los_Angeles`) over the country-level capital fallback.
+pub fn resolve_proxy_geo_locale(hint: ProxyGeoHint<'_>) -> Option<(String, Option<&'static str>)> {
+    let country_locale = hint
+        .country
+        .filter(|c| !c.trim().is_empty())
+        .and_then(locale_for_country);
+    let exact_tz = hint
+        .timezone
+        .map(str::trim)
+        .filter(|tz| is_valid_iana_timezone(tz))
+        .map(str::to_string)
+        .or_else(|| {
+            infer_iana_timezone_from_city_region(hint.country, hint.region, hint.city)
+                .map(str::to_string)
+        })
+        .or_else(|| country_locale.map(|l| l.timezone.to_string()))?;
+
+    let accept_lang = country_locale.map(|l| l.accept_language).or_else(|| {
+        if exact_tz.starts_with("Australia/") {
+            Some("en-AU,en;q=0.9")
+        } else if exact_tz == "Europe/London" || exact_tz == "Europe/Dublin" {
+            Some("en-GB,en;q=0.9")
+        } else if exact_tz.starts_with("America/") || exact_tz == "Pacific/Honolulu" {
+            Some("en-US,en;q=0.9")
+        } else {
+            None
+        }
+    });
+    Some((exact_tz, accept_lang))
+}
+
+/// Applies a [`ProxyGeoHint`] (preferring exact city-level IANA `timezone`) to
+/// `settings` when `settings.auto_adjust_from_proxy_geo` is enabled.
+pub fn apply_proxy_geo_hint_to_settings(
+    settings: &mut crate::BrowserSettings,
+    hint: ProxyGeoHint<'_>,
 ) -> bool {
     if !settings.auto_adjust_from_proxy_geo {
         return false;
     }
-    let Some(country) = country.filter(|c| !c.trim().is_empty()) else {
+    let Some((tz, accept_lang)) = resolve_proxy_geo_locale(hint) else {
         return false;
     };
-    let Some(locale) = locale_for_country(country) else {
-        return false;
-    };
-    settings.timezone = Some(locale.timezone.to_string());
-    settings.accept_languages = Some(locale.accept_language.to_string());
+    settings.timezone = Some(tz);
+    if let Some(lang) = accept_lang {
+        settings.accept_languages = Some(lang.to_string());
+    }
     true
+}
+
+pub fn apply_proxy_geo_to_settings(
+    settings: &mut crate::BrowserSettings,
+    country: Option<&str>,
+) -> bool {
+    apply_proxy_geo_hint_to_settings(
+        settings,
+        ProxyGeoHint {
+            country,
+            timezone: None,
+            region: None,
+            city: None,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -499,5 +896,46 @@ mod tests {
         assert!(!apply_proxy_geo_to_settings(&mut s, Some("ZZ")));
         assert_eq!(s.timezone.as_deref(), Some("UTC"));
         assert_eq!(s.accept_languages.as_deref(), Some("en"));
+    }
+
+    #[test]
+    fn city_and_exact_iana_timezone_override_country_capital_fallback() {
+        assert_eq!(
+            infer_iana_timezone_from_city_region(
+                Some("AU"),
+                Some("Western Australia"),
+                Some("Perth")
+            ),
+            Some("Australia/Perth")
+        );
+        assert_eq!(
+            infer_iana_timezone_from_city_region(
+                Some("US"),
+                Some("California"),
+                Some("Los Angeles")
+            ),
+            Some("America/Los_Angeles")
+        );
+        assert_eq!(
+            infer_iana_timezone_from_city_region(Some("CA"), Some("BC"), Some("Vancouver")),
+            Some("America/Vancouver")
+        );
+
+        let mut perth = BrowserSettings {
+            auto_adjust_from_proxy_geo: true,
+            timezone: Some("Australia/Sydney".into()),
+            ..Default::default()
+        };
+        assert!(apply_proxy_geo_hint_to_settings(
+            &mut perth,
+            ProxyGeoHint {
+                country: Some("AU"),
+                timezone: Some("Australia/Perth"),
+                region: Some("Western Australia"),
+                city: Some("Perth"),
+            }
+        ));
+        assert_eq!(perth.timezone.as_deref(), Some("Australia/Perth"));
+        assert_eq!(perth.accept_languages.as_deref(), Some("en-AU,en;q=0.9"));
     }
 }

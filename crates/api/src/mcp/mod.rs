@@ -32,7 +32,6 @@ mod errors;
 use args::*;
 use errors::*;
 
-
 /// The MCP surface. Holds only a handle to the shared service, so an MCP client
 /// and the HTTP listener operate on exactly the same state.
 #[derive(Clone)]
@@ -55,6 +54,34 @@ impl Toolset {
             agents,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// Discovers a live `hollow-api` loopback listener in `<data_root>/api.addr` so
+    /// MCP agent tasks run on the same live session bus visible in `HollowApp`, the
+    /// Chrome Side Panel, and the in-browser Co-Pilot pill (falling back seamlessly
+    /// to in-process `self.agents` when standalone).
+    fn live_api_bus(&self) -> Option<(reqwest::Client, String, String)> {
+        let root = self.launcher.data_root();
+        let addr = std::fs::read_to_string(crate::http::api_addr_path(root))
+            .ok()?
+            .trim()
+            .to_string();
+        if !addr.starts_with("127.0.0.1:") {
+            return None;
+        }
+        let token = std::fs::read_to_string(crate::auth::token_path(root))
+            .ok()?
+            .trim()
+            .to_string();
+        if token.is_empty() {
+            return None;
+        }
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_millis(800))
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .ok()?;
+        Some((client, addr, token))
     }
 }
 
@@ -302,6 +329,11 @@ impl Toolset {
         Parameters(args): Parameters<ByProfileId>,
     ) -> Result<CallToolResult, McpError> {
         let id = profile_id(&args.id)?;
+        for sess in self.agents.sessions().list().await {
+            if sess.profile_id == id {
+                let _ = self.agents.sessions().close(&sess.id, Some(false)).await;
+            }
+        }
         self.launcher
             .stop(&id)
             .await
@@ -309,6 +341,11 @@ impl Toolset {
         self.service.delete_profile(&id).await.map_err(lookup)?;
         self.launcher.forget_branding(&id);
         self.launcher.forget_profile_data(&id);
+        let root = self.launcher.data_root();
+        let _ = std::fs::remove_file(root.join("locks").join(format!("{id}.lease")));
+        let _ = std::fs::remove_dir_all(root.join("agent-sidepanel-profiles").join(id.to_string()));
+        self.launcher.clear_focus_reticle(&id).await;
+        let _ = self.agents.cloud_sync().force_release_lease(&id).await;
         ok(json!({ "deleted": true }))
     }
 
@@ -334,6 +371,21 @@ impl Toolset {
     ) -> Result<CallToolResult, McpError> {
         let id = profile_id(&args.id)?;
         let profile = self.service.get_profile(&id).await.map_err(lookup)?;
+        self.service
+            .enforce_launch_lifecycle_gate(&profile)
+            .map_err(invalid)?;
+        crate::fingerprint::enforce_prelaunch_coherence_gate(
+            &self.service,
+            &self.launcher,
+            &profile,
+        )
+        .await
+        .map_err(invalid)?;
+        self.agents
+            .cloud_sync()
+            .acquire_launch_lease(&id, &profile.name)
+            .await
+            .map_err(invalid)?;
         let upstream = self.service.profile_proxy(&id).await.map_err(internal)?;
         let identity = match profile.identity_id {
             Some(iid) => Some(self.service.get_identity(&iid).await.map_err(lookup)?),
@@ -355,6 +407,7 @@ impl Toolset {
             // engine is a fact about the machine, and a model that receives it
             // as data can tell the user what to do about it.
             Err(e) => {
+                let _ = self.agents.cloud_sync().force_release_lease(&id).await;
                 let _ = self
                     .service
                     .record_velocity_event(&id, "launch", "failed")
@@ -573,12 +626,38 @@ impl Toolset {
         Parameters(args): Parameters<RunTask>,
     ) -> Result<CallToolResult, McpError> {
         let id = profile_id(&args.id)?;
+        let should_wait = args.wait.unwrap_or(true);
+        if let Some((client, addr, token)) = self.live_api_bus() {
+            let url = format!("http://{addr}/profiles/{id}/tasks");
+            if let Ok(resp) = client
+                .post(&url)
+                .bearer_auth(&token)
+                .json(&args.spec)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    let mut view: crate::agent::TaskView = resp.json().await.map_err(internal)?;
+                    if should_wait {
+                        view = wait_for_task_over_bus(&client, &addr, &token, view).await;
+                    }
+                    return ok(json!(view));
+                } else if resp.status().is_client_error() {
+                    let err_body: serde_json::Value = resp.json().await.unwrap_or_default();
+                    let msg = err_body["error"]
+                        .as_str()
+                        .unwrap_or("task request rejected by hollow-api")
+                        .to_string();
+                    return Err(McpError::invalid_params(msg, None));
+                }
+            }
+        }
         let view = self
             .agents
             .start(id, args.spec)
             .await
             .map_err(agent_error)?;
-        if args.wait.unwrap_or(true) {
+        if should_wait {
             let view = wait_for_task(self.agents.clone(), view).await;
             return ok(json!(view));
         }
@@ -588,6 +667,19 @@ impl Toolset {
     /// Lists every agent task, newest first.
     #[tool]
     pub async fn list_tasks(&self) -> Result<CallToolResult, McpError> {
+        if let Some((client, addr, token)) = self.live_api_bus() {
+            if let Ok(resp) = client
+                .get(format!("http://{addr}/tasks"))
+                .bearer_auth(&token)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    let val: serde_json::Value = resp.json().await.map_err(internal)?;
+                    return ok(val);
+                }
+            }
+        }
         let tasks = self.agents.list().await;
         ok(serde_json::to_value(tasks).map_err(internal)?)
     }
@@ -599,6 +691,19 @@ impl Toolset {
         Parameters(args): Parameters<ByTaskId>,
     ) -> Result<CallToolResult, McpError> {
         let id = task_id(&args.id)?;
+        if let Some((client, addr, token)) = self.live_api_bus() {
+            if let Ok(resp) = client
+                .get(format!("http://{addr}/tasks/{id}"))
+                .bearer_auth(&token)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    let val: serde_json::Value = resp.json().await.map_err(internal)?;
+                    return ok(val);
+                }
+            }
+        }
         let view = self.agents.get(&id).await.map_err(agent_error)?;
         ok(json!(view))
     }
@@ -611,6 +716,19 @@ impl Toolset {
         Parameters(args): Parameters<ByTaskId>,
     ) -> Result<CallToolResult, McpError> {
         let id = task_id(&args.id)?;
+        if let Some((client, addr, token)) = self.live_api_bus() {
+            if let Ok(resp) = client
+                .post(format!("http://{addr}/tasks/{id}/cancel"))
+                .bearer_auth(&token)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    let val: serde_json::Value = resp.json().await.map_err(internal)?;
+                    return ok(val);
+                }
+            }
+        }
         let view = self.agents.cancel(&id).await.map_err(agent_error)?;
         ok(json!(view))
     }
@@ -643,14 +761,26 @@ impl Toolset {
         Parameters(args): Parameters<ResumeTaskArgs>,
     ) -> Result<CallToolResult, McpError> {
         let id = task_id(&args.id)?;
+        let req_body = crate::agent::ResumeTaskRequest {
+            operator_note: args.operator_note,
+        };
+        if let Some((client, addr, token)) = self.live_api_bus() {
+            if let Ok(resp) = client
+                .post(format!("http://{addr}/tasks/{id}/resume"))
+                .bearer_auth(&token)
+                .json(&req_body)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    let val: serde_json::Value = resp.json().await.map_err(internal)?;
+                    return ok(val);
+                }
+            }
+        }
         let view = self
             .agents
-            .resume(
-                &id,
-                crate::agent::ResumeTaskRequest {
-                    operator_note: args.operator_note,
-                },
-            )
+            .resume(&id, req_body)
             .await
             .map_err(agent_error)?;
         ok(json!(view))
@@ -1048,31 +1178,49 @@ impl Toolset {
     }
 
     /// Runs the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit for a
-    /// profile (offline or live via CDP) and records the evaluation in `matrix_runs`.
+    /// profile (including `amiunique.org/fingerprint` verification by default)
+    /// and records the evaluation in `matrix_runs`.
     #[tool]
     pub async fn profile_coherence_audit(
         &self,
-        Parameters(args): Parameters<ByProfileId>,
+        Parameters(args): Parameters<CoherenceAuditArgs>,
     ) -> Result<CallToolResult, McpError> {
         let id = profile_id(&args.id)?;
-        let report = crate::fingerprint::audit_coherence(&self.service, &self.launcher, &id)
-            .await
-            .map_err(lookup)?;
+        let opts = crate::fingerprint::CoherenceAuditOptions {
+            include_amiunique: args.include_amiunique.unwrap_or(true),
+        };
+        let report = crate::fingerprint::audit_coherence_with_options(
+            &self.service,
+            &self.launcher,
+            &id,
+            opts,
+        )
+        .await
+        .map_err(lookup)?;
         ok(serde_json::to_value(report).map_err(internal)?)
     }
 
-    /// Automatically repairs safe browser coherence & hygiene settings on a
-    /// profile (proxy lock, automation concealment, geo/locale sync, OS-GPU
-    /// parity, screen/hardware normalization, entropy seed, and stale WAF tokens).
+    /// Automatically repairs safe browser & AmIUnique coherence settings on a
+    /// profile (proxy lock, automation concealment, geo/locale + base-tag
+    /// `Accept-Language` sync, OS-UA-WebGL parity, screen/hardware normalization,
+    /// entropy seed, stale WAF tokens, and live browser hot-sync).
     #[tool]
     pub async fn profile_coherence_fix(
         &self,
-        Parameters(args): Parameters<ByProfileId>,
+        Parameters(args): Parameters<CoherenceAuditArgs>,
     ) -> Result<CallToolResult, McpError> {
         let id = profile_id(&args.id)?;
-        let result = crate::fingerprint::auto_fix_coherence(&self.service, &self.launcher, &id)
-            .await
-            .map_err(lookup)?;
+        let opts = crate::fingerprint::CoherenceAuditOptions {
+            include_amiunique: args.include_amiunique.unwrap_or(true),
+        };
+        let result = crate::fingerprint::auto_fix_coherence_with_options(
+            &self.service,
+            &self.launcher,
+            &id,
+            opts,
+        )
+        .await
+        .map_err(lookup)?;
         ok(serde_json::to_value(result).map_err(internal)?)
     }
 
@@ -1164,6 +1312,35 @@ async fn wait_for_task(
     view
 }
 
+async fn wait_for_task_over_bus(
+    client: &reqwest::Client,
+    addr: &str,
+    token: &str,
+    mut view: crate::agent::TaskView,
+) -> crate::agent::TaskView {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60 * 30);
+    while view.state.is_live() && std::time::Instant::now() < deadline {
+        if view.state == crate::agent::TaskState::AwaitingHuman {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let Ok(resp) = client
+            .get(format!("http://{addr}/tasks/{}", view.id))
+            .bearer_auth(token)
+            .send()
+            .await
+        else {
+            break;
+        };
+        if let Ok(next) = resp.json::<crate::agent::TaskView>().await {
+            view = next;
+        } else {
+            break;
+        }
+    }
+    view
+}
+
 fn session_mcp_error(e: crate::sessions::SessionError) -> McpError {
     use crate::sessions::SessionError as E;
     let msg = e.to_string();
@@ -1189,6 +1366,6 @@ pub async fn serve_stdio(
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod launch_tool_tests;
+#[cfg(test)]
+mod tests;

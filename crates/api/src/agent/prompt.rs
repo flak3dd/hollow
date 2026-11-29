@@ -1,0 +1,370 @@
+//! System prompt projection, page observation formatting, and adaptive step-history digests.
+
+use super::decision::{preview_body_snippet, SiteCredential};
+use super::registry::StepRecord;
+use super::risk::extract_host_lower;
+use hollow_cdp::PageSnapshot;
+
+/// Default verbatim recent-step count for compact context windows.
+pub(crate) const HISTORY_FOR_PROMPT: usize = 8;
+
+/// Element lines the prompt will carry, after the snapshot's own cap.
+pub(crate) const ELEMENT_LINES_FOR_PROMPT: usize = 150;
+
+/// Page text the prompt will carry.
+pub(crate) const TEXT_FOR_PROMPT: usize = 4_800;
+
+/// Maximum characters of a step outcome carried into the history and next-step prompt.
+pub(crate) const EXTRACT_CHARS_FOR_PROMPT: usize = 4_800;
+
+/// The baseline static system prompt contract.
+#[allow(dead_code)]
+pub(crate) const SYSTEM_PROMPT: &str = r#"You drive a real web browser, one action at a time.
+
+You are shown a snapshot of the current page: its URL, title, open tabs, some visible text, and the interactive elements. Each element has a `ref` id (like e7). Only refs from the current snapshot are valid.
+
+Reply with exactly ONE action as JSON and nothing else:
+{"action":"navigate","url":"https://example.com","thought":"why"}
+{"action":"click","reference":"e7","thought":"why"}
+{"action":"fill","reference":"e3","value":"text or {{secret:alias.field}}","thought":"why"}
+{"action":"press","reference":"e3","key":"Enter","thought":"why"}
+{"action":"select","reference":"e4","option":"Option label","thought":"why"}
+{"action":"toggle","reference":"e5","thought":"why"}
+{"action":"hover","reference":"e6","thought":"why"}
+{"action":"scroll","dy":480,"thought":"why"}
+{"action":"wait","kind":"network_idle","timeout_ms":3000,"thought":"why"}
+{"action":"switch_tab","target_id":"TAB_ID","thought":"why"}
+{"action":"new_tab","url":"https://example.com","thought":"why"}
+{"action":"close_tab","target_id":"TAB_ID","thought":"why"}
+{"action":"extract","expression":"document.title","thought":"why"}
+{"action":"request_human","kind":"two_factor","reason":"2FA or human verification required"}
+{"action":"done","result":"the final answer to the task"}
+{"action":"fail","reason":"why the task cannot be done"}
+
+Rules:
+- After every action you will see the next snapshot. Refs change with it; never reuse a ref from an earlier snapshot.
+- Act on elements through their refs. Only navigate when the page offers no link to what you need.
+- When AVAILABLE VAULT HANDLES are listed for the current origin, pass the literal handle string (e.g. `{{secret:github.password}}` or `{{secret:github.totp}}`) as the `value` of `fill`. Never invent or guess credentials.
+- Never attempt to solve or bypass a CAPTCHA or human-verification challenge; emit `request_human` immediately so the operator can handle it directly.
+- `extract` runs one JavaScript expression in an isolated context and shows you its value in the next step's history.
+- Choose `done` as soon as the task is complete, with a concise result answering the task. Choose `fail` only when it genuinely cannot be done.
+- If a step or completion proof reports an error, read it and adapt; do not repeat the same action unchanged."#;
+
+/// Projects only the contextually relevant verb grammar for the current snapshot
+/// so smaller local models keep sharp grammar selection without static 20-verb bloat.
+pub fn build_dynamic_system_prompt(
+    task: &str,
+    page: &PageSnapshot,
+    playbooks: &[crate::playbooks::PlaybookView],
+) -> String {
+    let mut out = String::with_capacity(2800);
+    out.push_str(
+        "You drive a real web browser, one action at a time.\n\n\
+You are shown a snapshot of the current page: its URL, title, visible text, and interactive elements (`ref` ids like e7). Only refs from the current snapshot are valid.\n\n\
+Reply with exactly ONE action as JSON and nothing else:\n\
+{\"action\":\"navigate\",\"url\":\"https://example.com\",\"thought\":\"why\"}\n\
+{\"action\":\"click\",\"reference\":\"e7\",\"thought\":\"why\"}\n\
+{\"action\":\"fill\",\"reference\":\"e3\",\"value\":\"text or {{secret:alias.field}}\",\"thought\":\"why\"}\n\
+{\"action\":\"stage_fills\",\"fields\":[{\"reference\":\"e3\",\"label\":\"Name\",\"value\":\"Alice\"}],\"thought\":\"stage multi-field form diff for Tab-to-apply\"}\n\
+{\"action\":\"press\",\"reference\":\"e3\",\"key\":\"Enter\",\"thought\":\"why\"}\n\
+{\"action\":\"select\",\"reference\":\"e4\",\"option\":\"Option label\",\"thought\":\"why\"}\n\
+{\"action\":\"toggle\",\"reference\":\"e5\",\"thought\":\"why\"}\n\
+{\"action\":\"hover\",\"reference\":\"e6\",\"thought\":\"why\"}\n\
+{\"action\":\"scroll\",\"dy\":480,\"thought\":\"why\"}\n\
+{\"action\":\"wait\",\"kind\":\"network_idle\",\"timeout_ms\":3000,\"thought\":\"why\"}\n\
+{\"action\":\"update_workspace\",\"milestones\":[{\"label\":\"Compare flights\",\"done\":true}],\"entities\":[{\"key\":\"price\",\"value\":\"$420\",\"raw_quote\":\"Total $420\"}],\"thought\":\"why\"}\n\
+{\"action\":\"extract\",\"expression\":\"document.title\",\"thought\":\"why\"}\n\
+{\"action\":\"request_human\",\"kind\":\"two_factor\",\"reason\":\"2FA or human verification required\"}\n\
+{\"action\":\"done\",\"result\":\"the final answer to the task\"}\n\
+{\"action\":\"fail\",\"reason\":\"why the task cannot be done\"}\n",
+    );
+
+    let lower_task = task.to_ascii_lowercase();
+    let has_multi_tabs = page.text.starts_with("OPEN TABS:") || lower_task.contains("tab");
+    if has_multi_tabs {
+        out.push_str(
+            "{\"action\":\"switch_tab\",\"target_id\":\"TAB_ID\",\"thought\":\"why\"}\n\
+{\"action\":\"new_tab\",\"url\":\"https://example.com\",\"thought\":\"why\"}\n\
+{\"action\":\"close_tab\",\"target_id\":\"TAB_ID\",\"thought\":\"why\"}\n",
+        );
+    }
+
+    let has_file_input = page.elements.iter().any(|e| {
+        e.role.contains("file")
+            || (e.tag == "input" && e.name.to_ascii_lowercase().contains("upload"))
+    }) || lower_task.contains("upload");
+    if has_file_input {
+        out.push_str(
+            "{\"action\":\"upload_file\",\"reference\":\"e9\",\"files\":[\"report.pdf\"],\"thought\":\"files inside task-uploads sandbox\"}\n",
+        );
+    }
+
+    if page.dialog.is_some() {
+        out.push_str(
+            "{\"action\":\"handle_dialog\",\"accept\":true,\"prompt_text\":\"\",\"thought\":\"why\"}\n",
+        );
+    }
+
+    if !playbooks.is_empty() {
+        out.push_str(
+            "{\"action\":\"invoke_playbook\",\"playbook_id\":\"PLAYBOOK_ID\",\"params\":{\"input_1\":\"val\"},\"thought\":\"run saved skill\"}\n\nAVAILABLE PLAYBOOK SKILLS:\n",
+        );
+        for pb in playbooks.iter().take(10) {
+            let params_list = pb
+                .parameters
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!(
+                "  - id={:?} name={:?} params=[{}]\n",
+                pb.id, pb.name, params_list
+            ));
+        }
+    }
+
+    out.push_str(
+        "\nRules:\n\
+- After every action you will see the next snapshot. Refs change with it; never reuse a ref from an earlier snapshot.\n\
+- Act on elements through their refs. Only navigate when the page offers no link to what you need.\n\
+- When filling multiple non-password form inputs for the user to review, prefer `stage_fills` so translucent ghost-diffs appear (`Tab` applies, `⌘Z` undoes).\n\
+- When tracking multi-step comparisons or extracted facts, use `update_workspace` and include an exact `raw_quote` from the current page text.\n\
+- When AVAILABLE VAULT HANDLES are listed for the current origin, pass the literal handle string (e.g. `{{secret:github.password}}` or `{{secret:github.totp}}`) as the `value` of `fill`. Never invent or guess credentials.\n\
+- Never attempt to solve or bypass a CAPTCHA or human-verification challenge; emit `request_human` immediately so the operator can handle it directly.\n\
+- `extract` runs one JavaScript expression in an isolated context and shows you its value in the next step's history.\n\
+- Choose `done` as soon as the task is complete, with a concise result answering the task. Choose `fail` only when it genuinely cannot be done.\n\
+- If a step or completion proof reports an error, read it and adapt; do not repeat the same action unchanged.",
+    );
+    out
+}
+
+pub(crate) fn credential_matches_page(page_url: &str, site: &str) -> bool {
+    let trimmed = page_url.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
+        return false;
+    }
+    let Some(page_host) = extract_host_lower(trimmed) else {
+        return false;
+    };
+    let Some(site_host) = extract_host_lower(site) else {
+        return false;
+    };
+    page_host == site_host || page_host.ends_with(&format!(".{site_host}"))
+}
+
+/// Computes how many recent steps can be included verbatim given the active
+/// model's advertised context window (`#7` Adaptive History).
+pub fn adaptive_history_step_limit(context_window_tokens: u32) -> usize {
+    if context_window_tokens <= 16_384 {
+        HISTORY_FOR_PROMPT
+    } else if context_window_tokens <= 32_768 {
+        12
+    } else if context_window_tokens <= 65_536 {
+        18
+    } else {
+        24
+    }
+}
+
+/// Renders an adaptive, token-budgeted step history: older evicted steps are
+/// compacted into a single-line rolling digest (`EARLIER STEPS DIGEST`) while
+/// the most recent steps within `context_window_tokens` appear verbatim.
+pub fn describe_adaptive_history(history: &[StepRecord], context_window_tokens: u32) -> String {
+    if history.is_empty() {
+        return String::new();
+    }
+    let limit = adaptive_history_step_limit(context_window_tokens);
+    let mut out = String::new();
+    if history.len() > limit {
+        let evicted_end = history.len() - limit;
+        let evicted = &history[..evicted_end];
+        let first_idx = evicted.first().map(|s| s.index).unwrap_or(0);
+        let last_idx = evicted.last().map(|s| s.index).unwrap_or(0);
+        out.push_str(&format!(
+            "EARLIER STEPS DIGEST (#{first_idx}..#{last_idx}, {} compacted):\n",
+            evicted.len()
+        ));
+        // Cap digest lines at 32 so even 64-step runs stay tight.
+        let digest_start = evicted.len().saturating_sub(32);
+        for step in &evicted[digest_start..] {
+            let outcome_short = preview_body_snippet(&step.outcome, 90);
+            out.push_str(&format!(
+                "  - #{}: {} -> {}\n",
+                step.index,
+                step.action.brief_label(),
+                outcome_short
+            ));
+        }
+        out.push('\n');
+    }
+    out.push_str(&describe_history(history, limit));
+    out
+}
+
+/// The per-step user message using the baseline 8-step window.
+pub fn build_user_message(
+    task: &str,
+    history: &[StepRecord],
+    page: &PageSnapshot,
+    credentials: &[SiteCredential],
+) -> String {
+    build_user_message_inner(task, history, page, credentials, None)
+}
+
+/// Context-window-aware user message builder used by [`super::decider::LlmDecider`].
+pub fn build_user_message_adaptive(
+    task: &str,
+    history: &[StepRecord],
+    page: &PageSnapshot,
+    credentials: &[SiteCredential],
+    context_window_tokens: u32,
+) -> String {
+    build_user_message_inner(
+        task,
+        history,
+        page,
+        credentials,
+        Some(context_window_tokens),
+    )
+}
+
+fn build_user_message_inner(
+    task: &str,
+    history: &[StepRecord],
+    page: &PageSnapshot,
+    credentials: &[SiteCredential],
+    adaptive_window: Option<u32>,
+) -> String {
+    let mut out = String::with_capacity(4096);
+    out.push_str("TASK: ");
+    out.push_str(task.trim());
+    out.push_str("\n\n");
+
+    if !history.is_empty() {
+        out.push_str("PREVIOUS STEPS:\n");
+        match adaptive_window {
+            Some(win) => out.push_str(&describe_adaptive_history(history, win)),
+            None => out.push_str(&describe_history(history, HISTORY_FOR_PROMPT)),
+        }
+        out.push_str("\n\n");
+    }
+
+    let matching_credentials: Vec<&SiteCredential> = credentials
+        .iter()
+        .filter(|c| credential_matches_page(&page.url, &c.site))
+        .collect();
+    if !matching_credentials.is_empty() {
+        out.push_str(
+            "AVAILABLE CREDENTIALS (passwords are redacted from prompts; use Vault handles):\n",
+        );
+        for c in matching_credentials {
+            out.push_str(&format!("  site: {}\n", c.site));
+            out.push_str(&format!("  username: {}\n", c.username));
+            out.push_str("  password: [REDACTED]\n\n");
+        }
+    }
+
+    out.push_str("CURRENT PAGE:\n");
+    out.push_str(&describe_page(page));
+    out
+}
+
+/// The page, compacted for a context window.
+pub(crate) fn describe_page(page: &PageSnapshot) -> String {
+    let mut out = String::with_capacity(2048);
+    out.push_str("url: ");
+    out.push_str(&page.url);
+    out.push('\n');
+    if !page.title.is_empty() {
+        out.push_str("title: ");
+        out.push_str(&page.title);
+        out.push('\n');
+    }
+    if let Some(dialog) = &page.dialog {
+        out.push_str(&format!(
+            "dialog open ({}) {:?} - it is auto-accepted; the page continues after it\n",
+            dialog.kind, dialog.message
+        ));
+    }
+    if !page.text.is_empty() {
+        let text: String = page.text.chars().take(TEXT_FOR_PROMPT).collect();
+        out.push_str("text: ");
+        out.push_str(&text.replace('\n', " "));
+        if page.text.chars().count() > TEXT_FOR_PROMPT {
+            out.push_str(" [text truncated]");
+        }
+        out.push('\n');
+    }
+    out.push_str("elements:\n");
+    for line in page
+        .elements
+        .iter()
+        .take(ELEMENT_LINES_FOR_PROMPT)
+        .map(element_line)
+    {
+        out.push_str("  ");
+        out.push_str(&line);
+        out.push('\n');
+    }
+    if page.elements.len() > ELEMENT_LINES_FOR_PROMPT {
+        out.push_str(&format!(
+            "  [{} more elements omitted]\n",
+            page.elements.len() - ELEMENT_LINES_FOR_PROMPT
+        ));
+    }
+    if page.truncated || page.omitted_elements > 0 {
+        out.push_str(&format!(
+            "  [snapshot itself is a summary: {} elements omitted]\n",
+            page.omitted_elements
+        ));
+    }
+    out
+}
+
+/// One element, one line, nothing the model cannot act on.
+pub(crate) fn element_line(r: &hollow_cdp::Ref) -> String {
+    let mut s = format!("{} {} \"{}\"", r.id, r.role, r.name.replace('"', "'"));
+    if r.role == "generic" && !r.tag.is_empty() {
+        s.push_str(&format!(" <{}>", r.tag));
+    }
+    if let Some(v) = &r.value {
+        let v: String = v.chars().take(80).collect();
+        s.push_str(&format!(" value=\"{}\"", v.replace('"', "'")));
+    }
+    if r.checked == Some(true) {
+        s.push_str(" [checked]");
+    }
+    if r.selected == Some(true) {
+        s.push_str(" [selected]");
+    }
+    if r.expanded == Some(true) {
+        s.push_str(" [expanded]");
+    }
+    if r.disabled == Some(true) {
+        s.push_str(" [disabled]");
+    }
+    s
+}
+
+/// The recent history, as the model sees it.
+pub(crate) fn describe_history(history: &[StepRecord], limit: usize) -> String {
+    let start = history.len().saturating_sub(limit);
+    let mut out = String::new();
+    for step in &history[start..] {
+        let action =
+            serde_json::to_string(&step.action).unwrap_or_else(|_| step.action.kind().into());
+        out.push_str(&format!("{}. {}", step.index, action));
+        if let Some(thought) = step.thought() {
+            if !thought.is_empty() {
+                out.push_str(&format!(" - {thought}"));
+            }
+        }
+        let outcome: String = step
+            .outcome
+            .chars()
+            .take(EXTRACT_CHARS_FOR_PROMPT)
+            .collect();
+        out.push_str(&format!("\n   -> {outcome}\n"));
+    }
+    out
+}

@@ -52,6 +52,10 @@ pub struct StoredProxyProbeRow {
 pub struct ProfileVelocitySummary {
     pub total_events_1h: u32,
     pub failed_events_1h: u32,
+    /// Count of consecutive `"failed"` events in the past hour since the most
+    /// recent `"ok"` event (resets to `0` as soon as a clean launch/run succeeds).
+    #[serde(default)]
+    pub consecutive_failed_events_1h: u32,
     pub total_events_24h: u32,
 }
 
@@ -287,9 +291,41 @@ pub fn summarize_profile_velocity(
         |r| r.get(0),
     )?;
 
+    let mut consecutive_failed_1h = 0u32;
+    {
+        let mut stmt = conn.prepare(
+            "SELECT outcome FROM profile_velocity_events
+             WHERE profile_id = ?1 AND created_at >= ?2
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 32",
+        )?;
+        let rows = stmt.query_map(params![&pid, &cutoff_1h], |r| r.get::<_, String>(0))?;
+        for outcome in rows.flatten() {
+            if outcome == "failed" {
+                consecutive_failed_1h += 1;
+            } else if outcome == "ok" {
+                break;
+            }
+        }
+    }
+
     Ok(ProfileVelocitySummary {
         total_events_1h: total_1h.max(0) as u32,
         failed_events_1h: failed_1h.max(0) as u32,
+        consecutive_failed_events_1h: consecutive_failed_1h,
         total_events_24h: total_24h.max(0) as u32,
     })
+}
+
+/// Clears recorded velocity/failure events for `profile_id` (used when an operator
+/// runs Coherence Auto-Fix or explicitly resets the profile lifecycle to `Ready`).
+pub fn clear_profile_velocity_events(
+    conn: &Connection,
+    profile_id: &ProfileId,
+) -> Result<usize, StoreError> {
+    let deleted = conn.execute(
+        "DELETE FROM profile_velocity_events WHERE profile_id = ?1",
+        params![profile_id.to_string()],
+    )?;
+    Ok(deleted)
 }

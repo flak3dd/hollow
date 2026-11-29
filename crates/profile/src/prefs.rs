@@ -62,6 +62,47 @@ pub fn apply_homepage_prefs(user_data_dir: &Path, homepage: &str) -> std::io::Re
     write_atomic(&path, &root)
 }
 
+/// Updates `browser.window_placement` in `<user_data_dir>/Default/Preferences`
+/// before spawn so a profile switched to a new blueprint (e.g. `1512×982` desktop
+/// → `360×780` or `412×915` Android mobile) opens at its configured dimensions
+/// rather than restoring a stale saved window rectangle.
+pub fn apply_window_prefs(user_data_dir: &Path, width: u32, height: u32) -> std::io::Result<()> {
+    let default_dir = user_data_dir.join("Default");
+    std::fs::create_dir_all(&default_dir)?;
+    let path = default_dir.join("Preferences");
+
+    let mut root = read_object(&path).unwrap_or_else(|| json!({}));
+    let left: i64 = 80;
+    let top: i64 = 60;
+    let right: i64 = left + i64::from(width.max(320));
+    let bottom: i64 = top + i64::from(height.max(480));
+
+    let browser = root
+        .as_object_mut()
+        .expect("root is object")
+        .entry("browser")
+        .or_insert_with(|| json!({}));
+    if !browser.is_object() {
+        *browser = json!({});
+    }
+    let placement = browser
+        .as_object_mut()
+        .expect("browser is object")
+        .entry("window_placement")
+        .or_insert_with(|| json!({}));
+    if !placement.is_object() {
+        *placement = json!({});
+    }
+    placement["left"] = json!(left);
+    placement["top"] = json!(top);
+    placement["right"] = json!(right);
+    placement["bottom"] = json!(bottom);
+    placement["maximized"] = json!(false);
+    placement["minimized"] = json!(false);
+
+    write_atomic(&path, &root)
+}
+
 fn read_object(path: &Path) -> Option<Value> {
     let bytes = std::fs::read(path).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
@@ -73,7 +114,10 @@ fn write_atomic(path: &Path, value: &Value) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     std::fs::write(&tmp, &bytes)?;
-    std::fs::rename(&tmp, path)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -129,6 +173,47 @@ mod tests {
             v["session"]["startup_urls"],
             json!(["https://hollow.test/"])
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window_prefs_merge_into_existing_placement_and_failed_rename_cleans_up_tmp() {
+        let dir = temp_dir();
+        let default_dir = dir.join("Default");
+        std::fs::create_dir_all(&default_dir).unwrap();
+        std::fs::write(
+            default_dir.join("Preferences"),
+            r#"{"browser":{"window_placement":{"work_area_left":0,"work_area_top":25,"work_area_right":1512,"work_area_bottom":982,"maximized":true}}}"#,
+        )
+        .unwrap();
+
+        apply_window_prefs(&dir, 390, 844).unwrap();
+        let v: Value = serde_json::from_str(
+            &std::fs::read_to_string(default_dir.join("Preferences")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v["browser"]["window_placement"]["work_area_top"], 25);
+        assert_eq!(v["browser"]["window_placement"]["work_area_right"], 1512);
+        assert_eq!(v["browser"]["window_placement"]["left"], 80);
+        assert_eq!(v["browser"]["window_placement"]["top"], 60);
+        assert_eq!(v["browser"]["window_placement"]["right"], 80 + 390);
+        assert_eq!(v["browser"]["window_placement"]["bottom"], 60 + 844);
+        assert_eq!(v["browser"]["window_placement"]["maximized"], false);
+
+        // Make target a directory so `std::fs::rename` fails; verify `.prefs.tmp-*` is removed.
+        let blocked_dir = dir.join("blocked_target");
+        std::fs::create_dir_all(&blocked_dir).unwrap();
+        assert!(write_atomic(&blocked_dir, &json!({"a": 1})).is_err());
+        let leftover_tmps: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("prefs.tmp-"))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "failed rename must remove temp file: {leftover_tmps:?}"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

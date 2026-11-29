@@ -112,6 +112,21 @@ fn merge(first: Value, second: Value) -> Snapshot {
             .map(str::to_string)
             .collect();
     }
+    if let Some(leak) = second.get("iframe_tostring_leak").and_then(Value::as_bool) {
+        snap.iframe_tostring_leak = leak;
+    }
+    if let Some(v) = second.get("webgpu_vendor").and_then(Value::as_str) {
+        snap.webgpu_vendor = Some(v.to_string());
+    }
+    if let Some(a) = second.get("webgpu_architecture").and_then(Value::as_str) {
+        snap.webgpu_architecture = Some(a.to_string());
+    }
+    if let Some(b) = second.get("battery_present").and_then(Value::as_bool) {
+        snap.battery_present = Some(b);
+    }
+    if let Some(w) = second.get("webrtc_host_ip_leak").and_then(Value::as_bool) {
+        snap.webrtc_host_ip_leak = w;
+    }
 
     snap
 }

@@ -20,6 +20,7 @@ enum NavItem: Hashable {
     case proxies
     case identities
     case archives
+    case cloudVault
     case agents
     case appearance
     case preferences
@@ -273,6 +274,8 @@ struct ContentView: View {
             IdentitiesView(model: model)
         case .archives:
             ArchivesView(model: model)
+        case .cloudVault:
+            CloudVaultView(model: model)
         case .agents:
             AgentsView(model: model)
         case .appearance:
@@ -365,6 +368,28 @@ private struct StatusBand: View {
             fact("PROFILES", model.hasCurrentWorkspaceData ? "\(model.profiles.count)" : "—")
             fact("LIVE", model.hasCurrentWorkspaceData ? "\(model.running.count)" : "—")
                 .foregroundStyle(model.running.isEmpty ? Palette.textFaint : Palette.live)
+            let awaiting = model.awaitingHumanTasks
+            if let firstGated = awaiting.first {
+                Button {
+                    model.openProfileAgent(profileId: firstGated.profileId)
+                    onNavigate?(.profile(firstGated.profileId))
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "hand.raised.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("\(awaiting.count) Awaiting Review")
+                            .font(Typo.monoSmall.weight(.semibold))
+                    }
+                    .foregroundStyle(Palette.starting)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Palette.starting.opacity(0.14))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("A browser task is paused awaiting your approval or input — click to open")
+            }
+
             let agentLive = model.agentTasks.filter { $0.isLive }.count
             if agentLive > 0 {
                 Button {
@@ -385,6 +410,21 @@ private struct StatusBand: View {
 
     private var compactFacts: some View {
         HStack(spacing: 9) {
+            if let firstGated = model.awaitingHumanTasks.first {
+                Button {
+                    model.openProfileAgent(profileId: firstGated.profileId)
+                    onNavigate?(.profile(firstGated.profileId))
+                } label: {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.starting)
+                        .frame(width: 28, height: 28)
+                        .background(Palette.starting.opacity(0.14))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Task awaiting human review")
+            }
             serverStatusButton
             appearanceButton
             newProfileButton
@@ -589,6 +629,7 @@ private struct Sidebar: View {
                         row(.proxies, "Proxies", "network", badge: model.proxies.isEmpty ? nil : "\(model.proxies.count)")
                         row(.identities, "Identities", "globe", badge: model.identities.isEmpty ? nil : "\(model.identities.count)")
                         row(.archives, "Archives", "archivebox")
+                        row(.cloudVault, "Cloud Vault", "lock.icloud", badge: model.cloudSyncStatus?.enabled == true ? "E2EE" : nil)
                     }
 
                     group("System") {

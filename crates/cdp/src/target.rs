@@ -68,6 +68,119 @@ pub async fn attach_first_page(port: u16, startup_grace: Duration) -> Result<Pag
     }
 }
 
+/// Ranks candidate page targets when no live focus probe is available: prefers
+/// real HTTP(S) tabs over `about:blank` or `chrome://` pages while preserving
+/// `/json/list` MRU order.
+pub fn preferred_page(targets: &[TargetInfo]) -> Result<PageTarget> {
+    let pages: Vec<&TargetInfo> = targets
+        .iter()
+        .filter(|t| t.is_page() && !t.websocket_url.is_empty())
+        .collect();
+    if pages.is_empty() {
+        return Err(CdpError::NoPageTarget);
+    }
+    let best = pages
+        .iter()
+        .copied()
+        .find(|t| t.url.starts_with("https://") || t.url.starts_with("http://"))
+        .or_else(|| {
+            pages.iter().copied().find(|t| {
+                !t.url.is_empty()
+                    && t.url != "about:blank"
+                    && !t.url.starts_with("chrome://")
+                    && !t.url.starts_with("devtools://")
+            })
+        })
+        .unwrap_or(pages[0]);
+    Ok(PageTarget {
+        ws_url: best.websocket_url.clone(),
+        info: (*best).clone(),
+    })
+}
+
+/// Discovers and attaches to the user's currently active/visible page target on
+/// `port`, falling back cleanly when only one tab exists or focus probes time out.
+pub async fn attach_active_page(port: u16, startup_grace: Duration) -> Result<PageTarget> {
+    let deadline = std::time::Instant::now() + startup_grace;
+    #[allow(unused_assignments)]
+    let mut last;
+
+    let targets = loop {
+        match crate::client::list_targets(port).await {
+            Ok(ts)
+                if ts
+                    .iter()
+                    .any(|t| t.is_page() && !t.websocket_url.is_empty()) =>
+            {
+                break ts;
+            }
+            Ok(_) => last = CdpError::NoPageTarget,
+            Err(e) => last = e,
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(last);
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    };
+
+    let pages: Vec<&TargetInfo> = targets
+        .iter()
+        .filter(|t| t.is_page() && !t.websocket_url.is_empty())
+        .collect();
+    if pages.len() <= 1 {
+        return preferred_page(&targets);
+    }
+
+    let mut visible_fallback: Option<PageTarget> = None;
+    for candidate in pages.iter().take(6) {
+        let probe_timeout = Duration::from_millis(300);
+        let Ok(client) =
+            crate::client::CdpClient::connect_with_timeout(&candidate.websocket_url, probe_timeout)
+                .await
+        else {
+            continue;
+        };
+        let eval = tokio::time::timeout(
+            probe_timeout,
+            client.send(
+                "Runtime.evaluate",
+                serde_json::json!({
+                    "expression": "JSON.stringify({f: document.hasFocus(), v: document.visibilityState === 'visible'})",
+                    "returnByValue": true,
+                }),
+            ),
+        )
+        .await;
+        client.close().await;
+
+        if let Ok(Ok(val)) = eval {
+            if let Some(raw) = val.pointer("/result/value").and_then(|v| v.as_str()) {
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {
+                    let focused = parsed["f"].as_bool().unwrap_or(false);
+                    let visible = parsed["v"].as_bool().unwrap_or(false);
+                    if focused && visible {
+                        return Ok(PageTarget {
+                            ws_url: candidate.websocket_url.clone(),
+                            info: (*candidate).clone(),
+                        });
+                    }
+                    if visible && visible_fallback.is_none() && candidate.url != "about:blank" {
+                        visible_fallback = Some(PageTarget {
+                            ws_url: candidate.websocket_url.clone(),
+                            info: (*candidate).clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(hit) = visible_fallback {
+        return Ok(hit);
+    }
+    preferred_page(&targets)
+}
+
 /// The subset of `GET /json/version` Hollow needs.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BrowserInfo {
@@ -273,5 +386,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(page.info.id, "P1");
+    }
+
+    #[test]
+    fn preferred_page_chooses_https_tab_over_about_blank_and_chrome_internal() {
+        let targets = vec![
+            t("page", "BLANK", "about:blank"),
+            t("page", "EXT", "chrome://extensions"),
+            t("page", "LIVE", "https://app.example.com/dashboard"),
+        ];
+        let picked = preferred_page(&targets).expect("preferred page");
+        assert_eq!(picked.info.id, "LIVE");
     }
 }

@@ -17,1444 +17,2402 @@
      has already constrained to a closed set of constants.
 -->
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
-<title>Hollow</title>
-<style>
-/*__HOLLOW_SKIN__*/
 
-/* Everything below is fixed chrome. Anything a user can change is a custom
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Hollow</title>
+  <style>
+    /*__HOLLOW_SKIN__*/
+
+    /* Everything below is fixed chrome. Anything a user can change is a custom
    property above, so that a skin can never change the layout - only how it
    looks - and a bad value degrades to something readable rather than an
    unstyled page. */
-* { box-sizing: border-box; }
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: var(--font)/1.5 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
-}
-.wrap { max-width: 64rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
-header { display: flex; align-items: baseline; gap: .75rem; margin-bottom: 1.75rem; }
-h1 { font-size: 1.15rem; font-weight: 600; margin: 0; letter-spacing: -.01em; }
-.sub { color: var(--dim); font-size: .85rem; }
-section {
-  background: var(--surface);
-  border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
-  border-radius: var(--radius);
-  margin-bottom: 1.25rem;
-  overflow: hidden;
-}
-.sec-head {
-  display: flex; align-items: center; gap: .6rem;
-  padding: .85rem var(--pad) .5rem;
-}
-.sec-head h2 { padding: 0; }
-h2 {
-  font-size: .75rem; font-weight: 600; text-transform: uppercase;
-  letter-spacing: .08em; color: var(--dim);
-  margin: 0; padding: .85rem var(--pad) .5rem;
-}
-.row {
-  display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
-  padding: var(--pad);
-  border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
-}
-.row:first-of-type { border-top: 0; }
-.grow { flex: 1; min-width: 12rem; }
-.name { font-weight: 500; overflow-wrap: anywhere; display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
-.meta {
-  color: var(--dim); font-size: .8rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  overflow-wrap: anywhere;
-}
-.swatch {
-  width: .7rem; height: .7rem; border-radius: 50%; flex: none;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 20%, transparent);
-}
-.badge {
-  display: inline-block;
-  padding: .1rem .45rem;
-  font-size: .7rem;
-  font-weight: 600;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text) 10%, transparent);
-  color: var(--dim);
-}
-.badge.ok { background: color-mix(in srgb, #22c55e 18%, transparent); color: #22c55e; }
-.badge.accent { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
-.badge.warn { background: color-mix(in srgb, #f59e0b 18%, transparent); color: #f59e0b; }
-.badge.bad { background: color-mix(in srgb, #ef4444 18%, transparent); color: #ef4444; }
-.empty { padding: 1.25rem var(--pad); color: var(--dim); margin: 0; }
-.load-error { padding: 1.25rem var(--pad); color: #e05d7b; margin: 0; display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
-/* Visually hidden but read by screen readers: labels for compact inline forms. */
-.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-form.inline, .inline { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
-.grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: .55rem .75rem;
-}
-@media (max-width: 640px) {
-  .grid-2 { grid-template-columns: 1fr; }
-}
-.field { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
-.field label {
-  font-size: .7rem; font-weight: 600; text-transform: uppercase;
-  letter-spacing: .06em; color: var(--dim);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-input, select, textarea, button {
-  font: inherit; color: inherit;
-  padding: .45rem .6rem;
-  background: var(--bg);
-  border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
-  border-radius: calc(var(--radius) * .6);
-}
-input, textarea { flex: 1; min-width: 0; width: 100%; }
-textarea { resize: vertical; min-height: 3.6rem; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; }
-button {
-  background: var(--accent); color: var(--on-accent);
-  border-color: transparent; cursor: pointer; font-weight: 500;
-  white-space: nowrap;
-}
-button.ghost { background: transparent; color: var(--dim); border-color: color-mix(in srgb, var(--text) 18%, transparent); }
-button.danger { background: transparent; color: #e05d7b; border-color: color-mix(in srgb, #e05d7b 35%, transparent); }
-button.sm { padding: .3rem .55rem; font-size: .8rem; }
-button:hover:not(:disabled) { filter: brightness(1.08); }
-button:disabled { opacity: .5; cursor: default; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.skins { display: flex; flex-wrap: wrap; gap: .5rem; padding: 0 var(--pad) var(--pad); }
-.skin-pick {
-  display: flex; align-items: center; gap: .45rem;
-  padding: .35rem .7rem; cursor: pointer;
-  background: transparent;
-  border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
-  border-radius: 999px;
-}
-.skin-pick[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.skin-pick .swatch { width: .8rem; height: .8rem; }
-.status { min-height: 1.25rem; padding: 0 var(--pad) var(--pad); color: var(--dim); font-size: .85rem; margin: 0; }
-.status.bad { color: #e05d7b; }
-.status.ok { color: #22c55e; }
-.drawer {
-  padding: var(--pad);
-  background: color-mix(in srgb, var(--bg) 45%, var(--surface));
-  border-top: 1px dashed color-mix(in srgb, var(--text) 12%, transparent);
-  display: flex; flex-direction: column; gap: .65rem;
-}
-.drawer-row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
-.pad { padding: var(--pad); display: flex; flex-direction: column; gap: .7rem; }
-.log-box {
-  background: var(--bg);
-  border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
-  border-radius: calc(var(--radius) * .6);
-  padding: .6rem .75rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: .78rem;
-  max-height: 15rem;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: .35rem;
-}
-.log-line { display: flex; gap: .5rem; align-items: baseline; }
-.log-line .ev-kind { color: var(--accent); font-weight: 600; flex: none; }
-.log-line .ev-detail { color: var(--text); overflow-wrap: anywhere; }
-.diag-box {
-  background: color-mix(in srgb, #ef4444 10%, var(--bg));
-  border: 1px solid color-mix(in srgb, #ef4444 35%, transparent);
-  border-radius: calc(var(--radius) * .6);
-  padding: .55rem .75rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: .78rem;
-  color: #e05d7b;
-  overflow-wrap: anywhere;
-}
-.result-box {
-  background: var(--bg);
-  border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
-  border-radius: calc(var(--radius) * .6);
-  padding: .55rem .75rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: .78rem;
-  overflow-wrap: anywhere;
-}
-.check-inline { display: inline-flex; align-items: center; gap: .4rem; font-size: .82rem; color: var(--dim); }
-.check-inline input { width: auto; flex: none; }
-dialog.confirm-modal {
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid color-mix(in srgb, var(--text) 16%, transparent);
-  border-radius: var(--radius);
-  padding: 1.25rem;
-  max-width: 26rem;
-  width: calc(100vw - 2rem);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, .55);
-}
-dialog.confirm-modal::backdrop {
-  background: rgba(0, 0, 0, .6);
-  backdrop-filter: blur(2px);
-}
-dialog.confirm-modal h3 {
-  margin: 0 0 .5rem;
-  font-size: 1rem;
-  font-weight: 600;
-}
-dialog.confirm-modal p {
-  margin: 0 0 1rem;
-  font-size: .88rem;
-  color: var(--dim);
-  line-height: 1.45;
-}
-dialog.confirm-modal .modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: .5rem;
-}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <header>
-    <h1>Hollow</h1>
-    <span class="sub" id="endpoint"></span>
-    <span class="grow"></span>
-    <button type="button" class="ghost sm" id="refresh-btn" style="display:none">Refresh</button>
-    <button type="button" class="ghost sm" id="lock-btn" style="display:none">Lock</button>
-  </header>
-
-  <section id="auth-gate">
-    <h2>Unlock the control panel</h2>
-    <form class="inline" id="auth-form" style="padding: var(--pad)">
-      <label for="auth-token-input" class="sr-only">API token</label>
-      <input type="password" id="auth-token-input" placeholder="Paste your API token" autocomplete="off" required aria-describedby="auth-status">
-      <button type="submit">Unlock</button>
-    </form>
-    <p class="status" id="auth-status" role="status" aria-live="polite">Open this panel from the Hollow app to unlock it automatically, or paste the API token from the <code>api.token</code> file in your Hollow data folder.</p>
-  </section>
-
-  <div id="app-body" style="display:none">
-  <section>
-    <div class="sec-head">
-      <h2>Profiles</h2>
-      <span class="badge" id="profiles-count">0</span>
-      <span class="grow"></span>
-    </div>
-    <div id="profiles"><p class="empty">Loading&hellip;</p></div>
-    <form id="new-profile" class="pad" style="border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
-      <div class="inline">
-        <label for="new-profile-name" class="sr-only">New profile name</label>
-        <input name="name" id="new-profile-name" placeholder="New profile name" maxlength="128" autocomplete="off" required>
-        <button type="submit">Create profile</button>
-      </div>
-      <div class="grid-2">
-        <div class="field">
-          <label for="new-profile-blueprint">Hardware blueprint</label>
-          <select name="blueprint" id="new-profile-blueprint"></select>
-        </div>
-        <div class="field">
-          <label for="new-profile-ua">User agent override</label>
-          <input name="user_agent" id="new-profile-ua" class="mono" placeholder="Auto-filled from blueprint or custom UA" autocomplete="off">
-        </div>
-      </div>
-    </form>
-    <p class="status" id="profile-status" role="status" aria-live="polite"></p>
-  </section>
-
-  <section>
-    <div class="sec-head">
-      <h2>Agent Model Provider &amp; Health</h2>
-      <span class="badge" id="agent-health-badge" style="display:none"></span>
-      <span class="grow"></span>
-      <button type="button" class="ghost sm" id="test-endpoint-btn">Test endpoint</button>
-    </div>
-    <div id="agent-endpoints"><p class="empty">Loading endpoints&hellip;</p></div>
-    <div id="agent-health-detail" style="display:none; padding: 0 var(--pad) var(--pad)"></div>
-    <form id="agent-endpoint-form" class="pad" style="border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
-      <div class="inline" style="justify-content: space-between">
-        <span class="meta" id="endpoint-form-mode">New endpoint</span>
-        <button type="button" class="ghost sm" id="endpoint-reset-btn">New / Reset</button>
-      </div>
-      <div class="grid-2">
-        <div class="field">
-          <label for="ep-name">Name</label>
-          <input id="ep-name" name="name" class="mono" placeholder="e.g. Local Ollama Vision" autocomplete="off" required>
-        </div>
-        <div class="field">
-          <label for="ep-model">Model</label>
-          <input id="ep-model" name="model" class="mono" placeholder="e.g. qwen2.5-vl:32b" autocomplete="off" required>
-        </div>
-        <div class="field">
-          <label for="ep-base-url">Base URL</label>
-          <input id="ep-base-url" name="base_url" class="mono" placeholder="http://127.0.0.1:11434/v1" autocomplete="off" required>
-        </div>
-        <div class="field">
-          <label for="ep-api-key">API Key (write-only)</label>
-          <input id="ep-api-key" name="api_key" type="password" class="mono" placeholder="Leave blank to keep stored key" autocomplete="new-password">
-        </div>
-      </div>
-      <div class="inline">
-        <button type="submit" id="ep-submit-btn">Save endpoint</button>
-        <span class="meta">Keys are stored write-only in agent.json (mode 0600) and never echoed back.</span>
-      </div>
-    </form>
-    <p class="status" id="agent-config-status" role="status" aria-live="polite"></p>
-  </section>
-
-  <section>
-    <div class="sec-head">
-      <h2>Agent Tasks &amp; Live SSE Stream</h2>
-      <span class="badge" id="tasks-count">0</span>
-      <span class="grow"></span>
-    </div>
-    <form id="new-task-form" class="pad">
-      <div class="grid-2">
-        <div class="field">
-          <label for="task-profile">Target profile</label>
-          <select id="task-profile" name="profile_id" required></select>
-        </div>
-        <div class="field">
-          <label for="task-url">Start URL (optional)</label>
-          <input id="task-url" name="url" class="mono" placeholder="https://example.com" autocomplete="off">
-        </div>
-      </div>
-      <div class="field">
-        <label for="task-prompt">Task description</label>
-        <textarea id="task-prompt" name="task" placeholder="Describe what the profile agent should do…" required></textarea>
-      </div>
-      <div class="inline">
-        <button type="button" class="ghost sm recipe-btn" data-recipe="fingerprint">Audit fingerprint</button>
-        <button type="button" class="ghost sm recipe-btn" data-recipe="ip">Verify egress IP</button>
-        <button type="button" class="ghost sm recipe-btn" data-recipe="summary">Summarize page</button>
-        <button type="button" class="ghost sm recipe-btn" data-recipe="links">Extract links</button>
-        <span class="grow"></span>
-        <label for="task-max-steps" class="sr-only">Maximum steps (default 24)</label>
-        <input id="task-max-steps" name="max_steps" class="mono" inputmode="numeric" placeholder="Max steps (24)" style="flex:0 0 9rem">
-        <button type="submit">Run task</button>
-      </div>
-    </form>
-    <div id="sse-live-panel" style="display:none; padding: 0 var(--pad) var(--pad)">
-      <div class="inline" style="margin-bottom: .45rem">
-        <span class="badge accent" id="sse-state-badge">STREAMING</span>
-        <span class="meta" id="sse-task-label"></span>
-        <span class="grow"></span>
-        <button type="button" class="ghost sm" id="sse-close-btn">Disconnect stream</button>
-      </div>
-      <div class="log-box" id="sse-log"></div>
-    </div>
-    <div id="tasks-list"><p class="empty">No agent tasks yet.</p></div>
-    <p class="status" id="task-status" role="status" aria-live="polite"></p>
-  </section>
-
-  <section>
-    <div class="sec-head">
-      <h2>Proxies</h2>
-      <span class="badge" id="proxies-count">0</span>
-    </div>
-    <div id="proxies"><p class="empty">Loading&hellip;</p></div>
-    <form class="inline" id="new-proxy" style="padding: var(--pad); border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
-      <label for="new-proxy-name" class="sr-only">Proxy name</label>
-      <input name="name" id="new-proxy-name" placeholder="Name" autocomplete="off" required>
-      <label for="new-proxy-host" class="sr-only">Proxy host</label>
-      <input name="host" id="new-proxy-host" placeholder="Host" autocomplete="off" required style="flex:1.2">
-      <label for="new-proxy-port" class="sr-only">Proxy port</label>
-      <input name="port" id="new-proxy-port" placeholder="Port" inputmode="numeric" style="flex:0 0 5rem" required>
-      <label for="new-proxy-kind" class="sr-only">Proxy type</label>
-      <select name="kind" id="new-proxy-kind" style="flex:0 0 7rem">
-        <option value="http">http</option>
-        <option value="socks5">socks5</option>
-      </select>
-      <label for="new-proxy-username" class="sr-only">Proxy username (optional)</label>
-      <input name="username" id="new-proxy-username" placeholder="Username (optional)" autocomplete="off" style="flex:0 0 9rem">
-      <label for="new-proxy-password" class="sr-only">Proxy password (optional)</label>
-      <input name="password" id="new-proxy-password" placeholder="Password (optional)" type="password" autocomplete="new-password" style="flex:0 0 9rem">
-      <button type="submit">Create</button>
-    </form>
-    <p class="status" id="proxy-status" role="status" aria-live="polite"></p>
-  </section>
-
-  <section>
-    <h2>Appearance</h2>
-    <div class="skins" id="skins"></div>
-    <p class="status" id="skin-status" role="status" aria-live="polite">Changes apply on save. The panel reloads so the whole page re-renders.</p>
-  </section>
-  </div>
-</div>
-
-<dialog id="confirm-dialog" class="confirm-modal" aria-labelledby="confirm-title" aria-describedby="confirm-message">
-  <h3 id="confirm-title">Confirm deletion</h3>
-  <p id="confirm-message"></p>
-  <div class="modal-actions">
-    <button type="button" class="ghost sm" id="confirm-cancel">Cancel</button>
-    <button type="button" class="danger sm" id="confirm-ok">Delete</button>
-  </div>
-</dialog>
-
-<script>
-const STORAGE_KEY = "hollow_panel_token";
-let sessionToken = sessionStorage.getItem(STORAGE_KEY) || "";
-let cachedProfiles = [];
-let cachedProxies = [];
-let cachedRunning = {};
-let cachedAgentConfig = null;
-let editingEndpointId = null;
-let activeSseAbort = null;
-
-function confirmDestructive({ title, message, confirmLabel }) {
-  const dlg = document.getElementById("confirm-dialog");
-  const titleEl = document.getElementById("confirm-title");
-  const msgEl = document.getElementById("confirm-message");
-  const cancelBtn = document.getElementById("confirm-cancel");
-  const okBtn = document.getElementById("confirm-ok");
-  if (!dlg || typeof dlg.showModal !== "function") {
-    return Promise.resolve(window.confirm(title + "\n\n" + message));
-  }
-  titleEl.textContent = title;
-  msgEl.textContent = message;
-  okBtn.textContent = confirmLabel || "Delete";
-  return new Promise((resolve) => {
-    const cleanup = (accepted) => {
-      cancelBtn.removeEventListener("click", onCancel);
-      okBtn.removeEventListener("click", onOk);
-      dlg.removeEventListener("cancel", onCancel);
-      if (dlg.open) dlg.close();
-      resolve(accepted);
-    };
-    const onCancel = (e) => {
-      if (e) e.preventDefault();
-      cleanup(false);
-    };
-    const onOk = () => cleanup(true);
-    cancelBtn.addEventListener("click", onCancel);
-    okBtn.addEventListener("click", onOk);
-    dlg.addEventListener("cancel", onCancel);
-    dlg.showModal();
-    cancelBtn.focus();
-  });
-}
-
-const SKIN_FIELDS = ["theme", "accent", "radius", "density"];
-const ACCENTS = ["indigo", "teal", "amber", "rose", "moss", "slate"];
-const ACCENT_HEX = {
-  indigo: "#5b5bd6", teal: "#0f8b8d", amber: "#e0a13a",
-  rose: "#c4577a", moss: "#5b8c4a", slate: "#4a5568",
-};
-
-const STARTER_RECIPES = {
-  fingerprint: "Open https://amiunique.org/fingerprint and summarize the reported browser platform, user agent, timezone, and WebGL renderer.",
-  ip: "Open https://ipinfo.io/json and report the observed IP address, country, region, and ASN.",
-  summary: "Summarize the main content and key takeaways of the active page.",
-  links: "List the top navigation and content links on the active page with their titles and URLs.",
-};
-
-const FOOTPRINT_BLUEPRINTS = [
-  { id: "", name: "Default engine settings", settings: null },
-  {
-    id: "win-rtx3060-157",
-    name: "Windows 11 · Chrome 157 · RTX 3060 (1920×1080)",
-    settings: {
-      user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
-      hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080,
-      webgl_vendor: "Google Inc. (NVIDIA)",
-      webgl_renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
-    },
-  },
-  {
-    id: "win-rtx4060-158",
-    name: "Windows 11 · Chrome 158 · RTX 4060 (2560×1440)",
-    settings: {
-      user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-      hardware_concurrency: 12, device_memory: 8, screen_width: 2560, screen_height: 1440,
-      webgl_vendor: "Google Inc. (NVIDIA)",
-      webgl_renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
-    },
-  },
-  {
-    id: "win-irisxe-edge157",
-    name: "Windows 11 · Edge 157 · Intel Iris Xe (1920×1080)",
-    settings: {
-      user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
-      hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080,
-      webgl_vendor: "Google Inc. (Intel)",
-      webgl_renderer: "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
-    },
-  },
-  {
-    id: "mac-m3-157",
-    name: "macOS · Chrome 157 · Apple M3 (1512×982)",
-    settings: {
-      user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
-      hardware_concurrency: 8, device_memory: 8, screen_width: 1512, screen_height: 982,
-      webgl_vendor: "Google Inc. (Apple)",
-      webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
-    },
-  },
-  {
-    id: "mac-m4pro-158",
-    name: "macOS · Chrome 158 · Apple M4 Pro (1728×1117)",
-    settings: {
-      user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-      hardware_concurrency: 12, device_memory: 8, screen_width: 1728, screen_height: 1117,
-      webgl_vendor: "Google Inc. (Apple)",
-      webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)",
-    },
-  },
-  {
-    id: "linux-mesa-157",
-    name: "Linux · Chrome 157 · Mesa Intel (1920×1080)",
-    settings: {
-      user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
-      hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080,
-      webgl_vendor: "Google Inc. (Intel)",
-      webgl_renderer: "ANGLE (Intel, Mesa Intel(R) Graphics (ADL GT2), OpenGL 4.6)",
-    },
-  },
-  {
-    id: "android-pixel9-157",
-    name: "Android 15 · Chrome 157 · Pixel 9 (412×915)",
-    settings: {
-      user_agent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
-      hardware_concurrency: 8, device_memory: 8, screen_width: 412, screen_height: 915,
-      webgl_vendor: "ARM",
-      webgl_renderer: "Mali-G715",
-    },
-  },
-];
-
-function currentSkin() {
-  const s = getComputedStyle(document.documentElement);
-  const pick = (name) => s.getPropertyValue(name).trim();
-  const accent = ACCENTS.find((a) => ACCENT_HEX[a] === pick("--accent")) || "indigo";
-  const radius = pick("--radius") === "0px" ? "sharp" : pick("--radius") === "999px" ? "pill" : "rounded";
-  const dark = pick("--bg") === "#16161a";
-  const styleText = (document.querySelector("style") && document.querySelector("style").textContent) || "";
-  const isAuto = styleText.includes("prefers-color-scheme");
-  return {
-    theme: isAuto ? "auto" : dark ? "dark" : "light",
-    accent, radius,
-    density: pick("--font") === "13px" ? "compact" : "comfortable",
-  };
-}
-
-function el(tag, props, children) {
-  const n = document.createElement(tag);
-  for (const [k, v] of Object.entries(props || {})) {
-    if (k === "class") n.className = v;
-    else if (k === "checked") n.checked = Boolean(v);
-    else n.setAttribute(k, v);
-  }
-  for (const c of children || []) n.append(c);
-  return n;
-}
-
-function setUnlockedUI(unlocked) {
-  document.getElementById("auth-gate").style.display = unlocked ? "none" : "";
-  document.getElementById("app-body").style.display = unlocked ? "" : "none";
-  document.getElementById("lock-btn").style.display = unlocked ? "" : "none";
-  document.getElementById("refresh-btn").style.display = unlocked ? "" : "none";
-}
-
-async function api(method, path, body) {
-  if (!sessionToken) {
-    setUnlockedUI(false);
-    throw new Error("Panel is locked — paste api.token to unlock.");
-  }
-  const opts = { method, headers: { Authorization: "Bearer " + sessionToken } };
-  if (body !== undefined) {
-    opts.headers["Content-Type"] = "application/json";
-    opts.body = JSON.stringify(body);
-  }
-  const res = await fetch(path, opts);
-  const text = await res.text();
-  let parsed = null;
-  try { parsed = text ? JSON.parse(text) : null; } catch (_) { /* not json */ }
-  if (res.status === 401 || res.status === 403) {
-    sessionToken = "";
-    sessionStorage.removeItem(STORAGE_KEY);
-    setUnlockedUI(false);
-    say(document.getElementById("auth-status"), "That token didn’t work. Paste the API token again.", true);
-    throw new Error("Authentication failed.");
-  }
-  if (!res.ok) {
-    const msg = parsed && (parsed.message || parsed.error)
-      ? (parsed.message || parsed.error)
-      : res.status + " " + res.statusText;
-    throw new Error(msg);
-  }
-  return parsed;
-}
-
-function say(target, message, bad, ok) {
-  target.textContent = message;
-  target.className = bad ? "status bad" : ok ? "status ok" : "status";
-}
-
-function settingsSummary(p) {
-  const s = p.settings || {};
-  const bits = [];
-  if (s.headless) bits.push("headless");
-  if (s.hide_automation) bits.push("automation hidden");
-  if (s.user_agent) bits.push("custom UA");
-  if (s.timezone) bits.push(s.timezone);
-  if (s.accept_languages) bits.push("languages set");
-  if (s.auto_adjust_from_proxy_geo) bits.push("proxy geo sync");
-  if (s.hardware_concurrency) bits.push(s.hardware_concurrency + " cores");
-  if (s.device_memory) bits.push(s.device_memory + " GB RAM");
-  if (s.webgl_renderer) bits.push("custom GPU");
-  if (s.screen_width && s.screen_height) bits.push(s.screen_width + "×" + s.screen_height);
-  if (s.canvas_noise || s.audio_noise || s.client_rects_noise || s.media_devices_spoof) bits.push("noise active");
-  const extra = (s.extra_args || []).length;
-  if (extra) bits.push(extra + " extra arg" + (extra === 1 ? "" : "s"));
-  const exts = (s.extensions || []).length;
-  if (exts) bits.push(exts + " extension" + (exts === 1 ? "" : "s"));
-  return bits.join(" · ");
-}
-
-function populateBlueprintSelect(selectEl) {
-  selectEl.textContent = "";
-  for (const bp of FOOTPRINT_BLUEPRINTS) {
-    selectEl.append(el("option", { value: bp.id }, [bp.name]));
-  }
-}
-
-function renderProfiles(profiles) {
-  cachedProfiles = profiles;
-  document.getElementById("profiles-count").textContent = String(profiles.length);
-
-  // Sync task composer profile dropdown
-  const taskSelect = document.getElementById("task-profile");
-  const prevSelected = taskSelect.value;
-  taskSelect.textContent = "";
-  if (!profiles.length) {
-    taskSelect.append(el("option", { value: "" }, ["No profiles available"]));
-  } else {
-    for (const p of profiles) {
-      const opt = el("option", { value: p.id }, [p.name]);
-      if (p.id === prevSelected) opt.selected = true;
-      taskSelect.append(opt);
-    }
-  }
-
-  const host = document.getElementById("profiles");
-  host.textContent = "";
-  if (!profiles.length) {
-    host.append(el("p", { class: "empty" }, ["No profiles yet. Name one below and choose Create profile."]));
-    return;
-  }
-
-  for (const p of profiles) {
-    const runningPort = cachedRunning[p.id];
-    const proxy = cachedProxies.find((x) => x.id === p.proxy_id);
-    const nameRowChildren = [document.createTextNode(p.name)];
-    if (runningPort) {
-      nameRowChildren.push(el("span", { class: "badge ok" }, ["LIVE :" + runningPort]));
-    }
-    if (proxy) {
-      nameRowChildren.push(el("span", { class: "badge accent" }, [proxy.name + (p.proxy_required ? " · LOCKED" : "")]));
-    }
-    if (p.observed_egress_ip) {
-      nameRowChildren.push(el("span", { class: "badge ok" }, ["EGRESS " + p.observed_egress_ip]));
+    * {
+      box-sizing: border-box;
     }
 
-    const summary = settingsSummary(p);
-    const metaNodes = [
-      el("div", { class: "name" }, nameRowChildren),
-      el("div", { class: "meta" }, [p.id]),
-    ];
-    if (summary) metaNodes.push(el("div", { class: "meta" }, [summary]));
-    if (p.settings && p.settings.user_agent) {
-      metaNodes.push(el("div", { class: "meta", style: "color:var(--accent)" }, ["UA: " + p.settings.user_agent]));
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: var(--font)/1.5 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
     }
-    const row = el("div", { class: "row" }, [
-      el("span", { class: "swatch" }),
-      el("span", { class: "grow" }, metaNodes),
-    ]);
-    row.querySelector(".swatch").style.background = p.color;
 
-    // Footprint & Route editing drawer
-    const drawer = el("div", { class: "drawer", style: "display:none" });
-    const bpSelect = el("select", {});
-    populateBlueprintSelect(bpSelect);
-    const uaInput = el("input", {
-      class: "mono",
-      placeholder: "Custom user agent string",
-      value: (p.settings && p.settings.user_agent) || "",
-    });
-    bpSelect.addEventListener("change", () => {
-      const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === bpSelect.value);
-      if (bp && bp.settings && bp.settings.user_agent) uaInput.value = bp.settings.user_agent;
-    });
-
-    const proxySelect = el("select", {});
-    proxySelect.append(el("option", { value: "" }, ["Direct (no proxy)"]));
-    for (const px of cachedProxies) {
-      const opt = el("option", { value: px.id }, [px.name + " (" + px.kind + "://" + px.host + ":" + px.port + ")"]);
-      if (p.proxy_id === px.id) opt.selected = true;
-      proxySelect.append(opt);
+    .wrap {
+      max-width: 64rem;
+      margin: 0 auto;
+      padding: 2rem 1.25rem 4rem;
     }
-    const reqCheck = el("input", { type: "checkbox", checked: Boolean(p.proxy_required) });
-    proxySelect.addEventListener("change", () => {
-      if (proxySelect.value) reqCheck.checked = true;
-    });
 
-    const saveBtn = el("button", { type: "button", class: "sm" }, ["Save profile"]);
-    saveBtn.addEventListener("click", async () => {
-      saveBtn.disabled = true;
-      try {
-        const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === bpSelect.value);
-        const val = uaInput.value.trim();
-        const settings = Object.assign(
-          {},
-          p.settings || {},
-          bp && bp.settings ? bp.settings : {},
-          { user_agent: val ? val : null }
-        );
-        const nextProxyId = proxySelect.value ? proxySelect.value : null;
-        await api("PATCH", "/profiles/" + encodeURIComponent(p.id), {
-          name: p.name,
-          proxy_id: nextProxyId,
-          proxy_required: nextProxyId ? reqCheck.checked : false,
-          settings,
-        });
-        say(document.getElementById("profile-status"), "Saved " + p.name + ".", false, true);
-        await refresh();
-      } catch (e) {
-        say(document.getElementById("profile-status"), e.message, true);
-        saveBtn.disabled = false;
+    header {
+      display: flex;
+      align-items: baseline;
+      gap: .75rem;
+      margin-bottom: 1.75rem;
+    }
+
+    h1 {
+      font-size: 1.15rem;
+      font-weight: 600;
+      margin: 0;
+      letter-spacing: -.01em;
+    }
+
+    .sub {
+      color: var(--dim);
+      font-size: .85rem;
+    }
+
+    section {
+      background: var(--surface);
+      border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
+      border-radius: var(--radius);
+      margin-bottom: 1.25rem;
+      overflow: hidden;
+    }
+
+    .sec-head {
+      display: flex;
+      align-items: center;
+      gap: .6rem;
+      padding: .85rem var(--pad) .5rem;
+    }
+
+    .sec-head h2 {
+      padding: 0;
+    }
+
+    h2 {
+      font-size: .75rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: .08em;
+      color: var(--dim);
+      margin: 0;
+      padding: .85rem var(--pad) .5rem;
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      gap: .65rem;
+      flex-wrap: wrap;
+      padding: var(--pad);
+      border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+    }
+
+    .row:first-of-type {
+      border-top: 0;
+    }
+
+    .grow {
+      flex: 1;
+      min-width: 12rem;
+    }
+
+    .name {
+      font-weight: 500;
+      overflow-wrap: anywhere;
+      display: flex;
+      align-items: center;
+      gap: .45rem;
+      flex-wrap: wrap;
+    }
+
+    .meta {
+      color: var(--dim);
+      font-size: .8rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      overflow-wrap: anywhere;
+    }
+
+    .swatch {
+      width: .7rem;
+      height: .7rem;
+      border-radius: 50%;
+      flex: none;
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 20%, transparent);
+    }
+
+    .badge {
+      display: inline-block;
+      padding: .1rem .45rem;
+      font-size: .7rem;
+      font-weight: 600;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--text) 10%, transparent);
+      color: var(--dim);
+    }
+
+    .badge.ok {
+      background: color-mix(in srgb, #22c55e 18%, transparent);
+      color: #22c55e;
+    }
+
+    .badge.accent {
+      background: color-mix(in srgb, var(--accent) 18%, transparent);
+      color: var(--accent);
+    }
+
+    .badge.warn {
+      background: color-mix(in srgb, #f59e0b 18%, transparent);
+      color: #f59e0b;
+    }
+
+    .badge.bad {
+      background: color-mix(in srgb, #ef4444 18%, transparent);
+      color: #ef4444;
+    }
+
+    .empty {
+      padding: 1.25rem var(--pad);
+      color: var(--dim);
+      margin: 0;
+    }
+
+    .load-error {
+      padding: 1.25rem var(--pad);
+      color: #e05d7b;
+      margin: 0;
+      display: flex;
+      gap: .75rem;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    /* Visually hidden but read by screen readers: labels for compact inline forms. */
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    form.inline,
+    .inline {
+      display: flex;
+      gap: .5rem;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: .55rem .75rem;
+    }
+
+    @media (max-width: 640px) {
+      .grid-2 {
+        grid-template-columns: 1fr;
       }
-    });
+    }
 
-    const cancelDrawerBtn = el("button", { class: "ghost sm", type: "button" }, ["Close"]);
-    cancelDrawerBtn.addEventListener("click", () => { drawer.style.display = "none"; });
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: .25rem;
+      min-width: 0;
+    }
 
-    drawer.append(
-      el("div", { class: "grid-2" }, [
-        el("div", { class: "field" }, [el("label", {}, ["Hardware blueprint"]), bpSelect]),
-        el("div", { class: "field" }, [el("label", {}, ["User agent override"]), uaInput]),
-        el("div", { class: "field" }, [el("label", {}, ["Attached proxy"]), proxySelect]),
-        el("div", { class: "field", style: "justify-content: flex-end" }, [
-          el("label", { class: "check-inline" }, [reqCheck, document.createTextNode("Require proxy (block direct launch)")]),
-        ]),
-      ]),
-      el("div", { class: "drawer-row" }, [saveBtn, cancelDrawerBtn])
-    );
+    .field label {
+      font-size: .7rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: .06em;
+      color: var(--dim);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
 
-    const launchBtn = el("button", { class: runningPort ? "ghost sm" : "sm", type: "button" }, [runningPort ? "Stop" : "Launch"]);
-    launchBtn.addEventListener("click", async () => {
-      launchBtn.disabled = true;
-      const statusEl = document.getElementById("profile-status");
-      try {
-        if (runningPort) {
-          say(statusEl, "Stopping " + p.name + "…", false);
-          await api("POST", "/profiles/" + encodeURIComponent(p.id) + "/stop");
-          say(statusEl, "Stopped " + p.name + ".", false, true);
-        } else {
-          say(statusEl, "Launching " + p.name + "…", false);
-          const launched = await api("POST", "/profiles/" + encodeURIComponent(p.id) + "/launch", { themed: true });
-          const ipNote = launched && launched.egress_ip ? " · verified egress " + launched.egress_ip : "";
-          say(statusEl, "Launched " + p.name + ipNote + ".", false, true);
+    input,
+    select,
+    textarea,
+    button {
+      font: inherit;
+      color: inherit;
+      padding: .45rem .6rem;
+      background: var(--bg);
+      border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+      border-radius: calc(var(--radius) * .6);
+    }
+
+    input,
+    textarea {
+      flex: 1;
+      min-width: 0;
+      width: 100%;
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 3.6rem;
+    }
+
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: .8rem;
+    }
+
+    button {
+      background: var(--accent);
+      color: var(--on-accent);
+      border-color: transparent;
+      cursor: pointer;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    button.ghost {
+      background: transparent;
+      color: var(--dim);
+      border-color: color-mix(in srgb, var(--text) 18%, transparent);
+    }
+
+    button.danger {
+      background: transparent;
+      color: #e05d7b;
+      border-color: color-mix(in srgb, #e05d7b 35%, transparent);
+    }
+
+    button.sm {
+      padding: .3rem .55rem;
+      font-size: .8rem;
+    }
+
+    button:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+
+    button:disabled {
+      opacity: .5;
+      cursor: default;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .skins {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .5rem;
+      padding: 0 var(--pad) var(--pad);
+    }
+
+    .skin-pick {
+      display: flex;
+      align-items: center;
+      gap: .45rem;
+      padding: .35rem .7rem;
+      cursor: pointer;
+      background: transparent;
+      border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+      border-radius: 999px;
+    }
+
+    .skin-pick[aria-pressed="true"] {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+    }
+
+    .skin-pick .swatch {
+      width: .8rem;
+      height: .8rem;
+    }
+
+    .status {
+      min-height: 1.25rem;
+      padding: 0 var(--pad) var(--pad);
+      color: var(--dim);
+      font-size: .85rem;
+      margin: 0;
+    }
+
+    .status.bad {
+      color: #e05d7b;
+    }
+
+    .status.ok {
+      color: #22c55e;
+    }
+
+    .drawer {
+      padding: var(--pad);
+      background: color-mix(in srgb, var(--bg) 45%, var(--surface));
+      border-top: 1px dashed color-mix(in srgb, var(--text) 12%, transparent);
+      display: flex;
+      flex-direction: column;
+      gap: .65rem;
+    }
+
+    .drawer-row {
+      display: flex;
+      gap: .5rem;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .pad {
+      padding: var(--pad);
+      display: flex;
+      flex-direction: column;
+      gap: .7rem;
+    }
+
+    .log-box {
+      background: var(--bg);
+      border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
+      border-radius: calc(var(--radius) * .6);
+      padding: .6rem .75rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: .78rem;
+      max-height: 15rem;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: .35rem;
+    }
+
+    .log-line {
+      display: flex;
+      gap: .5rem;
+      align-items: baseline;
+    }
+
+    .log-line .ev-kind {
+      color: var(--accent);
+      font-weight: 600;
+      flex: none;
+    }
+
+    .log-line .ev-detail {
+      color: var(--text);
+      overflow-wrap: anywhere;
+    }
+
+    .diag-box {
+      background: color-mix(in srgb, #ef4444 10%, var(--bg));
+      border: 1px solid color-mix(in srgb, #ef4444 35%, transparent);
+      border-radius: calc(var(--radius) * .6);
+      padding: .55rem .75rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: .78rem;
+      color: #e05d7b;
+      overflow-wrap: anywhere;
+    }
+
+    .result-box {
+      background: var(--bg);
+      border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
+      border-radius: calc(var(--radius) * .6);
+      padding: .55rem .75rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: .78rem;
+      overflow-wrap: anywhere;
+    }
+
+    .check-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: .4rem;
+      font-size: .82rem;
+      color: var(--dim);
+    }
+
+    .check-inline input {
+      width: auto;
+      flex: none;
+    }
+
+    dialog.confirm-modal {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid color-mix(in srgb, var(--text) 16%, transparent);
+      border-radius: var(--radius);
+      padding: 1.25rem;
+      max-width: 26rem;
+      width: calc(100vw - 2rem);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, .55);
+    }
+
+    dialog.confirm-modal::backdrop {
+      background: rgba(0, 0, 0, .6);
+      backdrop-filter: blur(2px);
+    }
+
+    dialog.confirm-modal h3 {
+      margin: 0 0 .5rem;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    dialog.confirm-modal p {
+      margin: 0 0 1rem;
+      font-size: .88rem;
+      color: var(--dim);
+      line-height: 1.45;
+    }
+
+    dialog.confirm-modal .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: .5rem;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Hollow</h1>
+      <span class="sub" id="endpoint"></span>
+      <span class="grow"></span>
+      <button type="button" class="ghost sm" id="refresh-btn" style="display:none">Refresh</button>
+      <button type="button" class="ghost sm" id="lock-btn" style="display:none">Lock</button>
+    </header>
+
+    <section id="auth-gate">
+      <h2>Unlock the control panel</h2>
+      <form class="inline" id="auth-form" style="padding: var(--pad)">
+        <label for="auth-token-input" class="sr-only">API token</label>
+        <input type="password" id="auth-token-input" placeholder="Paste your API token" autocomplete="off" required
+          aria-describedby="auth-status">
+        <button type="submit">Unlock</button>
+      </form>
+      <p class="status" id="auth-status" role="status" aria-live="polite">Open this panel from the Hollow app to unlock
+        it automatically, or paste the API token from the <code>api.token</code> file in your Hollow data folder.</p>
+    </section>
+
+    <div id="app-body" style="display:none">
+      <section>
+        <div class="sec-head">
+          <h2>Profiles</h2>
+          <span class="badge" id="profiles-count">0</span>
+          <span class="grow"></span>
+        </div>
+        <div id="profiles"><p class="empty">Loading&hellip;</p></div>
+        <form id="new-profile" class="pad"
+          style="border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
+          <div class="inline">
+            <label for="new-profile-name" class="sr-only">New profile name</label>
+            <input name="name" id="new-profile-name" placeholder="New profile name" maxlength="128" autocomplete="off"
+              required>
+            <button type="submit">Create profile</button>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="new-profile-blueprint">Hardware blueprint</label>
+              <select name="blueprint" id="new-profile-blueprint"></select>
+            </div>
+            <div class="field">
+              <label for="new-profile-ua">User agent override</label>
+              <input name="user_agent" id="new-profile-ua" class="mono"
+                placeholder="Auto-filled from blueprint or custom UA" autocomplete="off">
+            </div>
+          </div>
+        </form>
+        <p class="status" id="profile-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <section>
+        <div class="sec-head">
+          <h2>Agent Model Provider &amp; Health</h2>
+          <span class="badge" id="agent-health-badge" style="display:none"></span>
+          <span class="grow"></span>
+          <button type="button" class="ghost sm" id="test-endpoint-btn">Test endpoint</button>
+        </div>
+        <div id="agent-endpoints">
+          <p class="empty">Loading endpoints&hellip;</p>
+        </div>
+        <div id="agent-health-detail" style="display:none; padding: 0 var(--pad) var(--pad)"></div>
+        <form id="agent-endpoint-form" class="pad"
+          style="border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
+          <div class="inline" style="justify-content: space-between">
+            <span class="meta" id="endpoint-form-mode">New endpoint</span>
+            <button type="button" class="ghost sm" id="endpoint-reset-btn">New / Reset</button>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="ep-name">Name</label>
+              <input id="ep-name" name="name" class="mono" placeholder="e.g. Local Ollama Vision" autocomplete="off"
+                required>
+            </div>
+            <div class="field">
+              <label for="ep-model">Model</label>
+              <input id="ep-model" name="model" class="mono" placeholder="e.g. qwen2.5-vl:32b" autocomplete="off"
+                required>
+            </div>
+            <div class="field">
+              <label for="ep-base-url">Base URL</label>
+              <input id="ep-base-url" name="base_url" class="mono" placeholder="http://127.0.0.1:11434/v1"
+                autocomplete="off" required>
+            </div>
+            <div class="field">
+              <label for="ep-api-key">API Key (write-only)</label>
+              <input id="ep-api-key" name="api_key" type="password" class="mono"
+                placeholder="Leave blank to keep stored key" autocomplete="new-password">
+            </div>
+          </div>
+          <div class="inline">
+            <button type="submit" id="ep-submit-btn">Save endpoint</button>
+            <span class="meta">Keys are stored write-only in agent.json (mode 0600) and never echoed back.</span>
+          </div>
+        </form>
+        <p class="status" id="agent-config-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <section>
+        <div class="sec-head">
+          <h2>Agent Tasks &amp; Live SSE Stream</h2>
+          <span class="badge" id="tasks-count">0</span>
+          <span class="grow"></span>
+        </div>
+        <form id="new-task-form" class="pad">
+          <div class="grid-2">
+            <div class="field">
+              <label for="task-profile">Target profile</label>
+              <select id="task-profile" name="profile_id" required></select>
+            </div>
+            <div class="field">
+              <label for="task-url">Start URL (optional)</label>
+              <input id="task-url" name="url" class="mono" placeholder="https://example.com" autocomplete="off">
+            </div>
+          </div>
+          <div class="field">
+            <label for="task-prompt">Task description</label>
+            <textarea id="task-prompt" name="task" placeholder="Describe what the profile agent should do…"
+              required></textarea>
+          </div>
+          <div class="inline">
+            <button type="button" class="ghost sm recipe-btn" data-recipe="fingerprint">Audit fingerprint</button>
+            <button type="button" class="ghost sm recipe-btn" data-recipe="ip">Verify egress IP</button>
+            <button type="button" class="ghost sm recipe-btn" data-recipe="summary">Summarize page</button>
+            <button type="button" class="ghost sm recipe-btn" data-recipe="links">Extract links</button>
+            <label for="task-approve" class="check-inline meta"><input type="checkbox" id="task-approve"
+                name="require_action_approval"> Approve writes</label>
+            <span class="grow"></span>
+            <label for="task-max-steps" class="sr-only">Maximum steps (default 24)</label>
+            <input id="task-max-steps" name="max_steps" class="mono" inputmode="numeric" placeholder="Max steps (24)"
+              style="flex:0 0 9rem">
+            <button type="submit">Run task</button>
+          </div>
+        </form>
+        <div id="mirror-viewport-box" class="pad" style="border-top: 1px solid var(--border)">
+          <div class="inline" style="margin-bottom: .45rem">
+            <span class="badge ok" id="mirror-state-badge">STANDBY</span>
+            <span class="meta mono" id="mirror-url-label">Select a profile to mirror its live focus viewport</span>
+            <span class="grow"></span>
+            <button type="button" class="ghost sm" id="mirror-refresh-btn">Capture Mirror</button>
+          </div>
+          <div id="mirror-stage" style="position:relative; background:#090b10; border:1px solid var(--border); border-radius:8px; min-height:180px; overflow:hidden; display:flex; align-items:center; justify-content:center">
+            <p class="empty" id="mirror-empty">Mirrored Focus Browser idle &mdash; launch or run a task to watch autonomous manoeuvres.</p>
+            <img id="mirror-img" alt="Mirrored profile browser viewport" style="display:none; width:100%; height:auto" />
+            <div id="mirror-reticle" style="display:none; position:absolute; border:2px solid #30d158; background:rgba(48,209,88,0.14); border-radius:6px; pointer-events:none"></div>
+          </div>
+          <div class="meta" id="mirror-thought-hud" style="margin-top:.4rem"></div>
+        </div>
+        <div id="sse-live-panel" style="display:none; padding: 0 var(--pad) var(--pad)">
+          <div class="inline" style="margin-bottom: .45rem">
+            <span class="badge accent" id="sse-state-badge">STREAMING</span>
+            <span class="meta" id="sse-task-label"></span>
+            <span class="grow"></span>
+            <button type="button" class="ghost sm" id="sse-close-btn">Disconnect stream</button>
+          </div>
+          <div class="log-box" id="sse-log"></div>
+        </div>
+        <div id="tasks-list">
+          <p class="empty">No agent tasks yet.</p>
+        </div>
+        <p class="status" id="task-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <section>
+        <div class="sec-head">
+          <h2>Playbooks &amp; Vault Handles</h2>
+          <span class="badge" id="playbooks-count">0</span>
+          <span class="grow"></span>
+        </div>
+        <div id="vault-chips" class="inline" style="padding: .6rem var(--pad); flex-wrap: wrap"></div>
+        <div id="playbooks-list">
+          <p class="empty">No saved playbooks yet.</p>
+        </div>
+      </section>
+
+      <section>
+        <div class="sec-head">
+          <h2>Agent Memory Cloud Data Env (Continuous Learning)</h2>
+          <span class="badge ok" id="memory-bank-badge">0 MEMORIES</span>
+          <span class="grow"></span>
+          <button type="button" class="ghost sm" id="memory-sync-btn">Sync Memory Cloud</button>
+        </div>
+        <div id="memory-bank-summary" class="pad">
+          <p class="empty">Loading per-account continuous-learning memory bank&hellip;</p>
+        </div>
+        <p class="status" id="memory-bank-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <section>
+        <div class="sec-head">
+          <h2>Cloud Vault (Zero-Knowledge E2EE)</h2>
+          <span class="badge" id="cloud-vault-badge">LOCAL-ONLY</span>
+          <span class="grow"></span>
+          <button type="button" class="ghost sm" id="cloud-push-btn">Push Encrypted</button>
+          <button type="button" class="ghost sm" id="cloud-pull-btn">Pull &amp; Re-Seal</button>
+        </div>
+        <div id="cloud-vault-summary" class="pad">
+          <p class="empty">Loading Cloud Vault status&hellip;</p>
+        </div>
+        <p class="status" id="cloud-vault-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <section>
+        <div class="sec-head">
+          <h2>Proxies</h2>
+          <span class="badge" id="proxies-count">0</span>
+        </div>
+        <div id="proxies"><p class="empty">Loading&hellip;</p></div>
+        <form class="inline" id="new-proxy"
+          style="padding: var(--pad); border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent)">
+          <label for="new-proxy-name" class="sr-only">Proxy name</label>
+          <input name="name" id="new-proxy-name" placeholder="Name" autocomplete="off" required>
+          <label for="new-proxy-host" class="sr-only">Proxy host</label>
+          <input name="host" id="new-proxy-host" placeholder="Host" autocomplete="off" required style="flex:1.2">
+          <label for="new-proxy-port" class="sr-only">Proxy port</label>
+          <input name="port" id="new-proxy-port" placeholder="Port" inputmode="numeric" style="flex:0 0 5rem" required>
+          <label for="new-proxy-kind" class="sr-only">Proxy type</label>
+          <select name="kind" id="new-proxy-kind" style="flex:0 0 7rem">
+            <option value="http">http</option>
+            <option value="socks5">socks5</option>
+          </select>
+          <label for="new-proxy-username" class="sr-only">Proxy username (optional)</label>
+          <input name="username" id="new-proxy-username" placeholder="Username (optional)" autocomplete="off"
+            style="flex:0 0 9rem">
+          <label for="new-proxy-password" class="sr-only">Proxy password (optional)</label>
+          <input name="password" id="new-proxy-password" placeholder="Password (optional)" type="password"
+            autocomplete="new-password" style="flex:0 0 9rem">
+          <button type="submit">Create</button>
+        </form>
+        <p class="status" id="proxy-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <section>
+        <h2>Appearance</h2>
+        <div class="skins" id="skins"></div>
+        <p class="status" id="skin-status" role="status" aria-live="polite">Changes apply on save. The panel reloads so
+          the whole page re-renders.</p>
+      </section>
+    </div>
+  </div>
+
+  <dialog id="confirm-dialog" class="confirm-modal" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <h3 id="confirm-title">Confirm deletion</h3>
+    <p id="confirm-message"></p>
+    <div class="modal-actions">
+      <button type="button" class="ghost sm" id="confirm-cancel">Cancel</button>
+      <button type="button" class="danger sm" id="confirm-ok">Delete</button>
+    </div>
+  </dialog>
+
+  <script>
+    const STORAGE_KEY = "hollow_panel_token";
+    let sessionToken = sessionStorage.getItem(STORAGE_KEY) || "";
+    let cachedProfiles = [];
+    let cachedProxies = [];
+    let cachedRunning = {};
+    let cachedCoherence = {};
+    let cachedCoherenceFix = {};
+    let openCoherenceDrawerId = null;
+    let cachedAgentConfig = null;
+    let editingEndpointId = null;
+    let activeSseAbort = null;
+
+    function confirmDestructive({ title, message, confirmLabel }) {
+      const dlg = document.getElementById("confirm-dialog");
+      const titleEl = document.getElementById("confirm-title");
+      const msgEl = document.getElementById("confirm-message");
+      const cancelBtn = document.getElementById("confirm-cancel");
+      const okBtn = document.getElementById("confirm-ok");
+      if (!dlg || typeof dlg.showModal !== "function") {
+        return Promise.resolve(window.confirm(title + "\n\n" + message));
+      }
+      titleEl.textContent = title;
+      msgEl.textContent = message;
+      okBtn.textContent = confirmLabel || "Delete";
+      return new Promise((resolve) => {
+        const cleanup = (accepted) => {
+          cancelBtn.removeEventListener("click", onCancel);
+          okBtn.removeEventListener("click", onOk);
+          dlg.removeEventListener("cancel", onCancel);
+          if (dlg.open) dlg.close();
+          resolve(accepted);
+        };
+        const onCancel = (e) => {
+          if (e) e.preventDefault();
+          cleanup(false);
+        };
+        const onOk = () => cleanup(true);
+        cancelBtn.addEventListener("click", onCancel);
+        okBtn.addEventListener("click", onOk);
+        dlg.addEventListener("cancel", onCancel);
+        dlg.showModal();
+        cancelBtn.focus();
+      });
+    }
+
+    const SKIN_FIELDS = ["theme", "accent", "radius", "density"];
+    const ACCENTS = ["indigo", "teal", "amber", "rose", "moss", "slate"];
+    const ACCENT_HEX = {
+      indigo: "#5b5bd6", teal: "#0f8b8d", amber: "#e0a13a",
+      rose: "#c4577a", moss: "#5b8c4a", slate: "#4a5568",
+    };
+
+    const STARTER_RECIPES = {
+      fingerprint: "Open https://amiunique.org/fingerprint and summarize the reported browser platform, user agent, timezone, and WebGL renderer.",
+      ip: "Open https://ipinfo.io/json and report the observed IP address, country, region, and ASN.",
+      summary: "Summarize the main content and key takeaways of the active page.",
+      links: "List the top navigation and content links on the active page with their titles and URLs.",
+    };
+
+    const FOOTPRINT_BLUEPRINTS = [
+      { id: "", name: "Default engine settings", settings: null },
+      // macOS (15 Apple Silicon Blueprints)
+      { id: "macos-m3-pro", name: "macOS · MacBook Air 13\" M1 (1440×900)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 8, device_memory: 8, screen_width: 1440, screen_height: 900, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)" } },
+      { id: "macos-m2-air", name: "macOS · MacBook Air 13\" M2 (1470×956)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 8, device_memory: 8, screen_width: 1470, screen_height: 956, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)" } },
+      { id: "macos-m2-air-15", name: "macOS · MacBook Air 15\" M2 (1710×1107)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 8, device_memory: 8, screen_width: 1710, screen_height: 1107, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)" } },
+      { id: "macos-m3-air", name: "macOS · MacBook Air 13\" M3 (1470×956)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 8, device_memory: 8, screen_width: 1470, screen_height: 956, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)" } },
+      { id: "macos-m3-air-15", name: "macOS · MacBook Air 15\" M3 (1710×1107)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 8, device_memory: 8, screen_width: 1710, screen_height: 1107, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)" } },
+      { id: "macos-m1-pro-14", name: "macOS · MacBook Pro 14\" M1 Pro (1512×982)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 10, device_memory: 8, screen_width: 1512, screen_height: 982, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)" } },
+      { id: "macos-m1-max-16", name: "macOS · MacBook Pro 16\" M1 Max (1728×1117)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 10, device_memory: 8, screen_width: 1728, screen_height: 1117, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max, Unspecified Version)" } },
+      { id: "macos-m2-pro-14", name: "macOS · MacBook Pro 14\" M2 Pro (1512×982)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 10, device_memory: 8, screen_width: 1512, screen_height: 982, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)" } },
+      { id: "macos-m2-max-16", name: "macOS · MacBook Pro 16\" M2 Max (1728×1117)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 12, device_memory: 8, screen_width: 1728, screen_height: 1117, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Max, Unspecified Version)" } },
+      { id: "macos-m3-pro-14", name: "macOS · MacBook Pro 14\" M3 Pro (1512×982)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 12, device_memory: 8, screen_width: 1512, screen_height: 982, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)" } },
+      { id: "macos-m3-max-16", name: "macOS · MacBook Pro 16\" M3 Max (1728×1117)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 14, device_memory: 8, screen_width: 1728, screen_height: 1117, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Max, Unspecified Version)" } },
+      { id: "macos-m4-pro", name: "macOS · MacBook Pro 14\" M4 (1512×982)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 10, device_memory: 8, screen_width: 1512, screen_height: 982, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)" } },
+      { id: "macos-m4-pro-16", name: "macOS · MacBook Pro 16\" M4 Pro (1728×1117)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 14, device_memory: 8, screen_width: 1728, screen_height: 1117, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)" } },
+      { id: "macos-mini-m4", name: "macOS · Mac mini M4 (1920×1080)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 10, device_memory: 8, screen_width: 1920, screen_height: 1080, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)" } },
+      { id: "macos-studio-m2", name: "macOS · Mac Studio M2 Max (2560×1440)", settings: { user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 12, device_memory: 8, screen_width: 2560, screen_height: 1440, webgl_vendor: "Google Inc. (Apple)", webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Max, Unspecified Version)" } },
+      // Windows (15 Desktop & Laptop Blueprints)
+      { id: "win11-rtx3060", name: "Windows 11 · RTX 3060 Desktop (1920×1080)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080, webgl_vendor: "Google Inc. (NVIDIA)", webgl_renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-iris-xe", name: "Windows 11 · Intel UHD / Iris Xe Laptop (1920×1080)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080, webgl_vendor: "Google Inc. (Intel)", webgl_renderer: "ANGLE (Intel, Intel(R) UHD Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-iris-xe-1536", name: "Windows 11 · Intel Iris Xe Laptop (1536×864)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 8, device_memory: 8, screen_width: 1536, screen_height: 864, webgl_vendor: "Google Inc. (Intel)", webgl_renderer: "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-uhd-620", name: "Windows 11 · ThinkPad Intel UHD 620 (1920×1080)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080, webgl_vendor: "Google Inc. (Intel)", webgl_renderer: "ANGLE (Intel, Intel(R) UHD Graphics 620 (0x00005917) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-uhd-770", name: "Windows 11 · Core i7 Intel UHD 770 (1920×1080)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 12, device_memory: 8, screen_width: 1920, screen_height: 1080, webgl_vendor: "Google Inc. (Intel)", webgl_renderer: "ANGLE (Intel, Intel(R) UHD Graphics 770 (0x00004680) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-arc-graphics", name: "Windows 11 · Core Ultra Intel Arc (1920×1200)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 16, device_memory: 8, screen_width: 1920, screen_height: 1200, webgl_vendor: "Google Inc. (Intel)", webgl_renderer: "ANGLE (Intel, Intel(R) Arc(TM) Graphics (0x00007D55) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-gtx-1650", name: "Windows 11 · GTX 1650 Desktop (1920×1080)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080, webgl_vendor: "Google Inc. (NVIDIA)", webgl_renderer: "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 (0x00001F82) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-rtx-3050-laptop", name: "Windows 11 · RTX 3050 Laptop (1920×1080)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080, webgl_vendor: "Google Inc. (NVIDIA)", webgl_renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 3050 Laptop GPU (0x000025A2) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-rtx-3070-qhd", name: "Windows 11 · RTX 3070 Desktop (2560×1440)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 12, device_memory: 8, screen_width: 2560, screen_height: 1440, webgl_vendor: "Google Inc. (NVIDIA)", webgl_renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 (0x00002484) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-rtx4060-laptop", name: "Windows 11 · RTX 4060 Laptop (1920×1080)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 12, device_memory: 8, screen_width: 1920, screen_height: 1080, webgl_vendor: "Google Inc. (NVIDIA)", webgl_renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU (0x000028E0) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-rtx-4060-desktop", name: "Windows 11 · RTX 4060 Desktop (1920×1080)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 12, device_memory: 8, screen_width: 1920, screen_height: 1080, webgl_vendor: "Google Inc. (NVIDIA)", webgl_renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-rtx4070", name: "Windows 11 · RTX 4070 Workstation (2560×1440)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 16, device_memory: 8, screen_width: 2560, screen_height: 1440, webgl_vendor: "Google Inc. (NVIDIA)", webgl_renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 (0x00002786) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-rtx-4080-4k", name: "Windows 11 · RTX 4080 Enthusiast (3840×2160)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 16, device_memory: 8, screen_width: 3840, screen_height: 2160, webgl_vendor: "Google Inc. (NVIDIA)", webgl_renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4080 (0x00002704) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-radeon-780m", name: "Windows 11 · Ryzen Radeon 780M (1920×1200)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36", hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1200, webgl_vendor: "Google Inc. (AMD)", webgl_renderer: "ANGLE (AMD, AMD Radeon 780M Graphics (0x000015BF) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      { id: "win11-edge-iris-xe", name: "Windows 11 · Edge Intel Iris Xe (1920×1080)", settings: { user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36 Edg/146.0.0.0", hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080, webgl_vendor: "Google Inc. (Intel)", webgl_renderer: "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)" } },
+      // Linux
+      {
+        id: "linux-radeon",
+        name: "Linux · Radeon RX 6700 XT (1920×1080)",
+        settings: {
+          user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080,
+          webgl_vendor: "Google Inc. (AMD)",
+          webgl_renderer: "ANGLE (AMD, AMD Radeon RX 6700 XT (navi22, LLVM 15.0.7), OpenGL 4.6)",
+        },
+      },
+      {
+        id: "linux-intel-iris",
+        name: "Linux · Ubuntu Mesa Intel Iris Xe (1920×1080)",
+        settings: {
+          user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 1920, screen_height: 1080,
+          webgl_vendor: "Google Inc. (Intel)",
+          webgl_renderer: "ANGLE (Intel, Mesa Intel(R) Xe Graphics (TGL GT2), OpenGL 4.6)",
+        },
+      },
+      {
+        id: "linux-nvidia-rtx3070",
+        name: "Linux · Fedora NVIDIA RTX 3070 (2560×1440)",
+        settings: {
+          user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+          hardware_concurrency: 12, device_memory: 8, screen_width: 2560, screen_height: 1440,
+          webgl_vendor: "Google Inc. (NVIDIA Corporation)",
+          webgl_renderer: "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3070/PCIe/SSE2, OpenGL 4.5.0)",
+        },
+      },
+      {
+        id: "android-pixel9",
+        name: "Android 15 · Pixel 9 (412×915 · Mali-G715)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 412, screen_height: 915,
+          webgl_vendor: "Google Inc. (ARM)",
+          webgl_renderer: "ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-pixel9-pro",
+        name: "Android 15 · Pixel 9 Pro (427×952 · Mali-G715)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 427, screen_height: 952,
+          webgl_vendor: "Google Inc. (ARM)",
+          webgl_renderer: "ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-pixel9-pro-xl",
+        name: "Android 15 · Pixel 9 Pro XL (448×998 · Mali-G715)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro XL) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 448, screen_height: 998,
+          webgl_vendor: "Google Inc. (ARM)",
+          webgl_renderer: "ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-pixel8-pro",
+        name: "Android 15 · Pixel 8 Pro (412×915 · Mali-G715)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 15; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 412, screen_height: 915,
+          webgl_vendor: "Google Inc. (ARM)",
+          webgl_renderer: "ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-pixel8a",
+        name: "Android 15 · Pixel 8a (412×892 · Mali-G715)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 15; Pixel 8a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 412, screen_height: 892,
+          webgl_vendor: "Google Inc. (ARM)",
+          webgl_renderer: "ANGLE (ARM, Mali-G715 MC7, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-galaxy-s24",
+        name: "Android 15 · Galaxy S24 Ultra (384×832 · Adreno 750)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 15; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 384, screen_height: 832,
+          webgl_vendor: "Google Inc. (Qualcomm)",
+          webgl_renderer: "ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-galaxy-s24-plus",
+        name: "Android 15 · Galaxy S24+ Snapdragon (384×832 · Adreno 750)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 15; SM-S926U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 384, screen_height: 832,
+          webgl_vendor: "Google Inc. (Qualcomm)",
+          webgl_renderer: "ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-galaxy-s24-exynos",
+        name: "Android 15 · Galaxy S24 Exynos (360×780 · Xclipse 940)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 15; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 360, screen_height: 780,
+          webgl_vendor: "Google Inc. (Samsung Electronics Co., Ltd.)",
+          webgl_renderer: "ANGLE (Samsung Electronics Co., Ltd., Samsung Xclipse 940, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-galaxy-s23-ultra",
+        name: "Android 14 · Galaxy S23 Ultra (384×824 · Adreno 740)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 384, screen_height: 824,
+          webgl_vendor: "Google Inc. (Qualcomm)",
+          webgl_renderer: "ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-galaxy-s23",
+        name: "Android 14 · Galaxy S23 (360×780 · Adreno 740)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 360, screen_height: 780,
+          webgl_vendor: "Google Inc. (Qualcomm)",
+          webgl_renderer: "ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-galaxy-a55",
+        name: "Android 14 · Galaxy A55 5G (384×854 · Xclipse 530)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 14; SM-A556E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 384, screen_height: 854,
+          webgl_vendor: "Google Inc. (Samsung Electronics Co., Ltd.)",
+          webgl_renderer: "ANGLE (Samsung Electronics Co., Ltd., Samsung Xclipse 530, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-galaxy-a54",
+        name: "Android 14 · Galaxy A54 5G (384×854 · Mali-G68)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 14; SM-A546B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 384, screen_height: 854,
+          webgl_vendor: "Google Inc. (ARM)",
+          webgl_renderer: "ANGLE (ARM, Mali-G68 MC4, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-galaxy-zfold6",
+        name: "Android 15 · Galaxy Z Fold6 Cover (368×884 · Adreno 750)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 15; SM-F956B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 368, screen_height: 884,
+          webgl_vendor: "Google Inc. (Qualcomm)",
+          webgl_renderer: "ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-oneplus-12",
+        name: "Android 15 · OnePlus 12 (360×800 · Adreno 750)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 15; CPH2581) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 360, screen_height: 800,
+          webgl_vendor: "Google Inc. (Qualcomm)",
+          webgl_renderer: "ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)",
+        },
+      },
+      {
+        id: "android-xiaomi-14",
+        name: "Android 14 · Xiaomi 14 (393×873 · Adreno 750)",
+        settings: {
+          user_agent: "Mozilla/5.0 (Linux; Android 14; 23127PN0CG) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+          hardware_concurrency: 8, device_memory: 8, screen_width: 393, screen_height: 873,
+          webgl_vendor: "Google Inc. (Qualcomm)",
+          webgl_renderer: "ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)",
+        },
+      },
+    ];
+
+    function currentSkin() {
+      const s = getComputedStyle(document.documentElement);
+      const pick = (name) => s.getPropertyValue(name).trim();
+      const accent = ACCENTS.find((a) => ACCENT_HEX[a] === pick("--accent")) || "indigo";
+      const radius = pick("--radius") === "0px" ? "sharp" : pick("--radius") === "999px" ? "pill" : "rounded";
+      const dark = pick("--bg") === "#16161a";
+      const styleText = (document.querySelector("style") && document.querySelector("style").textContent) || "";
+      const isAuto = styleText.includes("prefers-color-scheme");
+      return {
+        theme: isAuto ? "auto" : dark ? "dark" : "light",
+        accent, radius,
+        density: pick("--font") === "13px" ? "compact" : "comfortable",
+      };
+    }
+
+    function el(tag, props, children) {
+      const n = document.createElement(tag);
+      for (const [k, v] of Object.entries(props || {})) {
+        if (k === "class") n.className = v;
+        else if (k === "checked") n.checked = Boolean(v);
+        else n.setAttribute(k, v);
+      }
+      for (const c of children || []) n.append(c);
+      return n;
+    }
+
+    function setUnlockedUI(unlocked) {
+      document.getElementById("auth-gate").style.display = unlocked ? "none" : "";
+      document.getElementById("app-body").style.display = unlocked ? "" : "none";
+      document.getElementById("lock-btn").style.display = unlocked ? "" : "none";
+      document.getElementById("refresh-btn").style.display = unlocked ? "" : "none";
+    }
+
+    async function api(method, path, body) {
+      if (!sessionToken) {
+        setUnlockedUI(false);
+        throw new Error("Panel is locked — paste api.token to unlock.");
+      }
+      const opts = { method, headers: { Authorization: "Bearer " + sessionToken } };
+      if (body !== undefined) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(path, opts);
+      const text = await res.text();
+      let parsed = null;
+      try { parsed = text ? JSON.parse(text) : null; } catch (_) { /* not json */ }
+      if (res.status === 401 || res.status === 403) {
+        sessionToken = "";
+        sessionStorage.removeItem(STORAGE_KEY);
+        setUnlockedUI(false);
+        say(document.getElementById("auth-status"), "That token didn’t work. Paste the API token again.", true);
+        throw new Error("Authentication failed.");
+      }
+      if (!res.ok) {
+        const msg = parsed && (parsed.message || parsed.error)
+          ? (parsed.message || parsed.error)
+          : res.status + " " + res.statusText;
+        throw new Error(msg);
+      }
+      return parsed;
+    }
+
+    function say(target, message, bad, ok) {
+      target.textContent = message;
+      target.className = bad ? "status bad" : ok ? "status ok" : "status";
+    }
+
+    function settingsSummary(p) {
+      const s = p.settings || {};
+      const bits = [];
+      if (s.headless) bits.push("headless");
+      if (s.hide_automation) bits.push("automation hidden");
+      if (s.agent_presence) bits.push("presence: " + s.agent_presence.replace("_", "-"));
+      if (s.humanize_input) bits.push("humanized cadence");
+      if (s.auto_purge_waf_on_egress_change) bits.push("WAF auto-purge");
+      if (s.user_agent) bits.push("custom UA");
+      if (s.timezone) bits.push(s.timezone);
+      if (s.accept_languages) bits.push("languages set");
+      if (s.auto_adjust_from_proxy_geo) bits.push("proxy geo sync");
+      if (s.hardware_concurrency) bits.push(s.hardware_concurrency + " cores");
+      if (s.device_memory) bits.push(s.device_memory + " GB RAM");
+      if (s.webgl_renderer) bits.push("custom GPU");
+      if (s.screen_width && s.screen_height) bits.push(s.screen_width + "×" + s.screen_height);
+      if (s.canvas_noise || s.audio_noise || s.client_rects_noise || s.media_devices_spoof) bits.push("noise active");
+      const extra = (s.extra_args || []).length;
+      if (extra) bits.push(extra + " extra arg" + (extra === 1 ? "" : "s"));
+      const exts = (s.extensions || []).length;
+      if (exts) bits.push(exts + " extension" + (exts === 1 ? "" : "s"));
+      return bits.join(" · ");
+    }
+
+    function populateBlueprintSelect(selectEl) {
+      selectEl.textContent = "";
+      for (const bp of FOOTPRINT_BLUEPRINTS) {
+        selectEl.append(el("option", { value: bp.id }, [bp.name]));
+      }
+    }
+
+    function renderProfiles(profiles) {
+      cachedProfiles = profiles;
+      document.getElementById("profiles-count").textContent = String(profiles.length);
+
+      // Sync task composer profile dropdown
+      const taskSelect = document.getElementById("task-profile");
+      const prevSelected = taskSelect.value;
+      taskSelect.textContent = "";
+      if (!profiles.length) {
+        taskSelect.append(el("option", { value: "" }, ["No profiles available"]));
+      } else {
+        for (const p of profiles) {
+          const opt = el("option", { value: p.id }, [p.name]);
+          if (p.id === prevSelected) opt.selected = true;
+          taskSelect.append(opt);
         }
-        await refresh();
+      }
+
+      const host = document.getElementById("profiles");
+      host.textContent = "";
+      if (!profiles.length) {
+        host.append(el("p", { class: "empty" }, ["No profiles yet. Name one below and choose Create profile."]));
+        return;
+      }
+
+      for (const p of profiles) {
+        const runningPort = cachedRunning[p.id];
+        const proxy = cachedProxies.find((x) => x.id === p.proxy_id);
+        const nameRowChildren = [document.createTextNode(p.name)];
+        if (runningPort) {
+          nameRowChildren.push(el("span", { class: "badge ok" }, ["LIVE :" + runningPort]));
+        }
+        if (proxy) {
+          nameRowChildren.push(el("span", { class: "badge accent" }, [proxy.name + (p.proxy_required ? " · LOCKED" : "")]));
+        }
+        if (p.observed_egress_ip) {
+          nameRowChildren.push(el("span", { class: "badge ok" }, ["EGRESS " + p.observed_egress_ip]));
+        }
+        const presenceLabel = ((p.settings && p.settings.agent_presence) || "whisper").replace("_", "-").toUpperCase();
+        nameRowChildren.push(el("span", { class: "badge" }, [presenceLabel]));
+
+        const summary = settingsSummary(p);
+        const metaNodes = [
+          el("div", { class: "name" }, nameRowChildren),
+          el("div", { class: "meta" }, [p.id]),
+        ];
+        if (summary) metaNodes.push(el("div", { class: "meta" }, [summary]));
+        if (p.settings && p.settings.user_agent) {
+          metaNodes.push(el("div", { class: "meta", style: "color:var(--accent)" }, ["UA: " + p.settings.user_agent]));
+        }
+        const row = el("div", { class: "row" }, [
+          el("span", { class: "swatch" }),
+          el("span", { class: "grow" }, metaNodes),
+        ]);
+        row.querySelector(".swatch").style.background = p.color;
+
+        // Footprint & Route editing drawer
+        const drawer = el("div", { class: "drawer", style: "display:none" });
+        const bpSelect = el("select", {});
+        populateBlueprintSelect(bpSelect);
+        const uaInput = el("input", {
+          class: "mono",
+          placeholder: "Custom user agent string",
+          value: (p.settings && p.settings.user_agent) || "",
+        });
+        bpSelect.addEventListener("change", () => {
+          const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === bpSelect.value);
+          if (bp && bp.settings && bp.settings.user_agent) uaInput.value = bp.settings.user_agent;
+        });
+
+        const proxySelect = el("select", {});
+        proxySelect.append(el("option", { value: "" }, ["Direct (no proxy)"]));
+        for (const px of cachedProxies) {
+          const opt = el("option", { value: px.id }, [px.name + " (" + px.kind + "://" + px.host + ":" + px.port + ")"]);
+          if (p.proxy_id === px.id) opt.selected = true;
+          proxySelect.append(opt);
+        }
+        const reqCheck = el("input", { type: "checkbox", checked: Boolean(p.proxy_required) });
+        proxySelect.addEventListener("change", () => {
+          if (proxySelect.value) reqCheck.checked = true;
+        });
+
+        const presenceSelect = el("select", {});
+        for (const [val, label] of [["whisper", "Whisper (0 px at rest)"], ["co_pilot", "Co-Pilot (✦ fill + ghost-diffs)"], ["cockpit", "Cockpit (⌘⇧A Side Panel)"]]) {
+          const opt = el("option", { value: val }, [label]);
+          if (((p.settings && p.settings.agent_presence) || "whisper") === val) opt.selected = true;
+          presenceSelect.append(opt);
+        }
+        const humanizeCheck = el("input", { type: "checkbox", checked: Boolean(p.settings && p.settings.humanize_input) });
+        const wafPurgeCheck = el("input", { type: "checkbox", checked: Boolean(p.settings && p.settings.auto_purge_waf_on_egress_change) });
+        const cohGateCheck = el("input", { type: "checkbox", checked: Boolean(p.settings && p.settings.require_coherence_ready) });
+
+        const saveBtn = el("button", { type: "button", class: "sm" }, ["Save profile"]);
+        saveBtn.addEventListener("click", async () => {
+          saveBtn.disabled = true;
+          try {
+            const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === bpSelect.value);
+            const val = uaInput.value.trim();
+            const settings = Object.assign(
+              {},
+              p.settings || {},
+              bp && bp.settings ? bp.settings : {},
+              {
+                user_agent: val ? val : null,
+                agent_presence: presenceSelect.value,
+                humanize_input: humanizeCheck.checked,
+                auto_purge_waf_on_egress_change: wafPurgeCheck.checked,
+                require_coherence_ready: cohGateCheck.checked,
+              }
+            );
+            const nextProxyId = proxySelect.value ? proxySelect.value : null;
+            const patchBody = {
+              name: p.name,
+              proxy_id: nextProxyId,
+              proxy_required: nextProxyId ? reqCheck.checked : false,
+              settings,
+            };
+            if (bp && bp.settings && bp.settings.screen_width && bp.settings.screen_height) {
+              patchBody.geometry = Object.assign({}, p.geometry || {}, {
+                max_width: bp.settings.screen_width,
+                max_height: bp.settings.screen_height,
+              });
+            }
+            await api("PATCH", "/profiles/" + encodeURIComponent(p.id), patchBody);
+            say(document.getElementById("profile-status"), "Saved " + p.name + ".", false, true);
+            await refresh();
+          } catch (e) {
+            say(document.getElementById("profile-status"), e.message, true);
+            saveBtn.disabled = false;
+          }
+        });
+
+        const cancelDrawerBtn = el("button", { class: "ghost sm", type: "button" }, ["Close"]);
+        cancelDrawerBtn.addEventListener("click", () => { drawer.style.display = "none"; });
+
+        drawer.append(
+          el("div", { class: "grid-2" }, [
+            el("div", { class: "field" }, [el("label", {}, ["Hardware blueprint"]), bpSelect]),
+            el("div", { class: "field" }, [el("label", {}, ["User agent override"]), uaInput]),
+            el("div", { class: "field" }, [el("label", {}, ["Attached proxy"]), proxySelect]),
+            el("div", { class: "field" }, [el("label", {}, ["Agent presence dial"]), presenceSelect]),
+            el("div", { class: "field", style: "justify-content: flex-end" }, [
+              el("label", { class: "check-inline" }, [reqCheck, document.createTextNode("Require proxy (block direct launch)")]),
+              el("label", { class: "check-inline" }, [humanizeCheck, document.createTextNode("Humanize input cadence")]),
+              el("label", { class: "check-inline" }, [wafPurgeCheck, document.createTextNode("Auto-purge stale WAF on IP change")]),
+              el("label", { class: "check-inline" }, [cohGateCheck, document.createTextNode("Require Ready coherence (≥75) to launch")]),
+            ]),
+          ]),
+          el("div", { class: "drawer-row" }, [saveBtn, cancelDrawerBtn])
+        );
+
+        const launchBtn = el("button", { class: runningPort ? "ghost sm" : "sm", type: "button" }, [runningPort ? "Stop" : "Launch"]);
+        launchBtn.addEventListener("click", async () => {
+          launchBtn.disabled = true;
+          const statusEl = document.getElementById("profile-status");
+          try {
+            if (runningPort) {
+              say(statusEl, "Stopping " + p.name + "…", false);
+              await api("POST", "/profiles/" + encodeURIComponent(p.id) + "/stop");
+              say(statusEl, "Stopped " + p.name + ".", false, true);
+            } else {
+              say(statusEl, "Launching " + p.name + "…", false);
+              const launched = await api("POST", "/profiles/" + encodeURIComponent(p.id) + "/launch", { themed: true });
+              const ipNote = launched && launched.egress_ip ? " · verified egress " + launched.egress_ip : "";
+              say(statusEl, "Launched " + p.name + ipNote + ".", false, true);
+            }
+            await refresh();
+          } catch (e) {
+            say(statusEl, e.message, true);
+            launchBtn.disabled = false;
+          }
+        });
+
+        const cfgBtn = el("button", { class: "ghost sm", type: "button" }, ["Configure"]);
+        cfgBtn.addEventListener("click", () => {
+          drawer.style.display = drawer.style.display === "none" ? "flex" : "none";
+        });
+
+        // Coherence + AmIUnique.org audit & Autofix drawer
+        const cohDrawer = el("div", {
+          class: "drawer",
+          style: openCoherenceDrawerId === p.id ? "display:flex" : "display:none",
+        });
+
+        const renderCoherenceDrawer = () => {
+          cohDrawer.textContent = "";
+          const rep = cachedCoherence[p.id];
+          const fix = cachedCoherenceFix[p.id];
+          if (!rep) {
+            cohDrawer.append(
+              el("div", { class: "meta" }, [
+                "Runs the 4-Pillar, 10-Gate Coherence Audit plus amiunique.org/fingerprint verification (live via the profile route when running, or static header/JS parity pre-launch).",
+              ])
+            );
+            return;
+          }
+          const bandCls = rep.band === "ready" ? "badge ok" : rep.band === "caution" ? "badge warn" : "badge bad";
+          const headerActions = [];
+
+          const rerunBtn = el("button", { class: "ghost sm", type: "button" }, ["Re-check + AmIUnique"]);
+          rerunBtn.addEventListener("click", async () => {
+            rerunBtn.disabled = true;
+            rerunBtn.textContent = "Checking…";
+            try {
+              const next = await api("GET", "/profiles/" + encodeURIComponent(p.id) + "/coherence?amiunique=true");
+              cachedCoherence[p.id] = next;
+              openCoherenceDrawerId = p.id;
+              renderCoherenceDrawer();
+            } catch (e) {
+              say(document.getElementById("profile-status"), e.message, true);
+              rerunBtn.disabled = false;
+              rerunBtn.textContent = "Re-check + AmIUnique";
+            }
+          });
+          headerActions.push(rerunBtn);
+
+          if ((rep.auto_fixable_count || 0) > 0) {
+            const autofixBtn = el("button", { class: "sm", type: "button" }, [
+              "Autofix (" + rep.auto_fixable_count + ")",
+            ]);
+            autofixBtn.addEventListener("click", async () => {
+              autofixBtn.disabled = true;
+              autofixBtn.textContent = "Applying Autofix…";
+              const statusEl = document.getElementById("profile-status");
+              say(statusEl, "Adjusting coherence & AmIUnique settings for " + p.name + "…", false);
+              try {
+                const res = await api("POST", "/profiles/" + encodeURIComponent(p.id) + "/coherence/fix?amiunique=true");
+                cachedCoherenceFix[p.id] = res;
+                cachedCoherence[p.id] = res.report;
+                openCoherenceDrawerId = p.id;
+                say(
+                  statusEl,
+                  "Autofix adjusted " + (res.applied_fixes || []).length + " setting(s) (" + Number(res.before_score).toFixed(1) + " → " + Number(res.after_score).toFixed(1) + " / 100).",
+                  false,
+                  true
+                );
+                await refresh();
+              } catch (e) {
+                say(statusEl, e.message, true);
+                autofixBtn.disabled = false;
+                autofixBtn.textContent = "Autofix (" + rep.auto_fixable_count + ")";
+              }
+            });
+            headerActions.push(autofixBtn);
+          }
+
+          const closeCohBtn = el("button", { class: "ghost sm", type: "button" }, ["Hide"]);
+          closeCohBtn.addEventListener("click", () => {
+            openCoherenceDrawerId = null;
+            cohDrawer.style.display = "none";
+          });
+          headerActions.push(closeCohBtn);
+
+          cohDrawer.append(
+            el("div", { class: "inline", style: "justify-content:space-between;width:100%" }, [
+              el("div", { class: "inline" }, [
+                el("strong", {}, [Number(rep.score || 0).toFixed(1) + " / 100"]),
+                el("span", { class: bandCls }, [String(rep.band || "").toUpperCase()]),
+                el("span", { class: "badge" }, ["CROWD " + Number(rep.crowd_similarity_pct || 85).toFixed(0) + "%"]),
+                el("span", { class: "meta" }, [
+                  "L1 " + Number(rep.pillars.ip_network).toFixed(0) +
+                  " · L2 " + Number(rep.pillars.transport_wire).toFixed(0) +
+                  " · L3 " + Number(rep.pillars.browser_hardware).toFixed(0) +
+                  " · L4 " + Number(rep.pillars.storage_maturity).toFixed(0),
+                ]),
+              ]),
+              el("div", { class: "inline" }, headerActions),
+            ])
+          );
+
+          if (rep.short_report) {
+            cohDrawer.append(el("div", { class: "meta" }, [rep.short_report]));
+          }
+
+          if (fix && Array.isArray(fix.applied_fixes) && fix.applied_fixes.length) {
+            cohDrawer.append(
+              el("div", { class: "diag-box", style: "border-color:color-mix(in srgb, #2eb67d 45%, transparent)" }, [
+                "Autofix applied (" + Number(fix.before_score).toFixed(1) + " → " + Number(fix.after_score).toFixed(1) + "): " +
+                fix.applied_fixes.join(" · "),
+              ])
+            );
+          }
+
+          if (rep.amiunique) {
+            const am = rep.amiunique;
+            const amStatusBadge = am.reachable
+              ? el("span", { class: "badge ok" }, ["LIVE AMIUNIQUE.ORG"])
+              : am.checked
+                ? el("span", { class: "badge warn" }, ["PROBE UNREACHABLE"])
+                : el("span", { class: "badge" }, ["OFFLINE PARITY"]);
+            const amLines = [];
+            if (am.verdict) amLines.push("Verdict: " + am.verdict);
+            if (am.http_user_agent || am.js_user_agent) {
+              const uaMatch = am.http_user_agent && am.js_user_agent && am.http_user_agent === am.js_user_agent;
+              amLines.push(
+                "UA parity: " + (uaMatch ? "HTTP == JS (" + am.js_user_agent + ")" : "HTTP=" + (am.http_user_agent || "—") + " | JS=" + (am.js_user_agent || "—"))
+              );
+            }
+            if (am.http_accept_language || (am.js_languages && am.js_languages.length)) {
+              amLines.push(
+                "Locale: Accept-Language=" + (am.http_accept_language || "—") +
+                " · navigator.languages=[" + (am.js_languages || []).join(", ") + "]"
+              );
+            }
+            if (am.js_platform || am.sec_ch_ua_platform || am.timezone) {
+              amLines.push(
+                "Platform/TZ: JS=" + (am.js_platform || "—") +
+                (am.sec_ch_ua_platform ? " · Sec-CH-UA-Platform=" + am.sec_ch_ua_platform : "") +
+                (am.timezone ? " · TZ=" + am.timezone : "")
+              );
+            }
+            if (am.webgl_renderer) {
+              amLines.push("WebGL: " + (am.webgl_vendor ? am.webgl_vendor + " · " : "") + am.webgl_renderer);
+            }
+            if (am.error) {
+              amLines.push(am.error);
+            }
+            cohDrawer.append(
+              el("div", { class: "diag-box" }, [
+                el("div", { class: "inline", style: "margin-bottom:.25rem" }, [
+                  el("strong", {}, ["amiunique.org/fingerprint"]),
+                  amStatusBadge,
+                ]),
+                el("div", { class: "meta" }, [amLines.join(" — ")]),
+              ])
+            );
+          }
+
+          const findings = rep.audit_findings || [];
+          if (findings.length) {
+            const list = el("div", { style: "display:flex;flex-direction:column;gap:.25rem" });
+            for (const f of findings.slice(0, 8)) {
+              const sevCls = f.severity === "fatal" ? "badge bad" : f.severity === "warning" ? "badge warn" : "badge";
+              const rowBits = [
+                el("span", { class: sevCls }, [String(f.severity || "info").toUpperCase()]),
+                el("strong", { style: "font-size:.82rem" }, [f.title]),
+              ];
+              if (f.auto_fixable) {
+                rowBits.push(el("span", { class: "badge ok" }, ["AUTO-FIX"]));
+              }
+              rowBits.push(el("span", { class: "meta" }, [f.detail]));
+              list.append(el("div", { class: "inline" }, rowBits));
+            }
+            cohDrawer.append(list);
+          }
+        };
+        renderCoherenceDrawer();
+
+        const cohBtn = el("button", { class: "ghost sm", type: "button" }, [
+          cachedCoherence[p.id]
+            ? "Coherence " + Number(cachedCoherence[p.id].score).toFixed(0)
+            : "Coherence",
+        ]);
+        cohBtn.addEventListener("click", async () => {
+          cohDrawer.style.display = "flex";
+          openCoherenceDrawerId = p.id;
+          cohBtn.disabled = true;
+          cohBtn.textContent = "Auditing…";
+          const statusEl = document.getElementById("profile-status");
+          say(statusEl, "Running coherence + amiunique.org check on " + p.name + "…", false);
+          try {
+            const rep = await api("GET", "/profiles/" + encodeURIComponent(p.id) + "/coherence?amiunique=true");
+            cachedCoherence[p.id] = rep;
+            renderCoherenceDrawer();
+            cohBtn.textContent = "Coherence " + Number(rep.score).toFixed(0);
+            say(
+              statusEl,
+              p.name + ": " + Number(rep.score).toFixed(1) + "/100 (" + String(rep.band).toUpperCase() + ")" +
+              ((rep.auto_fixable_count || 0) > 0 ? " — " + rep.auto_fixable_count + " auto-fixable item(s) ready." : "."),
+              false,
+              true
+            );
+          } catch (e) {
+            say(statusEl, e.message, true);
+            cohBtn.textContent = "Coherence";
+          } finally {
+            cohBtn.disabled = false;
+          }
+        });
+
+        const agentBtn = el("button", { class: "ghost sm", type: "button" }, ["Run Agent"]);
+        agentBtn.addEventListener("click", () => {
+          document.getElementById("task-profile").value = p.id;
+          document.getElementById("task-prompt").focus();
+        });
+
+        const del = el("button", { class: "danger sm", type: "button" }, ["Delete"]);
+        del.addEventListener("click", async () => {
+          const isRunning = Boolean(cachedRunning[p.id]);
+          const ok = await confirmDestructive({
+            title: `Delete profile "${p.name}"?`,
+            message: isRunning
+              ? "This browser is currently running. It will be stopped first and its profile settings and local data will be permanently deleted."
+              : "This profile, its settings, and its local browser data will be permanently deleted. This cannot be undone.",
+            confirmLabel: "Delete profile",
+          });
+          if (!ok) return;
+          del.disabled = true;
+          try {
+            await api("DELETE", "/profiles/" + encodeURIComponent(p.id));
+            await refresh();
+          } catch (e) {
+            say(document.getElementById("profile-status"), e.message, true);
+            del.disabled = false;
+          }
+        });
+
+        row.append(launchBtn, cohBtn, agentBtn, cfgBtn, del);
+        host.append(row, cohDrawer, drawer);
+      }
+    }
+
+    function renderAgentConfig(cfg) {
+      cachedAgentConfig = cfg;
+      const host = document.getElementById("agent-endpoints");
+      host.textContent = "";
+      const endpoints = (cfg && cfg.endpoints) || [];
+      if (!endpoints.length) {
+        host.append(el("p", { class: "empty" }, ["No model endpoints saved yet. Add one below."]));
+        return;
+      }
+
+      for (const ep of endpoints) {
+        const isActive = cfg.active_endpoint_id === ep.id;
+        const badges = [document.createTextNode(ep.name)];
+        badges.push(el("span", { class: isActive ? "badge ok" : "badge" }, [isActive ? "ACTIVE" : "SAVED"]));
+        if (ep.has_api_key) badges.push(el("span", { class: "badge ok" }, ["KEY STORED"]));
+
+        const actions = [];
+        if (!isActive) {
+          const useBtn = el("button", { class: "ghost sm", type: "button" }, ["Use"]);
+          useBtn.addEventListener("click", async () => {
+            useBtn.disabled = true;
+            try {
+              const updated = await api("PUT", "/agent/config", { active_endpoint_id: ep.id });
+              renderAgentConfig(updated);
+              clearHealthDisplay();
+              say(document.getElementById("agent-config-status"), "Switched active endpoint to " + ep.name + ".", false, true);
+            } catch (e) {
+              say(document.getElementById("agent-config-status"), e.message, true);
+              useBtn.disabled = false;
+            }
+          });
+          actions.push(useBtn);
+        }
+
+        const editBtn = el("button", { class: "ghost sm", type: "button" }, ["Edit"]);
+        editBtn.addEventListener("click", () => {
+          editingEndpointId = ep.id;
+          document.getElementById("ep-name").value = ep.name;
+          document.getElementById("ep-model").value = ep.model;
+          document.getElementById("ep-base-url").value = ep.base_url;
+          document.getElementById("ep-api-key").value = "";
+          document.getElementById("endpoint-form-mode").textContent = "Editing: " + ep.name;
+          document.getElementById("ep-submit-btn").textContent = "Update endpoint";
+        });
+        actions.push(editBtn);
+
+        const delBtn = el("button", { class: "danger sm", type: "button" }, ["Delete"]);
+        if (endpoints.length <= 1) delBtn.disabled = true;
+        delBtn.addEventListener("click", async () => {
+          delBtn.disabled = true;
+          try {
+            const remaining = endpoints.filter((x) => x.id !== ep.id).map((x) => ({
+              id: x.id, name: x.name, base_url: x.base_url, model: x.model,
+            }));
+            const nextActive = isActive && remaining.length ? remaining[0].id : cfg.active_endpoint_id;
+            const updated = await api("PUT", "/agent/config", {
+              endpoints: remaining,
+              active_endpoint_id: nextActive,
+            });
+            renderAgentConfig(updated);
+            clearHealthDisplay();
+            say(document.getElementById("agent-config-status"), "Removed endpoint " + ep.name + ".", false);
+          } catch (e) {
+            say(document.getElementById("agent-config-status"), e.message, true);
+            delBtn.disabled = false;
+          }
+        });
+        actions.push(delBtn);
+
+        host.append(el("div", { class: "row" }, [
+          el("span", { class: "grow" }, [
+            el("div", { class: "name" }, badges),
+            el("div", { class: "meta" }, [ep.model + " · " + ep.base_url]),
+          ]),
+          ...actions,
+        ]));
+      }
+    }
+
+    function clearHealthDisplay() {
+      const badge = document.getElementById("agent-health-badge");
+      const detail = document.getElementById("agent-health-detail");
+      badge.style.display = "none";
+      detail.style.display = "none";
+      detail.textContent = "";
+    }
+
+    async function probeAgentHealth() {
+      const btn = document.getElementById("test-endpoint-btn");
+      const badge = document.getElementById("agent-health-badge");
+      const detail = document.getElementById("agent-health-detail");
+      const statusEl = document.getElementById("agent-config-status");
+      btn.disabled = true;
+      btn.textContent = "Testing…";
+      try {
+        const h = await api("GET", "/agent/config/health");
+        badge.style.display = "";
+        if (h.reachable) {
+          badge.className = "badge ok";
+          badge.textContent = "OK · " + h.latency_ms + " ms";
+          detail.style.display = "none";
+          detail.textContent = "";
+          say(statusEl, "Active endpoint reachable (" + h.model + " · HTTP " + h.status_code + " · " + h.latency_ms + " ms).", false, true);
+        } else {
+          badge.className = "badge bad";
+          badge.textContent = h.status_code ? "HTTP " + h.status_code : "UNREACHABLE";
+          detail.style.display = "";
+          detail.textContent = "";
+          detail.append(el("div", { class: "diag-box" }, [h.error || "Endpoint did not return a valid JSON response."]));
+          say(statusEl, "Health probe failed.", true);
+        }
       } catch (e) {
         say(statusEl, e.message, true);
-        launchBtn.disabled = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Test endpoint";
       }
-    });
-
-    const cfgBtn = el("button", { class: "ghost sm", type: "button" }, ["Configure"]);
-    cfgBtn.addEventListener("click", () => {
-      drawer.style.display = drawer.style.display === "none" ? "flex" : "none";
-    });
-
-    const agentBtn = el("button", { class: "ghost sm", type: "button" }, ["Run Agent"]);
-    agentBtn.addEventListener("click", () => {
-      document.getElementById("task-profile").value = p.id;
-      document.getElementById("task-prompt").focus();
-    });
-
-    const del = el("button", { class: "danger sm", type: "button" }, ["Delete"]);
-    del.addEventListener("click", async () => {
-      const isRunning = Boolean(cachedRunning[p.id]);
-      const ok = await confirmDestructive({
-        title: `Delete profile "${p.name}"?`,
-        message: isRunning
-          ? "This browser is currently running. It will be stopped first and its profile settings and local data will be permanently deleted."
-          : "This profile, its settings, and its local browser data will be permanently deleted. This cannot be undone.",
-        confirmLabel: "Delete profile",
-      });
-      if (!ok) return;
-      del.disabled = true;
-      try {
-        await api("DELETE", "/profiles/" + encodeURIComponent(p.id));
-        await refresh();
-      } catch (e) {
-        say(document.getElementById("profile-status"), e.message, true);
-        del.disabled = false;
-      }
-    });
-
-    row.append(launchBtn, agentBtn, cfgBtn, del);
-    host.append(row, drawer);
-  }
-}
-
-function renderAgentConfig(cfg) {
-  cachedAgentConfig = cfg;
-  const host = document.getElementById("agent-endpoints");
-  host.textContent = "";
-  const endpoints = (cfg && cfg.endpoints) || [];
-  if (!endpoints.length) {
-    host.append(el("p", { class: "empty" }, ["No model endpoints saved yet. Add one below."]));
-    return;
-  }
-
-  for (const ep of endpoints) {
-    const isActive = cfg.active_endpoint_id === ep.id;
-    const badges = [document.createTextNode(ep.name)];
-    badges.push(el("span", { class: isActive ? "badge ok" : "badge" }, [isActive ? "ACTIVE" : "SAVED"]));
-    if (ep.has_api_key) badges.push(el("span", { class: "badge ok" }, ["KEY STORED"]));
-
-    const actions = [];
-    if (!isActive) {
-      const useBtn = el("button", { class: "ghost sm", type: "button" }, ["Use"]);
-      useBtn.addEventListener("click", async () => {
-        useBtn.disabled = true;
-        try {
-          const updated = await api("PUT", "/agent/config", { active_endpoint_id: ep.id });
-          renderAgentConfig(updated);
-          clearHealthDisplay();
-          say(document.getElementById("agent-config-status"), "Switched active endpoint to " + ep.name + ".", false, true);
-        } catch (e) {
-          say(document.getElementById("agent-config-status"), e.message, true);
-          useBtn.disabled = false;
-        }
-      });
-      actions.push(useBtn);
     }
 
-    const editBtn = el("button", { class: "ghost sm", type: "button" }, ["Edit"]);
-    editBtn.addEventListener("click", () => {
-      editingEndpointId = ep.id;
-      document.getElementById("ep-name").value = ep.name;
-      document.getElementById("ep-model").value = ep.model;
-      document.getElementById("ep-base-url").value = ep.base_url;
-      document.getElementById("ep-api-key").value = "";
-      document.getElementById("endpoint-form-mode").textContent = "Editing: " + ep.name;
-      document.getElementById("ep-submit-btn").textContent = "Update endpoint";
-    });
-    actions.push(editBtn);
+    function taskStateBadgeClass(state) {
+      if (state === "done") return "badge ok";
+      if (state === "failed" || state === "cancelled" || state === "detached") return "badge bad";
+      if (state === "awaiting_human") return "badge warn";
+      return "badge accent";
+    }
 
-    const delBtn = el("button", { class: "danger sm", type: "button" }, ["Delete"]);
-    if (endpoints.length <= 1) delBtn.disabled = true;
-    delBtn.addEventListener("click", async () => {
-      delBtn.disabled = true;
+    function appendSseLine(kind, detailText) {
+      const log = document.getElementById("sse-log");
+      log.append(el("div", { class: "log-line" }, [
+        el("span", { class: "ev-kind" }, [kind]),
+        el("span", { class: "ev-detail" }, [detailText]),
+      ]));
+      log.scrollTop = log.scrollHeight;
+    }
+
+    function stopSseStream() {
+      if (activeSseAbort) {
+        activeSseAbort.abort();
+        activeSseAbort = null;
+      }
+    }
+
+    async function watchTaskSse(taskId) {
+      stopSseStream();
+      const panel = document.getElementById("sse-live-panel");
+      const log = document.getElementById("sse-log");
+      const badge = document.getElementById("sse-state-badge");
+      const label = document.getElementById("sse-task-label");
+      panel.style.display = "";
+      log.textContent = "";
+      badge.className = "badge accent";
+      badge.textContent = "STREAMING";
+      label.textContent = "SSE · /tasks/" + taskId.slice(0, 12) + "…/events";
+
+      const controller = new AbortController();
+      activeSseAbort = controller;
       try {
-        const remaining = endpoints.filter((x) => x.id !== ep.id).map((x) => ({
+        const res = await fetch("/tasks/" + encodeURIComponent(taskId) + "/events", {
+          method: "GET",
+          headers: { Authorization: "Bearer " + sessionToken, Accept: "text/event-stream" },
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) {
+          appendSseLine("error", "Could not open SSE stream (HTTP " + res.status + ").");
+          return;
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let eventName = "message";
+        let dataLines = [];
+
+        const flushEvent = () => {
+          if (!dataLines.length) return;
+          const raw = dataLines.join("\n");
+          dataLines = [];
+          let parsed = null;
+          try { parsed = JSON.parse(raw); } catch (_) { /* plain */ }
+          if (eventName === "task_snapshot" && parsed) {
+            badge.className = taskStateBadgeClass(parsed.state);
+            badge.textContent = String(parsed.state || "").toUpperCase();
+            appendSseLine("snapshot", "state=" + parsed.state + " (" + ((parsed.steps || []).length) + " steps)");
+          } else if (eventName === "step_replay" && parsed) {
+            const act = parsed.action && parsed.action.action ? parsed.action.action : "step";
+            appendSseLine("replay #" + parsed.index, act + " → " + (parsed.outcome || ""));
+          } else if (parsed && parsed.kind) {
+            badge.className = taskStateBadgeClass(parsed.state);
+            badge.textContent = String(parsed.state || "").toUpperCase();
+            const prefix = parsed.step_index !== undefined && parsed.step_index !== null
+              ? parsed.kind + " #" + parsed.step_index
+              : parsed.kind;
+            appendSseLine(prefix, parsed.detail || parsed.state);
+            if (parsed.kind === "task_finished" || parsed.kind === "gate_requested") {
+              refreshTasksOnly();
+            }
+          }
+          eventName = "message";
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let idx;
+          while ((idx = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, idx).replace(/\r$/, "");
+            buffer = buffer.slice(idx + 1);
+            if (line === "") {
+              flushEvent();
+            } else if (line.startsWith("event:")) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              dataLines.push(line.slice(5).trimStart());
+            }
+          }
+        }
+        flushEvent();
+        await refreshTasksOnly();
+      } catch (e) {
+        if (e.name !== "AbortError") {
+          appendSseLine("stream_error", e.message);
+        }
+      }
+    }
+
+    function renderTasks(tasks) {
+      document.getElementById("tasks-count").textContent = String(tasks.length);
+      const host = document.getElementById("tasks-list");
+      host.textContent = "";
+      if (!tasks.length) {
+        host.append(el("p", { class: "empty" }, ["No agent tasks yet. Compose one above to stream live steps."]));
+        return;
+      }
+
+      for (const t of tasks.slice(0, 12)) {
+        const profile = cachedProfiles.find((p) => p.id === t.profile_id);
+        const isLive = ["queued", "launching", "running", "awaiting_human", "verifying"].includes(t.state);
+        const titleChildren = [
+          document.createTextNode(profile ? profile.name : t.profile_id.slice(0, 8) + "…"),
+          el("span", { class: taskStateBadgeClass(t.state) }, [String(t.state).toUpperCase()]),
+          el("span", { class: "badge" }, [(t.steps || []).length + " step" + ((t.steps || []).length === 1 ? "" : "s")]),
+        ];
+        if (t.workspace && t.workspace.milestones && t.workspace.milestones.length) {
+          const doneMs = t.workspace.milestones.filter((m) => m.done).length;
+          titleChildren.push(el("span", { class: "badge accent" }, [doneMs + "/" + t.workspace.milestones.length + " milestones"]));
+        }
+        const metaNodes = [
+          el("div", { class: "name" }, titleChildren),
+          el("div", { class: "meta" }, [t.task]),
+        ];
+        if (t.error) {
+          metaNodes.push(el("div", { class: "diag-box", style: "margin-top:.35rem" }, [t.error]));
+        } else if (t.result) {
+          metaNodes.push(el("div", { class: "result-box", style: "margin-top:.35rem" }, [t.result]));
+        }
+
+        const buttons = [];
+        const watchBtn = el("button", { class: "ghost sm", type: "button" }, ["Watch SSE"]);
+        watchBtn.addEventListener("click", () => watchTaskSse(t.id));
+        buttons.push(watchBtn);
+
+        if (isLive && t.state !== "awaiting_human") {
+          const yieldBtn = el("button", { class: "ghost sm", type: "button" }, ["Take Over"]);
+          yieldBtn.addEventListener("click", async () => {
+            yieldBtn.disabled = true;
+            try {
+              await api("POST", "/tasks/" + encodeURIComponent(t.id) + "/yield", { reason: "Operator took over from Web Panel" });
+              await refreshTasksOnly();
+            } catch (e) {
+              say(document.getElementById("task-status"), e.message, true);
+              yieldBtn.disabled = false;
+            }
+          });
+          buttons.push(yieldBtn);
+        }
+
+        if (t.state === "awaiting_human") {
+          const resumeBtn = el("button", { class: "sm", type: "button" }, ["Resume"]);
+          resumeBtn.addEventListener("click", async () => {
+            resumeBtn.disabled = true;
+            try {
+              await api("POST", "/tasks/" + encodeURIComponent(t.id) + "/resume", {});
+              await refreshTasksOnly();
+              watchTaskSse(t.id);
+            } catch (e) {
+              say(document.getElementById("task-status"), e.message, true);
+              resumeBtn.disabled = false;
+            }
+          });
+          buttons.push(resumeBtn);
+        }
+
+        if (isLive) {
+          const cancelBtn = el("button", { class: "danger sm", type: "button" }, ["Cancel"]);
+          cancelBtn.addEventListener("click", async () => {
+            cancelBtn.disabled = true;
+            try {
+              await api("POST", "/tasks/" + encodeURIComponent(t.id) + "/cancel");
+              await refreshTasksOnly();
+            } catch (e) {
+              say(document.getElementById("task-status"), e.message, true);
+              cancelBtn.disabled = false;
+            }
+          });
+          buttons.push(cancelBtn);
+        }
+
+        host.append(el("div", { class: "row" }, [
+          el("span", { class: "grow" }, metaNodes),
+          ...buttons,
+        ]));
+      }
+    }
+
+    function renderProxies(proxies) {
+      cachedProxies = proxies;
+      document.getElementById("proxies-count").textContent = String(proxies.length);
+      const host = document.getElementById("proxies");
+      host.textContent = "";
+      if (!proxies.length) {
+        host.append(el("p", { class: "empty" }, ["No proxies yet. Add one below to route a profile through it."]));
+        return;
+      }
+      for (const p of proxies) {
+        const auth = p.has_credentials ? " · auth" : "";
+        const testBtn = el("button", { class: "ghost sm", type: "button" }, ["Test"]);
+        testBtn.addEventListener("click", async () => {
+          testBtn.disabled = true;
+          say(document.getElementById("proxy-status"), `Testing ${p.name} (auth, tunnel & exit IP)…`, false);
+          try {
+            const res = await api("POST", "/proxies/" + encodeURIComponent(p.id) + "/test");
+            say(document.getElementById("proxy-status"), `${p.name}: ${res.message}`, !res.ok);
+          } catch (e) {
+            say(document.getElementById("proxy-status"), `${p.name}: ${e.message}`, true);
+          } finally {
+            testBtn.disabled = false;
+          }
+        });
+        const del = el("button", { class: "danger sm", type: "button" }, ["Delete"]);
+        del.addEventListener("click", async () => {
+          const ok = await confirmDestructive({
+            title: `Delete proxy "${p.name}"?`,
+            message: `Remove ${p.kind}://${p.host}:${p.port}${p.has_credentials ? " and its stored credentials" : ""}? Profiles referencing this proxy must be detached first. This cannot be undone.`,
+            confirmLabel: "Delete proxy",
+          });
+          if (!ok) return;
+          del.disabled = true;
+          try {
+            await api("DELETE", "/proxies/" + encodeURIComponent(p.id));
+            await refresh();
+          } catch (e) {
+            say(document.getElementById("proxy-status"), e.message, true);
+            del.disabled = false;
+          }
+        });
+        host.append(el("div", { class: "row" }, [
+          el("span", { class: "grow" }, [
+            el("div", { class: "name" }, [p.name]),
+            el("div", { class: "meta" }, [p.kind + "://" + p.host + ":" + p.port + auth]),
+          ]),
+          testBtn,
+          del,
+        ]));
+      }
+    }
+
+    function renderSkins() {
+      const host = document.getElementById("skins");
+      const skin = currentSkin();
+      host.textContent = "";
+      for (const field of SKIN_FIELDS) {
+        const values = field === "accent" ? ACCENTS
+          : field === "theme" ? ["light", "dark", "auto"]
+            : field === "radius" ? ["sharp", "rounded", "pill"]
+              : ["compact", "comfortable"];
+        for (const value of values) {
+          const b = el("button", { class: "skin-pick", type: "button", "data-field": field }, []);
+          b.setAttribute("aria-pressed", String(skin[field] === value));
+          if (field === "accent") {
+            const sw = el("span", { class: "swatch" });
+            sw.style.background = ACCENT_HEX[value];
+            b.append(sw);
+          }
+          b.append(document.createTextNode(value));
+          b.addEventListener("click", async () => {
+            for (const other of host.querySelectorAll('button[data-field="' + field + '"]')) {
+              other.setAttribute("aria-pressed", "false");
+            }
+            b.setAttribute("aria-pressed", "true");
+            skin[field] = value;
+            const body = {};
+            for (const f of SKIN_FIELDS) body[f] = skin[f];
+            try {
+              await api("PUT", "/appearance", body);
+              location.reload();
+            } catch (e) {
+              say(document.getElementById("skin-status"), e.message, true);
+            }
+          });
+          host.append(b);
+        }
+      }
+    }
+
+    async function refreshTasksOnly() {
+      try {
+        const tasks = await api("GET", "/tasks");
+        renderTasks(tasks || []);
+      } catch (_) { /* ignore transient poll errors */ }
+    }
+
+    // Shows a load failure in place of a list, with a Retry button, and announces it.
+    function renderLoadError(hostId, what, err, statusId) {
+      const host = document.getElementById(hostId);
+      host.textContent = "";
+      const retry = el("button", { type: "button", class: "ghost sm" }, ["Retry"]);
+      retry.addEventListener("click", () => { refresh(); });
+      host.append(el("p", { class: "load-error" }, [
+        "Couldn't load " + what + ": " + ((err && err.message) || "unknown error") + ".",
+        retry,
+      ]));
+      say(document.getElementById(statusId), "Couldn't load " + what + ". Check the Hollow server is running, then retry.", true);
+    }
+
+    function renderPlaybooksAndVault(playbooks, secrets) {
+      document.getElementById("playbooks-count").textContent = String((playbooks || []).length);
+      const vaultHost = document.getElementById("vault-chips");
+      vaultHost.textContent = "";
+      for (const s of (secrets || [])) {
+        const chip = el("button", { type: "button", class: "ghost sm" }, ["@vault:" + s.alias]);
+        chip.title = s.primary_origin || "";
+        chip.addEventListener("click", () => {
+          const prompt = document.getElementById("task-prompt");
+          prompt.value = (prompt.value ? prompt.value.trimEnd() + " " : "") + "@vault:" + s.alias + " ";
+          prompt.focus();
+        });
+        vaultHost.append(chip);
+      }
+      const host = document.getElementById("playbooks-list");
+      host.textContent = "";
+      if (!playbooks || !playbooks.length) {
+        host.append(el("p", { class: "empty" }, ["No saved playbooks yet. Record one with ⌘K inside a launched profile."]));
+        return;
+      }
+      for (const pb of playbooks) {
+        const heals = (pb.pending_heals || []).length;
+        const badges = [
+          document.createTextNode(pb.name),
+          el("span", { class: "badge" }, ["v" + pb.version]),
+          el("span", { class: "badge accent" }, [((pb.steps || []).length) + " steps"]),
+        ];
+        if (heals) badges.push(el("span", { class: "badge warn" }, [heals + " quarantined heal(s)"]));
+        const actions = [];
+        if (heals) {
+          const promoteBtn = el("button", { type: "button", class: "ghost sm" }, ["Promote heals"]);
+          promoteBtn.addEventListener("click", async () => {
+            promoteBtn.disabled = true;
+            try {
+              await api("POST", "/playbooks/" + encodeURIComponent(pb.id) + "/promote-heals", { heal_ids: [] });
+              await refresh();
+            } catch (e) {
+              say(document.getElementById("task-status"), e.message, true);
+              promoteBtn.disabled = false;
+            }
+          });
+          actions.push(promoteBtn);
+        }
+        const runBtn = el("button", { type: "button", class: "sm" }, ["Run on target profile"]);
+        runBtn.addEventListener("click", async () => {
+          const profileId = document.getElementById("task-profile").value;
+          if (!profileId) return;
+          runBtn.disabled = true;
+          try {
+            const out = await api("POST", "/profiles/" + encodeURIComponent(profileId) + "/playbooks/" + encodeURIComponent(pb.id) + "/run", { params: {} });
+            say(document.getElementById("task-status"), out.passed ? "Playbook " + pb.name + " completed." : (out.error || "Playbook failed."), !out.passed, Boolean(out.passed));
+          } catch (e) {
+            say(document.getElementById("task-status"), e.message, true);
+          } finally {
+            runBtn.disabled = false;
+          }
+        });
+        actions.push(runBtn);
+        host.append(el("div", { class: "row" }, [
+          el("span", { class: "grow" }, [
+            el("div", { class: "name" }, badges),
+            el("div", { class: "meta" }, [pb.description || pb.id]),
+          ]),
+          ...actions,
+        ]));
+      }
+    }
+
+    function renderCloudVault(st) {
+      const badge = document.getElementById("cloud-vault-badge");
+      const host = document.getElementById("cloud-vault-summary");
+      const pushBtn = document.getElementById("cloud-push-btn");
+      const pullBtn = document.getElementById("cloud-pull-btn");
+      host.textContent = "";
+      if (!st || !st.configured) {
+        badge.className = "badge";
+        badge.textContent = "LOCAL-ONLY";
+        pushBtn.disabled = true;
+        pullBtn.disabled = true;
+        host.append(el("p", { class: "empty" }, ["Zero-Knowledge Cloud Vault is optional and not yet configured. Open Hollow.app → Cloud Vault to initialize your hlw-vk Secret Key and storage destination (Hollow Cloud, S3/R2, or Encrypted Folder)."]));
+        return;
+      }
+      badge.className = st.enabled ? "badge ok" : "badge warn";
+      badge.textContent = st.enabled ? ("E2EE · REV #" + st.last_revision) : "PAUSED";
+      pushBtn.disabled = false;
+      pullBtn.disabled = false;
+      host.append(
+        el("div", { class: "meta" }, [
+          "Tenant: " + st.tenant_id + " · Provider: " + st.provider + " · Device: " + st.device_name + (st.last_synced_at ? (" · Last sync: " + st.last_synced_at) : ""),
+        ])
+      );
+    }
+
+    function renderMemoryBank(bank) {
+      const badge = document.getElementById("memory-bank-badge");
+      const host = document.getElementById("memory-bank-summary");
+      host.textContent = "";
+      if (!bank || !bank.stats) {
+        badge.textContent = "0 MEMORIES";
+        host.append(el("p", { class: "empty" }, ["Memory bank unavailable."]));
+        return;
+      }
+      const st = bank.stats;
+      const env = bank.env || {};
+      badge.textContent = st.total_memories + " MEM · +" + Math.round(st.estimated_speedup_pct || 0) + "% SPEED";
+      host.append(el("div", { class: "meta", style: "margin-bottom:.5rem" }, [
+        "Account Env: " + (env.account_id || "local-default") + " · Provider: " + (env.provider || "encrypted_cloud_folder") +
+        " · Recalls: " + st.total_recalls + " · Fast Paths: " + st.fast_paths_count + " · Rev #" + (env.last_revision || 0)
+      ]));
+      const items = (bank.memories || []).slice(0, 6);
+      for (const m of items) {
+        host.append(el("div", { class: "row" }, [
+          el("span", { class: "grow" }, [
+            el("div", { class: "name" }, [
+              m.title,
+              el("span", { class: "badge accent" }, [m.kind]),
+              el("span", { class: "badge" }, [m.origin]),
+              el("span", { class: "badge ok" }, ["called " + m.recall_count + "x"]),
+            ]),
+            el("div", { class: "meta" }, [m.content]),
+          ]),
+        ]));
+      }
+    }
+
+    async function refreshMirrorViewport() {
+      const sel = document.getElementById("task-profile");
+      const profileId = sel && sel.value;
+      if (!profileId) return;
+      try {
+        const m = await api("GET", "/profiles/" + encodeURIComponent(profileId) + "/agent-mirror");
+        const badge = document.getElementById("mirror-state-badge");
+        const urlLabel = document.getElementById("mirror-url-label");
+        const img = document.getElementById("mirror-img");
+        const empty = document.getElementById("mirror-empty");
+        const ret = document.getElementById("mirror-reticle");
+        const hud = document.getElementById("mirror-thought-hud");
+        badge.textContent = m.active_task_id ? "MANOEUVRING" : (m.browser_running ? "MIRROR LIVE" : "STANDBY");
+        badge.className = m.browser_running ? "badge ok" : "badge";
+        urlLabel.textContent = m.url || "about:blank";
+        if (m.frame_data_url) {
+          img.src = m.frame_data_url;
+          img.style.display = "block";
+          empty.style.display = "none";
+        } else {
+          img.style.display = "none";
+          empty.style.display = "";
+        }
+        if (m.focus_reticle && m.viewport_width > 0 && m.viewport_height > 0) {
+          const r = m.focus_reticle;
+          ret.style.display = "block";
+          ret.style.left = ((r.x / m.viewport_width) * 100).toFixed(2) + "%";
+          ret.style.top = ((r.y / m.viewport_height) * 100).toFixed(2) + "%";
+          ret.style.width = Math.max((r.width / m.viewport_width) * 100, 3).toFixed(2) + "%";
+          ret.style.height = Math.max((r.height / m.viewport_height) * 100, 3).toFixed(2) + "%";
+        } else {
+          ret.style.display = "none";
+        }
+        hud.textContent = m.active_action_label
+          ? (m.active_action_label + (m.active_thought ? " — " + m.active_thought : ""))
+          : "";
+      } catch (_) { /* ignore when profile unselected */ }
+    }
+
+    async function refresh() {
+      for (const id of ["profiles", "proxies"]) document.getElementById(id).setAttribute("aria-busy", "true");
+      const [profilesRes, proxiesRes, runningList, agentCfg, tasks, playbooks, secrets, cloudSt, memoryBank] = await Promise.all([
+        api("GET", "/profiles").then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
+        api("GET", "/proxies").then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
+        api("GET", "/running").catch(() => ({})),
+        api("GET", "/agent/config").catch(() => null),
+        api("GET", "/tasks").catch(() => []),
+        api("GET", "/playbooks").catch(() => []),
+        api("GET", "/vault/secrets").catch(() => []),
+        api("GET", "/cloud-sync/status").catch(() => null),
+        api("GET", "/agent/memory").catch(() => null),
+      ]);
+      for (const id of ["profiles", "proxies"]) document.getElementById(id).removeAttribute("aria-busy");
+      cachedRunning = {};
+      if (Array.isArray(runningList)) {
+        for (const r of runningList) {
+          if (r && r.profile_id) cachedRunning[r.profile_id] = r.debug_port;
+        }
+      } else if (runningList && typeof runningList === "object") {
+        for (const [pid, port] of Object.entries(runningList)) {
+          if (pid && port != null) cachedRunning[pid] = port;
+        }
+      }
+      if (proxiesRes.ok) renderProxies(proxiesRes.v || []);
+      else renderLoadError("proxies", "proxies", proxiesRes.e, "proxy-status");
+      if (profilesRes.ok) renderProfiles(profilesRes.v || []);
+      else renderLoadError("profiles", "profiles", profilesRes.e, "profile-status");
+      if (agentCfg) renderAgentConfig(agentCfg);
+      renderTasks(tasks || []);
+      renderPlaybooksAndVault(playbooks || [], secrets || []);
+      renderMemoryBank(memoryBank);
+      renderCloudVault(cloudSt);
+      await refreshMirrorViewport();
+      if (!profilesRes.ok && !proxiesRes.ok && profilesRes.e && profilesRes.e.message === "Authentication failed.") {
+        throw profilesRes.e;
+      }
+    }
+
+    const newProfileBp = document.getElementById("new-profile-blueprint");
+    const newProfileUa = document.getElementById("new-profile-ua");
+    populateBlueprintSelect(newProfileBp);
+    newProfileBp.addEventListener("change", () => {
+      const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === newProfileBp.value);
+      newProfileUa.value = (bp && bp.settings && bp.settings.user_agent) || "";
+    });
+
+    document.getElementById("new-profile").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      const status = document.getElementById("profile-status");
+      say(status, "Creating…", false);
+      try {
+        const name = form.name.value.trim();
+        const ua = (form.user_agent.value || "").trim();
+        const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === newProfileBp.value);
+        const payload = { name };
+        if (bp && bp.settings) {
+          payload.settings = Object.assign({}, bp.settings, ua ? { user_agent: ua } : {});
+          if (bp.settings.screen_width && bp.settings.screen_height) {
+            payload.geometry = {
+              max_width: bp.settings.screen_width,
+              max_height: bp.settings.screen_height,
+            };
+          }
+        } else if (ua) {
+          payload.settings = { user_agent: ua };
+        }
+        await api("POST", "/profiles", payload);
+        form.reset();
+        say(status, "Created profile " + name + ".", false, true);
+        await refresh();
+      } catch (err) {
+        say(status, err.message, true);
+      }
+    });
+
+    document.getElementById("endpoint-reset-btn").addEventListener("click", () => {
+      editingEndpointId = null;
+      document.getElementById("agent-endpoint-form").reset();
+      document.getElementById("endpoint-form-mode").textContent = "New endpoint";
+      document.getElementById("ep-submit-btn").textContent = "Save endpoint";
+    });
+
+    document.getElementById("agent-endpoint-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const status = document.getElementById("agent-config-status");
+      const name = f.name.value.trim();
+      const model = f.model.value.trim();
+      const baseUrl = f.base_url.value.trim();
+      const apiKey = f.api_key.value.trim();
+      if (!name || !model || !baseUrl) {
+        say(status, "Name, model, and base URL are required.", true);
+        return;
+      }
+      say(status, "Saving endpoint…", false);
+      try {
+        const existing = ((cachedAgentConfig && cachedAgentConfig.endpoints) || []).map((x) => ({
           id: x.id, name: x.name, base_url: x.base_url, model: x.model,
         }));
-        const nextActive = isActive && remaining.length ? remaining[0].id : cfg.active_endpoint_id;
+        let activeId = editingEndpointId;
+        if (editingEndpointId) {
+          const idx = existing.findIndex((x) => x.id === editingEndpointId);
+          if (idx >= 0) {
+            existing[idx] = {
+              id: editingEndpointId, name, base_url: baseUrl, model,
+              ...(apiKey ? { api_key: apiKey } : {}),
+            };
+          }
+        } else {
+          activeId = "ep-" + Date.now();
+          existing.push({
+            id: activeId, name, base_url: baseUrl, model,
+            ...(apiKey ? { api_key: apiKey } : {}),
+          });
+        }
         const updated = await api("PUT", "/agent/config", {
-          endpoints: remaining,
-          active_endpoint_id: nextActive,
+          endpoints: existing,
+          active_endpoint_id: activeId,
         });
         renderAgentConfig(updated);
         clearHealthDisplay();
-        say(document.getElementById("agent-config-status"), "Removed endpoint " + ep.name + ".", false);
-      } catch (e) {
-        say(document.getElementById("agent-config-status"), e.message, true);
-        delBtn.disabled = false;
+        editingEndpointId = null;
+        f.reset();
+        document.getElementById("endpoint-form-mode").textContent = "New endpoint";
+        document.getElementById("ep-submit-btn").textContent = "Save endpoint";
+        say(status, "Saved endpoint " + name + ".", false, true);
+      } catch (err) {
+        say(status, err.message, true);
       }
     });
-    actions.push(delBtn);
 
-    host.append(el("div", { class: "row" }, [
-      el("span", { class: "grow" }, [
-        el("div", { class: "name" }, badges),
-        el("div", { class: "meta" }, [ep.model + " · " + ep.base_url]),
-      ]),
-      ...actions,
-    ]));
-  }
-}
-
-function clearHealthDisplay() {
-  const badge = document.getElementById("agent-health-badge");
-  const detail = document.getElementById("agent-health-detail");
-  badge.style.display = "none";
-  detail.style.display = "none";
-  detail.textContent = "";
-}
-
-async function probeAgentHealth() {
-  const btn = document.getElementById("test-endpoint-btn");
-  const badge = document.getElementById("agent-health-badge");
-  const detail = document.getElementById("agent-health-detail");
-  const statusEl = document.getElementById("agent-config-status");
-  btn.disabled = true;
-  btn.textContent = "Testing…";
-  try {
-    const h = await api("GET", "/agent/config/health");
-    badge.style.display = "";
-    if (h.reachable) {
-      badge.className = "badge ok";
-      badge.textContent = "OK · " + h.latency_ms + " ms";
-      detail.style.display = "none";
-      detail.textContent = "";
-      say(statusEl, "Active endpoint reachable (" + h.model + " · HTTP " + h.status_code + " · " + h.latency_ms + " ms).", false, true);
-    } else {
-      badge.className = "badge bad";
-      badge.textContent = h.status_code ? "HTTP " + h.status_code : "UNREACHABLE";
-      detail.style.display = "";
-      detail.textContent = "";
-      detail.append(el("div", { class: "diag-box" }, [h.error || "Endpoint did not return a valid JSON response."]));
-      say(statusEl, "Health probe failed.", true);
-    }
-  } catch (e) {
-    say(statusEl, e.message, true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "Test endpoint";
-  }
-}
-
-function taskStateBadgeClass(state) {
-  if (state === "done") return "badge ok";
-  if (state === "failed" || state === "cancelled" || state === "detached") return "badge bad";
-  if (state === "awaiting_human") return "badge warn";
-  return "badge accent";
-}
-
-function appendSseLine(kind, detailText) {
-  const log = document.getElementById("sse-log");
-  log.append(el("div", { class: "log-line" }, [
-    el("span", { class: "ev-kind" }, [kind]),
-    el("span", { class: "ev-detail" }, [detailText]),
-  ]));
-  log.scrollTop = log.scrollHeight;
-}
-
-function stopSseStream() {
-  if (activeSseAbort) {
-    activeSseAbort.abort();
-    activeSseAbort = null;
-  }
-}
-
-async function watchTaskSse(taskId) {
-  stopSseStream();
-  const panel = document.getElementById("sse-live-panel");
-  const log = document.getElementById("sse-log");
-  const badge = document.getElementById("sse-state-badge");
-  const label = document.getElementById("sse-task-label");
-  panel.style.display = "";
-  log.textContent = "";
-  badge.className = "badge accent";
-  badge.textContent = "STREAMING";
-  label.textContent = "SSE · /tasks/" + taskId.slice(0, 12) + "…/events";
-
-  const controller = new AbortController();
-  activeSseAbort = controller;
-  try {
-    const res = await fetch("/tasks/" + encodeURIComponent(taskId) + "/events", {
-      method: "GET",
-      headers: { Authorization: "Bearer " + sessionToken, Accept: "text/event-stream" },
-      signal: controller.signal,
-    });
-    if (!res.ok || !res.body) {
-      appendSseLine("error", "Could not open SSE stream (HTTP " + res.status + ").");
-      return;
-    }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let eventName = "message";
-    let dataLines = [];
-
-    const flushEvent = () => {
-      if (!dataLines.length) return;
-      const raw = dataLines.join("\n");
-      dataLines = [];
-      let parsed = null;
-      try { parsed = JSON.parse(raw); } catch (_) { /* plain */ }
-      if (eventName === "task_snapshot" && parsed) {
-        badge.className = taskStateBadgeClass(parsed.state);
-        badge.textContent = String(parsed.state || "").toUpperCase();
-        appendSseLine("snapshot", "state=" + parsed.state + " (" + ((parsed.steps || []).length) + " steps)");
-      } else if (eventName === "step_replay" && parsed) {
-        const act = parsed.action && parsed.action.action ? parsed.action.action : "step";
-        appendSseLine("replay #" + parsed.index, act + " → " + (parsed.outcome || ""));
-      } else if (parsed && parsed.kind) {
-        badge.className = taskStateBadgeClass(parsed.state);
-        badge.textContent = String(parsed.state || "").toUpperCase();
-        const prefix = parsed.step_index !== undefined && parsed.step_index !== null
-          ? parsed.kind + " #" + parsed.step_index
-          : parsed.kind;
-        appendSseLine(prefix, parsed.detail || parsed.state);
-        if (parsed.kind === "task_finished" || parsed.kind === "gate_requested") {
-          refreshTasksOnly();
-        }
-      }
-      eventName = "message";
-    };
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let idx;
-      while ((idx = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, idx).replace(/\r$/, "");
-        buffer = buffer.slice(idx + 1);
-        if (line === "") {
-          flushEvent();
-        } else if (line.startsWith("event:")) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith("data:")) {
-          dataLines.push(line.slice(5).trimStart());
-        }
-      }
-    }
-    flushEvent();
-    await refreshTasksOnly();
-  } catch (e) {
-    if (e.name !== "AbortError") {
-      appendSseLine("stream_error", e.message);
-    }
-  }
-}
-
-function renderTasks(tasks) {
-  document.getElementById("tasks-count").textContent = String(tasks.length);
-  const host = document.getElementById("tasks-list");
-  host.textContent = "";
-  if (!tasks.length) {
-    host.append(el("p", { class: "empty" }, ["No agent tasks yet. Compose one above to stream live steps."]));
-    return;
-  }
-
-  for (const t of tasks.slice(0, 12)) {
-    const profile = cachedProfiles.find((p) => p.id === t.profile_id);
-    const isLive = ["queued", "launching", "running", "awaiting_human", "verifying"].includes(t.state);
-    const metaNodes = [
-      el("div", { class: "name" }, [
-        document.createTextNode(profile ? profile.name : t.profile_id.slice(0, 8) + "…"),
-        el("span", { class: taskStateBadgeClass(t.state) }, [String(t.state).toUpperCase()]),
-        el("span", { class: "badge" }, [(t.steps || []).length + " step" + ((t.steps || []).length === 1 ? "" : "s")]),
-      ]),
-      el("div", { class: "meta" }, [t.task]),
-    ];
-    if (t.error) {
-      metaNodes.push(el("div", { class: "diag-box", style: "margin-top:.35rem" }, [t.error]));
-    } else if (t.result) {
-      metaNodes.push(el("div", { class: "result-box", style: "margin-top:.35rem" }, [t.result]));
-    }
-
-    const buttons = [];
-    const watchBtn = el("button", { class: "ghost sm", type: "button" }, ["Watch SSE"]);
-    watchBtn.addEventListener("click", () => watchTaskSse(t.id));
-    buttons.push(watchBtn);
-
-    if (t.state === "awaiting_human") {
-      const resumeBtn = el("button", { class: "sm", type: "button" }, ["Resume"]);
-      resumeBtn.addEventListener("click", async () => {
-        resumeBtn.disabled = true;
-        try {
-          await api("POST", "/tasks/" + encodeURIComponent(t.id) + "/resume", {});
-          await refreshTasksOnly();
-          watchTaskSse(t.id);
-        } catch (e) {
-          say(document.getElementById("task-status"), e.message, true);
-          resumeBtn.disabled = false;
-        }
-      });
-      buttons.push(resumeBtn);
-    }
-
-    if (isLive) {
-      const cancelBtn = el("button", { class: "danger sm", type: "button" }, ["Cancel"]);
-      cancelBtn.addEventListener("click", async () => {
-        cancelBtn.disabled = true;
-        try {
-          await api("POST", "/tasks/" + encodeURIComponent(t.id) + "/cancel");
-          await refreshTasksOnly();
-        } catch (e) {
-          say(document.getElementById("task-status"), e.message, true);
-          cancelBtn.disabled = false;
-        }
-      });
-      buttons.push(cancelBtn);
-    }
-
-    host.append(el("div", { class: "row" }, [
-      el("span", { class: "grow" }, metaNodes),
-      ...buttons,
-    ]));
-  }
-}
-
-function renderProxies(proxies) {
-  cachedProxies = proxies;
-  document.getElementById("proxies-count").textContent = String(proxies.length);
-  const host = document.getElementById("proxies");
-  host.textContent = "";
-  if (!proxies.length) {
-    host.append(el("p", { class: "empty" }, ["No proxies yet. Add one below to route a profile through it."]));
-    return;
-  }
-  for (const p of proxies) {
-    const auth = p.has_credentials ? " · auth" : "";
-    const testBtn = el("button", { class: "ghost sm", type: "button" }, ["Test"]);
-    testBtn.addEventListener("click", async () => {
-      testBtn.disabled = true;
-      say(document.getElementById("proxy-status"), `Testing ${p.name} (auth, tunnel & exit IP)…`, false);
+    document.getElementById("test-endpoint-btn").addEventListener("click", probeAgentHealth);
+    document.getElementById("mirror-refresh-btn").addEventListener("click", refreshMirrorViewport);
+    document.getElementById("memory-sync-btn").addEventListener("click", async () => {
+      const btn = document.getElementById("memory-sync-btn");
+      const st = document.getElementById("memory-bank-status");
+      btn.disabled = true;
+      say(st, "Syncing encrypted Memory Cloud…", false);
       try {
-        const res = await api("POST", "/proxies/" + encodeURIComponent(p.id) + "/test");
-        say(document.getElementById("proxy-status"), `${p.name}: ${res.message}`, !res.ok);
-      } catch (e) {
-        say(document.getElementById("proxy-status"), `${p.name}: ${e.message}`, true);
-      } finally {
-        testBtn.disabled = false;
-      }
-    });
-    const del = el("button", { class: "danger sm", type: "button" }, ["Delete"]);
-    del.addEventListener("click", async () => {
-      const ok = await confirmDestructive({
-        title: `Delete proxy "${p.name}"?`,
-        message: `Remove ${p.kind}://${p.host}:${p.port}${p.has_credentials ? " and its stored credentials" : ""}? Profiles referencing this proxy must be detached first. This cannot be undone.`,
-        confirmLabel: "Delete proxy",
-      });
-      if (!ok) return;
-      del.disabled = true;
-      try {
-        await api("DELETE", "/proxies/" + encodeURIComponent(p.id));
+        const res = await api("POST", "/agent/memory/sync");
+        say(st, "Synced account " + res.account_id + " rev #" + res.revision + " (" + res.total_memories + " memories · " + res.encrypted_bytes + " B).", false, true);
         await refresh();
       } catch (e) {
-        say(document.getElementById("proxy-status"), e.message, true);
-        del.disabled = false;
+        say(st, e.message, true);
+      } finally {
+        btn.disabled = false;
       }
     });
-    host.append(el("div", { class: "row" }, [
-      el("span", { class: "grow" }, [
-        el("div", { class: "name" }, [p.name]),
-        el("div", { class: "meta" }, [p.kind + "://" + p.host + ":" + p.port + auth]),
-      ]),
-      testBtn,
-      del,
-    ]));
-  }
-}
 
-function renderSkins() {
-  const host = document.getElementById("skins");
-  const skin = currentSkin();
-  host.textContent = "";
-  for (const field of SKIN_FIELDS) {
-    const values = field === "accent" ? ACCENTS
-      : field === "theme" ? ["light", "dark", "auto"]
-      : field === "radius" ? ["sharp", "rounded", "pill"]
-      : ["compact", "comfortable"];
-    for (const value of values) {
-      const b = el("button", { class: "skin-pick", type: "button", "data-field": field }, []);
-      b.setAttribute("aria-pressed", String(skin[field] === value));
-      if (field === "accent") {
-        const sw = el("span", { class: "swatch" });
-        sw.style.background = ACCENT_HEX[value];
-        b.append(sw);
-      }
-      b.append(document.createTextNode(value));
-      b.addEventListener("click", async () => {
-        for (const other of host.querySelectorAll('button[data-field="' + field + '"]')) {
-          other.setAttribute("aria-pressed", "false");
-        }
-        b.setAttribute("aria-pressed", "true");
-        skin[field] = value;
-        const body = {};
-        for (const f of SKIN_FIELDS) body[f] = skin[f];
-        try {
-          await api("PUT", "/appearance", body);
-          location.reload();
-        } catch (e) {
-          say(document.getElementById("skin-status"), e.message, true);
-        }
-      });
-      host.append(b);
-    }
-  }
-}
-
-async function refreshTasksOnly() {
+document.getElementById("cloud-push-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("cloud-push-btn");
+  const st = document.getElementById("cloud-vault-status");
+  btn.disabled = true;
+  say(st, "Encrypting and pushing snapshot…", false);
   try {
-    const tasks = await api("GET", "/tasks");
-    renderTasks(tasks || []);
-  } catch (_) { /* ignore transient poll errors */ }
-}
-
-// Shows a load failure in place of a list, with a Retry button, and announces it.
-function renderLoadError(hostId, what, err, statusId) {
-  const host = document.getElementById(hostId);
-  host.textContent = "";
-  const retry = el("button", { type: "button", class: "ghost sm" }, ["Retry"]);
-  retry.addEventListener("click", () => { refresh(); });
-  host.append(el("p", { class: "load-error" }, [
-    "Couldn't load " + what + ": " + ((err && err.message) || "unknown error") + ".",
-    retry,
-  ]));
-  say(document.getElementById(statusId), "Couldn't load " + what + ". Check the Hollow server is running, then retry.", true);
-}
-
-async function refresh() {
-  for (const id of ["profiles", "proxies"]) document.getElementById(id).setAttribute("aria-busy", "true");
-  const [profilesRes, proxiesRes, runningList, agentCfg, tasks] = await Promise.all([
-    api("GET", "/profiles").then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
-    api("GET", "/proxies").then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
-    api("GET", "/running").catch(() => []),
-    api("GET", "/agent/config").catch(() => null),
-    api("GET", "/tasks").catch(() => []),
-  ]);
-  for (const id of ["profiles", "proxies"]) document.getElementById(id).removeAttribute("aria-busy");
-  cachedRunning = {};
-  for (const r of (runningList || [])) {
-    if (r && r.profile_id) cachedRunning[r.profile_id] = r.debug_port;
-  }
-  if (proxiesRes.ok) renderProxies(proxiesRes.v || []);
-  else renderLoadError("proxies", "proxies", proxiesRes.e, "proxy-status");
-  if (profilesRes.ok) renderProfiles(profilesRes.v || []);
-  else renderLoadError("profiles", "profiles", profilesRes.e, "profile-status");
-  if (agentCfg) renderAgentConfig(agentCfg);
-  renderTasks(tasks || []);
-  if (!profilesRes.ok && !proxiesRes.ok && profilesRes.e && profilesRes.e.message === "Authentication failed.") {
-    throw profilesRes.e;
-  }
-}
-
-const newProfileBp = document.getElementById("new-profile-blueprint");
-const newProfileUa = document.getElementById("new-profile-ua");
-populateBlueprintSelect(newProfileBp);
-newProfileBp.addEventListener("change", () => {
-  const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === newProfileBp.value);
-  newProfileUa.value = (bp && bp.settings && bp.settings.user_agent) || "";
-});
-
-document.getElementById("new-profile").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const form = e.target;
-  const status = document.getElementById("profile-status");
-  say(status, "Creating…", false);
-  try {
-    const name = form.name.value.trim();
-    const ua = (form.user_agent.value || "").trim();
-    const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === newProfileBp.value);
-    const payload = { name };
-    if (bp && bp.settings) {
-      payload.settings = Object.assign({}, bp.settings, ua ? { user_agent: ua } : {});
-    } else if (ua) {
-      payload.settings = { user_agent: ua };
-    }
-    await api("POST", "/profiles", payload);
-    form.reset();
-    say(status, "Created profile " + name + ".", false, true);
-    await refresh();
-  } catch (err) {
-    say(status, err.message, true);
-  }
-});
-
-document.getElementById("endpoint-reset-btn").addEventListener("click", () => {
-  editingEndpointId = null;
-  document.getElementById("agent-endpoint-form").reset();
-  document.getElementById("endpoint-form-mode").textContent = "New endpoint";
-  document.getElementById("ep-submit-btn").textContent = "Save endpoint";
-});
-
-document.getElementById("agent-endpoint-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const f = e.target;
-  const status = document.getElementById("agent-config-status");
-  const name = f.name.value.trim();
-  const model = f.model.value.trim();
-  const baseUrl = f.base_url.value.trim();
-  const apiKey = f.api_key.value.trim();
-  if (!name || !model || !baseUrl) {
-    say(status, "Name, model, and base URL are required.", true);
-    return;
-  }
-  say(status, "Saving endpoint…", false);
-  try {
-    const existing = ((cachedAgentConfig && cachedAgentConfig.endpoints) || []).map((x) => ({
-      id: x.id, name: x.name, base_url: x.base_url, model: x.model,
-    }));
-    let activeId = editingEndpointId;
-    if (editingEndpointId) {
-      const idx = existing.findIndex((x) => x.id === editingEndpointId);
-      if (idx >= 0) {
-        existing[idx] = {
-          id: editingEndpointId, name, base_url: baseUrl, model,
-          ...(apiKey ? { api_key: apiKey } : {}),
-        };
-      }
-    } else {
-      activeId = "ep-" + Date.now();
-      existing.push({
-        id: activeId, name, base_url: baseUrl, model,
-        ...(apiKey ? { api_key: apiKey } : {}),
-      });
-    }
-    const updated = await api("PUT", "/agent/config", {
-      endpoints: existing,
-      active_endpoint_id: activeId,
-    });
-    renderAgentConfig(updated);
-    clearHealthDisplay();
-    editingEndpointId = null;
-    f.reset();
-    document.getElementById("endpoint-form-mode").textContent = "New endpoint";
-    document.getElementById("ep-submit-btn").textContent = "Save endpoint";
-    say(status, "Saved endpoint " + name + ".", false, true);
-  } catch (err) {
-    say(status, err.message, true);
-  }
-});
-
-document.getElementById("test-endpoint-btn").addEventListener("click", probeAgentHealth);
-
-for (const btn of document.querySelectorAll(".recipe-btn")) {
-  btn.addEventListener("click", () => {
-    const key = btn.getAttribute("data-recipe");
-    if (STARTER_RECIPES[key]) {
-      document.getElementById("task-prompt").value = STARTER_RECIPES[key];
-    }
-  });
-}
-
-document.getElementById("sse-close-btn").addEventListener("click", () => {
-  stopSseStream();
-  document.getElementById("sse-live-panel").style.display = "none";
-});
-
-document.getElementById("new-task-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const f = e.target;
-  const status = document.getElementById("task-status");
-  const profileId = f.profile_id.value;
-  const taskText = f.task.value.trim();
-  if (!profileId || !taskText) {
-    say(status, "Select a profile and enter a task description.", true);
-    return;
-  }
-  const urlVal = f.url.value.trim();
-  const stepsVal = Number(f.max_steps.value.trim());
-  const spec = {
-    task: taskText,
-    ...(urlVal ? { url: urlVal } : {}),
-    ...(stepsVal > 0 ? { max_steps: Math.min(stepsVal, 64) } : {}),
-  };
-  say(status, "Starting task…", false);
-  try {
-    const created = await api("POST", "/profiles/" + encodeURIComponent(profileId) + "/task", spec);
-    say(status, "Task " + created.id.slice(0, 12) + "… started — streaming live SSE events.", false, true);
-    await refreshTasksOnly();
-    watchTaskSse(created.id);
-  } catch (err) {
-    say(status, err.message, true);
-  }
-});
-
-document.getElementById("new-proxy").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const f = e.target;
-  const status = document.getElementById("proxy-status");
-  say(status, "Creating…", false);
-  try {
-    await api("POST", "/proxies", {
-      name: f.name.value.trim(),
-      host: f.host.value.trim(),
-      port: Number(f.port.value),
-      kind: f.kind.value,
-      ...(f.username.value.trim() ? { username: f.username.value.trim() } : {}),
-      ...(f.password.value ? { password: f.password.value } : {}),
-    });
-    f.reset();
-    say(status, "Created.", false, true);
-    await refresh();
-  } catch (err) {
-    say(status, err.message, true);
-  }
-});
-
-document.getElementById("endpoint").textContent = location.origin;
-renderSkins();
-
-document.getElementById("refresh-btn").addEventListener("click", () => { refresh(); });
-
-document.getElementById("lock-btn").addEventListener("click", () => {
-  stopSseStream();
-  sessionToken = "";
-  sessionStorage.removeItem(STORAGE_KEY);
-  setUnlockedUI(false);
-  say(document.getElementById("auth-status"), "Locked.", false);
-});
-
-document.getElementById("auth-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const input = document.getElementById("auth-token-input");
-  const candidate = (input.value || "").trim();
-  if (!candidate) return;
-  sessionToken = candidate;
-  try {
-    await api("GET", "/healthz");
-    sessionStorage.setItem(STORAGE_KEY, sessionToken);
-    input.value = "";
-    setUnlockedUI(true);
-    await refresh();
-  } catch (err) {
-    say(document.getElementById("auth-status"), err.message, true);
-  }
-});
-
-(async function bootPanel() {
-  let nonce = "";
-  if (location.hash && location.hash.startsWith("#bootstrap=")) {
-    nonce = decodeURIComponent(location.hash.slice("#bootstrap=".length)).trim();
-  }
-  if (nonce) {
-    history.replaceState(null, "", "/");
-    try {
-      const res = await fetch("/panel/exchange", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Hollow-Bootstrap": "1",
-        },
-        body: JSON.stringify({ nonce }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.session_token) {
-          sessionToken = data.session_token;
-          sessionStorage.setItem(STORAGE_KEY, sessionToken);
-        }
-      }
-    } catch (_) { /* fall back to manual unlock */ }
-  }
-  if (!sessionToken) {
-    setUnlockedUI(false);
-    return;
-  }
-  try {
-    await api("GET", "/healthz");
-    setUnlockedUI(true);
+    const res = await api("POST", "/cloud-sync/push");
+    say(st, "Pushed encrypted snapshot rev #" + res.revision + " (" + res.encrypted_bytes + " bytes).", false, true);
     await refresh();
   } catch (e) {
-    setUnlockedUI(false);
+    say(st, e.message, true);
+    btn.disabled = false;
   }
-})();
-</script>
+});
+
+document.getElementById("cloud-pull-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("cloud-pull-btn");
+  const st = document.getElementById("cloud-vault-status");
+  btn.disabled = true;
+  say(st, "Pulling and decrypting snapshot…", false);
+  try {
+    const res = await api("POST", "/cloud-sync/pull");
+    say(st, "Pulled & re-sealed snapshot rev #" + res.revision + ".", false, true);
+    await refresh();
+  } catch (e) {
+    say(st, e.message, true);
+    btn.disabled = false;
+  }
+});
+
+    for (const btn of document.querySelectorAll(".recipe-btn")) {
+      btn.addEventListener("click", () => {
+        const key = btn.getAttribute("data-recipe");
+        if (STARTER_RECIPES[key]) {
+          document.getElementById("task-prompt").value = STARTER_RECIPES[key];
+        }
+      });
+    }
+
+    document.getElementById("sse-close-btn").addEventListener("click", () => {
+      stopSseStream();
+      document.getElementById("sse-live-panel").style.display = "none";
+    });
+
+    document.getElementById("new-task-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const status = document.getElementById("task-status");
+      const profileId = f.profile_id.value;
+      const taskText = f.task.value.trim();
+      if (!profileId || !taskText) {
+        say(status, "Select a profile and enter a task description.", true);
+        return;
+      }
+      const urlVal = f.url.value.trim();
+      const stepsVal = Number(f.max_steps.value.trim());
+      const spec = {
+        task: taskText,
+        ...(urlVal ? { url: urlVal } : {}),
+        ...(stepsVal > 0 ? { max_steps: Math.min(stepsVal, 64) } : {}),
+        ...(f.require_action_approval && f.require_action_approval.checked ? { require_action_approval: true } : {}),
+      };
+      say(status, "Starting task…", false);
+      try {
+        const created = await api("POST", "/profiles/" + encodeURIComponent(profileId) + "/task", spec);
+        say(status, "Task " + created.id.slice(0, 12) + "… started — streaming live SSE events.", false, true);
+        await refreshTasksOnly();
+        watchTaskSse(created.id);
+      } catch (err) {
+        say(status, err.message, true);
+      }
+    });
+
+    document.getElementById("new-proxy").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const status = document.getElementById("proxy-status");
+      say(status, "Creating…", false);
+      try {
+        await api("POST", "/proxies", {
+          name: f.name.value.trim(),
+          host: f.host.value.trim(),
+          port: Number(f.port.value),
+          kind: f.kind.value,
+          ...(f.username.value.trim() ? { username: f.username.value.trim() } : {}),
+          ...(f.password.value ? { password: f.password.value } : {}),
+        });
+        f.reset();
+        say(status, "Created.", false, true);
+        await refresh();
+      } catch (err) {
+        say(status, err.message, true);
+      }
+    });
+
+    document.getElementById("endpoint").textContent = location.origin;
+    renderSkins();
+
+    document.getElementById("refresh-btn").addEventListener("click", () => { refresh(); });
+
+    document.getElementById("lock-btn").addEventListener("click", () => {
+      stopSseStream();
+      sessionToken = "";
+      sessionStorage.removeItem(STORAGE_KEY);
+      setUnlockedUI(false);
+      say(document.getElementById("auth-status"), "Locked.", false);
+    });
+
+    document.getElementById("auth-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("auth-token-input");
+      const candidate = (input.value || "").trim();
+      if (!candidate) return;
+      sessionToken = candidate;
+      try {
+        await api("GET", "/healthz");
+        sessionStorage.setItem(STORAGE_KEY, sessionToken);
+        input.value = "";
+        setUnlockedUI(true);
+        await refresh();
+      } catch (err) {
+        say(document.getElementById("auth-status"), err.message, true);
+      }
+    });
+
+    (async function bootPanel() {
+      let nonce = "";
+      if (location.hash && location.hash.startsWith("#bootstrap=")) {
+        nonce = decodeURIComponent(location.hash.slice("#bootstrap=".length)).trim();
+      }
+      if (nonce) {
+        history.replaceState(null, "", "/");
+        try {
+          const res = await fetch("/panel/exchange", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Hollow-Bootstrap": "1",
+            },
+            body: JSON.stringify({ nonce }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.session_token) {
+              sessionToken = data.session_token;
+              sessionStorage.setItem(STORAGE_KEY, sessionToken);
+            }
+          }
+        } catch (_) { /* fall back to manual unlock */ }
+      }
+      if (!sessionToken) {
+        setUnlockedUI(false);
+        return;
+      }
+      try {
+        await api("GET", "/healthz");
+        setUnlockedUI(true);
+        await refresh();
+      } catch (e) {
+        setUnlockedUI(false);
+      }
+    })();
+  </script>
 </body>
+
 </html>

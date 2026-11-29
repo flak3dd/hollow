@@ -149,7 +149,7 @@ fn host_network_ip(ip: IpAddr) -> Option<&'static str> {
     };
     match ip {
         IpAddr::V4(a) if a.is_loopback() => Some("the address is loopback"),
-        IpAddr::V4(a) if a.is_unspecified() => Some("the address is unspecified"),
+        IpAddr::V4(a) if a.octets()[0] == 0 => Some("the address is unspecified"),
         IpAddr::V4(a) if a.is_link_local() => Some("the address is link-local"),
         IpAddr::V4(a) if a.is_broadcast() => Some("the address is broadcast"),
         IpAddr::V4(a) if a.is_multicast() => Some("the address is multicast"),
@@ -287,6 +287,7 @@ fn dial(upstream: &ProxyConfig, timeout: Duration) -> Result<TcpStream, ProxyErr
     for a in addrs {
         match TcpStream::connect_timeout(&a, timeout) {
             Ok(s) => {
+                let _ = s.set_nodelay(true);
                 s.set_read_timeout(Some(timeout))?;
                 s.set_write_timeout(Some(timeout))?;
                 return Ok(s);
@@ -500,6 +501,7 @@ mod tests {
             ("127.0.0.1", "v4 loopback"),
             ("127.1.2.3", "the rest of 127.0.0.0/8"),
             ("0.0.0.0", "the unspecified address"),
+            ("0.0.0.1", "the rest of 0.0.0.0/8"),
             ("169.254.1.1", "v4 link-local"),
             ("255.255.255.255", "broadcast"),
             ("224.0.0.1", "v4 multicast"),
@@ -508,6 +510,7 @@ mod tests {
             ("fe80::1", "v6 link-local"),
             ("ff02::1", "v6 multicast"),
             ("::ffff:127.0.0.1", "the mapped form of v4 loopback"),
+            ("::ffff:0.0.0.1", "the mapped form of 0.0.0.0/8"),
             ("::ffff:169.254.1.1", "the mapped form of v4 link-local"),
         ];
         for (ip, label) in refused {
@@ -531,6 +534,12 @@ mod tests {
                 "{label} must be refused"
             );
         }
+
+        assert_eq!(
+            Destination::Addr(SocketAddr::new("0.0.0.1".parse().unwrap(), 80))
+                .host_network_reason(),
+            Some("the address is unspecified")
+        );
     }
 
     /// The other half: public destinations must be proxyable, or the check has

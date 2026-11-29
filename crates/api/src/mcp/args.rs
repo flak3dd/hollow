@@ -18,6 +18,15 @@ pub struct TestProxyArgs {
 }
 
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct CoherenceAuditArgs {
+    /// The profile's id, as returned by `list_profiles`.
+    pub id: String,
+    /// Include `https://amiunique.org/fingerprint` verification in the audit (default: true).
+    #[serde(default)]
+    pub include_amiunique: Option<bool>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 pub struct CoherenceHistoryArgs {
     /// The profile's id, as returned by `list_profiles`.
     pub id: String,
@@ -252,4 +261,3 @@ pub struct UpdateProfile {
     #[serde(flatten)]
     pub spec: ProfileSpec,
 }
-

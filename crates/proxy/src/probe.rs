@@ -244,6 +244,9 @@ fn format_egress_summary(e: &Egress) -> String {
     } else if let Some(city) = &e.city {
         details.push(city.clone());
     }
+    if let Some(tz) = &e.timezone {
+        details.push(tz.clone());
+    }
     if let Some(asn) = &e.asn {
         details.push(asn.clone());
     }

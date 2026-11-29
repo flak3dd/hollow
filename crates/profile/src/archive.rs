@@ -351,11 +351,8 @@ pub fn inspect_with(path: &Path, limits: &Limits) -> Result<Inspected, ArchiveEr
             let mut entry = zip
                 .by_index(i)
                 .map_err(|e| ArchiveError::Zip(e.to_string()))?;
-            let name = normalise_entry_name(
-                &entry
-                    .name()
-                    .map_err(|e| ArchiveError::Zip(e.to_string()))?,
-            );
+            let name =
+                normalise_entry_name(&entry.name().map_err(|e| ArchiveError::Zip(e.to_string()))?);
             let is_dir = entry.is_dir();
             let is_symlink = entry.is_symlink();
 

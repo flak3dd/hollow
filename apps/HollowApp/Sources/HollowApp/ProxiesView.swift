@@ -483,6 +483,11 @@ struct ProxiesView: View {
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textDim)
                         }
+                        if let tz = egress.timezone, !tz.isEmpty {
+                            Text(tz)
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(Palette.accent)
+                        }
                         if let asn = egress.asn, !asn.isEmpty {
                             Text(asn)
                                 .font(Typo.small)

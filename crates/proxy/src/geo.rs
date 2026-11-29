@@ -60,6 +60,11 @@ pub struct Egress {
     /// ISO 3166-1 alpha-2, upper case.
     pub country: Option<String>,
     pub city: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// City-level IANA timezone resolved by the geo service (e.g. `Australia/Perth`, `America/Los_Angeles`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
     pub asn: Option<String>,
     /// Stage-0 offline IP/ASN classification (`residential_or_isp`, `hosting`, `tor`, etc.).
     #[serde(default)]
@@ -103,14 +108,27 @@ impl Expectations {
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum TimezoneField {
+    Text(String),
+    Obj {
+        id: Option<String>,
+        name: Option<String>,
+    },
+}
+
 /// A response from an ip-geo service.
 ///
 /// Separate optional fields avoid serde duplicate-field failures on providers
-/// (such as `api.ip.sb` and `ifconfig.co`) that return both a full `"country"`
-/// name and a two-letter ISO `"country_code"` / `"country_iso"`.
+/// (such as `api.ip.sb`, `ipwho.is`, and `ifconfig.co`) that return both a full
+/// `"country"` name and a two-letter ISO `"country_code"` / `"country_iso"`, or
+/// return `"timezone"` either as a string (`"Australia/Perth"`) or an object
+/// (`{"id": "Australia/Perth"}`).
 #[derive(Debug, Deserialize)]
 struct GeoReply {
     status: Option<String>,
+    success: Option<bool>,
     message: Option<String>,
     #[serde(alias = "ip", alias = "query")]
     ip: String,
@@ -121,13 +139,27 @@ struct GeoReply {
     country: Option<String>,
     #[serde(alias = "city")]
     city: Option<String>,
+    region: Option<String>,
+    region_name: Option<String>,
+    #[serde(rename = "regionName")]
+    region_name_camel: Option<String>,
+    timezone: Option<TimezoneField>,
+    time_zone: Option<String>,
     asn: Option<StringOrNum>,
     #[serde(rename = "as")]
     as_field: Option<StringOrNum>,
     org: Option<String>,
+    connection: Option<GeoConnectionObj>,
     ja4: Option<String>,
     http_protocol: Option<String>,
     client_tcp_rtt_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeoConnectionObj {
+    asn: Option<StringOrNum>,
+    isp: Option<String>,
+    org: Option<String>,
 }
 
 impl GeoReply {
@@ -146,6 +178,38 @@ impl GeoReply {
         }
     }
 
+    fn resolved_region(&self) -> Option<String> {
+        let candidate = self
+            .region_name_camel
+            .as_deref()
+            .or(self.region_name.as_deref())
+            .or(self.region.as_deref())?;
+        let trimmed = candidate.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+
+    fn resolved_timezone(
+        &self,
+        country: Option<&str>,
+        region: Option<&str>,
+        city: Option<&str>,
+    ) -> Option<String> {
+        let raw_tz = match &self.timezone {
+            Some(TimezoneField::Text(s)) => Some(s.as_str()),
+            Some(TimezoneField::Obj { id, name }) => id.as_deref().or(name.as_deref()),
+            None => None,
+        }
+        .or(self.time_zone.as_deref());
+
+        if let Some(tz) = raw_tz
+            .map(str::trim)
+            .filter(|t| hollow_core::is_valid_iana_timezone(t))
+        {
+            return Some(tz.to_string());
+        }
+        hollow_core::infer_iana_timezone_from_city_region(country, region, city).map(str::to_string)
+    }
+
     fn resolved_asn(&self) -> Option<String> {
         if let Some(a) = &self.as_field {
             let s = a.to_string();
@@ -158,6 +222,23 @@ impl GeoReply {
             let t = org.trim();
             if !t.is_empty() {
                 return Some(t.to_string());
+            }
+        }
+        if let Some(conn) = &self.connection {
+            if let Some(isp) = conn
+                .isp
+                .as_deref()
+                .or(conn.org.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(asn) = &conn.asn {
+                    return Some(format!("AS{asn} {isp}"));
+                }
+                return Some(isp.to_string());
+            }
+            if let Some(asn) = &conn.asn {
+                return Some(format!("AS{asn}"));
             }
         }
         if let Some(a) = &self.asn {
@@ -202,9 +283,10 @@ pub const DEFAULT_GEO_URL: &str = "https://ipinfo.io/json";
 /// without falling through the list.
 pub const FALLBACK_GEO_URLS: &[&str] = &[
     DEFAULT_GEO_URL,
+    "https://ipwho.is/",
     "https://api.ip.sb/geoip",
     "https://ifconfig.co/json",
-    "http://ip-api.com/json/?fields=status,query,countryCode,city,as",
+    "http://ip-api.com/json/?fields=status,query,countryCode,regionName,city,timezone,as",
 ];
 
 /// How long to allow for the whole resolve.
@@ -280,38 +362,20 @@ pub fn resolve_through(
     };
     let round_trip_ms = rtt_started.elapsed().as_millis() as u64;
 
-    let text = String::from_utf8_lossy(&raw);
-    let (head, raw_body) = text
-        .split_once("\r\n\r\n")
-        .map(|(h, b)| (h, b.to_string()))
-        .unwrap_or((text.as_ref(), String::new()));
-
-    let status_ok = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|c| c.parse::<u16>().ok())
-        .map(|c| (200..300).contains(&c))
-        .unwrap_or(false);
-    if !status_ok {
-        return Err(ProxyError::Geo(format!(
-            "geo endpoint returned: {}",
-            head.lines().next().unwrap_or("<malformed response>")
-        )));
-    }
-
-    require_plain(head)?;
-    let body = if head
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked")
-    {
-        decode_chunked(&raw_body)
-            .ok_or_else(|| ProxyError::Geo("malformed chunked geo response".into()))?
-    } else {
-        raw_body
-    };
+    let body = parse_http_geo_body(&raw)?;
     let reply: GeoReply = serde_json::from_str(body.trim())
         .map_err(|e| ProxyError::Geo(format!("could not parse geo reply: {e}")))?;
+    if reply.success == Some(false) {
+        let detail = reply
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or("unsuccessful lookup");
+        return Err(ProxyError::Geo(format!(
+            "geo endpoint reported success=false: {detail}"
+        )));
+    }
     if let Some(status) = reply.status.as_deref() {
         if !status.eq_ignore_ascii_case("success") {
             let detail = reply
@@ -331,8 +395,9 @@ pub fn resolve_through(
     }
 
     let country = reply.resolved_country();
+    let region = reply.resolved_region();
     let asn = reply.resolved_asn();
-    let city = reply.city.and_then(|c| {
+    let city = reply.city.as_deref().and_then(|c| {
         let t = c.trim();
         if t.is_empty() {
             None
@@ -340,6 +405,7 @@ pub fn resolve_through(
             Some(t.to_string())
         }
     });
+    let timezone = reply.resolved_timezone(country.as_deref(), region.as_deref(), city.as_deref());
 
     let classification = classify_egress(&ip, asn.as_deref());
     let multi_hop_rtt_suspect =
@@ -360,6 +426,8 @@ pub fn resolve_through(
         ip,
         country,
         city,
+        region,
+        timezone,
         asn,
         ip_class: classification.ip_class,
         wire: Some(wire),
@@ -410,24 +478,100 @@ fn split_host_port(hostport: &str, default_port: u16) -> (String, u16) {
     (hostport.to_string(), default_port)
 }
 
-fn decode_chunked(mut input: &str) -> Option<String> {
-    let mut out = String::new();
+fn split_http_response(raw: &[u8]) -> (&[u8], &[u8]) {
+    for i in 0..raw.len() {
+        if raw[i..].starts_with(b"\r\n\r\n") {
+            return (&raw[..i], &raw[i + 4..]);
+        }
+        if raw[i..].starts_with(b"\n\n") {
+            return (&raw[..i], &raw[i + 2..]);
+        }
+    }
+    (raw, &[])
+}
+
+fn header_values<'a>(head: &'a str, name_lower: &str) -> impl Iterator<Item = &'a str> {
+    let want = name_lower.to_ascii_lowercase();
+    head.lines().skip(1).filter_map(move |line| {
+        let (k, v) = line.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case(&want)
+            .then(|| v.trim_matches([' ', '\t', '\r']))
+    })
+}
+
+fn is_chunked_transfer_encoding(head: &str) -> bool {
+    header_values(head, "transfer-encoding").any(|val| {
+        val.split(',').any(|tok| {
+            tok.trim_matches([' ', '\t'])
+                .eq_ignore_ascii_case("chunked")
+        })
+    })
+}
+
+fn parse_http_geo_body(raw: &[u8]) -> Result<String, ProxyError> {
+    let (head_bytes, raw_body) = split_http_response(raw);
+    let head = String::from_utf8_lossy(head_bytes);
+    let status_ok = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse::<u16>().ok())
+        .map(|c| (200..300).contains(&c))
+        .unwrap_or(false);
+    if !status_ok {
+        return Err(ProxyError::Geo(format!(
+            "geo endpoint returned: {}",
+            head.lines().next().unwrap_or("<malformed response>")
+        )));
+    }
+
+    require_plain(&head)?;
+    let body_bytes: std::borrow::Cow<'_, [u8]> = if is_chunked_transfer_encoding(&head) {
+        std::borrow::Cow::Owned(
+            decode_chunked_bytes(raw_body)
+                .ok_or_else(|| ProxyError::Geo("malformed chunked geo response".into()))?,
+        )
+    } else {
+        std::borrow::Cow::Borrowed(raw_body)
+    };
+    std::str::from_utf8(&body_bytes)
+        .map(str::to_string)
+        .map_err(|e| ProxyError::Geo(format!("geo response body is not valid UTF-8: {e}")))
+}
+
+fn decode_chunked_bytes(mut input: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
     loop {
-        let trimmed = input.trim_start_matches(['\r', '\n']);
-        let (size_line, rest) = trimmed
-            .split_once("\r\n")
-            .or_else(|| trimmed.split_once('\n'))?;
-        let hex = size_line.split(';').next()?.trim();
+        let nl = input.iter().position(|&b| b == b'\n')?;
+        let mut size_line = &input[..nl];
+        if let Some(stripped) = size_line.strip_suffix(b"\r") {
+            size_line = stripped;
+        }
+        let size_str = std::str::from_utf8(size_line).ok()?;
+        let hex = size_str.split(';').next()?.trim();
+        if hex.is_empty() {
+            return None;
+        }
         let len = usize::from_str_radix(hex, 16).ok()?;
+        let rest = &input[nl + 1..];
         if len == 0 {
             return Some(out);
         }
-        if rest.len() < len || !rest.is_char_boundary(len) {
+        if rest.len() < len {
             return None;
         }
-        out.push_str(&rest[..len]);
-        input = &rest[len..];
+        out.extend_from_slice(&rest[..len]);
+        let after = &rest[len..];
+        input = after
+            .strip_prefix(b"\r\n")
+            .or_else(|| after.strip_prefix(b"\n"))?;
     }
+}
+
+#[cfg(test)]
+fn decode_chunked(input: &str) -> Option<String> {
+    String::from_utf8(decode_chunked_bytes(input.as_bytes())?).ok()
 }
 
 /// Resolves through [`FALLBACK_GEO_URLS`] within a shared total `timeout` budget.
@@ -551,16 +695,17 @@ fn split_url(url: &str) -> Option<(bool, String, Option<String>)> {
 /// inflate would surface as a bogus country - the exact failure this module
 /// exists to prevent. An honest error is better than a wrong answer.
 fn require_plain(head: &str) -> Result<(), ProxyError> {
-    if head.to_ascii_lowercase().contains("content-encoding: gzip")
-        || head
-            .to_ascii_lowercase()
-            .contains("content-encoding: deflate")
-    {
-        return Err(ProxyError::Geo(
-            "geo endpoint replied compressed despite no Accept-Encoding; \
-             refusing to guess at the body"
-                .into(),
-        ));
+    for val in header_values(head, "content-encoding") {
+        for enc in val.split(',') {
+            let tok = enc.trim_matches([' ', '\t']);
+            if !tok.is_empty() && !tok.eq_ignore_ascii_case("identity") {
+                return Err(ProxyError::Geo(
+                    "geo endpoint replied compressed despite no Accept-Encoding; \
+                     refusing to guess at the body"
+                        .into(),
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -574,6 +719,8 @@ mod tests {
             ip: ip.into(),
             country: country.map(|c| c.into()),
             city: None,
+            region: None,
+            timezone: None,
             asn: None,
             ip_class: IpClass::Unknown,
             wire: None,
@@ -708,6 +855,61 @@ mod tests {
     }
 
     #[test]
+    fn chunked_multibyte_utf8_split_across_chunks_and_ows_headers_decode_cleanly() {
+        // Split 2-byte 'ã' ([0xC3, 0xA3]) in "São Paulo" AND 3-byte '東' ([0xE6, 0x9D, 0xB1])
+        // across separate HTTP chunks, with tab-padded `Transfer-Encoding:\tchunked`.
+        let json_payload =
+            r#"{"ip":"200.160.2.3","country_code":"BR","city":"São Paulo","region":"東京"}"#;
+        let payload_bytes = json_payload.as_bytes();
+        // Find exact byte index right inside 'ã' (0xC3 | 0xA3) and inside '東' (0xE6 | 0x9D 0xB1).
+        let split1 = payload_bytes
+            .iter()
+            .position(|&b| b == 0xC3)
+            .expect("0xC3 byte of 'ã'")
+            + 1;
+        let split2 = payload_bytes
+            .iter()
+            .position(|&b| b == 0xE6)
+            .expect("0xE6 byte of '東'")
+            + 1;
+        assert!(!json_payload.is_char_boundary(split1));
+        assert!(!json_payload.is_char_boundary(split2));
+
+        let c1 = &payload_bytes[..split1];
+        let c2 = &payload_bytes[split1..split2];
+        let c3 = &payload_bytes[split2..];
+
+        let mut raw_resp = Vec::new();
+        raw_resp.extend_from_slice(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding:\tchunked\r\n\r\n",
+        );
+        raw_resp.extend_from_slice(format!("{:x}\r\n", c1.len()).as_bytes());
+        raw_resp.extend_from_slice(c1);
+        raw_resp.extend_from_slice(b"\r\n");
+        raw_resp.extend_from_slice(format!("{:x}\r\n", c2.len()).as_bytes());
+        raw_resp.extend_from_slice(c2);
+        raw_resp.extend_from_slice(b"\r\n");
+        raw_resp.extend_from_slice(format!("{:x}\r\n", c3.len()).as_bytes());
+        raw_resp.extend_from_slice(c3);
+        raw_resp.extend_from_slice(b"\r\n0\r\n\r\n");
+
+        let decoded = parse_http_geo_body(&raw_resp).expect("chunked UTF-8 body should decode");
+        assert_eq!(decoded, json_payload);
+        let reply: GeoReply = serde_json::from_str(&decoded).expect("valid GeoReply JSON");
+        assert_eq!(reply.city.as_deref(), Some("São Paulo"));
+        assert_eq!(reply.resolved_region().as_deref(), Some("東京"));
+
+        // Verify `\n\n` header separator fallback and `Content-Encoding:\tbr` rejection.
+        let lf_only = b"HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\"ip\":\"1.1.1.1\"}";
+        assert_eq!(
+            parse_http_geo_body(lf_only).unwrap(),
+            "{\"ip\":\"1.1.1.1\"}"
+        );
+        let compressed_ows = b"HTTP/1.1 200 OK\r\nContent-Encoding:\tbr\r\n\r\nxxxx";
+        assert!(parse_http_geo_body(compressed_ows).is_err());
+    }
+
+    #[test]
     fn a_non_http_url_is_rejected_rather_than_dialled() {
         assert_eq!(split_url("socks5://h:1080"), None);
         assert_eq!(split_url("file:///etc/passwd"), None);
@@ -742,14 +944,49 @@ mod tests {
         .unwrap();
         assert_eq!(r.resolved_country().as_deref(), Some("DE"));
 
-        // ip-api-style: uses `"query"`, `"countryCode"`, and `"as"`
+        // ip-api-style: uses `"query"`, `"countryCode"`, `"regionName"`, `"timezone"`, and `"as"`
         let r: GeoReply = serde_json::from_str(
-            r#"{"status":"success","query":"8.8.8.8","countryCode":"US","city":"Ashburn","as":"AS15169 Google LLC"}"#,
+            r#"{"status":"success","query":"8.8.8.8","countryCode":"US","regionName":"California","city":"Los Angeles","timezone":"America/Los_Angeles","as":"AS15169 Google LLC"}"#,
         )
         .unwrap();
         assert_eq!(r.ip, "8.8.8.8");
         assert_eq!(r.resolved_country().as_deref(), Some("US"));
-        assert_eq!(r.resolved_asn().as_deref(), Some("AS15169 Google LLC"));
+        assert_eq!(
+            r.resolved_timezone(
+                Some("US"),
+                r.resolved_region().as_deref(),
+                r.city.as_deref()
+            )
+            .as_deref(),
+            Some("America/Los_Angeles")
+        );
+
+        // ipwho.is-style: nested `"timezone": {"id": "Australia/Perth"}` + `"connection"`
+        let r: GeoReply = serde_json::from_str(
+            r#"{"ip":"123.208.217.91","success":true,"country_code":"AU","region":"Western Australia","city":"Perth","timezone":{"id":"Australia/Perth"},"connection":{"asn":135887,"isp":"Belong"}}"#,
+        )
+        .unwrap();
+        assert_eq!(r.resolved_country().as_deref(), Some("AU"));
+        assert_eq!(
+            r.resolved_timezone(
+                Some("AU"),
+                r.resolved_region().as_deref(),
+                r.city.as_deref()
+            )
+            .as_deref(),
+            Some("Australia/Perth")
+        );
+        assert_eq!(r.resolved_asn().as_deref(), Some("AS135887 Belong"));
+
+        // ifconfig.co-style `"time_zone"` + city fallback when `"timezone"` omitted
+        let r: GeoReply =
+            serde_json::from_str(r#"{"ip":"123.208.217.91","country_iso":"au","city":"Perth"}"#)
+                .unwrap();
+        assert_eq!(
+            r.resolved_timezone(Some("AU"), None, r.city.as_deref())
+                .as_deref(),
+            Some("Australia/Perth")
+        );
     }
 
     #[test]

@@ -175,6 +175,60 @@ pub struct Snapshot {
     pub ua_mobile: Option<bool>,
     /// Whether a fresh same-origin iframe had `cdc_`-prefixed properties.
     pub iframe_cdc_properties: Vec<String>,
+    /// Own symbols discovered on `Function.prototype.toString` (empty on native V8).
+    #[serde(default)]
+    pub function_tostring_symbols: Vec<String>,
+    /// True when a fresh same-origin iframe's `Function.prototype.toString` exposed non-native getter source.
+    #[serde(default)]
+    pub iframe_tostring_leak: bool,
+    /// Detected OS-sentinel font names from `document.fonts.check`.
+    #[serde(default)]
+    pub detected_os_fonts: Option<Vec<String>>,
+    /// `navigator.gpu` adapter vendor (`apple`, `nvidia`, `intel`, `amd`, ...).
+    #[serde(default)]
+    pub webgpu_vendor: Option<String>,
+    /// `navigator.gpu` adapter architecture (`metal-3`, `ampere`, `gen-12lp`, ...).
+    #[serde(default)]
+    pub webgpu_architecture: Option<String>,
+    /// WebGL `MAX_TEXTURE_SIZE`.
+    #[serde(default)]
+    pub webgl_max_texture_size: Option<u32>,
+    /// WebGL `SHADING_LANGUAGE_VERSION`.
+    #[serde(default)]
+    pub webgl_shading_language_version: Option<String>,
+    /// `navigator.connection.effectiveType`.
+    #[serde(default)]
+    pub connection_effective_type: Option<String>,
+    /// `navigator.connection.rtt` in milliseconds.
+    #[serde(default)]
+    pub connection_rtt: Option<u32>,
+    /// Whether `navigator.getBattery` is exposed.
+    #[serde(default)]
+    pub battery_present: Option<bool>,
+    /// Count of `speechSynthesis.getVoices()`.
+    #[serde(default)]
+    pub speech_voices_count: Option<u32>,
+    /// `window.devicePixelRatio`.
+    #[serde(default)]
+    pub device_pixel_ratio: Option<f64>,
+    /// `window.visualViewport.width`.
+    #[serde(default)]
+    pub visual_viewport_width: Option<u32>,
+    /// Whether `matchMedia('(device-width: <screen.width>px)')` matched Blink's C++ layout engine.
+    #[serde(default)]
+    pub css_device_width_matches_screen: Option<bool>,
+    /// `screen.isExtended`.
+    #[serde(default)]
+    pub screen_is_extended: Option<bool>,
+    /// `navigator.pdfViewerEnabled`.
+    #[serde(default)]
+    pub pdf_viewer_enabled: Option<bool>,
+    /// Whether `<video>.canPlayType('video/mp4; codecs="avc1.42E01E"')` succeeded.
+    #[serde(default)]
+    pub h264_supported: Option<bool>,
+    /// True when an unproxied raw host IP candidate was gathered via WebRTC ICE.
+    #[serde(default)]
+    pub webrtc_host_ip_leak: bool,
 }
 
 /// What the browser ought to look like, for this host.
@@ -189,6 +243,13 @@ pub struct Expectation {
     /// because a software renderer is one of the strongest single tells there
     /// is - and it is inconsistent with a real user machine.
     pub software_gpu_expected: bool,
+    /// Installed Chromium engine major version (e.g. `146`), when known, to catch
+    /// User-Agent overrides claiming a milestone far ahead of or behind the binary.
+    #[serde(default)]
+    pub engine_major: Option<u32>,
+    /// Whether this profile routes through a proxy (making any raw host WebRTC ICE IP fatal).
+    #[serde(default)]
+    pub proxied: bool,
 }
 
 impl Default for Expectation {
@@ -197,6 +258,8 @@ impl Default for Expectation {
             host_os: std::env::consts::OS.to_string(),
             headless_expected: false,
             software_gpu_expected: false,
+            engine_major: None,
+            proxied: false,
         }
     }
 }
@@ -293,6 +356,16 @@ pub fn check(snapshot: &Snapshot, expect: &Expectation) -> Report {
     screen(snapshot, &mut f);
     languages(snapshot, &mut f);
     app_version(snapshot, &mut f);
+    tostring_tamper(snapshot, &mut f);
+    kernel_lag(snapshot, expect, &mut f);
+    google_chrome_brand(snapshot, &mut f);
+    font_os_coherence(snapshot, &mut f);
+    webgpu_coherence(snapshot, &mut f);
+    webgl_param_plausibility(snapshot, &mut f);
+    connection_coherence(snapshot, &mut f);
+    dpr_and_media_coherence(snapshot, &mut f);
+    media_and_pdf_surface(snapshot, &mut f);
+    webrtc_leak(snapshot, expect, &mut f);
 
     f.sort_by(|a, b| {
         b.severity
@@ -856,6 +929,298 @@ fn app_version(s: &Snapshot, out: &mut Vec<Finding>) {
     }
 }
 
+fn tostring_tamper(s: &Snapshot, out: &mut Vec<Finding>) {
+    if !s.function_tostring_symbols.is_empty() || s.iframe_tostring_leak {
+        let obs = if !s.function_tostring_symbols.is_empty() {
+            format!("symbols={}", s.function_tostring_symbols.join(", "))
+        } else {
+            "cross-realm iframe Function.prototype.toString leaked non-native wrapper source".into()
+        };
+        out.push(
+            Finding::new(
+                "automation.tostring_tamper",
+                Severity::Fatal,
+                "Function.prototype.toString exposes tamper symbols or fails cross-realm native checks",
+            )
+            .observed(obs)
+            .expected("zero own symbols and [native code] across same-origin iframes")
+            .remedy(
+                "avoid attaching symbols to Function.prototype.toString and rely on native C++ CDP overrides or cross-realm-safe wrappers",
+            ),
+        );
+    }
+}
+
+fn kernel_lag(s: &Snapshot, expect: &Expectation, out: &mut Vec<Finding>) {
+    let (Some(actual_major), Some(ua)) = (expect.engine_major, s.user_agent.as_deref()) else {
+        return;
+    };
+    let Some(claimed_major) = parse_ua_chrome_major(ua) else {
+        return;
+    };
+    let delta = claimed_major.abs_diff(actual_major);
+    if delta > 8 {
+        out.push(
+            Finding::new(
+                "browser.kernel_lag",
+                Severity::Fatal,
+                "claimed Chrome version in User-Agent diverges by >8 milestones from the actual engine binary",
+            )
+            .observed(format!("UA claims Chrome/{claimed_major}, binary is Chrome/{actual_major}"))
+            .expected(format!("Chrome/{actual_major} (±4 milestones)"))
+            .remedy("align User-Agent version with the installed engine binary or update the vendored engine"),
+        );
+    } else if delta > 4 {
+        out.push(
+            Finding::new(
+                "browser.kernel_lag",
+                Severity::Warning,
+                "claimed Chrome version in User-Agent drifts >4 milestones from the installed engine binary",
+            )
+            .observed(format!("UA claims Chrome/{claimed_major}, binary is Chrome/{actual_major}"))
+            .expected(format!("Chrome/{actual_major} (±4 milestones)"))
+            .remedy("run Coherence Autofix to pin the User-Agent to the installed engine version"),
+        );
+    }
+}
+
+fn google_chrome_brand(s: &Snapshot, out: &mut Vec<Finding>) {
+    let (Some(brands), Some(ua)) = (&s.ua_brands, s.user_agent.as_deref()) else {
+        return;
+    };
+    if !ua.contains("Chrome/") || ua.contains("Edg/") {
+        return;
+    }
+    let has_chrome_brand = brands
+        .iter()
+        .any(|b| b.eq_ignore_ascii_case("Google Chrome"));
+    if !has_chrome_brand && !brands.is_empty() {
+        out.push(
+            Finding::new(
+                "browser.missing_google_chrome_brand",
+                Severity::Warning,
+                "navigator.userAgentData.brands omits 'Google Chrome' (characteristic of unpatched Chrome for Testing)",
+            )
+            .observed(brands.join(", "))
+            .expected("brands list including 'Google Chrome' and 'Chromium'")
+            .remedy("apply matching userAgentMetadata Client Hints for consumer Google Chrome"),
+        );
+    }
+}
+
+fn font_os_coherence(s: &Snapshot, out: &mut Vec<Finding>) {
+    let (Some(fonts), Some(ua)) = (&s.detected_os_fonts, s.user_agent.as_deref()) else {
+        return;
+    };
+    let Some(claimed_os) = ua_os_token(ua) else {
+        return;
+    };
+    let has = |needle: &str| fonts.iter().any(|f| f.eq_ignore_ascii_case(needle));
+    let mac_leak = has("Lucida Grande");
+    let win_leak = has("Segoe UI") || has("Calibri");
+    let linux_leak = has("DejaVu Sans") || has("Ubuntu");
+
+    let contradicted = match claimed_os {
+        "windows" => mac_leak || linux_leak,
+        "macos" | "ios" => win_leak || linux_leak,
+        "linux" => mac_leak || win_leak,
+        "android" => mac_leak || win_leak || linux_leak,
+        _ => false,
+    };
+    if contradicted {
+        out.push(
+            Finding::new(
+                "entropy.font_os_mismatch",
+                Severity::Fatal,
+                "detected system fonts contradict the operating system claimed by the User-Agent",
+            )
+            .observed(format!("claimed {claimed_os}, detected fonts: {}", fonts.join(", ")))
+            .expected(format!("only stock {claimed_os} fonts"))
+            .remedy("enable OS font normalization for all five target OS families (windows, macos, linux, android, ios)"),
+        );
+    }
+}
+
+fn webgpu_coherence(s: &Snapshot, out: &mut Vec<Finding>) {
+    let Some(wgpu_vendor) = s.webgpu_vendor.as_deref().filter(|v| !v.is_empty()) else {
+        return;
+    };
+    let wv = wgpu_vendor.to_ascii_lowercase();
+    let wa = s
+        .webgpu_architecture
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    if let Some(ua) = s.user_agent.as_deref() {
+        if let Some(claimed_os) = ua_os_token(ua) {
+            let looks_apple = wv.contains("apple") || wa.contains("metal");
+            if matches!(claimed_os, "windows" | "linux" | "android") && looks_apple {
+                out.push(
+                    Finding::new(
+                        "entropy.webgpu_leak",
+                        Severity::Fatal,
+                        "navigator.gpu WebGPU adapter exposes Apple/Metal hardware under a non-Apple OS",
+                    )
+                    .observed(format!("WebGPU vendor={wgpu_vendor}, architecture={wa}, UA OS={claimed_os}"))
+                    .expected(format!("a WebGPU adapter vendor matching {claimed_os} and WebGL"))
+                    .remedy("normalize GPUAdapterInfo to match the profile's WebGL vendor/renderer blueprint"),
+                );
+                return;
+            }
+        }
+    }
+    if let Some(gl_vendor) = s.webgl_vendor.as_deref() {
+        let glv = gl_vendor.to_ascii_lowercase();
+        let vendor_conflict = (glv.contains("nvidia") && !wv.contains("nvidia"))
+            || (glv.contains("amd") && !wv.contains("amd"))
+            || (glv.contains("intel") && wv.contains("apple"))
+            || (glv.contains("apple") && !wv.contains("apple"));
+        if vendor_conflict {
+            out.push(
+                Finding::new(
+                    "entropy.webgpu_leak",
+                    Severity::Fatal,
+                    "navigator.gpu WebGPU vendor contradicts WebGL UNMASKED_VENDOR_WEBGL",
+                )
+                .observed(format!("WebGPU={wgpu_vendor}, WebGL={gl_vendor}"))
+                .expected("matching GPU vendor across WebGL and WebGPU")
+                .remedy("align WebGPU adapter info with the configured WebGL GPU blueprint"),
+            );
+        }
+    }
+}
+
+fn webgl_param_plausibility(s: &Snapshot, out: &mut Vec<Finding>) {
+    let (Some(max_tex), Some(renderer)) = (s.webgl_max_texture_size, s.webgl_renderer.as_deref())
+    else {
+        return;
+    };
+    let rl = renderer.to_ascii_lowercase();
+    let claims_modern_desktop_gpu =
+        rl.contains("rtx ") || rl.contains("apple m") || rl.contains("radeon rx");
+    if claims_modern_desktop_gpu && max_tex < 8192 {
+        out.push(
+            Finding::new(
+                "gpu.param_model_mismatch",
+                Severity::Warning,
+                "WebGL MAX_TEXTURE_SIZE is implausibly small for the claimed discrete/Apple Silicon GPU",
+            )
+            .observed(format!("MAX_TEXTURE_SIZE={max_tex} on {renderer}"))
+            .expected("at least 16384 (or >= 8192) on modern desktop hardware")
+            .remedy("ensure WebGL parameter limits match the claimed GPU model"),
+        );
+    }
+}
+
+fn connection_coherence(s: &Snapshot, out: &mut Vec<Finding>) {
+    if let Some(rtt) = s.connection_rtt {
+        if rtt > 3000 {
+            out.push(
+                Finding::new(
+                    "entropy.connection_contradiction",
+                    Severity::Warning,
+                    "navigator.connection.rtt is implausibly high (>3000 ms)",
+                )
+                .observed(format!("{rtt} ms"))
+                .expected("realistic network RTT (20..=600 ms)"),
+            );
+        }
+    }
+}
+
+fn dpr_and_media_coherence(s: &Snapshot, out: &mut Vec<Finding>) {
+    if let Some(dpr) = s.device_pixel_ratio {
+        if dpr <= 0.0 || dpr > 8.0 {
+            out.push(
+                Finding::new(
+                    "os.dpr_mismatch",
+                    Severity::Warning,
+                    "window.devicePixelRatio is outside realistic display bounds",
+                )
+                .observed(format!("{dpr}"))
+                .expected("a positive scale factor such as 1, 1.25, 1.5, 2, or 3"),
+            );
+            return;
+        }
+    }
+    if s.css_device_width_matches_screen == Some(false) {
+        out.push(
+            Finding::new(
+                "os.dpr_mismatch",
+                Severity::Warning,
+                "CSS matchMedia('(device-width)') disagrees with JS screen.width",
+            )
+            .observed(format!("screen.width={:?}, matchMedia=false", s.screen_width))
+            .expected("CSS device-width media query matching screen.width")
+            .remedy("use host-native screen dimensions or synchronize CSS media queries / Emulation device metrics"),
+        );
+    }
+}
+
+fn media_and_pdf_surface(s: &Snapshot, out: &mut Vec<Finding>) {
+    if s.pdf_viewer_enabled == Some(false)
+        && s.ua_mobile != Some(true)
+        && s.plugins.as_ref().is_some_and(|p| !p.is_empty())
+    {
+        out.push(
+            Finding::new(
+                "os.pdf_viewer_disabled",
+                Severity::Warning,
+                "navigator.pdfViewerEnabled is false despite non-empty desktop PDF plugins",
+            )
+            .observed("pdfViewerEnabled=false")
+            .expected("pdfViewerEnabled=true on desktop Chrome"),
+        );
+    }
+    if s.h264_supported == Some(false) {
+        out.push(
+            Finding::new(
+                "media.h264_missing",
+                Severity::Warning,
+                "proprietary H.264 video codec is unsupported (characteristic of unbranded Chromium)",
+            )
+            .observed("canPlayType(avc1.42E01E) == ''")
+            .expected("H.264 playback supported"),
+        );
+    }
+    if let Some(langs) = &s.languages {
+        if langs.iter().any(|l| l.contains(";q=")) {
+            out.push(
+                Finding::new(
+                    "locale.quality_weight_leak",
+                    Severity::Fatal,
+                    "navigator.languages exposes raw HTTP ';q=' quality weights",
+                )
+                .observed(langs.join(", "))
+                .expected("clean BCP-47 tags such as ['en-US', 'en']")
+                .remedy("strip ';q=' weights before passing acceptLanguage to CDP"),
+            );
+        }
+    }
+}
+
+fn webrtc_leak(s: &Snapshot, expect: &Expectation, out: &mut Vec<Finding>) {
+    if expect.proxied && s.webrtc_host_ip_leak {
+        out.push(
+            Finding::new(
+                "network.webrtc_host_leak",
+                Severity::Fatal,
+                "WebRTC ICE candidate gathering exposed a raw non-mDNS host IP on a proxied profile",
+            )
+            .observed("raw host IP candidate present")
+            .expected("no unproxied host UDP candidates (disable_non_proxied_udp)")
+            .remedy("launch with --force-webrtc-ip-handling-policy=disable_non_proxied_udp"),
+        );
+    }
+}
+
+fn parse_ua_chrome_major(ua: &str) -> Option<u32> {
+    let pos = ua.find("Chrome/")?;
+    let rest = &ua[pos + 7..];
+    rest.split(['.', ' ', ';', ')']).next()?.parse::<u32>().ok()
+}
+
 /// Maps `navigator.platform` to a comparable OS token.
 fn os_token(platform: &str) -> Option<&'static str> {
     let p = platform.to_ascii_lowercase();
@@ -958,10 +1323,15 @@ mod tests {
             automation_globals: vec![],
             webdriver_attribute: false,
             chrome_object: true,
-            ua_brands: Some(vec!["Chromium".into(), "Not_A Brand".into()]),
+            ua_brands: Some(vec![
+                "Google Chrome".into(),
+                "Chromium".into(),
+                "Not_A Brand".into(),
+            ]),
             ua_platform: Some("macOS".into()),
             ua_mobile: Some(false),
             iframe_cdc_properties: vec![],
+            ..Default::default()
         }
     }
 
@@ -1357,5 +1727,37 @@ mod tests {
             r.findings.len()
         );
         assert!(!r.is_clean());
+    }
+
+    #[test]
+    fn phase_a_extended_checks_detect_tostring_kernel_lag_fonts_webgpu_and_webrtc() {
+        let mut s = clean();
+        s.function_tostring_symbols = vec!["Symbol(v8::fp::state)".into()];
+        s.detected_os_fonts = Some(vec!["Segoe UI".into()]);
+        s.webgpu_vendor = Some("nvidia".into());
+        s.webgl_max_texture_size = Some(4096);
+        s.webgl_renderer = Some("ANGLE (Apple, Apple M3 Pro, OpenGL 4.1)".into());
+        s.ua_brands = Some(vec!["Chromium".into(), "Not-A.Brand".into()]);
+        s.languages = Some(vec!["en-US".into(), "en;q=0.9".into()]);
+        s.webrtc_host_ip_leak = true;
+
+        let r = check(
+            &s,
+            &Expectation {
+                host_os: "macos".into(),
+                headless_expected: false,
+                software_gpu_expected: false,
+                engine_major: Some(146),
+                proxied: true,
+            },
+        );
+        assert!(has(&r, "automation.tostring_tamper"));
+        assert!(has(&r, "browser.kernel_lag"));
+        assert!(has(&r, "browser.missing_google_chrome_brand"));
+        assert!(has(&r, "entropy.font_os_mismatch"));
+        assert!(has(&r, "entropy.webgpu_leak"));
+        assert!(has(&r, "gpu.param_model_mismatch"));
+        assert!(has(&r, "locale.quality_weight_leak"));
+        assert!(has(&r, "network.webrtc_host_leak"));
     }
 }

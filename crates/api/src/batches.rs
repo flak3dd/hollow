@@ -28,6 +28,7 @@ pub const MAX_BATCH_PROFILES: usize = 100;
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum BatchWorkload {
     Playbook {
         playbook_id: String,

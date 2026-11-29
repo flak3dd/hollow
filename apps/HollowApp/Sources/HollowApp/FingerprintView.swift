@@ -160,6 +160,66 @@ enum FingerprintCheckCatalog {
             title: "appVersion vs user agent",
             detail: "navigator.appVersion should be derived from the user agent the way Chrome does."
         ),
+        .init(
+            check: "automation.tostring_tamper",
+            title: "Function.prototype.toString cloaking",
+            detail: "Verifies zero own symbols on toString and native-code agreement across fresh same-origin iframes."
+        ),
+        .init(
+            check: "browser.kernel_lag",
+            title: "Engine vs UA milestone parity",
+            detail: "Checks that the claimed Chrome milestone does not drift >4 (warn) or >8 (fatal) milestones from the binary."
+        ),
+        .init(
+            check: "browser.missing_google_chrome_brand",
+            title: "Google Chrome UA-CH brand",
+            detail: "Verifies desktop Chrome includes 'Google Chrome' in navigator.userAgentData.brands."
+        ),
+        .init(
+            check: "entropy.font_os_mismatch",
+            title: "OS stock font coherence",
+            detail: "Checks that detected OS-sentinel fonts agree with the claimed operating system."
+        ),
+        .init(
+            check: "entropy.webgpu_leak",
+            title: "WebGPU vs WebGL hardware parity",
+            detail: "Verifies navigator.gpu adapter vendor and architecture agree with WebGL and the claimed OS."
+        ),
+        .init(
+            check: "gpu.param_model_mismatch",
+            title: "WebGL parameter depth",
+            detail: "Checks WebGL MAX_TEXTURE_SIZE plausibility against the claimed GPU tier."
+        ),
+        .init(
+            check: "entropy.connection_contradiction",
+            title: "Network Information RTT",
+            detail: "Checks navigator.connection RTT bounds against proxy wire latency."
+        ),
+        .init(
+            check: "os.dpr_mismatch",
+            title: "DPR & CSS device-width",
+            detail: "Verifies devicePixelRatio and CSS matchMedia('(device-width)') match screen.width."
+        ),
+        .init(
+            check: "os.pdf_viewer_disabled",
+            title: "PDF viewer parity",
+            detail: "Checks navigator.pdfViewerEnabled consistency with desktop PDF plugins."
+        ),
+        .init(
+            check: "media.h264_missing",
+            title: "H.264 proprietary codec",
+            detail: "Verifies H.264 playback support expected on consumer Chrome builds."
+        ),
+        .init(
+            check: "network.webrtc_host_leak",
+            title: "WebRTC ICE leak guard",
+            detail: "Ensures RTCPeerConnection exposes no raw host IP candidates on proxied profiles."
+        ),
+        .init(
+            check: "locale.quality_weight_leak",
+            title: "Clean BCP-47 languages",
+            detail: "Ensures HTTP ';q=' weights never leak into navigator.languages."
+        ),
     ]
 }
 
@@ -180,10 +240,13 @@ struct FingerprintView: View {
     var onFixCoherence: (() -> Void)? = nil
     var onPurgeWafTokens: (() -> Void)? = nil
     var onLoadHistory: (() -> Void)? = nil
+    var requireCoherenceReady: Bool = false
+    var onToggleRequireCoherenceReady: ((Bool) -> Void)? = nil
 
     @State private var showAllChecks = false
     @State private var showAllGates = false
     @State private var copiedShortReport = false
+    @State private var expandedLayers: Set<String> = ["identity", "hardware", "entropy"]
 
     // Hide cached results while stopped or during a new probe. A completed
     // report is the most recent response, not a guarantee about future behavior.
@@ -265,10 +328,19 @@ struct FingerprintView: View {
                                         .background(bandColor.opacity(0.16), in: Capsule())
                                         .foregroundStyle(bandColor)
                                 }
+                                if let crowd = coherence?.crowdSimilarityPct {
+                                    let crowdTint = crowd >= 50 ? Palette.accent : Palette.starting
+                                    Text(String(format: "CROWD BLEND %.0f%%", crowd))
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(crowdTint.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(crowdTint)
+                                }
                             }
                             Text(
                                 coherence?.disclaimer
-                                    ?? "Checks workspace IP collisions (G6), offline cookie/WAF forensics (G5), geo/locale alignment (G3), and hardware parity (G4)—works even while stopped."
+                                    ?? "Checks amiunique.org HTTP/JS parity, workspace IP collisions (G6), cookie/WAF forensics (G5), geo/locale alignment (G3), and hardware parity (G4)."
                             )
                             .font(Typo.small)
                             .foregroundStyle(Palette.textDim)
@@ -281,8 +353,8 @@ struct FingerprintView: View {
                                 } label: {
                                     Label(
                                         isFixingCoherence
-                                            ? "Fixing…"
-                                            : "Quick Fix Config (\(c.autoFixableCount))",
+                                            ? "Adjusting…"
+                                            : "Autofix (\(c.autoFixableCount))",
                                         systemImage: "wand.and.stars"
                                     )
                                 }
@@ -293,7 +365,10 @@ struct FingerprintView: View {
                                 Button {
                                     onAuditCoherence()
                                 } label: {
-                                    Label(isCheckingCoherence ? "Auditing…" : "Run coherence audit", systemImage: "shield.lefthalf.filled")
+                                    Label(
+                                        isCheckingCoherence ? "Auditing…" : "Run coherence + AmIUnique",
+                                        systemImage: "shield.lefthalf.filled"
+                                    )
                                 }
                                 .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: false))
                                 .disabled(isCheckingCoherence || isFixingCoherence)
@@ -308,7 +383,7 @@ struct FingerprintView: View {
                                     .foregroundStyle(Palette.live)
                                 Text(
                                     String(
-                                        format: "Quick Fix applied %d update(s) · %.1f → %.1f / 100",
+                                        format: "Autofix applied %d adjustment(s) · %.1f → %.1f / 100",
                                         fix.appliedFixes.count,
                                         fix.beforeScore,
                                         fix.afterScore
@@ -332,7 +407,39 @@ struct FingerprintView: View {
                         )
                     }
 
+                    if let onToggleRequireCoherenceReady {
+                        HStack(spacing: 10) {
+                            Image(systemName: requireCoherenceReady ? "lock.shield.fill" : "lock.open")
+                                .foregroundStyle(requireCoherenceReady ? Palette.live : Palette.textDim)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Pre-launch Coherence Gate (require Ready ≥ 75.0)")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Palette.text)
+                                Text("Fail-closed launch guard: blocks browser startup with a remediation list if coherence drops below 75.")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                            }
+                            Spacer()
+                            Toggle(
+                                "",
+                                isOn: Binding(
+                                    get: { requireCoherenceReady },
+                                    set: { onToggleRequireCoherenceReady($0) }
+                                )
+                            )
+                            .labelsHidden()
+                        }
+                        .padding(9)
+                        .background(Palette.inset, in: RoundedRectangle(cornerRadius: 8))
+                    }
+
                     if let c = coherence {
+                        footprintStudioLayers(c)
+
+                        if let am = c.amiunique {
+                            amiuniqueSnapshotBox(am, autoFixableCount: c.autoFixableCount)
+                        }
+
                         if !c.shortReport.isEmpty || !c.auditFindings.isEmpty {
                             shortAuditReportBox(c)
                         }
@@ -453,6 +560,183 @@ struct FingerprintView: View {
                 }
             }
         }
+    }
+
+    private func footprintStudioLayers(_ c: CoherenceReport) -> some View {
+        let layers: [(id: String, title: String, icon: String, cats: Set<String>)] = [
+            ("identity", "Identity & UA-CH", "person.text.rectangle", ["amiunique"]),
+            ("hardware", "Hardware, WebGL & WebGPU", "cpu", ["browser"]),
+            ("entropy", "Entropy, Fonts & Cloaking", "waveform.path.ecg", ["entropy"]),
+            ("network", "Network, TLS/JA4 & WebRTC", "network", ["network"]),
+            ("geo", "Geo, Locale & Storage", "globe.americas", ["geo", "storage"]),
+        ]
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Footprint Studio · 5-Layer Breakdown")
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Palette.textDim)
+            ForEach(layers, id: \.id) { layer in
+                let items = c.auditFindings.filter { layer.cats.contains($0.category) }
+                let isOpen = expandedLayers.contains(layer.id)
+                let statusTint: Color = items.contains(where: { $0.severity == "fatal" })
+                    ? Palette.failed
+                    : (items.isEmpty ? Palette.live : Palette.starting)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        if isOpen { expandedLayers.remove(layer.id) } else { expandedLayers.insert(layer.id) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: layer.icon)
+                                .foregroundStyle(statusTint)
+                                .frame(width: 16)
+                            Text(layer.title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Palette.text)
+                            Spacer()
+                            Text(items.isEmpty ? "CLEAN" : "\(items.count) FINDING\(items.count == 1 ? "" : "S")")
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(statusTint.opacity(0.15), in: Capsule())
+                                .foregroundStyle(statusTint)
+                            Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Palette.textDim)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    if isOpen {
+                        if items.isEmpty {
+                            Text("All checks in this layer are coherent.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                        } else {
+                            ForEach(items) { f in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Circle()
+                                        .fill(f.severity == "fatal" ? Palette.failed : (f.severity == "warning" ? Palette.starting : Palette.accent))
+                                        .frame(width: 6, height: 6)
+                                        .padding(.top, 5)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(f.title)
+                                            .font(Typo.small.weight(.semibold))
+                                            .foregroundStyle(Palette.text)
+                                        Text(f.detail)
+                                            .font(Typo.small)
+                                            .foregroundStyle(Palette.textDim)
+                                    }
+                                    Spacer()
+                                    if f.autoFixable, let onFixCoherence {
+                                        Button("Fix") { onFixCoherence() }
+                                            .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: false))
+                                            .disabled(isFixingCoherence)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(8)
+                .background(Palette.void.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
+            }
+        }
+    }
+
+    private func amiuniqueSnapshotBox(_ am: AmiUniqueSnapshot, autoFixableCount: Int) -> some View {
+        let statusTint: Color = am.reachable
+            ? (am.anomalies.isEmpty ? Palette.live : Palette.starting)
+            : (am.checked ? Palette.starting : Palette.accent)
+        let statusLabel: String = am.reachable
+            ? "LIVE · AMIUNIQUE.ORG"
+            : (am.checked ? "UNREACHABLE" : "OFFLINE PARITY")
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Label("AmIUnique.org Fingerprint Check", systemImage: "globe.badge.chevron.backward")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Palette.text)
+                Text(statusLabel)
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(statusTint.opacity(0.16), in: Capsule())
+                    .foregroundStyle(statusTint)
+                Spacer()
+                if autoFixableCount > 0, let onFixCoherence {
+                    Button {
+                        onFixCoherence()
+                    } label: {
+                        Label("Adjust with Autofix", systemImage: "wand.and.stars")
+                            .font(Typo.small.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Palette.live)
+                    .disabled(isFixingCoherence || isCheckingCoherence)
+                }
+            }
+
+            if let verdict = am.verdict, !verdict.isEmpty {
+                Text("Verdict: \(verdict)")
+                    .font(Typo.small.weight(.medium))
+                    .foregroundStyle(Palette.text)
+            }
+
+            if am.reachable {
+                let uaAligned = am.httpUserAgent == nil
+                    || am.jsUserAgent == nil
+                    || am.httpUserAgent == am.jsUserAgent
+                Text(
+                    uaAligned
+                        ? "UA parity: HTTP == JS (\(am.jsUserAgent ?? am.httpUserAgent ?? "—"))"
+                        : "UA mismatch: HTTP=\(am.httpUserAgent ?? "—") · JS=\(am.jsUserAgent ?? "—")"
+                )
+                .font(Typo.monoSmall)
+                .foregroundStyle(uaAligned ? Palette.textDim : Palette.failed)
+                .lineLimit(2)
+
+                HStack(spacing: 12) {
+                    if let plat = am.jsPlatform {
+                        Text("Platform: \(plat)\(am.secChUaPlatform.map { " (\($0))" } ?? "")")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+                    }
+                    if let tz = am.timezone {
+                        Text("TZ: \(tz)")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+                    }
+                    if let lang = am.httpAcceptLanguage ?? am.jsLanguages.first {
+                        Text("Lang: \(lang)")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+                            .lineLimit(1)
+                    }
+                }
+                if let gpu = am.webglRenderer {
+                    Text("WebGL: \(gpu)")
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(1)
+                }
+                ForEach(am.anomalies, id: \.self) { note in
+                    Text("• \(note)")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.starting)
+                }
+            } else if let err = am.error, !err.isEmpty {
+                Text(err)
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+            }
+        }
+        .padding(10)
+        .background(Palette.inset, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(statusTint.opacity(0.28), lineWidth: 1)
+        )
     }
 
     private func shortAuditReportBox(_ c: CoherenceReport) -> some View {
@@ -586,6 +870,16 @@ struct FingerprintView: View {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
                     snapshotTile("Platform", value: snapshot.platform ?? "Not reported", detail: snapshot.userAgent.map { "User agent: \($0)" } ?? "User agent: not reported")
                     snapshotTile("CPU & memory", value: cpuRam, detail: snapshot.effectivePluginsCount.map { "Plugins: \($0)" } ?? "Plugins: not reported")
+                    if snapshot.webgpuVendor != nil || snapshot.webglMaxTextureSize != nil {
+                        snapshotTile(
+                            "WebGPU & limits",
+                            value: [snapshot.webgpuVendor, snapshot.webgpuArchitecture].compactMap { $0 }.joined(separator: " · ").isEmpty
+                                ? "WebGPU default"
+                                : [snapshot.webgpuVendor, snapshot.webgpuArchitecture].compactMap { $0 }.joined(separator: " · "),
+                            detail: snapshot.webglMaxTextureSize.map { "Max texture: \($0) px · DPR \(snapshot.devicePixelRatio.map { String(format: "%.1f", $0) } ?? "—")" }
+                                ?? "Extended GPU telemetry"
+                        )
+                    }
                     snapshotTile("WebGL", value: snapshot.webglVendor ?? "Vendor not reported", detail: snapshot.webglRenderer.map { "Renderer: \($0)" } ?? "Renderer: not reported")
                     snapshotTile("Screen", value: screenStr, detail: languages)
                 }

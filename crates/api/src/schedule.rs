@@ -788,6 +788,13 @@ pub struct BudgetSnapshot {
     /// Batch slots in use right now (live partitions against the batch cap).
     pub batch_concurrency: usize,
     pub batch_concurrency_max: usize,
+    /// Cumulative token & estimated USD spend across agent tasks in this process (`#6`).
+    pub total_prompt_tokens: u64,
+    pub total_completion_tokens: u64,
+    pub total_tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub completed_tasks: u64,
+    pub failed_tasks: u64,
 }
 
 /// The session-side cap, mirrored from `hollow_gateway` so this module does
@@ -810,6 +817,7 @@ pub async fn budget_snapshot(agents: &AgentRunner) -> BudgetSnapshot {
             lease_expires_at: s.lease_expires_at.clone(),
         })
         .collect();
+    let totals = agents.usage_totals();
     BudgetSnapshot {
         active_tasks: agents.active_task_count(),
         max_concurrent_tasks: agents.max_concurrent_tasks(),
@@ -818,6 +826,12 @@ pub async fn budget_snapshot(agents: &AgentRunner) -> BudgetSnapshot {
         sessions: session_views,
         batch_concurrency: agents.batches().live_partition_count().await,
         batch_concurrency_max: MAX_BATCH_CONCURRENCY,
+        total_prompt_tokens: totals.total_prompt_tokens,
+        total_completion_tokens: totals.total_completion_tokens,
+        total_tokens: totals.total_tokens,
+        estimated_cost_usd: totals.estimated_cost_usd,
+        completed_tasks: totals.completed_tasks,
+        failed_tasks: totals.failed_tasks,
     }
 }
 

@@ -14,6 +14,8 @@
 
 import Foundation
 import Observation
+import AppKit
+@preconcurrency import UserNotifications
 
 /// A transient message shown at the top of the window.
 struct Banner: Identifiable, Equatable {
@@ -163,6 +165,8 @@ final class AppModel {
         lastCoherenceFixes: [String: CoherenceFixResult] = [:],
         cookies: [String: [CookieItem]] = [:],
         cookieInspections: [String: CookieJarInspection] = [:],
+        agentMirrorFrames: [String: AgentMirrorFrameModel] = [:],
+        agentMemoryBank: AgentMemoryBankModel? = nil,
         simulateRunningServer: Bool = false
     ) {
         self.profiles = profiles
@@ -176,6 +180,8 @@ final class AppModel {
         self.lastCoherenceFixes = lastCoherenceFixes
         self.cookies = cookies
         self.cookieInspections = cookieInspections
+        self.agentMirrorFrames = agentMirrorFrames
+        self.agentMemoryBank = agentMemoryBank
         self.workspaceDataState = .loaded
         self.selectedProfileId = profiles.first?.id
         if simulateRunningServer {
@@ -262,6 +268,9 @@ final class AppModel {
                 }
             }
             await syncRunningFromServer()
+            for port in running.values {
+                server.noteBrowserLaunched(onDebugPort: port)
+            }
             syncSelection()
             workspaceDataState = .loaded
         } catch {
@@ -367,12 +376,14 @@ final class AppModel {
         proxyId: String?,
         homepage: String? = nil,
         identityId: String? = nil,
-        hardwarePreset: HardwareFootprintPreset? = nil
+        hardwarePreset: HardwareFootprintPreset? = nil,
+        agentPresence: AgentPresenceMode = .whisper
     ) async -> Profile? {
         guard let api = server.api else { return nil }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = trimmed.isEmpty ? uniqueName(basedOn: "New profile") : uniqueName(basedOn: trimmed)
         var settings = BrowserSettings.default
+        settings.agentPresence = agentPresence
         if let homepage {
             let trimmedHomepage = homepage.trimmingCharacters(in: .whitespacesAndNewlines)
             settings.homepage = trimmedHomepage.isEmpty ? nil : trimmedHomepage
@@ -1197,9 +1208,29 @@ final class AppModel {
     private(set) var agentConfigHealth: AgentConfigHealth?
     private(set) var checkingAgentHealth = false
     private(set) var agentBusy: Set<String> = []
+    private(set) var profileTabs: [String: [ProfileTabView]] = [:]
+    private(set) var profileOriginTrust: [String: [OriginTrustModel]] = [:]
+    private(set) var vaultSecretChips: [VaultSecretChipView] = []
+    private(set) var savedPlaybooks: [PlaybookSummaryView] = []
+    private(set) var fleetBatches: [BatchViewModel] = []
+    private(set) var agentSchedules: [ScheduleViewModel] = []
+    private(set) var agentBudget: AgentBudgetModel?
+    private(set) var scopedTokens: [ScopedTokenViewModel] = []
+    var lastMintedScopedToken: String?
+    private(set) var stagedUploadFiles: [String] = []
+    private(set) var isAgentSSEConnected: Bool = false
     private(set) var agentPollingTask: Task<Void, Never>?
+    private var agentEventStreamTask: Task<Void, Never>?
+    private var notifiedGateTaskIds: Set<String> = []
     /// Bumps whenever a new poll loop starts so a cancelled loop cannot clear a newer one.
     private var agentPollGeneration: Int = 0
+    /// Bumps whenever the SSE stream starts or cleans up so a cancelled stream task's defer block cannot clear a newer one.
+    private var agentSSEGeneration: UInt64 = 0
+
+    /// Tasks currently paused in `awaiting_human` across any profile (`#11`).
+    var awaitingHumanTasks: [AgentTaskView] {
+        agentTasks.filter(\.isAwaitingHuman)
+    }
 
     func loadAgentConfig() async {
         guard let api = server.api else { return }
@@ -1207,6 +1238,136 @@ final class AppModel {
             agentConfig = try await api.getAgentConfig()
         } catch {
             agentConfig = nil
+        }
+        agentBudget = try? await api.getAgentBudget()
+    }
+
+    /// Refreshes open `@Tab` chips, `@vault:<alias>` chips, learned site trust, staged uploads, Playbooks, Mirror frame, and Memory Cloud bank.
+    func loadAgentCopilotContext(profileId: String) async {
+        refreshStagedUploadFiles()
+        guard let api = server.api else { return }
+        if let tabs = try? await api.listProfileTabs(profileId: profileId) {
+            profileTabs[profileId] = tabs
+        }
+        if let trust = try? await api.listProfileOriginTrust(profileId: profileId) {
+            profileOriginTrust[profileId] = trust
+        }
+        if let secrets = try? await api.listVaultSecretChips() {
+            vaultSecretChips = secrets
+        }
+        if let playbooks = try? await api.listPlaybooks() {
+            savedPlaybooks = playbooks
+        }
+        if let bank = try? await api.getAgentMemoryBank(profileId: profileId) {
+            agentMemoryBank = bank
+        }
+        if let mirror = try? await api.getProfileAgentMirror(profileId: profileId) {
+            agentMirrorFrames[profileId] = mirror
+        }
+    }
+
+    /// Refreshes global Agents hub collections (Vault, Playbooks, Batches, Schedules, Budget, Scoped Tokens).
+    func loadAgentsStudioData() async {
+        refreshStagedUploadFiles()
+        guard let api = server.api else { return }
+        if let budget = try? await api.getAgentBudget() {
+            agentBudget = budget
+        }
+        if let secrets = try? await api.listVaultSecretChips() {
+            vaultSecretChips = secrets
+        }
+        if let playbooks = try? await api.listPlaybooks() {
+            savedPlaybooks = playbooks
+        }
+        if let batches = try? await api.listBatches() {
+            fleetBatches = batches
+        }
+        if let schedules = try? await api.listSchedules() {
+            agentSchedules = schedules
+        }
+        if let tokens = try? await api.listScopedTokens() {
+            scopedTokens = tokens
+        }
+    }
+
+    /// Lists files currently staged inside `<dataRoot>/task-uploads` for sandboxed `upload_file` actions.
+    func refreshStagedUploadFiles() {
+        let dir = server.dataRoot.appendingPathComponent("task-uploads", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?
+            .filter { !$0.hasPrefix(".") }
+            .sorted() ?? []
+        stagedUploadFiles = names
+    }
+
+    /// Copies a user-selected file into `<dataRoot>/task-uploads/` so `upload_file` can attach it safely.
+    @discardableResult
+    func stageTaskUploadFile(from sourceURL: URL) -> String? {
+        let dir = server.dataRoot.appendingPathComponent("task-uploads", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let safeName = sourceURL.lastPathComponent.replacingOccurrences(of: "/", with: "_")
+            let dst = dir.appendingPathComponent(safeName)
+            if FileManager.default.fileExists(atPath: dst.path) {
+                try FileManager.default.removeItem(at: dst)
+            }
+            try FileManager.default.copyItem(at: sourceURL, to: dst)
+            refreshStagedUploadFiles()
+            banner = Banner(level: .success, text: "Staged \(safeName) in task-uploads sandbox.")
+            return safeName
+        } catch {
+            banner = Banner(level: .failure, text: "Could not stage upload file: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    func removeStagedUploadFile(name: String) {
+        let dst = server.dataRoot
+            .appendingPathComponent("task-uploads", isDirectory: true)
+            .appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: dst)
+        refreshStagedUploadFiles()
+    }
+
+    /// Updates a profile's 3-Stop Calm-Browser Presence Dial (`Whisper` / `Co-Pilot` / `Cockpit`)
+    /// and pushes the new mode live to any running browser window for that profile.
+    func setProfileAgentPresence(profileId: String, mode: AgentPresenceMode) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to change agent presence.")
+            return
+        }
+        guard let idx = profiles.firstIndex(where: { $0.id == profileId }) else { return }
+        var settings = profiles[idx].settings
+        guard settings.agentPresence != mode else { return }
+        settings.agentPresence = mode
+        let p = profiles[idx]
+        let spec = ProfileSpec(
+            name: p.name,
+            color: p.color,
+            geometry: p.geometry,
+            settings: settings,
+            proxyId: p.proxyId,
+            identityId: p.identityId,
+            proxyRequired: p.proxyRequired
+        )
+        do {
+            let updated = try await api.updateProfile(id: profileId, spec: spec)
+            if let currentIdx = profiles.firstIndex(where: { $0.id == profileId }) {
+                profiles[currentIdx] = updated
+            }
+        } catch {
+            report(error, doing: "update agent presence mode")
+        }
+    }
+
+    /// Resets learned per-site autonomy trust for a profile (or a single origin).
+    func resetProfileOriginTrust(profileId: String, origin: String? = nil) async {
+        guard let api = server.api else { return }
+        do {
+            try await api.resetProfileOriginTrust(profileId: profileId, origin: origin)
+            profileOriginTrust[profileId] = (try? await api.listProfileOriginTrust(profileId: profileId)) ?? []
+            banner = Banner(level: .info, text: "Reset learned site trust to Confirm.")
+        } catch {
+            report(error, doing: "reset site trust")
         }
     }
 
@@ -1310,7 +1471,12 @@ final class AppModel {
         task: String,
         url: String?,
         maxSteps: Int? = nil,
-        credentials: [SiteCredentialModel]
+        credentials: [SiteCredentialModel],
+        requireActionApproval: Bool = false,
+        targetTabId: String? = nil,
+        closureTier: String? = nil,
+        inputRealism: String? = nil,
+        proofs: [ProofSpecInputModel]? = nil
     ) async {
         guard let api = server.api else {
             banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
@@ -1323,7 +1489,17 @@ final class AppModel {
         agentBusy.insert(profileId)
         defer { agentBusy.remove(profileId) }
         do {
-            let spec = AgentTaskSpec(task: task, url: url, maxSteps: maxSteps, credentials: credentials)
+            let spec = AgentTaskSpec(
+                task: task,
+                url: url,
+                maxSteps: maxSteps,
+                credentials: credentials,
+                closureTier: closureTier,
+                inputRealism: inputRealism,
+                proofs: (proofs?.isEmpty == false) ? proofs : nil,
+                requireActionApproval: requireActionApproval,
+                targetTabId: targetTabId
+            )
             let created = try await api.startTask(profileId: profileId, spec: spec)
             if let i = agentTasks.firstIndex(where: { $0.id == created.id }) {
                 agentTasks[i] = created
@@ -1378,18 +1554,488 @@ final class AppModel {
         }
     }
 
+    /// Yields a running task to the human operator (`POST /tasks/{id}/yield`) for shared browser control.
+    func yieldAgentTask(id: String, reason: String? = nil) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
+            return
+        }
+        do {
+            let updated = try await api.yieldTask(id: id, reason: reason)
+            if let i = agentTasks.firstIndex(where: { $0.id == id }) {
+                agentTasks[i] = updated
+            }
+            banner = Banner(level: .info, text: "Task yielded — interact freely in the browser, then click Continue.")
+            updateHumanGatePresence(current: agentTasks)
+            ensureAgentTaskPolling()
+        } catch {
+            report(error, doing: "yield that task")
+        }
+    }
+
+    /// Injects a live operator guidance note into the running task's next observation (`POST /tasks/{id}/nudge`).
+    func nudgeAgentTask(id: String, message: String) async -> Bool {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
+            return false
+        }
+        do {
+            let updated = try await api.nudgeTask(id: id, message: trimmed)
+            if let i = agentTasks.firstIndex(where: { $0.id == id }) {
+                agentTasks[i] = updated
+            }
+            banner = Banner(level: .info, text: "Queued operator nudge for the next step.")
+            return true
+        } catch {
+            report(error, doing: "nudge that running task")
+            return false
+        }
+    }
+
+    /// Runs a saved or demonstration-recorded Hybrid Playbook against `profileId`.
+    func runSavedPlaybook(
+        profileId: String,
+        playbook: PlaybookSummaryView,
+        params: [String: String] = [:]
+    ) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to run playbooks.")
+            return
+        }
+        agentBusy.insert(profileId)
+        defer { agentBusy.remove(profileId) }
+        banner = Banner(level: .info, text: "Running playbook “\(playbook.name)”…")
+        do {
+            let out = try await api.runPlaybook(
+                profileId: profileId,
+                playbookId: playbook.id,
+                params: params
+            )
+            if out.passed {
+                banner = Banner(level: .success, text: "Playbook “\(playbook.name)” completed.")
+            } else {
+                banner = Banner(level: .failure, text: out.error ?? "Playbook “\(playbook.name)” failed.")
+            }
+            if let playbooks = try? await api.listPlaybooks() {
+                savedPlaybooks = playbooks
+            }
+            await syncRunningFromServer()
+        } catch {
+            report(error, doing: "run playbook \(playbook.name)")
+        }
+    }
+
+    func promotePlaybookHeals(playbookId: String, healIds: [String] = []) async {
+        guard let api = server.api else { return }
+        do {
+            _ = try await api.promotePlaybookHeals(playbookId: playbookId, healIds: healIds)
+            savedPlaybooks = (try? await api.listPlaybooks()) ?? savedPlaybooks
+            banner = Banner(level: .success, text: "Promoted quarantined selector heals into playbook.")
+        } catch {
+            report(error, doing: "promote selector heals")
+        }
+    }
+
+    func discardPlaybookHeals(playbookId: String) async {
+        guard let api = server.api else { return }
+        do {
+            _ = try await api.discardPlaybookHeals(playbookId: playbookId)
+            savedPlaybooks = (try? await api.listPlaybooks()) ?? savedPlaybooks
+            banner = Banner(level: .info, text: "Discarded quarantined selector heals.")
+        } catch {
+            report(error, doing: "discard selector heals")
+        }
+    }
+
+    func deletePlaybook(id: String) async {
+        guard let api = server.api else { return }
+        do {
+            try await api.deletePlaybook(id: id)
+            savedPlaybooks.removeAll { $0.id == id }
+            banner = Banner(level: .info, text: "Deleted playbook.")
+        } catch {
+            report(error, doing: "delete playbook")
+        }
+    }
+
+    func saveVaultSecret(editingId: String?, input: VaultSecretInputModel) async -> Bool {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to manage Vault secrets.")
+            return false
+        }
+        do {
+            if let editingId {
+                _ = try await api.updateVaultSecret(id: editingId, input: input)
+            } else {
+                _ = try await api.createVaultSecret(input)
+            }
+            vaultSecretChips = (try? await api.listVaultSecretChips()) ?? vaultSecretChips
+            banner = Banner(level: .success, text: "Saved Vault entry @vault:\(input.alias).")
+            return true
+        } catch {
+            report(error, doing: "save Vault secret")
+            return false
+        }
+    }
+
+    func deleteVaultSecret(id: String) async {
+        guard let api = server.api else { return }
+        do {
+            try await api.deleteVaultSecret(id: id)
+            vaultSecretChips.removeAll { $0.id == id }
+            banner = Banner(level: .info, text: "Deleted Vault secret.")
+        } catch {
+            report(error, doing: "delete Vault secret")
+        }
+    }
+
+    func startFleetBatch(_ spec: BatchSpecInputModel) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to launch fleet batches.")
+            return
+        }
+        do {
+            let created = try await api.startBatch(spec)
+            fleetBatches.insert(created, at: 0)
+            banner = Banner(level: .success, text: "Started fleet batch “\(created.name)” across \(spec.profileIds.count) profile(s).")
+        } catch {
+            report(error, doing: "start fleet batch")
+        }
+    }
+
+    func cancelFleetBatch(id: String) async {
+        guard let api = server.api else { return }
+        do {
+            let updated = try await api.cancelBatch(id: id)
+            if let idx = fleetBatches.firstIndex(where: { $0.id == id }) {
+                fleetBatches[idx] = updated
+            }
+            banner = Banner(level: .info, text: "Cancelled fleet batch.")
+        } catch {
+            report(error, doing: "cancel fleet batch")
+        }
+    }
+
+    func createAgentSchedule(_ spec: ScheduleSpecModel) async -> Bool {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to create schedules.")
+            return false
+        }
+        do {
+            _ = try await api.upsertSchedule(spec)
+            agentSchedules = (try? await api.listSchedules()) ?? agentSchedules
+            banner = Banner(level: .success, text: "Saved recurring schedule “\(spec.name)”.")
+            return true
+        } catch {
+            report(error, doing: "save schedule")
+            return false
+        }
+    }
+
+    func toggleAgentSchedule(id: String, active: Bool) async {
+        guard let api = server.api else { return }
+        do {
+            let updated = try await api.setScheduleActive(id: id, active: active)
+            if let idx = agentSchedules.firstIndex(where: { $0.id == id }) {
+                agentSchedules[idx] = updated
+            }
+        } catch {
+            report(error, doing: "toggle schedule")
+        }
+    }
+
+    func deleteAgentSchedule(id: String) async {
+        guard let api = server.api else { return }
+        do {
+            try await api.deleteSchedule(id: id)
+            agentSchedules.removeAll { $0.id == id }
+            banner = Banner(level: .info, text: "Deleted schedule.")
+        } catch {
+            report(error, doing: "delete schedule")
+        }
+    }
+
+    func mintScopedAutomationToken(_ input: ScopedTokenInputModel) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to mint scoped tokens.")
+            return
+        }
+        do {
+            let minted = try await api.mintScopedToken(input)
+            lastMintedScopedToken = minted.token
+            scopedTokens = (try? await api.listScopedTokens()) ?? scopedTokens
+            banner = Banner(level: .success, text: "Minted scoped token “\(minted.record.name)” — copy it now (shown once).")
+        } catch {
+            report(error, doing: "mint scoped token")
+        }
+    }
+
+    func revokeScopedAutomationToken(id: String) async {
+        guard let api = server.api else { return }
+        do {
+            try await api.revokeScopedToken(id: id)
+            scopedTokens.removeAll { $0.id == id }
+            banner = Banner(level: .info, text: "Revoked scoped token.")
+        } catch {
+            report(error, doing: "revoke scoped token")
+        }
+    }
+
+    // MARK: - Zero-Knowledge Cloud Vault
+
+    private(set) var cloudSyncStatus: CloudSyncStatusModel?
+    private(set) var cloudLeases: [CloudLeaseModel] = []
+    private(set) var lastCloudSyncResult: CloudSyncRunResultModel?
+    var generatedCloudVaultKey: String?
+    private(set) var cloudSyncBusy = false
+
+    func loadCloudSyncStatus() async {
+        guard let api = server.api else { return }
+        if let st = try? await api.getCloudSyncStatus() {
+            cloudSyncStatus = st
+        }
+        if let ls = try? await api.listCloudLeases() {
+            cloudLeases = ls
+        }
+    }
+
+    func generateNewCloudVaultKey() async -> String? {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to generate a Vault Secret Key.")
+            return nil
+        }
+        do {
+            let gen = try await api.generateCloudVaultKey()
+            generatedCloudVaultKey = gen.secretKey
+            return gen.secretKey
+        } catch {
+            report(error, doing: "generate Vault Secret Key")
+            return nil
+        }
+    }
+
+    func saveCloudSyncConfig(_ input: CloudSyncConfigInputModel) async -> Bool {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to configure Cloud Vault.")
+            return false
+        }
+        cloudSyncBusy = true
+        defer { cloudSyncBusy = false }
+        do {
+            cloudSyncStatus = try await api.updateCloudSyncConfig(input)
+            cloudLeases = (try? await api.listCloudLeases()) ?? []
+            banner = Banner(
+                level: .success,
+                text: "Saved Zero-Knowledge Cloud Vault configuration (\(input.provider.label))."
+            )
+            return true
+        } catch {
+            report(error, doing: "save Cloud Vault configuration")
+            return false
+        }
+    }
+
+    func disconnectCloudVault() async {
+        guard let api = server.api else { return }
+        do {
+            cloudSyncStatus = try await api.disconnectCloudSync()
+            cloudLeases = []
+            lastCloudSyncResult = nil
+            banner = Banner(level: .info, text: "Disconnected Cloud Vault on this Mac. Local data remains intact.")
+        } catch {
+            report(error, doing: "disconnect Cloud Vault")
+        }
+    }
+
+    func pushToCloudVault() async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to push to Cloud Vault.")
+            return
+        }
+        cloudSyncBusy = true
+        defer { cloudSyncBusy = false }
+        do {
+            let res = try await api.pushCloudSync()
+            lastCloudSyncResult = res
+            await loadCloudSyncStatus()
+            banner = Banner(
+                level: .success,
+                text: "Pushed encrypted snapshot rev #\(res.revision) (\(res.encryptedBytes) bytes · XChaCha20-Poly1305)."
+            )
+        } catch {
+            report(error, doing: "push encrypted Cloud Vault snapshot")
+        }
+    }
+
+    func pullFromCloudVault() async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to pull from Cloud Vault.")
+            return
+        }
+        cloudSyncBusy = true
+        defer { cloudSyncBusy = false }
+        do {
+            let res = try await api.pullCloudSync()
+            lastCloudSyncResult = res
+            await refresh()
+            await loadAgentsStudioData()
+            await loadCloudSyncStatus()
+            banner = Banner(
+                level: .success,
+                text: "Pulled & re-sealed snapshot rev #\(res.revision) (\(res.counts.profiles) profiles, \(res.counts.playbooks) playbooks, \(res.counts.vaultSecrets) vault secrets)."
+            )
+        } catch {
+            report(error, doing: "pull encrypted Cloud Vault snapshot")
+        }
+    }
+
+    func forceReleaseCloudLease(profileId: String) async {
+        guard let api = server.api else { return }
+        do {
+            try await api.forceReleaseCloudLease(profileId: profileId)
+            cloudLeases = (try? await api.listCloudLeases()) ?? []
+            banner = Banner(level: .info, text: "Released remote Cloud Vault lease.")
+        } catch {
+            report(error, doing: "release Cloud Vault lease")
+        }
+    }
+
+    // MARK: - Mirrored Focus Browser & Continuous-Learning Memory Cloud Env
+
+    private(set) var agentMirrorFrames: [String: AgentMirrorFrameModel] = [:]
+    private(set) var agentMemoryBank: AgentMemoryBankModel?
+    private(set) var lastMemorySyncResult: AgentMemorySyncResultModel?
+    private(set) var agentMemoryBusy = false
+
+    func refreshProfileAgentMirror(profileId: String) async {
+        guard let api = server.api else { return }
+        if let mirror = try? await api.getProfileAgentMirror(profileId: profileId) {
+            agentMirrorFrames[profileId] = mirror
+        }
+    }
+
+    func loadAgentMemoryBank(
+        profileId: String? = nil,
+        origin: String? = nil,
+        kind: String? = nil,
+        query: String? = nil
+    ) async {
+        guard let api = server.api else { return }
+        if let bank = try? await api.getAgentMemoryBank(
+            profileId: profileId,
+            origin: origin,
+            kind: kind,
+            query: query
+        ) {
+            agentMemoryBank = bank
+        }
+    }
+
+    func saveAgentMemoryEnv(_ input: AgentMemoryEnvInputModel, profileId: String? = nil) async -> Bool {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to save the Memory Cloud Data Env.")
+            return false
+        }
+        agentMemoryBusy = true
+        defer { agentMemoryBusy = false }
+        do {
+            _ = try await api.updateAgentMemoryEnv(input)
+            await loadAgentMemoryBank(profileId: profileId)
+            banner = Banner(
+                level: .success,
+                text: "Saved per-account Memory Cloud Env (\(input.accountId) · \(input.provider.label))."
+            )
+            return true
+        } catch {
+            report(error, doing: "save Memory Cloud Data Env")
+            return false
+        }
+    }
+
+    func syncAgentMemoryCloud(profileId: String? = nil) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to sync the Memory Cloud.")
+            return
+        }
+        agentMemoryBusy = true
+        defer { agentMemoryBusy = false }
+        do {
+            let res = try await api.syncAgentMemoryCloud()
+            lastMemorySyncResult = res
+            await loadAgentMemoryBank(profileId: profileId)
+            banner = Banner(
+                level: .success,
+                text: "Synced Memory Cloud (\(res.accountId) rev #\(res.revision) · \(res.totalMemories) memories · \(res.encryptedBytes) B E2EE)."
+            )
+        } catch {
+            report(error, doing: "sync Memory Cloud")
+        }
+    }
+
+    func createAgentMemory(_ input: CreateAgentMemoryInputModel, profileId: String? = nil) async -> Bool {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to save an agent memory.")
+            return false
+        }
+        agentMemoryBusy = true
+        defer { agentMemoryBusy = false }
+        do {
+            _ = try await api.createAgentMemory(input)
+            await loadAgentMemoryBank(profileId: profileId)
+            banner = Banner(level: .success, text: "Saved memory “\(input.title)” to account bank.")
+            return true
+        } catch {
+            report(error, doing: "save agent memory")
+            return false
+        }
+    }
+
+    func deleteAgentMemory(id: String, profileId: String? = nil) async {
+        guard let api = server.api else { return }
+        do {
+            try await api.deleteAgentMemory(id: id)
+            await loadAgentMemoryBank(profileId: profileId)
+            banner = Banner(level: .info, text: "Deleted memory entry.")
+        } catch {
+            report(error, doing: "delete agent memory")
+        }
+    }
+
+    func clearAgentMemories(origin: String? = nil, profileId: String? = nil) async {
+        guard let api = server.api else { return }
+        agentMemoryBusy = true
+        defer { agentMemoryBusy = false }
+        do {
+            try await api.clearAgentMemories(origin: origin)
+            await loadAgentMemoryBank(profileId: profileId)
+            banner = Banner(
+                level: .info,
+                text: origin.map { "Cleared learned memories for \($0)." } ?? "Cleared account memory bank."
+            )
+        } catch {
+            report(error, doing: "clear agent memories")
+        }
+    }
+
     /// Pull the API registry into the UI mirror (live + finished within process lifetime).
     func listAgentTasks() async {
         await syncAgentTasksFromServer(reportErrors: true)
     }
 
-    /// Reattach: refresh from hollow-api and resume polling if anything is still live.
+    /// Reattach: refresh from hollow-api and subscribe to live SSE (falling back to polling on stream failure).
     /// Safe to call from any pane `onAppear`; does not cancel runs.
     func syncAgentTasksFromServer(reportErrors: Bool = false) async {
         guard let api = server.api else { return }
         do {
             let latest = try await api.listTasks()
             agentTasks = latest
+            if let budget = try? await api.getAgentBudget() {
+                agentBudget = budget
+            }
+            updateHumanGatePresence(current: latest)
+            ensureAgentEventStream()
             ensureAgentTaskPolling()
         } catch {
             if reportErrors {
@@ -1398,12 +2044,197 @@ final class AppModel {
         }
     }
 
-    /// Kick the live-task poll loop if any task is still running (e.g. pane opened mid-run).
+    /// Maintains a live `GET /agent/events` SSE connection while `hollow-api` is running (`#9`),
+    /// delivering instant step, workspace, human-gate, and completion updates without poll latency.
+    func ensureAgentEventStream() {
+        guard server.api != nil else { return }
+        if agentEventStreamTask != nil { return }
+        agentSSEGeneration &+= 1
+        let gen = agentSSEGeneration
+        agentEventStreamTask = Task { [weak self] in
+            defer {
+                Task { @MainActor in
+                    guard let self, self.agentSSEGeneration == gen else { return }
+                    self.isAgentSSEConnected = false
+                    self.agentEventStreamTask = nil
+                }
+            }
+            let sseDecoder = JSONDecoder()
+            sseDecoder.keyDecodingStrategy = .convertFromSnakeCase
+            while !Task.isCancelled {
+                guard let self, let api = await MainActor.run(body: {
+                    self.agentSSEGeneration == gen ? self.server.api : nil
+                }) else { return }
+                do {
+                    try await api.streamAgentEvents(
+                        onConnected: {
+                            await MainActor.run {
+                                guard self.agentSSEGeneration == gen else { return }
+                                self.isAgentSSEConnected = true
+                            }
+                        },
+                        onEvent: { eventName, dataString in
+                            guard await MainActor.run(body: { self.agentSSEGeneration == gen }) else { return }
+                            await self.handleAgentSSEFrame(
+                                eventName: eventName,
+                                dataString: dataString,
+                                decoder: sseDecoder
+                            )
+                        }
+                    )
+                } catch {
+                    await MainActor.run {
+                        guard self.agentSSEGeneration == gen else { return }
+                        self.isAgentSSEConnected = false
+                        if self.agentTasks.contains(where: \.isLive) {
+                            self.refreshAgentTaskLoop()
+                        }
+                    }
+                }
+                if Task.isCancelled { return }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    private func handleAgentSSEFrame(
+        eventName: String,
+        dataString: String,
+        decoder: JSONDecoder
+    ) async {
+        guard let api = server.api else { return }
+        if eventName == "active_tasks",
+           let snap = try? decoder.decode([AgentTaskView].self, from: Data(dataString.utf8)) {
+            for item in snap {
+                if let idx = agentTasks.firstIndex(where: { $0.id == item.id }) {
+                    agentTasks[idx] = item
+                } else {
+                    agentTasks.insert(item, at: 0)
+                }
+            }
+            updateHumanGatePresence(current: agentTasks)
+            return
+        }
+
+        guard let ev = try? decoder.decode(AgentSSEEventModel.self, from: Data(dataString.utf8)) else {
+            return
+        }
+        let wasLive = agentTasks.first(where: { $0.id == ev.taskId })?.isLive ?? true
+        if let refreshed = try? await api.getTask(id: ev.taskId) {
+            if let idx = agentTasks.firstIndex(where: { $0.id == refreshed.id }) {
+                agentTasks[idx] = refreshed
+            } else {
+                agentTasks.insert(refreshed, at: 0)
+            }
+            updateHumanGatePresence(current: agentTasks)
+            if wasLive && !refreshed.isLive {
+                announceCompletedTask(refreshed)
+                await syncRunningFromServer()
+                if let budget = try? await api.getAgentBudget() {
+                    agentBudget = budget
+                }
+                if let bank = try? await api.getAgentMemoryBank(profileId: refreshed.profileId) {
+                    agentMemoryBank = bank
+                }
+                if let mirror = try? await api.getProfileAgentMirror(profileId: refreshed.profileId) {
+                    agentMirrorFrames[refreshed.profileId] = mirror
+                }
+            } else if ev.kind == "step_recorded" {
+                if let budget = try? await api.getAgentBudget() {
+                    agentBudget = budget
+                }
+            }
+        }
+    }
+
+    private func announceCompletedTask(_ task: AgentTaskView) {
+        var action: Banner.Action? = nil
+        if task.isFailed {
+            let lower = task.summary.lowercased()
+            if (lower.contains("407")
+                || lower.contains("requires authentication")
+                || lower.contains("rejected its stored")
+                || lower.contains("re-enter the proxy's password")
+                || lower.contains("proxy")),
+               let profile = profiles.first(where: { $0.id == task.profileId }),
+               let proxyId = profile.proxyId,
+               let proxy = proxies.first(where: { $0.id == proxyId }) {
+                action = Banner.Action(
+                    title: "Fix \(proxy.name)…",
+                    id: "fixProxyCredentials:\(proxy.id)"
+                )
+            }
+        }
+        banner = Banner(
+            level: task.isFailed ? .failure : .success,
+            text: "Agent task completed: \(task.summary)",
+            action: action
+        )
+    }
+
+    /// Updates the macOS Dock badge, actionable banner, and user notification when tasks
+    /// enter or leave `awaiting_human` (`#11` Human-Gate Presence).
+    private func updateHumanGatePresence(current: [AgentTaskView]) {
+        let gated = current.filter(\.isAwaitingHuman)
+        let gatedIds = Set(gated.map(\.id))
+        notifiedGateTaskIds.formIntersection(gatedIds)
+
+        // Safely update Dock badge when NSApp is initialized in bundled app runtime.
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            NSApp?.dockTile.badgeLabel = gated.isEmpty ? nil : "\(gated.count)"
+        }
+
+        for task in gated where !notifiedGateTaskIds.contains(task.id) {
+            notifiedGateTaskIds.insert(task.id)
+            let pName = profiles.first(where: { $0.id == task.profileId })?.name ?? "Profile"
+            let reason = task.humanGate?.reason ?? "Operator review required"
+            banner = Banner(
+                level: .info,
+                text: "\(pName) awaiting review: \(reason)",
+                action: Banner.Action(
+                    title: "Review & Approve",
+                    id: "openAwaitingTask:\(task.profileId)"
+                )
+            )
+            postHumanGateSystemNotificationIfBundled(
+                taskId: task.id,
+                profileName: pName,
+                reason: reason
+            )
+        }
+    }
+
+    private func postHumanGateSystemNotificationIfBundled(
+        taskId: String,
+        profileName: String,
+        reason: String
+    ) {
+        // Guard strictly so `swift test` unbundled XCTest/Swift-Testing runners never invoke UNUserNotificationCenter.
+        guard Bundle.main.bundleURL.pathExtension == "app",
+              Bundle.main.bundleIdentifier != nil else {
+            return
+        }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Hollow · \(profileName) Needs Review"
+            content.body = reason
+            content.sound = .default
+            let req = UNNotificationRequest(
+                identifier: "hollow-gate-\(taskId)",
+                content: content,
+                trigger: nil
+            )
+            UNUserNotificationCenter.current().add(req)
+        }
+    }
+
+    /// Kick the fallback live-task poll loop if SSE is disconnected while any task is running.
     /// Cancelling this Swift poll Task never cancels the hollow-api run.
     func ensureAgentTaskPolling() {
+        ensureAgentEventStream()
         guard agentTasks.contains(where: { $0.isLive }) else { return }
-        // Already polling this generation — avoid cancel/restart churn when
-        // Profile Agent and Agents hub both appear.
+        if isAgentSSEConnected { return }
         if agentPollingTask != nil { return }
         refreshAgentTaskLoop()
     }
@@ -1417,7 +2248,6 @@ final class AppModel {
             defer {
                 Task { @MainActor in
                     guard let self else { return }
-                    // Only the active generation may clear the handle.
                     if self.agentPollGeneration == generation {
                         self.agentPollingTask = nil
                     }
@@ -1426,9 +2256,8 @@ final class AppModel {
             while true {
                 if Task.isCancelled { return }
                 guard let self else { return }
+                if await MainActor.run(body: { self.isAgentSSEConnected }) { return }
                 guard let api = self.server.api else { return }
-                // List (not only get-by-id) so MCP-started tasks and reattach
-                // after tab switches stay in sync with the API registry.
                 let previouslyLive: Set<String> = await MainActor.run {
                     Set(self.agentTasks.filter(\.isLive).map(\.id))
                 }
@@ -1437,29 +2266,9 @@ final class AppModel {
                     await self.syncRunningFromServer()
                     await MainActor.run {
                         self.agentTasks = latest
+                        self.updateHumanGatePresence(current: latest)
                         for task in latest where previouslyLive.contains(task.id) && !task.isLive {
-                            var action: Banner.Action? = nil
-                            if task.isFailed {
-                                let lower = task.summary.lowercased()
-                                if (lower.contains("407")
-                                    || lower.contains("requires authentication")
-                                    || lower.contains("rejected its stored")
-                                    || lower.contains("re-enter the proxy's password")
-                                    || lower.contains("proxy")),
-                                   let profile = self.profiles.first(where: { $0.id == task.profileId }),
-                                   let proxyId = profile.proxyId,
-                                   let proxy = self.proxies.first(where: { $0.id == proxyId }) {
-                                    action = Banner.Action(
-                                        title: "Fix \(proxy.name)…",
-                                        id: "fixProxyCredentials:\(proxy.id)"
-                                    )
-                                }
-                            }
-                            self.banner = Banner(
-                                level: task.isFailed ? .failure : .success,
-                                text: "Agent task completed: \(task.summary)",
-                                action: action
-                            )
+                            self.announceCompletedTask(task)
                         }
                     }
                 } catch {
@@ -1476,8 +2285,16 @@ final class AppModel {
     /// RPCs — stopping hollow-api ends in-memory tasks with the process.
     func cleanupAgentTasks() {
         agentPollGeneration += 1
+        agentSSEGeneration &+= 1
         agentPollingTask?.cancel()
         agentPollingTask = nil
+        agentEventStreamTask?.cancel()
+        agentEventStreamTask = nil
+        isAgentSSEConnected = false
+        notifiedGateTaskIds.removeAll()
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            NSApp?.dockTile.badgeLabel = nil
+        }
         agentTasks = []
         agentBusy = []
     }
@@ -1587,6 +2404,10 @@ final class AppModel {
             return .preferences
         case "openHelp":
             return .help
+        case let id where id.hasPrefix("openAwaitingTask:"):
+            let profileId = String(id.dropFirst("openAwaitingTask:".count))
+            openProfileAgent(profileId: profileId)
+            return nil
         default:
             return nil
         }

@@ -60,6 +60,7 @@ struct UIRenderTests {
             ("proxies", AnyView(ProxiesView(model: model))),
             ("identities", AnyView(IdentitiesView(model: model))),
             ("archives", AnyView(ArchivesView(model: model))),
+            ("cloud-vault", AnyView(CloudVaultView(model: model))),
             ("preferences", AnyView(PreferencesView(model: model))),
             ("appearance", AnyView(AppearanceView(model: model))),
             ("help", AnyView(HelpView())),
@@ -240,7 +241,11 @@ struct UIRenderTests {
             ("screen-profile-overview.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .overview)), 1080, 760),
             ("screen-profile-fingerprint.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .fingerprint)), 1080, 760),
             ("screen-profile-agent.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .agent)), 1080, 760),
-            ("screen-agents-hub.png", AnyView(AgentsView(model: model)), 1080, 760),
+            ("screen-agents-hub.png", AnyView(AgentsView(model: model, initialStudioTab: .providers)), 1080, 760),
+            ("screen-agents-tasks.png", AnyView(AgentsView(model: model, initialStudioTab: .tasks)), 1080, 760),
+            ("screen-agents-playbooks.png", AnyView(AgentsView(model: model, initialStudioTab: .playbooks)), 1080, 760),
+            ("screen-agents-vault.png", AnyView(AgentsView(model: model, initialStudioTab: .vault)), 1080, 760),
+            ("screen-agents-fleet.png", AnyView(AgentsView(model: model, initialStudioTab: .fleet)), 1080, 760),
         ]
         for (name, view, w, h) in shots {
             let image = try capture(view.background(Palette.void).environment(\.colorScheme, .dark), width: w, height: h)
@@ -483,6 +488,68 @@ struct UIRenderTests {
         ]
 
         for (name, tasks) in taskFrames {
+            let demoMirror = AgentMirrorFrameModel(
+                profileId: "prof-berlin-01",
+                browserRunning: true,
+                url: "https://ipinfo.io/json",
+                title: "ipinfo.io/json",
+                viewportWidth: 1280,
+                viewportHeight: 800,
+                frameDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+                activeTaskId: tasks.first?.id,
+                taskState: tasks.first?.state,
+                stepIndex: tasks.first?.steps.count,
+                maxSteps: 24,
+                activeActionLabel: tasks.first?.steps.last?.action.action ?? "observe",
+                activeThought: tasks.first?.steps.last?.action.thought,
+                focusReticle: tasks.first?.isLive == true ? AgentFocusReticleModel(
+                    x: 340,
+                    y: 220,
+                    width: 240,
+                    height: 54,
+                    cursorX: 460,
+                    cursorY: 247,
+                    actionVerb: "extract",
+                    refId: "e2",
+                    label: "JSON payload",
+                    updatedAtMs: 1_764_400_000
+                ) : nil,
+                recalledMemories: ["FAST PATH: Read ipinfo JSON body directly (2 steps)"],
+                memoryAccountId: "berlin-ops",
+                capturedAtMs: 1_764_400_050
+            )
+            let demoBank = AgentMemoryBankModel(
+                env: AgentMemoryEnvModel(
+                    accountId: "berlin-ops",
+                    provider: .encryptedCloudFolder,
+                    endpointUrl: "https://memory.hollowbrowser.com",
+                    effectiveFolderPath: "/tmp/berlin-ops",
+                    envOverrideActive: false,
+                    autoRecall: true,
+                    autoLearn: true,
+                    autoCloudSync: true,
+                    encryptionArmed: true,
+                    hasApiToken: false,
+                    lastSyncedAt: "2026-11-29T04:10:00Z",
+                    lastRevision: 5,
+                    lastEncryptedBytes: 2048,
+                    lastError: nil,
+                    envVarsTemplate: "HOLLOW_MEMORY_ACCOUNT_ID=berlin-ops"
+                ),
+                stats: AgentMemoryStatsModel(
+                    accountId: "berlin-ops",
+                    totalMemories: 6,
+                    distinctOrigins: 3,
+                    fastPathsCount: 4,
+                    pitfallsCount: 1,
+                    totalRecalls: 19,
+                    totalSuccesses: 18,
+                    avgConfidence: 0.94,
+                    avgStepsLearned: 2.5,
+                    estimatedSpeedupPct: 54.0
+                ),
+                memories: []
+            )
             model.seedPreviewState(
                 profiles: profiles,
                 proxies: proxies,
@@ -490,7 +557,9 @@ struct UIRenderTests {
                 running: ["prof-berlin-01": 9222],
                 agentConfig: agentConfig,
                 agentTasks: tasks,
-                fingerprints: [:]
+                fingerprints: [:],
+                agentMirrorFrames: ["prof-berlin-01": demoMirror],
+                agentMemoryBank: demoBank
             )
             let image = try capture(
                 ProfileDetailView(model: model, profileId: "prof-berlin-01", initialTab: .agent)
@@ -504,6 +573,41 @@ struct UIRenderTests {
             try saveIfRequested(image, name: name)
             await Task.yield()
         }
+
+        // 3. Render QuickConnectModelSheet & TaskReplaySheet (#14 & #15)
+        let onboardingImage = try capture(
+            QuickConnectModelSheet(model: model, onDismiss: {})
+                .background(Palette.void)
+                .environment(\.colorScheme, .dark),
+            width: 680,
+            height: 560,
+            appearance: .darkAqua
+        )
+        #expect(try sampledColorCount(onboardingImage) > 30, "QuickConnectModelSheet should render")
+
+        let replayTask = AgentTaskView(
+            id: "task-replay-01",
+            profileId: "prof-berlin-01",
+            state: "done",
+            task: promptText,
+            steps: [step1, step2, step3],
+            result: "Verified DE egress",
+            error: nil,
+            humanGate: nil,
+            proofResults: [],
+            usage: TaskUsageViewModel(promptTokens: 640, completionTokens: 95, totalTokens: 735, estimatedCostUsd: 0.0),
+            createdAt: "2026-11-29T04:12:00Z",
+            updatedAt: "2026-11-29T04:12:14Z"
+        )
+        let replayImage = try capture(
+            TaskReplaySheet(task: replayTask, profileName: "Berlin Retail · DE", onDismiss: {})
+                .background(Palette.void)
+                .environment(\.colorScheme, .dark),
+            width: 760,
+            height: 600,
+            appearance: .darkAqua
+        )
+        #expect(try sampledColorCount(replayImage) > 30, "TaskReplaySheet should render")
     }
 
     @Test("Dynamic Build 5 real-UI proof stills render")

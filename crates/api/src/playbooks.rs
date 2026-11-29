@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hollow_cdp::{
-    attach_first_page, CdpClient, ClickOptions, DialogPolicy, DialogWatcher, Locator,
+    attach_active_page, CdpClient, ClickOptions, DialogPolicy, DialogWatcher, Locator,
     ObserveOptions, PageSnapshot, TypeOptions,
 };
 use hollow_core::ProfileId;
@@ -291,6 +291,135 @@ pub fn apply_promoted_heals(
     (steps, remaining)
 }
 
+/// Compiles user-demonstrated browser interactions from the isolated-world
+/// recorder (`⌘K -> Record`) into a reusable, parameterized Hybrid Playbook.
+///
+/// - Consecutive `fill` events on the same locator are coalesced into one final `Fill`.
+/// - Vault secret handles (`{{secret:...}}`) emitted for masked password/OTP fields
+///   are preserved verbatim without exposing or storing plaintext credentials.
+/// - Non-secret text fills become typed `{{param.input_N}}` parameters with the
+///   demonstrated value as `default_value` so the playbook runs out-of-the-box
+///   and can be overridden per run.
+pub fn compile_recorded_playbook(
+    name: String,
+    raw_steps: Vec<hollow_gateway::RecordedBrowserStep>,
+) -> PlaybookInput {
+    let trimmed_name = {
+        let t = name.trim();
+        if t.is_empty() {
+            format!(
+                "Recorded Flow {}",
+                &Uuid::new_v4().simple().to_string()[..6]
+            )
+        } else {
+            t.chars().take(120).collect()
+        }
+    };
+
+    // Coalesce consecutive fills on the same locator and adjacent duplicate clicks.
+    let mut coalesced: Vec<hollow_gateway::RecordedBrowserStep> =
+        Vec::with_capacity(raw_steps.len());
+    for item in raw_steps {
+        if let Some(last) = coalesced.last_mut() {
+            if item.step == "fill" && last.step == "fill" && item.locator == last.locator {
+                last.value = item.value;
+                continue;
+            }
+            if item.step == "click" && last.step == "click" && item.locator == last.locator {
+                continue;
+            }
+        }
+        coalesced.push(item);
+    }
+
+    let mut parameters = Vec::new();
+    let mut steps = Vec::new();
+    let mut param_counter = 0usize;
+
+    for item in coalesced {
+        match item.step.as_str() {
+            "navigate" => {
+                if let Some(url) = item
+                    .url
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+                {
+                    steps.push(PlaybookStep::Navigate { url });
+                }
+            }
+            "click" => {
+                if let Some(locator) = item
+                    .locator
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                {
+                    steps.push(PlaybookStep::Click { locator });
+                }
+            }
+            "fill" => {
+                let Some(locator) = item
+                    .locator
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                else {
+                    continue;
+                };
+                let val = item.value.unwrap_or_default();
+                if crate::vault::contains_secret_handle(&val) {
+                    steps.push(PlaybookStep::Fill {
+                        locator,
+                        value: val,
+                    });
+                } else {
+                    param_counter += 1;
+                    let param_name = format!("input_{param_counter}");
+                    parameters.push(PlaybookParameter {
+                        name: param_name.clone(),
+                        description: format!("Value for {locator}"),
+                        required: false,
+                        default_value: Some(val),
+                    });
+                    steps.push(PlaybookStep::Fill {
+                        locator,
+                        value: format!("{{{{param.{param_name}}}}}"),
+                    });
+                }
+            }
+            "select" => {
+                if let (Some(locator), Some(option)) = (
+                    item.locator
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty()),
+                    item.value
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty()),
+                ) {
+                    steps.push(PlaybookStep::Select { locator, option });
+                }
+            }
+            "press" => {
+                if let Some(key) = item
+                    .value
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                {
+                    steps.push(PlaybookStep::Press { key });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    PlaybookInput {
+        name: trimmed_name,
+        description: "Compiled from in-browser Demonstration Recorder (`⌘K -> Record`).".into(),
+        parameters,
+        steps,
+        proofs: Vec::new(),
+        on_locator_miss: LocatorMissPolicy::QuarantineHeal,
+    }
+}
+
 /// Executes a Hybrid Playbook against `profile_id`.
 pub async fn execute_playbook(
     service: &Arc<Service>,
@@ -325,7 +454,7 @@ pub async fn execute_playbook(
         }
     };
 
-    let target = attach_first_page(port, Duration::from_secs(20))
+    let target = attach_active_page(port, Duration::from_secs(20))
         .await
         .map_err(|e| ApiError::Internal(format!("attach failed: {e}")))?;
     let client = CdpClient::connect(&target.ws_url)
@@ -346,7 +475,7 @@ pub async fn execute_playbook(
         let step_res = execute_one_step(
             service,
             launcher,
-            agents,
+            Some(agents),
             &client,
             profile_id,
             &playbook,
@@ -408,11 +537,82 @@ pub async fn execute_playbook(
     })
 }
 
+/// Executes a parameterized Hybrid Playbook inline on an already-attached [`CdpClient`]
+/// from `Decision::InvokePlaybook`, sharing the caller's [`SecretTaint`] fence and
+/// forbidding nested `agent_step` recursion.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_playbook_inline_on_client(
+    service: &Arc<Service>,
+    launcher: &Arc<Launcher>,
+    client: &CdpClient,
+    profile_id: ProfileId,
+    playbook_id: &str,
+    supplied_params: &HashMap<String, String>,
+    closure_tier: ClosureTier,
+    taint: &mut SecretTaint,
+) -> Result<String, String> {
+    let playbook = service
+        .get_playbook(playbook_id)
+        .await
+        .map_err(|e| format!("playbook {playbook_id:?} not found: {e}"))?;
+    let bound_params = bind_parameters(&playbook.parameters, supplied_params)?;
+    let mut outputs: HashMap<String, serde_json::Value> = HashMap::new();
+    let mut completed = 0usize;
+
+    for (idx, step) in playbook.steps.iter().enumerate() {
+        execute_one_step(
+            service,
+            launcher,
+            None,
+            client,
+            profile_id,
+            &playbook,
+            idx,
+            step,
+            &bound_params,
+            closure_tier,
+            taint,
+            &mut outputs,
+        )
+        .await
+        .map_err(|(kind, msg)| format!("playbook step #{idx} ({kind}) failed: {msg}"))?;
+        completed += 1;
+    }
+
+    if !playbook.proofs.is_empty() {
+        let serialized_outputs = serde_json::to_string(&outputs).ok();
+        let proofs =
+            evaluate_proofs_live(client, &playbook.proofs, serialized_outputs.as_deref()).await;
+        if proofs.iter().any(|p| !p.passed) {
+            let failed = proofs
+                .iter()
+                .filter(|p| !p.passed)
+                .map(|p| p.detail.as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(format!("playbook proof failed: {failed}"));
+        }
+    }
+
+    if outputs.is_empty() {
+        Ok(format!(
+            "playbook {:?} passed ({completed} steps)",
+            playbook.name
+        ))
+    } else {
+        let out_json = serde_json::to_string(&outputs).unwrap_or_default();
+        Ok(format!(
+            "playbook {:?} passed ({completed} steps) outputs={out_json}",
+            playbook.name
+        ))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute_one_step(
     service: &Arc<Service>,
     launcher: &Arc<Launcher>,
-    agents: &Arc<AgentRunner>,
+    agents: Option<&Arc<AgentRunner>>,
     client: &CdpClient,
     profile_id: ProfileId,
     playbook: &PlaybookView,
@@ -656,6 +856,13 @@ async fn execute_one_step(
             max_steps,
             output_key,
         } => {
+            let Some(agents) = agents else {
+                return Err((
+                    "agent_step".into(),
+                    "nested agent_step inside invoke_playbook is refused to prevent recursion"
+                        .into(),
+                ));
+            };
             let interpolated_goal = interpolate_params(goal, params);
             let bounded_steps = max_steps.unwrap_or(5).clamp(1, 12);
             let view = agents
@@ -938,5 +1145,64 @@ mod tests {
             }
         );
         assert!(rem2.is_empty());
+    }
+
+    #[test]
+    fn recorded_demonstration_coalesces_fills_parameterizes_inputs_and_preserves_secret_handles() {
+        let raw = vec![
+            hollow_gateway::RecordedBrowserStep {
+                step: "navigate".into(),
+                url: Some("https://portal.example.com/login".into()),
+                locator: None,
+                value: None,
+            },
+            hollow_gateway::RecordedBrowserStep {
+                step: "fill".into(),
+                url: None,
+                locator: Some("#email".into()),
+                value: Some("al".into()),
+            },
+            hollow_gateway::RecordedBrowserStep {
+                step: "fill".into(),
+                url: None,
+                locator: Some("#email".into()),
+                value: Some("alice@example.com".into()),
+            },
+            hollow_gateway::RecordedBrowserStep {
+                step: "fill".into(),
+                url: None,
+                locator: Some("#password".into()),
+                value: Some("{{secret:site.password}}".into()),
+            },
+            hollow_gateway::RecordedBrowserStep {
+                step: "click".into(),
+                url: None,
+                locator: Some("button:Sign in".into()),
+                value: None,
+            },
+        ];
+        let compiled = compile_recorded_playbook("Portal Sign-In".into(), raw);
+        assert_eq!(compiled.name, "Portal Sign-In");
+        assert_eq!(compiled.parameters.len(), 1);
+        assert_eq!(compiled.parameters[0].name, "input_1");
+        assert_eq!(
+            compiled.parameters[0].default_value.as_deref(),
+            Some("alice@example.com")
+        );
+        assert_eq!(compiled.steps.len(), 4);
+        assert_eq!(
+            compiled.steps[1],
+            PlaybookStep::Fill {
+                locator: "#email".into(),
+                value: "{{param.input_1}}".into(),
+            }
+        );
+        assert_eq!(
+            compiled.steps[2],
+            PlaybookStep::Fill {
+                locator: "#password".into(),
+                value: "{{secret:site.password}}".into(),
+            }
+        );
     }
 }

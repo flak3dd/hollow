@@ -224,7 +224,7 @@ impl ProxyManager {
         } else {
             let observed = match &opts.geo_url {
                 Some(url) => geo::resolve_through(upstream, url, opts.timeout)?,
-                None => geo::resolve(upstream)?,
+                None => geo::resolve_with_timeout(upstream, opts.timeout)?,
             };
             geo::check(&observed, &expectations)?;
             Some(observed)

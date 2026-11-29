@@ -1309,6 +1309,40 @@ impl<'a> PlaybookStore<'a> {
             .ok_or_else(|| StoreError::RowNotFound(row.id.clone()))
     }
 
+    /// Upserts a synced playbook preserving its exact version and quarantined heals.
+    pub fn upsert_exact(&self, row: &StoredPlaybookRow) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO automation_playbooks (
+                id, name, description, version, parameters_json, steps_json,
+                proofs_json, on_locator_miss, pending_heals_json, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                description = excluded.description,
+                version = excluded.version,
+                parameters_json = excluded.parameters_json,
+                steps_json = excluded.steps_json,
+                proofs_json = excluded.proofs_json,
+                on_locator_miss = excluded.on_locator_miss,
+                pending_heals_json = excluded.pending_heals_json,
+                updated_at = excluded.updated_at",
+            params![
+                row.id,
+                row.name,
+                row.description,
+                i64::from(row.version),
+                row.parameters_json,
+                row.steps_json,
+                row.proofs_json,
+                row.on_locator_miss,
+                row.pending_heals_json,
+                row.created_at,
+                row.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn get(&self, id: &str) -> Result<Option<StoredPlaybookRow>, StoreError> {
         self.conn
             .query_row(
@@ -1521,6 +1555,466 @@ pub fn now_rfc3339() -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Typed Task Workspaces & Graduated Per-Origin Trust (Schema v11)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMilestone {
+    pub label: String,
+    #[serde(default)]
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceEntityFact {
+    pub key: String,
+    pub value: String,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub raw_quote: String,
+    #[serde(default)]
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredTaskWorkspaceRow {
+    pub task_id: String,
+    pub profile_id: ProfileId,
+    pub goal: String,
+    #[serde(default)]
+    pub milestones: Vec<WorkspaceMilestone>,
+    #[serde(default)]
+    pub entities: Vec<WorkspaceEntityFact>,
+    pub updated_at: String,
+}
+
+pub struct TaskWorkspaceStore<'a> {
+    conn: &'a Connection,
+}
+
+impl<'a> TaskWorkspaceStore<'a> {
+    pub fn new(conn: &'a Connection) -> Self {
+        Self { conn }
+    }
+
+    pub fn upsert(
+        &self,
+        row: &StoredTaskWorkspaceRow,
+    ) -> Result<StoredTaskWorkspaceRow, StoreError> {
+        let milestones_json =
+            serde_json::to_string(&row.milestones).unwrap_or_else(|_| "[]".into());
+        let entities_json = serde_json::to_string(&row.entities).unwrap_or_else(|_| "[]".into());
+        self.conn.execute(
+            "INSERT INTO task_workspaces (
+                task_id, profile_id, goal, milestones_json, entities_json, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(task_id) DO UPDATE SET
+                goal = excluded.goal,
+                milestones_json = excluded.milestones_json,
+                entities_json = excluded.entities_json,
+                updated_at = excluded.updated_at",
+            params![
+                row.task_id,
+                row.profile_id.to_string(),
+                row.goal,
+                milestones_json,
+                entities_json,
+                row.updated_at,
+            ],
+        )?;
+        self.get(&row.task_id)?
+            .ok_or_else(|| StoreError::CorruptRow {
+                id: row.task_id.clone(),
+                message: "task workspace vanished after upsert".into(),
+            })
+    }
+
+    pub fn get(&self, task_id: &str) -> Result<Option<StoredTaskWorkspaceRow>, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT task_id, profile_id, goal, milestones_json, entities_json, updated_at
+                 FROM task_workspaces WHERE task_id = ?1",
+                [task_id],
+                Self::map_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    pub fn latest_for_profile(
+        &self,
+        profile_id: &ProfileId,
+    ) -> Result<Option<StoredTaskWorkspaceRow>, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT task_id, profile_id, goal, milestones_json, entities_json, updated_at
+                 FROM task_workspaces WHERE profile_id = ?1
+                 ORDER BY updated_at DESC LIMIT 1",
+                [profile_id.to_string()],
+                Self::map_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredTaskWorkspaceRow> {
+        let pid_raw: String = r.get(1)?;
+        let milestones_raw: String = r.get(3)?;
+        let entities_raw: String = r.get(4)?;
+        Ok(StoredTaskWorkspaceRow {
+            task_id: r.get(0)?,
+            profile_id: ProfileId::parse(&pid_raw).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Text,
+                    format!("bad profile id: {e}").into(),
+                )
+            })?,
+            goal: r.get(2)?,
+            milestones: serde_json::from_str(&milestones_raw).unwrap_or_default(),
+            entities: serde_json::from_str(&entities_raw).unwrap_or_default(),
+            updated_at: r.get(5)?,
+        })
+    }
+
+    pub fn list_all(&self, limit: usize) -> Result<Vec<StoredTaskWorkspaceRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT task_id, profile_id, goal, milestones_json, entities_json, updated_at
+             FROM task_workspaces ORDER BY updated_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], Self::map_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+}
+
+/// Learned autonomy level for a `(profile_id, origin)` pair (`#10`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginAutonomyTier {
+    /// Decayed after an operator Undo, Take Over, or Cancel — pauses before mutating steps.
+    Confirm,
+    /// Default balanced tier — reads run silent, reversible fills stage or run with undo, high-stakes commits confirm.
+    #[default]
+    Stage,
+    /// Earned after `>= 3` clean runs on a non-UGC origin — reversible local writes auto-apply with `⌘Z` Undo toast; high-stakes commits still confirm.
+    AutoReversible,
+}
+
+impl OriginAutonomyTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirm => "confirm",
+            Self::Stage => "stage",
+            Self::AutoReversible => "auto_reversible",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim() {
+            "confirm" => Self::Confirm,
+            "auto_reversible" => Self::AutoReversible,
+            _ => Self::Stage,
+        }
+    }
+}
+
+/// Origins hosting untrusted third-party messages/issues/docs where learned
+/// site trust must NEVER promote above [`OriginAutonomyTier::Stage`] (preventing
+/// confused-deputy prompt injections inside trusted multi-tenant apps).
+pub fn is_ugc_or_multitenant_origin(origin_or_url: &str) -> bool {
+    let lower = origin_or_url.trim().to_ascii_lowercase();
+    const UGC_HOSTS: &[&str] = &[
+        "mail.google.com",
+        "outlook.live.com",
+        "outlook.office.com",
+        "github.com",
+        "gitlab.com",
+        "slack.com",
+        "discord.com",
+        "notion.so",
+        "linear.app",
+        "reddit.com",
+        "x.com",
+        "twitter.com",
+    ];
+    UGC_HOSTS
+        .iter()
+        .any(|h| lower.contains(&format!("://{h}")) || lower.contains(&format!(".{h}")))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileOriginTrustRow {
+    pub profile_id: ProfileId,
+    pub origin: String,
+    pub clean_runs: u32,
+    pub undo_or_yield_count: u32,
+    pub trust_tier: OriginAutonomyTier,
+    #[serde(default)]
+    pub muted_triggers: Vec<String>,
+    pub updated_at: String,
+}
+
+pub struct OriginTrustStore<'a> {
+    conn: &'a Connection,
+}
+
+impl<'a> OriginTrustStore<'a> {
+    pub fn new(conn: &'a Connection) -> Self {
+        Self { conn }
+    }
+
+    pub fn get(
+        &self,
+        profile_id: &ProfileId,
+        origin: &str,
+    ) -> Result<Option<ProfileOriginTrustRow>, StoreError> {
+        let Ok(norm) = normalize_strict_origin(origin) else {
+            return Ok(None);
+        };
+        self.conn
+            .query_row(
+                "SELECT profile_id, origin, clean_runs, undo_or_yield_count, trust_tier, muted_triggers_json, updated_at
+                 FROM profile_origin_trust WHERE profile_id = ?1 AND origin = ?2",
+                params![profile_id.to_string(), norm],
+                Self::map_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    pub fn list_for_profile(
+        &self,
+        profile_id: &ProfileId,
+    ) -> Result<Vec<ProfileOriginTrustRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT profile_id, origin, clean_runs, undo_or_yield_count, trust_tier, muted_triggers_json, updated_at
+             FROM profile_origin_trust WHERE profile_id = ?1 ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([profile_id.to_string()], Self::map_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Increments clean completions on `origin`, promoting to `AutoReversible`
+    /// at `>= 3` clean runs unless `origin` is a multi-tenant UGC host (capped at `Stage`).
+    pub fn record_clean_run(
+        &self,
+        profile_id: &ProfileId,
+        origin_or_url: &str,
+    ) -> Result<Option<ProfileOriginTrustRow>, StoreError> {
+        let Ok(norm) = normalize_strict_origin(origin_or_url) else {
+            return Ok(None);
+        };
+        let prev = self.get(profile_id, &norm)?;
+        let clean_runs = prev.as_ref().map_or(1, |p| p.clean_runs.saturating_add(1));
+        let undo_count = prev.as_ref().map_or(0, |p| p.undo_or_yield_count);
+        let muted = prev.map(|p| p.muted_triggers).unwrap_or_default();
+        let next_tier = if is_ugc_or_multitenant_origin(&norm) {
+            OriginAutonomyTier::Stage
+        } else if clean_runs >= 3 {
+            OriginAutonomyTier::AutoReversible
+        } else {
+            OriginAutonomyTier::Stage
+        };
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO profile_origin_trust (
+                profile_id, origin, clean_runs, undo_or_yield_count, trust_tier, muted_triggers_json, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(profile_id, origin) DO UPDATE SET
+                clean_runs = excluded.clean_runs,
+                trust_tier = excluded.trust_tier,
+                updated_at = excluded.updated_at",
+            params![
+                profile_id.to_string(),
+                norm,
+                clean_runs as i64,
+                undo_count as i64,
+                next_tier.as_str(),
+                serde_json::to_string(&muted).unwrap_or_else(|_| "[]".into()),
+                now,
+            ],
+        )?;
+        self.get(profile_id, &norm)
+    }
+
+    /// Asymmetric decay: any operator Undo, Take Over, or Cancel on `origin`
+    /// immediately resets `clean_runs` to `0` and drops `trust_tier` to `Confirm`.
+    pub fn record_friction_decay(
+        &self,
+        profile_id: &ProfileId,
+        origin_or_url: &str,
+    ) -> Result<Option<ProfileOriginTrustRow>, StoreError> {
+        let Ok(norm) = normalize_strict_origin(origin_or_url) else {
+            return Ok(None);
+        };
+        let prev = self.get(profile_id, &norm)?;
+        let undo_count = prev
+            .as_ref()
+            .map_or(1, |p| p.undo_or_yield_count.saturating_add(1));
+        let muted = prev.map(|p| p.muted_triggers).unwrap_or_default();
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO profile_origin_trust (
+                profile_id, origin, clean_runs, undo_or_yield_count, trust_tier, muted_triggers_json, updated_at
+             ) VALUES (?1, ?2, 0, ?3, 'confirm', ?4, ?5)
+             ON CONFLICT(profile_id, origin) DO UPDATE SET
+                clean_runs = 0,
+                undo_or_yield_count = excluded.undo_or_yield_count,
+                trust_tier = 'confirm',
+                updated_at = excluded.updated_at",
+            params![
+                profile_id.to_string(),
+                norm,
+                undo_count as i64,
+                serde_json::to_string(&muted).unwrap_or_else(|_| "[]".into()),
+                now,
+            ],
+        )?;
+        self.get(profile_id, &norm)
+    }
+
+    pub fn mute_trigger(
+        &self,
+        profile_id: &ProfileId,
+        origin_or_url: &str,
+        trigger_kind: &str,
+    ) -> Result<Option<ProfileOriginTrustRow>, StoreError> {
+        let Ok(norm) = normalize_strict_origin(origin_or_url) else {
+            return Ok(None);
+        };
+        let prev = self.get(profile_id, &norm)?;
+        let clean_runs = prev.as_ref().map_or(0, |p| p.clean_runs);
+        let undo_count = prev.as_ref().map_or(0, |p| p.undo_or_yield_count);
+        let tier = prev
+            .as_ref()
+            .map_or(OriginAutonomyTier::Stage, |p| p.trust_tier);
+        let mut muted = prev.map(|p| p.muted_triggers).unwrap_or_default();
+        let tk = trigger_kind.trim().to_string();
+        if !tk.is_empty() && !muted.contains(&tk) {
+            muted.push(tk);
+        }
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO profile_origin_trust (
+                profile_id, origin, clean_runs, undo_or_yield_count, trust_tier, muted_triggers_json, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(profile_id, origin) DO UPDATE SET
+                muted_triggers_json = excluded.muted_triggers_json,
+                updated_at = excluded.updated_at",
+            params![
+                profile_id.to_string(),
+                norm,
+                clean_runs as i64,
+                undo_count as i64,
+                tier.as_str(),
+                serde_json::to_string(&muted).unwrap_or_else(|_| "[]".into()),
+                now,
+            ],
+        )?;
+        self.get(profile_id, &norm)
+    }
+
+    pub fn delete_origin(
+        &self,
+        profile_id: &ProfileId,
+        origin_or_url: &str,
+    ) -> Result<usize, StoreError> {
+        let key = normalize_strict_origin(origin_or_url)
+            .unwrap_or_else(|_| origin_or_url.trim().to_ascii_lowercase());
+        let n = self.conn.execute(
+            "DELETE FROM profile_origin_trust WHERE profile_id = ?1 AND origin = ?2",
+            params![profile_id.to_string(), key],
+        )?;
+        Ok(n)
+    }
+
+    pub fn reset_for_profile(&self, profile_id: &ProfileId) -> Result<usize, StoreError> {
+        let n = self.conn.execute(
+            "DELETE FROM profile_origin_trust WHERE profile_id = ?1",
+            [profile_id.to_string()],
+        )?;
+        Ok(n)
+    }
+
+    pub fn list_all(&self) -> Result<Vec<ProfileOriginTrustRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT profile_id, origin, clean_runs, undo_or_yield_count, trust_tier, muted_triggers_json, updated_at
+             FROM profile_origin_trust ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], Self::map_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_row(&self, row: &ProfileOriginTrustRow) -> Result<(), StoreError> {
+        let Ok(norm) = normalize_strict_origin(&row.origin) else {
+            return Ok(());
+        };
+        let tier = if is_ugc_or_multitenant_origin(&norm)
+            && row.trust_tier == OriginAutonomyTier::AutoReversible
+        {
+            OriginAutonomyTier::Stage
+        } else {
+            row.trust_tier
+        };
+        self.conn.execute(
+            "INSERT INTO profile_origin_trust (
+                profile_id, origin, clean_runs, undo_or_yield_count, trust_tier, muted_triggers_json, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(profile_id, origin) DO UPDATE SET
+                clean_runs = excluded.clean_runs,
+                undo_or_yield_count = excluded.undo_or_yield_count,
+                trust_tier = excluded.trust_tier,
+                muted_triggers_json = excluded.muted_triggers_json,
+                updated_at = excluded.updated_at",
+            params![
+                row.profile_id.to_string(),
+                norm,
+                row.clean_runs as i64,
+                row.undo_or_yield_count as i64,
+                tier.as_str(),
+                serde_json::to_string(&row.muted_triggers).unwrap_or_else(|_| "[]".into()),
+                row.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProfileOriginTrustRow> {
+        let pid_raw: String = r.get(0)?;
+        let tier_raw: String = r.get(4)?;
+        let muted_raw: String = r.get(5)?;
+        Ok(ProfileOriginTrustRow {
+            profile_id: ProfileId::parse(&pid_raw).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    format!("bad profile id: {e}").into(),
+                )
+            })?,
+            origin: r.get(1)?,
+            clean_runs: r.get::<_, i64>(2)?.max(0) as u32,
+            undo_or_yield_count: r.get::<_, i64>(3)?.max(0) as u32,
+            trust_tier: OriginAutonomyTier::from_str_lossy(&tier_raw),
+            muted_triggers: serde_json::from_str(&muted_raw).unwrap_or_default(),
+            updated_at: r.get(6)?,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Recurring schedules (Schema v9)
 // ---------------------------------------------------------------------------
 
@@ -1684,10 +2178,6 @@ impl<'a> ScheduleStore<'a> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Recurring schedules (Schema v9)
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1776,5 +2266,50 @@ mod tests {
             .unwrap();
         assert!(!raw_cipher.contains("S3cret!Pass"));
         assert!(raw_cipher.starts_with("v1:"));
+    }
+
+    #[test]
+    fn origin_trust_promotes_clean_sites_caps_ugc_hosts_and_decays_instantly_on_undo() {
+        let secrets = SecretBox::new(&MasterKey::from_bytes([9u8; 32]));
+        let conn = crate::open_in_memory(&secrets).unwrap();
+        let profile = hollow_core::Profile::new("TrustTest".into()).unwrap();
+        crate::upsert_profile(&conn, &profile).unwrap();
+
+        let store = OriginTrustStore::new(&conn);
+        // 3 clean runs on a single-tenant merchant promotes to AutoReversible
+        let _ = store
+            .record_clean_run(&profile.id, "https://shop.example.com/cart")
+            .unwrap();
+        let _ = store
+            .record_clean_run(&profile.id, "https://shop.example.com/checkout")
+            .unwrap();
+        let promoted = store
+            .record_clean_run(&profile.id, "https://shop.example.com/orders")
+            .unwrap()
+            .unwrap();
+        assert_eq!(promoted.clean_runs, 3);
+        assert_eq!(promoted.trust_tier, OriginAutonomyTier::AutoReversible);
+
+        // Single Undo / Yield decays immediately to Confirm and resets clean_runs to 0
+        let decayed = store
+            .record_friction_decay(&profile.id, "https://shop.example.com/orders")
+            .unwrap()
+            .unwrap();
+        assert_eq!(decayed.clean_runs, 0);
+        assert_eq!(decayed.undo_or_yield_count, 1);
+        assert_eq!(decayed.trust_tier, OriginAutonomyTier::Confirm);
+
+        // Multi-tenant UGC host (github.com) never promotes above Stage even after 5 clean runs
+        for _ in 0..5 {
+            let _ = store
+                .record_clean_run(&profile.id, "https://github.com/org/repo/issues/1")
+                .unwrap();
+        }
+        let ugc = store
+            .get(&profile.id, "https://github.com")
+            .unwrap()
+            .unwrap();
+        assert_eq!(ugc.clean_runs, 5);
+        assert_eq!(ugc.trust_tier, OriginAutonomyTier::Stage);
     }
 }

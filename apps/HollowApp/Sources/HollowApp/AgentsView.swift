@@ -2,12 +2,13 @@
 //  AgentsView.swift
 //  Hollow
 //
-//  Agents hub: endpoints, Browser Use Cloud, recipes/presets, and
-//  cross-profile task history. Day-to-day local run lives on Profile → Agent.
-//
-//  Hollow exposes an MCP stdio server and a bearer-authenticated HTTP API.
-//  This view wires either into a model client and configures Browser Use Cloud
-//  (`bu-ultra`) for cloud automation / local CDP steering.
+//  Agents hub shell (#10 IA Consolidation): persistent Studio Summary Strip,
+//  connection & token/spend telemetry, Tasks & Workspaces (with deterministic
+//  Step Replay Viewer), Saved Prompts, shared helpers, and the 70-tool MCP catalog.
+//  Studio panes live in:
+//  - `AgentsStudios+Providers.swift`
+//  - `AgentsStudios+PlaybooksVault.swift`
+//  - `AgentsStudios+FleetIntegrations.swift`
 //
 
 import SwiftUI
@@ -56,72 +57,205 @@ struct AgentCapabilities: Codable, Hashable, Sendable {
     var canSetAppearance: Bool = false
 }
 
+enum AgentsStudioTab: String, CaseIterable, Hashable, Sendable {
+    case providers
+    case tasks
+    case playbooks
+    case vault
+    case fleet
+
+    var title: String {
+        switch self {
+        case .providers: "Providers & Cloud"
+        case .tasks: "Tasks & Workspaces"
+        case .playbooks: "Playbooks & Heals"
+        case .vault: "Vault & Tokens"
+        case .fleet: "Batches, Schedules & MCP"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .providers: "brain.head.profile"
+        case .tasks: "bolt.horizontal.circle"
+        case .playbooks: "play.square.stack"
+        case .vault: "lock.shield"
+        case .fleet: "square.stack.3d.up"
+        }
+    }
+}
+
 // MARK: - View
 
 struct AgentsView: View {
     @Bindable var model: AppModel
+    @State var studioTab: AgentsStudioTab
 
-    @State private var presets: [AgentPreset] = []
-    @State private var selectedPresetId: UUID?
-    @State private var showingDeleteConfirm = false
-    @State private var copiedField: String?
+    init(model: AppModel, initialStudioTab: AgentsStudioTab = .providers) {
+        self.model = model
+        self._studioTab = State(initialValue: initialStudioTab)
+    }
+
+    @State var presets: [AgentPreset] = []
+    @State var selectedPresetId: UUID?
+    @State var showingDeleteConfirm = false
+    @State var copiedField: String?
+    @State var showQuickConnectSheet = false
+    @State var replayTaskTarget: AgentTaskView? = nil
+
+    // MARK: - Playbooks & Heals Studio State
+    @State var playbookRunProfileId: String? = nil
+    @State var expandedPlaybookIds: Set<String> = []
+    @State var studioPlaybookParams: [String: [String: String]] = [:]
+
+    // MARK: - Vault Studio State
+    @State var vaultEditingId: String? = nil
+    @State var vaultAliasInput: String = ""
+    @State var vaultPrimaryOriginInput: String = "https://"
+    @State var vaultAllowedOriginsCsv: String = ""
+    @State var vaultAllowNonPassword: Bool = false
+    @State var vaultUsernameInput: String = ""
+    @State var vaultPasswordInput: String = ""
+    @State var vaultTotpInput: String = ""
+    @State var vaultTokenInput: String = ""
+
+    // MARK: - Scoped Tokens Studio State
+    @State var tokenNameInput: String = ""
+    @State var tokenRateLimitInput: String = "120"
+    @State var tokenTtlDaysInput: String = "30"
+    @State var tokenCapabilities = ScopedTokenCapabilitiesModel()
+    @State var tokenAllowedProfiles: Set<String> = []
+
+    // MARK: - Fleet Batches & Schedules Studio State
+    @State var batchNameInput: String = "Fleet Run"
+    @State var batchSelectedProfiles: Set<String> = []
+    @State var batchWorkloadKind: String = "task"
+    @State var batchTaskPrompt: String = ""
+    @State var batchPlaybookId: String? = nil
+    @State var batchConcurrency: Int = 2
+    @State var batchEnforceUniqueIp: Bool = true
+    @State var batchStopOnComplete: Bool = true
+
+    @State var scheduleNameInput: String = ""
+    @State var scheduleProfileId: String? = nil
+    @State var scheduleTaskInput: String = ""
+    @State var scheduleMode: String = "cron"
+    @State var scheduleCronInput: String = "hourly"
+    @State var scheduleIntervalMinsInput: String = "60"
+    @State var scheduleJitterSecsInput: String = "45"
 
     // MARK: - Browser Use Cloud (bu-ultra) State
-    @State private var buConfig = BrowserUseConfig()
-    @State private var buApiKeyInput: String = ""
-    @State private var showApiKey: Bool = false
-    @State private var buTaskPrompt: String = "Navigate to https://news.ycombinator.com and summarize the top 3 stories"
-    @State private var isBuExecuting: Bool = false
-    @State private var buCurrentRun: BrowserUseRun?
-    @State private var buStatusText: String?
-    @State private var buPollingTask: Task<Void, Never>?
-    @State private var selectedRecipeTab: Int = 0
-    @State private var copiedBuResult: Bool = false
+    @State var buConfig = BrowserUseConfig()
+    @State var buApiKeyInput: String = ""
+    @State var showApiKey: Bool = false
+    @State var buTaskPrompt: String = "Navigate to https://news.ycombinator.com and summarize the top 3 stories"
+    @State var isBuExecuting: Bool = false
+    @State var buCurrentRun: BrowserUseRun?
+    @State var buStatusText: String?
+    @State var buPollingTask: Task<Void, Never>?
+    @State var selectedRecipeTab: Int = 0
+    @State var copiedBuResult: Bool = false
 
     // MARK: - Local agent state
+    @State var agentModelInput: String = ""
+    @State var agentBaseUrlInput: String = ""
+    @State var agentApiKeyInput: String = ""
+    @State var agentEndpointNameInput: String = ""
+    @State var agentTimeoutSecsInput: String = "120"
+    @State var agentContextWindowInput: String = "32768"
+    @State var agentStructuredOutputs: Bool = true
+    @State var agentVisionEnabled: Bool = false
+    @State var agentCostInputPer1m: String = ""
+    @State var agentCostOutputPer1m: String = ""
+    @State var editingEndpointId: String? = nil
+    @State var showAgentKey: Bool = false
+    @State var recipeApplyProfileId: String?
+    @State var recipeCopiedHint = false
+    @FocusState var agentKeyFocused: Bool
+    @FocusState var buKeyFocused: Bool
+    @FocusState var buTaskFocused: Bool
 
-    @State private var agentModelInput: String = ""
-    @State private var agentBaseUrlInput: String = ""
-    @State private var agentApiKeyInput: String = ""
-    @State private var agentEndpointNameInput: String = ""
-    /// Endpoint currently loaded into the edit form (nil while composing a new one).
-    @State private var editingEndpointId: String? = nil
-    @State private var showAgentKey: Bool = false
-    @State private var recipeApplyProfileId: String?
-    @State private var recipeCopiedHint = false
-    @FocusState private var agentKeyFocused: Bool
-    @FocusState private var buKeyFocused: Bool
-    @FocusState private var buTaskFocused: Bool
-
-    private var selectedPreset: Binding<AgentPreset>? {
+    var selectedPreset: Binding<AgentPreset>? {
         guard let id = selectedPresetId,
               let index = presets.firstIndex(where: { $0.id == id }) else { return nil }
         return $presets[index]
     }
 
+    private var studioTabItems: [SubnavTabItem<AgentsStudioTab>] {
+        let liveTasks = model.agentTasks.filter(\.isLive).count
+        let gatedTasks = model.awaitingHumanTasks.count
+        let healCount = model.savedPlaybooks.reduce(0) { $0 + ($1.pendingHeals?.count ?? 0) }
+        return [
+            SubnavTabItem(tab: .providers, title: AgentsStudioTab.providers.title, icon: AgentsStudioTab.providers.icon),
+            SubnavTabItem(
+                tab: .tasks,
+                title: AgentsStudioTab.tasks.title,
+                icon: AgentsStudioTab.tasks.icon,
+                badge: gatedTasks > 0
+                    ? "\(gatedTasks) REVIEW"
+                    : (liveTasks > 0 ? "\(liveTasks) LIVE" : (model.agentTasks.isEmpty ? nil : "\(model.agentTasks.count)")),
+                badgeTint: gatedTasks > 0 ? Palette.starting : (liveTasks > 0 ? Palette.live : Palette.textDim)
+            ),
+            SubnavTabItem(
+                tab: .playbooks,
+                title: AgentsStudioTab.playbooks.title,
+                icon: AgentsStudioTab.playbooks.icon,
+                badge: healCount > 0 ? "\(healCount) HEAL" : (model.savedPlaybooks.isEmpty ? nil : "\(model.savedPlaybooks.count)"),
+                badgeTint: healCount > 0 ? Palette.starting : Palette.accent
+            ),
+            SubnavTabItem(
+                tab: .vault,
+                title: AgentsStudioTab.vault.title,
+                icon: AgentsStudioTab.vault.icon,
+                badge: model.vaultSecretChips.isEmpty ? nil : "\(model.vaultSecretChips.count)",
+                badgeTint: Palette.accent
+            ),
+            SubnavTabItem(
+                tab: .fleet,
+                title: AgentsStudioTab.fleet.title,
+                icon: AgentsStudioTab.fleet.icon,
+                badge: model.fleetBatches.contains(where: \.isLive) ? "RUNNING" : nil,
+                badgeTint: Palette.live
+            ),
+        ]
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                headline
+        VStack(spacing: 0) {
+            SubnavTabBar(items: studioTabItems, selection: $studioTab)
 
-                connectionCard
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    headline
 
-                localAgentCard
+                    studioSummaryStrip
 
-                browserUseUltraCard
+                    connectionCard
 
-                taskHistorySection
-
-                promptHistorySection
-
-                mcpConfigCard
-                httpConfigCard
-
-                presetsSection
+                    switch studioTab {
+                    case .providers:
+                        localAgentCard
+                        browserUseUltraCard
+                        presetsSection
+                    case .tasks:
+                        taskHistorySection
+                        promptHistorySection
+                    case .playbooks:
+                        playbooksStudioSection
+                    case .vault:
+                        vaultStudioSection
+                        scopedTokensSection
+                    case .fleet:
+                        fleetBatchesSection
+                        schedulesSection
+                        mcpConfigCard
+                        httpConfigCard
+                    }
+                }
+                .frame(maxWidth: 1040, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(18)
             }
-            .frame(maxWidth: 1040, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .padding(18)
         }
         .onAppear {
             loadPresets()
@@ -130,9 +264,15 @@ struct AgentsView: View {
             if recipeApplyProfileId == nil {
                 recipeApplyProfileId = model.selectedProfileId ?? model.profiles.first?.id
             }
+            if playbookRunProfileId == nil {
+                playbookRunProfileId = model.selectedProfileId ?? model.profiles.first?.id
+            }
+            if scheduleProfileId == nil {
+                scheduleProfileId = model.selectedProfileId ?? model.profiles.first?.id
+            }
             Task {
-                // Observe-only: reattach to API-owned runs (no cancel on leave).
                 await model.syncAgentTasksFromServer()
+                await model.loadAgentsStudioData()
             }
         }
         .onChange(of: presets) { _, _ in savePresets() }
@@ -147,9 +287,27 @@ struct AgentsView: View {
             buPollingTask?.cancel()
             buPollingTask = nil
         }
+        .sheet(isPresented: $showQuickConnectSheet) {
+            QuickConnectModelSheet(
+                model: model,
+                onConnected: { applyAgentConfigToForm() },
+                onDismiss: {
+                    showQuickConnectSheet = false
+                    applyAgentConfigToForm()
+                }
+            )
+        }
+        .sheet(item: $replayTaskTarget) { target in
+            let pName = model.profiles.first(where: { $0.id == target.profileId })?.name ?? "Profile"
+            TaskReplaySheet(
+                task: target,
+                profileName: pName,
+                onDismiss: { replayTaskTarget = nil }
+            )
+        }
     }
 
-    // MARK: - Headline
+    // MARK: - Headline & Persistent Studio Summary Strip (#10)
 
     private var headline: some View {
         HStack(spacing: 12) {
@@ -157,23 +315,116 @@ struct AgentsView: View {
                 .font(.system(size: 22))
                 .foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Agents")
-                    .font(Typo.title)
-                    .foregroundStyle(Palette.text)
-                Text("Configure model providers, run hosted tasks, and review local task history.")
+                HStack(spacing: 8) {
+                    Text("Agents Studio")
+                        .font(Typo.title)
+                        .foregroundStyle(Palette.text)
+                    if model.isAgentSSEConnected {
+                        PillBadge(text: "SSE STREAM LIVE", tint: Palette.live)
+                    }
+                }
+                Text("Manage local & cloud model providers, inspect live tasks & replays, curate playbooks, seal Vault handles, and orchestrate fleet runs.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
+            if model.serverState.isRunning {
+                Button {
+                    showQuickConnectSheet = true
+                } label: {
+                    Label("Quick Connect Model…", systemImage: "bolt.horizontal.circle.fill")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+            }
         }
     }
 
-    // MARK: - Connection overview
+    private var studioSummaryStrip: some View {
+        let activeModel = (model.agentConfig?.model.isEmpty == false) ? (model.agentConfig?.model ?? "Unset") : "Unconfigured"
+        let liveCount = model.agentTasks.filter(\.isLive).count
+        let healCount = model.savedPlaybooks.reduce(0) { $0 + ($1.pendingHeals?.count ?? 0) }
+        let activeSchedules = model.agentSchedules.filter(\.active).count
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                summaryChip(
+                    tab: .providers,
+                    icon: "cpu",
+                    label: "MODEL",
+                    value: activeModel,
+                    tint: activeModel == "Unconfigured" ? Palette.starting : Palette.accent
+                )
+                summaryChip(
+                    tab: .tasks,
+                    icon: "bolt.horizontal.circle",
+                    label: "TASKS",
+                    value: liveCount > 0 ? "\(liveCount) live · \(model.agentTasks.count) total" : "\(model.agentTasks.count) recorded",
+                    tint: liveCount > 0 ? Palette.live : Palette.textDim
+                )
+                summaryChip(
+                    tab: .playbooks,
+                    icon: "play.square.stack",
+                    label: "PLAYBOOKS",
+                    value: healCount > 0 ? "\(model.savedPlaybooks.count) · \(healCount) heal" : "\(model.savedPlaybooks.count) saved",
+                    tint: healCount > 0 ? Palette.starting : Palette.accent
+                )
+                summaryChip(
+                    tab: .vault,
+                    icon: "lock.shield",
+                    label: "VAULT",
+                    value: "\(model.vaultSecretChips.count) secrets · \(model.scopedTokens.count) tokens",
+                    tint: Palette.accent
+                )
+                summaryChip(
+                    tab: .fleet,
+                    icon: "calendar.badge.clock",
+                    label: "FLEET",
+                    value: "\(model.fleetBatches.count) batches · \(activeSchedules) active sched",
+                    tint: Palette.textDim
+                )
+            }
+        }
+    }
+
+    private func summaryChip(
+        tab: AgentsStudioTab,
+        icon: String,
+        label: String,
+        value: String,
+        tint: Color
+    ) -> some View {
+        let isSelected = studioTab == tab
+        return Button {
+            studioTab = tab
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text(label)
+                    .font(Typo.monoSmall)
+                    .foregroundStyle(Palette.textFaint)
+                Text(value)
+                    .font(Typo.monoSmall.weight(.semibold))
+                    .foregroundStyle(Palette.text)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(isSelected ? Palette.accent.opacity(0.14) : Palette.inset)
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(isSelected ? Palette.accent.opacity(0.55) : Palette.stroke, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Connection & Budget Telemetry (#6)
 
     private var connectionCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Local connection")
+            SectionLabel(text: "Local connection & token telemetry")
             Card {
                 if case let .running(port) = model.serverState {
                     LazyVGrid(
@@ -188,7 +439,7 @@ struct AgentsView: View {
                         MetricTile(
                             icon: "circle.fill",
                             label: "Status",
-                            value: "Online",
+                            value: model.isAgentSSEConnected ? "Online · SSE" : "Online",
                             detail: "Local daemon active",
                             tint: Palette.live
                         )
@@ -202,17 +453,49 @@ struct AgentsView: View {
                         MetricTile(
                             icon: "terminal",
                             label: "MCP",
-                            value: "stdio",
-                            detail: "hollow-mcp",
-                            tint: Palette.accent
-                        )
-                        MetricTile(
-                            icon: "wrench.and.screwdriver",
-                            label: "Tools",
                             value: "\(Self.mcpTools.count) tools",
-                            detail: "MCP catalog ready",
+                            detail: "hollow-mcp stdio",
                             tint: Palette.accent
                         )
+                        let totalTok = model.agentBudget?.totalTokens ?? 0
+                        let estUsd = model.agentBudget?.estimatedCostUsd ?? 0.0
+                        MetricTile(
+                            icon: "gauge.with.dots.needle.33percent",
+                            label: "Session Usage",
+                            value: totalTok > 0 ? "\(totalTok) tok" : "0 tok",
+                            detail: estUsd > 0 ? String(format: "$%.4f est. spend", estUsd) : "$0.00 local / idle",
+                            tint: Palette.live
+                        )
+                    }
+                    if let b = model.agentBudget {
+                        HStack(spacing: 8) {
+                            PillBadge(
+                                text: "TASKS \(b.activeTasks)/\(b.maxConcurrentTasks)",
+                                tint: b.activeTasks > 0 ? Palette.live : Palette.textDim
+                            )
+                            PillBadge(
+                                text: "SESSIONS \(b.openSessions)/\(b.maxConcurrentSessions)",
+                                tint: b.openSessions > 0 ? Palette.accent : Palette.textDim
+                            )
+                            PillBadge(
+                                text: "BATCH \(b.batchConcurrency)/\(b.batchConcurrencyMax)",
+                                tint: Palette.textDim
+                            )
+                            if let doneCnt = b.completedTasks, let failCnt = b.failedTasks, (doneCnt + failCnt) > 0 {
+                                PillBadge(
+                                    text: "\(doneCnt) DONE · \(failCnt) FAILED",
+                                    tint: failCnt > 0 ? Palette.starting : Palette.live
+                                )
+                            }
+                            Spacer(minLength: 8)
+                            Button {
+                                Task { await model.loadAgentsStudioData() }
+                            } label: {
+                                Label("Refresh studio", systemImage: "arrow.clockwise")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                        }
+                        .padding(.top, 4)
                     }
                 } else {
                     HStack(spacing: 10) {
@@ -228,370 +511,17 @@ struct AgentsView: View {
         }
     }
 
-    // MARK: - Local Agentic Automation
+    // MARK: - Task history & Workspaces (all profiles)
 
-    private var localAgentCard: some View {
+    var taskHistorySection: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel(
-                text: "Local profile agent",
-                trailing: (model.agentConfig?.endpoints.isEmpty == false)
-                    ? "\(model.agentConfig?.endpoints.count ?? 0) endpoint\((model.agentConfig?.endpoints.count ?? 0) == 1 ? "" : "s")"
-                    : nil
-            )
-            Card {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .center, spacing: 12) {
-                        Image(systemName: "brain.head.profile")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(Palette.accent)
-                            .frame(width: 34, height: 34)
-                            .background(Palette.accent.opacity(0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .accessibilityHidden(true)
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Model provider")
-                                .font(Typo.value)
-                                .foregroundStyle(Palette.text)
-                            Text("Configure OpenAI-compatible endpoints for Profile → Agent. Hollow runs the browser locally, while the model endpoint may be remote.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textDim)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        Spacer(minLength: 0)
-                    }
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    // Local endpoints catalogue — pick which OpenAI-compat
-                    // server on the LAN (or elsewhere) local agent tasks use.
-                    HStack(spacing: 8) {
-                        Text("SAVED ENDPOINTS")
-                            .font(Typo.monoSmall)
-                            .tracking(0.6)
-                            .foregroundStyle(Palette.textFaint)
-                        Spacer(minLength: 8)
-                        let hasKey = model.agentConfig?.hasApiKey
-                        HStack(spacing: 6) {
-                            StatusDot(color: hasKey == true ? Palette.live : Palette.textFaint, size: 6)
-                            Text(hasKey.map { $0 ? "Active key configured" : "No key on active endpoint" } ?? "Key status unavailable")
-                                .font(Typo.monoSmall)
-                                .foregroundStyle(hasKey == true ? Palette.live : Palette.textDim)
-                        }
-                    }
-
-                    if let endpoints = model.agentConfig?.endpoints, !endpoints.isEmpty {
-                        VStack(spacing: 8) {
-                            ForEach(endpoints) { ep in
-                                let isActive = ep.id == model.agentConfig?.activeEndpointId
-                                let isEditing = editingEndpointId == ep.id
-                                HStack(spacing: 10) {
-                                    StatusDot(
-                                        color: isActive ? Palette.live : Palette.textFaint,
-                                        size: 7,
-                                        glow: isActive
-                                    )
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Text(ep.name)
-                                                .font(Typo.small.weight(.semibold))
-                                                .foregroundStyle(Palette.text)
-                                                .lineLimit(1)
-                                            PillBadge(
-                                                text: isActive ? "ACTIVE" : "SAVED",
-                                                tint: isActive ? Palette.live : Palette.textDim
-                                            )
-                                            if ep.hasApiKey {
-                                                PillBadge(text: "KEY STORED", tint: Palette.live)
-                                            }
-                                            if isEditing {
-                                                PillBadge(text: "EDITING", tint: Palette.accent)
-                                            }
-                                        }
-                                        Text("\(ep.model) · \(ep.baseUrl)")
-                                            .font(Typo.monoSmall)
-                                            .foregroundStyle(Palette.textDim)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                    }
-
-                                    Spacer(minLength: 8)
-
-                                    HStack(spacing: 6) {
-                                        if !isActive {
-                                            Button {
-                                                selectActiveEndpoint(id: ep.id)
-                                            } label: {
-                                                Label("Use", systemImage: "checkmark.circle")
-                                            }
-                                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
-                                            .disabled(!model.serverState.isRunning)
-                                            .accessibilityLabel("Set \(ep.name) as active endpoint")
-                                            .help("Set this endpoint as active")
-                                        }
-
-                                        Button {
-                                            loadEndpointIntoForm(ep)
-                                        } label: {
-                                            Label("Edit", systemImage: "pencil")
-                                        }
-                                        .buttonStyle(SlabButtonStyle(tint: isEditing ? Palette.accent : Palette.textDim, compact: true))
-                                        .accessibilityLabel("Edit endpoint \(ep.name)")
-
-                                        Button {
-                                            deleteEndpoint(id: ep.id)
-                                        } label: {
-                                            Label("Delete", systemImage: "trash")
-                                        }
-                                        .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
-                                        .accessibilityLabel("Delete endpoint \(ep.name)")
-                                        .disabled(endpoints.count <= 1 || !model.serverState.isRunning)
-                                        .help(endpoints.count <= 1
-                                              ? "Keep at least one endpoint"
-                                              : "Remove this saved endpoint")
-                                    }
-                                }
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 9)
-                                .background(Palette.inset)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(
-                                            isActive ? Palette.live.opacity(0.42)
-                                                : (isEditing ? Palette.accent.opacity(0.45) : Palette.stroke),
-                                            lineWidth: 1
-                                        )
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-                        }
-                    } else {
-                        Text(model.serverState.isRunning ? "No endpoints loaded. Add an endpoint below." : "Start the server to load saved endpoints.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textDim)
-                    }
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    HStack(spacing: 8) {
-                        Text(editingEndpointId == nil ? "NEW ENDPOINT" : "EDIT ENDPOINT")
-                            .font(Typo.monoSmall)
-                            .tracking(0.6)
-                            .foregroundStyle(Palette.textFaint)
-                        PillBadge(
-                            text: editingEndpointId == nil ? "CREATE" : "EDITING",
-                            tint: Palette.accent
-                        )
-                        Spacer(minLength: 0)
-                    }
-
-                    // 2-column structured field grid: Name + Model, Base URL + API Key
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .top, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text("Name")
-                                    .font(Typo.small)
-                                    .foregroundStyle(Palette.textDim)
-                                MonoField(placeholder: "e.g. GX10 Venus", text: $agentEndpointNameInput)
-                                    .accessibilityLabel("Endpoint name")
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text("Model")
-                                    .font(Typo.small)
-                                    .foregroundStyle(Palette.textDim)
-                                MonoField(placeholder: "e.g. UI-Venus", text: $agentModelInput)
-                                    .accessibilityLabel("Model name")
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-
-                        HStack(alignment: .top, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text("Base URL")
-                                    .font(Typo.small)
-                                    .foregroundStyle(Palette.textDim)
-                                MonoField(placeholder: "https://api.openai.com/v1", text: $agentBaseUrlInput)
-                                    .accessibilityLabel("Endpoint base URL")
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text("API Key")
-                                    .font(Typo.small)
-                                    .foregroundStyle(Palette.textDim)
-                                HStack(spacing: 8) {
-                                    if showAgentKey {
-                                        TextField("Leave blank to keep stored key", text: $agentApiKeyInput)
-                                            .textFieldStyle(.plain)
-                                            .focused($agentKeyFocused)
-                                            .font(Typo.mono)
-                                            .foregroundStyle(Palette.text)
-                                    } else {
-                                        SecureField("Leave blank to keep stored key", text: $agentApiKeyInput)
-                                            .textFieldStyle(.plain)
-                                            .focused($agentKeyFocused)
-                                            .font(Typo.mono)
-                                            .foregroundStyle(Palette.text)
-                                    }
-                                    Button {
-                                        showAgentKey.toggle()
-                                    } label: {
-                                        Image(systemName: showAgentKey ? "eye.slash" : "eye")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(Palette.textFaint)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(showAgentKey ? "Hide model provider API key" : "Show model provider API key")
-                                    .help(showAgentKey ? "Hide API key" : "Show API key")
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(agentKeyFocused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
-                                )
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-
-                    Text("Stored keys are never echoed back. Leave API Key blank when editing to preserve the existing key.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    HStack(spacing: 10) {
-                        Button {
-                            saveAgentConfig()
-                        } label: {
-                            Label(
-                                editingEndpointId == nil ? "Add endpoint" : "Save endpoint",
-                                systemImage: editingEndpointId == nil ? "plus" : "checkmark"
-                            )
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-                        .disabled(!model.serverState.isRunning)
-                        .help(model.serverState.isRunning
-                              ? "Write endpoints to agent.json under the data directory"
-                              : "Start the server to save agent configuration")
-
-                        Button {
-                            beginNewEndpoint()
-                        } label: {
-                            Label(
-                                editingEndpointId == nil ? "Reset fields" : "New endpoint",
-                                systemImage: editingEndpointId == nil ? "arrow.counterclockwise" : "plus.square"
-                            )
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
-                        .disabled(!model.serverState.isRunning)
-
-                        Button {
-                            Task { await model.checkAgentConfigHealth() }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if model.checkingAgentHealth {
-                                    ProgressView().scaleEffect(0.55).frame(width: 11, height: 11)
-                                } else {
-                                    Image(systemName: "antenna.radiowaves.left.and.right")
-                                        .font(.system(size: 11))
-                                }
-                                Text(model.checkingAgentHealth ? "Testing…" : "Test active")
-                            }
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
-                        .disabled(!model.serverState.isRunning || model.checkingAgentHealth)
-                        .help("Send a minimal /chat/completions probe to verify the active endpoint responds with JSON")
-
-                        Spacer(minLength: 0)
-
-                        if let health = model.agentConfigHealth {
-                            PillBadge(
-                                text: health.reachable
-                                    ? "OK · \(health.latencyMs) ms"
-                                    : (health.statusCode.map { "HTTP \($0)" } ?? "UNREACHABLE"),
-                                tint: health.reachable ? Palette.live : Palette.failed
-                            )
-                        }
-                    }
-
-                    if let health = model.agentConfigHealth, !health.reachable, let err = health.error {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Palette.failed)
-                                .padding(.top, 1)
-                            Text(err)
-                                .font(Typo.monoSmall)
-                                .foregroundStyle(Palette.failed)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Palette.failed.opacity(0.08))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(Palette.failed.opacity(0.32), lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    }
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    HStack(alignment: .center, spacing: 10) {
-                        Image(systemName: "arrow.right.circle.fill")
-                            .font(.system(size: 14))
-                            .foregroundStyle(Palette.accent)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Run tasks from Profile → Agent")
-                                .font(Typo.small.weight(.semibold))
-                                .foregroundStyle(Palette.text)
-                            Text("Select a profile in the sidebar and open its Agent tab to compose and monitor runs.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textDim)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                        if let pid = model.selectedProfileId,
-                           model.profiles.contains(where: { $0.id == pid }) {
-                            Button {
-                                model.openProfileAgent(profileId: pid)
-                            } label: {
-                                Label("Open profile Agent", systemImage: "arrow.right")
-                            }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
-                        }
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 9)
-                    .background(Palette.elevated.opacity(0.45))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Palette.stroke, lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-            }
-        }
-    }
-
-    // MARK: - Task history (all profiles)
-
-    private var taskHistorySection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(
-                text: "Local task history",
+                text: "Local task history & step replay",
                 trailing: model.agentTasks.isEmpty ? nil : "\(model.agentTasks.count)"
             )
             Card {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Tasks across profiles are owned by the local API. Open a running task to follow its steps, or request cancellation. This in-memory history clears when the API restarts.")
+                    Text("Tasks across profiles stream live over SSE. Click Replay on any task to scrub step-by-step decisions, timings, ghost-diffs, and captured viewport frames.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
@@ -636,7 +566,6 @@ struct AgentsView: View {
             : Palette.starting
         return HStack(spacing: 8) {
             Button {
-                // Live: reattach to step feed. Finished: reuse prompt in composer.
                 if task.isLive {
                     model.openProfileAgent(profileId: task.profileId)
                 } else {
@@ -652,6 +581,24 @@ struct AgentsView: View {
                                 .foregroundStyle(Palette.text)
                                 .lineLimit(1)
                             PillBadge(text: task.state.uppercased(), tint: statusColor)
+                            if let fk = task.failureKindLabel {
+                                PillBadge(text: fk, tint: Palette.failed)
+                            }
+                            if let u = task.usage, u.totalTokens > 0 {
+                                PillBadge(text: "\(u.totalTokens) TOK", tint: Palette.accent)
+                            }
+                            if let ws = task.workspace, !ws.milestones.isEmpty {
+                                PillBadge(
+                                    text: "\(ws.doneCount)/\(ws.milestones.count) MILESTONES",
+                                    tint: Palette.accent
+                                )
+                            }
+                            if let ws = task.workspace, !ws.entities.isEmpty {
+                                PillBadge(
+                                    text: "\(ws.entities.count) FACTS",
+                                    tint: Palette.live
+                                )
+                            }
                         }
                         Text(task.task)
                             .font(Typo.monoSmall)
@@ -677,6 +624,31 @@ struct AgentsView: View {
             .help(task.isLive
                   ? "Reattach to this running task on Profile → Agent"
                   : "Open profile Agent and fill this task description")
+
+            if !task.steps.isEmpty {
+                Button {
+                    replayTaskTarget = task
+                } label: {
+                    Label("Replay", systemImage: "play.rectangle.on.rectangle")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+                .help("Scrub recorded steps and screenshots in Replay Viewer")
+            }
+
+            if task.isLive && !task.isAwaitingHuman {
+                Button {
+                    Task {
+                        await model.yieldAgentTask(
+                            id: task.id,
+                            reason: "Operator took over from Agents Studio"
+                        )
+                    }
+                } label: {
+                    Label("Take Over", systemImage: "hand.raised.fill")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.starting, compact: true))
+                .help("Yield browser control to you without cancelling the task")
+            }
 
             if task.isAwaitingHuman {
                 Button {
@@ -723,7 +695,7 @@ struct AgentsView: View {
 
     // MARK: - Saved prompt history (local)
 
-    private var promptHistorySection: some View {
+    var promptHistorySection: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel(
                 text: "Saved Prompts",
@@ -731,7 +703,7 @@ struct AgentsView: View {
             )
             Card {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Task descriptions you have started. Pick one to open Profile → Agent with the composer filled. Survives relaunch (unlike live run history above).")
+                    Text("Task descriptions you have started. Pick one to open Profile → Agent with the composer filled. Survives relaunch.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
@@ -818,371 +790,74 @@ struct AgentsView: View {
         .help("Open Profile → Agent with this prompt")
     }
 
-    private var browserUseUltraCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Browser Use Cloud · Hosted")
+    // MARK: - Shared Helpers
 
-            Card {
-                VStack(alignment: .leading, spacing: 14) {
-                    // Title and badge
-                    HStack(alignment: .center, spacing: 12) {
-                        Image(systemName: "sparkles.rectangle.stack")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(Palette.accent)
-                            .frame(width: 34, height: 34)
-                            .background(Palette.accent.opacity(0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .accessibilityHidden(true)
+    func capToggle(_ label: String, isOn: Binding<Bool>) -> some View {
+        Toggle(label, isOn: isOn)
+            .toggleStyle(.switch)
+            .font(Typo.body)
+            .foregroundStyle(Palette.textDim)
+            .controlSize(.small)
+    }
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text("Hosted browser tasks")
-                                    .font(Typo.value)
-                                    .foregroundStyle(Palette.text)
-                                PillBadge(text: "API V4", tint: Palette.accent)
-                            }
-                            Text("Run a separate hosted task with Browser Use Cloud. The task and selected model are sent to Browser Use; do not include sensitive information unless you intend to share it.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textDim)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        Spacer(minLength: 0)
-                    }
-
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Palette.accent)
-                            .padding(.top, 1)
-                        Text("Hosted runs do not automatically control a Hollow profile. The profile picker below only selects a port for the separate CDP integration snippet.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textDim)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 9)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Palette.inset)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(Palette.stroke, lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    // Configuration: API Key, Model & CDP profile
-                    VStack(alignment: .leading, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("BROWSER USE API KEY")
-                                .font(Typo.monoSmall)
-                                .tracking(0.6)
-                                .foregroundStyle(Palette.textFaint)
-
-                            HStack(spacing: 8) {
-                                HStack(spacing: 8) {
-                                    if showApiKey {
-                                        TextField("Enter BROWSER_USE_API_KEY", text: $buApiKeyInput)
-                                            .textFieldStyle(.plain)
-                                            .focused($buKeyFocused)
-                                            .font(Typo.mono)
-                                            .foregroundStyle(Palette.text)
-                                    } else {
-                                        SecureField("Enter BROWSER_USE_API_KEY", text: $buApiKeyInput)
-                                            .textFieldStyle(.plain)
-                                            .focused($buKeyFocused)
-                                            .font(Typo.mono)
-                                            .foregroundStyle(Palette.text)
-                                    }
-
-                                    Button {
-                                        showApiKey.toggle()
-                                    } label: {
-                                        Image(systemName: showApiKey ? "eye.slash" : "eye")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(Palette.textFaint)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(showApiKey ? "Hide Browser Use API key" : "Show Browser Use API key")
-                                    .help(showApiKey ? "Hide API key" : "Show API key")
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(buKeyFocused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
-                                )
-                                .frame(maxWidth: 420)
-
-                                Button {
-                                    buConfig.apiKey = buApiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    saveBuConfig()
-                                } label: {
-                                    Label("Save key", systemImage: "key.fill")
-                                }
-                                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-
-                                Spacer(minLength: 0)
-                            }
-
-                            Text("Stored securely in macOS Keychain. Legacy keys saved in browser-use-config.json are migrated automatically.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        HStack(alignment: .top, spacing: 14) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text("MODEL TIER")
-                                    .font(Typo.monoSmall)
-                                    .tracking(0.6)
-                                    .foregroundStyle(Palette.textFaint)
-                                Picker("Model Tier", selection: $buConfig.selectedModel) {
-                                    ForEach(BrowserUseModelTier.allCases) { tier in
-                                        Text(tier.label).tag(tier)
-                                    }
-                                }
-                                .labelsHidden()
-                                .tint(Palette.accent)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .onChange(of: buConfig.selectedModel) { _, _ in saveBuConfig() }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text("CDP SNIPPET PROFILE")
-                                    .font(Typo.monoSmall)
-                                    .tracking(0.6)
-                                    .foregroundStyle(Palette.textFaint)
-                                Picker("Profile for CDP snippet", selection: $buConfig.targetProfileId) {
-                                    Text("None (example port)").tag(String?.none)
-                                    ForEach(model.profiles) { profile in
-                                        let isRunning = model.running[profile.id] != nil
-                                        Text("\(profile.name) \(isRunning ? "(Running)" : "")").tag(String?.some(profile.id))
-                                    }
-                                }
-                                .labelsHidden()
-                                .accessibilityLabel("Profile for CDP integration snippet")
-                                .tint(Palette.accent)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .onChange(of: buConfig.targetProfileId) { _, _ in saveBuConfig() }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-
-                        if let targetId = buConfig.targetProfileId, let port = model.running[targetId] {
-                            HStack(spacing: 6) {
-                                StatusDot(color: Palette.live, size: 6, glow: true)
-                                Text("Running profile port for snippet: 127.0.0.1:\(port)")
-                                    .font(Typo.monoSmall)
-                                    .foregroundStyle(Palette.textDim)
-                            }
-                        } else {
-                            Text("No running profile selected; the CDP snippet uses example port 9222. Verify the port before using it.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    // Interactive Task Runner
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("HOSTED TASK PROMPT")
-                            .font(Typo.monoSmall)
-                            .tracking(0.6)
-                            .foregroundStyle(Palette.textFaint)
-
-                        TextField("Describe the browser automation task...", text: $buTaskPrompt, axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .focused($buTaskFocused)
-                            .font(Typo.body)
-                            .foregroundStyle(Palette.text)
-                            .lineLimit(2...5)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 9)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(buTaskFocused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
-                            )
-                            .accessibilityLabel("Browser Use Cloud task description")
-
-                        HStack(spacing: 10) {
-                            Button {
-                                executeBrowserUseTask()
-                            } label: {
-                                HStack(spacing: 6) {
-                                    if isBuExecuting {
-                                        ProgressView()
-                                            .scaleEffect(0.6)
-                                            .frame(width: 12, height: 12)
-                                    } else {
-                                        Image(systemName: "play.fill")
-                                            .font(.system(size: 10))
-                                    }
-                                    Text(isBuExecuting ? "Hosted task in progress…" : "Run hosted task")
-                                }
-                            }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-                            .disabled(isBuExecuting || buTaskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                            if isBuExecuting {
-                                Button {
-                                    cancelBrowserUseTask()
-                                } label: {
-                                    Label("Request cancellation", systemImage: "stop.fill")
-                                }
-                                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
-                                .help("Stop monitoring and request cancellation if a run ID is available; cancellation is not verified")
-                            }
-
-                            Spacer(minLength: 0)
-                        }
-
-                        recipeApplyBar(prompt: buTaskPrompt)
-
-                        // Execution status & output
-                        if let status = buStatusText {
-                            Text(status)
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textDim)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        if let run = buCurrentRun {
-                            let runTint = run.isCompleted ? Palette.live : (run.isFailed ? Palette.failed : Palette.starting)
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 8) {
-                                    Text("RUN \(run.id.prefix(12))…")
-                                        .font(Typo.monoSmall)
-                                        .foregroundStyle(Palette.textFaint)
-
-                                    PillBadge(
-                                        text: "\(isBuExecuting ? "STATUS" : "LAST REPORTED") · \(run.status.uppercased())",
-                                        tint: runTint
-                                    )
-
-                                    if let modelUsed = run.model {
-                                        PillBadge(text: modelUsed, tint: Palette.accent)
-                                    }
-
-                                    Spacer()
-
-                                    if let res = run.result, !res.isEmpty {
-                                        Button {
-                                            NSPasteboard.general.clearContents()
-                                            NSPasteboard.general.setString(res, forType: .string)
-                                            copiedBuResult = true
-                                            Task {
-                                                try? await Task.sleep(for: .seconds(2))
-                                                copiedBuResult = false
-                                            }
-                                        } label: {
-                                            Label(
-                                                copiedBuResult ? "Copied" : "Copy result",
-                                                systemImage: copiedBuResult ? "checkmark" : "doc.on.doc"
-                                            )
-                                        }
-                                        .buttonStyle(SlabButtonStyle(tint: copiedBuResult ? Palette.live : Palette.textDim, compact: true))
-                                    }
-                                }
-
-                                if let res = run.result, !res.isEmpty {
-                                    Text(res)
-                                        .font(Typo.monoSmall)
-                                        .foregroundStyle(Palette.text)
-                                        .padding(10)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(Palette.inset)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .strokeBorder(Palette.strokeStrong, lineWidth: 1)
-                                        )
-                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                        .textSelection(.enabled)
-                                }
-
-                                if let err = run.error, !err.isEmpty {
-                                    Text(err)
-                                        .font(Typo.monoSmall)
-                                        .foregroundStyle(Palette.failed)
-                                        .padding(10)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(Palette.failed.opacity(0.08))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .strokeBorder(Palette.failed.opacity(0.32), lineWidth: 1)
-                                        )
-                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                }
-                            }
-                            .padding(.top, 4)
-                        }
-                    }
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    // Integration recipes
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Integration recipes")
-                            .font(Typo.heading)
-                            .foregroundStyle(Palette.text)
-                        Picker("Integration recipe", selection: $selectedRecipeTab) {
-                            Text("Python SDK").tag(0)
-                            Text("CDP Bridge").tag(1)
-                            Text("cURL").tag(2)
-                            Text("TypeScript").tag(3)
-                        }
-                        .labelsHidden()
-                        .accessibilityLabel("Integration recipe")
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 400)
-
-                        Group {
-                            switch selectedRecipeTab {
-                            case 0:
-                                configSnippet(
-                                    title: "Browser Use Cloud SDK (Python)",
-                                    subtitle: "Install with `pip install --upgrade browser-use-sdk`",
-                                    content: pythonSdkSnippet,
-                                    id: "bu-python-sdk"
-                                )
-                            case 1:
-                                configSnippet(
-                                    title: "Hollow Local CDP Bridge",
-                                    subtitle: "Separate local script; not attached to the hosted task above. Verify the CDP port before use.",
-                                    content: cdpBridgeSnippet,
-                                    id: "bu-cdp-bridge"
-                                )
-                            case 2:
-                                configSnippet(
-                                    title: "Browser Use Cloud REST API v4",
-                                    subtitle: "Direct HTTP call with bu-ultra model",
-                                    content: buCurlSnippet,
-                                    id: "bu-curl"
-                                )
-                            default:
-                                configSnippet(
-                                    title: "Browser Use Cloud TypeScript SDK",
-                                    subtitle: "Install with `npm install browser-use-sdk@latest`",
-                                    content: tsSdkSnippet,
-                                    id: "bu-ts-sdk"
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+    func row(_ label: String, _ value: String, tint: Color = Palette.textDim) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label)
+                .font(Typo.monoSmall)
+                .tracking(0.8)
+                .foregroundStyle(Palette.textFaint)
+                .frame(width: 64, alignment: .leading)
+            Text(value)
+                .font(Typo.mono)
+                .foregroundStyle(tint)
+                .textSelection(.enabled)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
     }
 
-    // MARK: - Browser Use Snippets
+    func configSnippet(title: String, subtitle: String, content: String, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(Typo.heading)
+                        .foregroundStyle(Palette.text)
+                    Text(subtitle)
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textFaint)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(content, forType: .string)
+                    copiedField = id
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        if copiedField == id { copiedField = nil }
+                    }
+                } label: {
+                    Label(copiedField == id ? "Copied" : "Copy", systemImage: copiedField == id ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(SlabButtonStyle(tint: copiedField == id ? Palette.live : Palette.textDim, compact: true))
+            }
 
-    private func escapedStringLiteral(_ value: String) -> String {
+            Text(content)
+                .font(Typo.monoSmall)
+                .foregroundStyle(Palette.textDim)
+                .textSelection(.enabled)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Palette.inset)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+    }
+
+    func escapedStringLiteral(_ value: String) -> String {
         value
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -1190,437 +865,99 @@ struct AgentsView: View {
             .replacingOccurrences(of: "\n", with: "\\n")
     }
 
-    private func shellSingleQuoted(_ value: String) -> String {
+    func shellSingleQuoted(_ value: String) -> String {
         "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
-    private var pythonSdkSnippet: String {
-        let modelArg = buConfig.selectedModel == .auto ? "" : ",\n    model=\"\(buConfig.selectedModel.rawValue)\""
-        let safeTask = escapedStringLiteral(buTaskPrompt)
-        return """
-        import os
-        from browser_use_sdk.v4 import BrowserUse
+    // MARK: - Persistence
 
-        client = BrowserUse(api_key=os.environ["BROWSER_USE_API_KEY"])
-        run = client.runs.create(
-            task="\(safeTask)"\(modelArg)
-        )
-        result = client.runs.wait_for_completion(run.id)
-        print(result.result)
-        """
+    private var presetsURL: URL {
+        model.server.dataRoot.appending(path: "agent-presets.json")
     }
 
-    private var cdpBridgeSnippet: String {
-        let port: Int
-        if let targetId = buConfig.targetProfileId, let runningPort = model.running[targetId] {
-            port = runningPort
+    var buConfigURL: URL {
+        model.server.dataRoot.appending(path: "browser-use-config.json")
+    }
+
+    func loadPresets() {
+        if let data = try? Data(contentsOf: presetsURL),
+           let decoded = try? JSONDecoder().decode([AgentPreset].self, from: data) {
+            presets = decoded
         } else {
-            port = 9222
-        }
-        let safeTask = escapedStringLiteral(buTaskPrompt)
-        return """
-        from browser_use import Agent, Browser
-
-        # Connect Browser Use agent directly to Hollow's stealth profile over CDP
-        browser = Browser(cdp_url="http://127.0.0.1:\(port)")
-        agent = Agent(
-            task="\(safeTask)",
-            browser=browser
-        )
-        agent.run()
-        """
-    }
-
-    private var buCurlSnippet: String {
-        let modelLine = buConfig.selectedModel == .auto ? "" : ",\n    \"model\": \"\(buConfig.selectedModel.rawValue)\""
-        let safeTask = escapedStringLiteral(buTaskPrompt)
-        let payload = """
-        {
-          "task": "\(safeTask)"\(modelLine)
-        }
-        """
-        return """
-        curl https://api.browser-use.com/api/v4/runs \\
-          -H "X-Browser-Use-API-Key: $BROWSER_USE_API_KEY" \\
-          -H "Content-Type: application/json" \\
-          -d \(shellSingleQuoted(payload))
-        """
-    }
-
-    private var tsSdkSnippet: String {
-        let modelArg = buConfig.selectedModel == .auto ? "" : ",\n  model: \"\(buConfig.selectedModel.rawValue)\""
-        let safeTask = escapedStringLiteral(buTaskPrompt)
-        return """
-        import { BrowserUse } from "browser-use-sdk/v4";
-
-        const client = new BrowserUse({ apiKey: process.env.BROWSER_USE_API_KEY ?? "" });
-        const run = await client.runs.create({
-          task: "\(safeTask)"\(modelArg)
-        });
-        const result = await client.runs.waitForCompletion(run.id);
-        console.log(result.result);
-        """
-    }
-    private func loadAgentConfig() {
-        // Await the API read before seeding the fields. Two parallel Tasks used
-        // to race: the copy often ran while agentConfig was still nil, so the
-        // form showed defaults even when agent.json had real values — and the
-        // next Save could overwrite them.
-        Task {
-            await model.loadAgentConfig()
-            applyAgentConfigToForm()
-        }
-    }
-
-    private func applyAgentConfigToForm() {
-        guard let cfg = model.agentConfig else {
-            agentEndpointNameInput = "Default"
-            agentModelInput = ""
-            agentBaseUrlInput = ""
-            agentApiKeyInput = ""
-            editingEndpointId = "default"
-            return
-        }
-        let activeId = cfg.activeEndpointId
-        let active = cfg.endpoints.first(where: { $0.id == activeId }) ?? cfg.endpoints.first
-        if let active {
-            loadEndpointIntoForm(active)
-        } else {
-            agentEndpointNameInput = "Default"
-            agentModelInput = cfg.model
-            agentBaseUrlInput = cfg.baseUrl
-            agentApiKeyInput = ""
-            editingEndpointId = activeId
-        }
-    }
-
-    private func loadEndpointIntoForm(_ ep: LocalEndpointView) {
-        editingEndpointId = ep.id
-        agentEndpointNameInput = ep.name
-        agentModelInput = ep.model
-        agentBaseUrlInput = ep.baseUrl
-        // API key is write-only on the wire; never echo a stored value.
-        agentApiKeyInput = ""
-    }
-
-    private func beginNewEndpoint() {
-        editingEndpointId = nil
-        agentEndpointNameInput = ""
-        agentModelInput = ""
-        agentBaseUrlInput = "http://"
-        agentApiKeyInput = ""
-    }
-
-    private func selectActiveEndpoint(id: String) {
-        Task {
-            await model.setActiveAgentEndpoint(id: id)
-            applyAgentConfigToForm()
-        }
-    }
-
-    private func deleteEndpoint(id: String) {
-        guard let cfg = model.agentConfig else { return }
-        let remaining = cfg.endpoints.filter { $0.id != id }
-        guard !remaining.isEmpty else { return }
-        let inputs = remaining.map {
-            LocalEndpointInput(id: $0.id, name: $0.name, baseUrl: $0.baseUrl, model: $0.model, apiKey: nil)
-        }
-        let nextActive = (cfg.activeEndpointId == id)
-            ? remaining.first?.id
-            : cfg.activeEndpointId
-        Task {
-            await model.saveAgentEndpoints(endpoints: inputs, activeEndpointId: nextActive)
-            applyAgentConfigToForm()
-        }
-    }
-
-    private func saveAgentConfig() {
-        let name = agentEndpointNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let modelName = agentModelInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = agentBaseUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !modelName.isEmpty, !base.isEmpty else {
-            model.banner = Banner(level: .failure, text: "Name, model, and base URL are required.")
-            return
-        }
-
-        Task {
-            var list: [LocalEndpointInput] = (model.agentConfig?.endpoints ?? []).map {
-                LocalEndpointInput(id: $0.id, name: $0.name, baseUrl: $0.baseUrl, model: $0.model, apiKey: nil)
-            }
-            if let editingId = editingEndpointId,
-               let idx = list.firstIndex(where: { $0.id == editingId }) {
-                list[idx] = LocalEndpointInput(
-                    id: editingId,
-                    name: name,
-                    baseUrl: base,
-                    model: modelName,
-                    apiKey: agentApiKeyInput.isEmpty ? nil : agentApiKeyInput
+            presets = [
+                AgentPreset(
+                    name: "Browser Use bu-ultra Agent",
+                    provider: .browserUse,
+                    allowedProfiles: [],
+                    capabilities: AgentCapabilities(
+                        canLaunch: true,
+                        canStop: true,
+                        canCreateProfiles: true,
+                        canDeleteProfiles: false,
+                        canManageProxies: true,
+                        canFingerprint: true,
+                        canManageCookies: true,
+                        canSetAppearance: false
+                    ),
+                    notes: "Flagship autonomous vision-reasoning web agent (bu-ultra) on Browser Use Cloud."
                 )
-                await model.saveAgentEndpoints(endpoints: list, activeEndpointId: editingId)
-            } else {
-                let newId = UUID().uuidString
-                list.append(LocalEndpointInput(
-                    id: newId,
-                    name: name,
-                    baseUrl: base,
-                    model: modelName,
-                    apiKey: agentApiKeyInput.isEmpty ? nil : agentApiKeyInput
-                ))
-                await model.saveAgentEndpoints(endpoints: list, activeEndpointId: newId)
-                editingEndpointId = newId
-            }
-            applyAgentConfigToForm()
-            agentApiKeyInput = ""
+            ]
+            savePresets()
         }
     }
 
-    // MARK: - Recipe → Profile Agent
-
-    private func recipeApplyBar(prompt: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("SEND TO LOCAL PROFILE AGENT")
-                .font(Typo.monoSmall)
-                .tracking(0.6)
-                .foregroundStyle(Palette.textFaint)
-            HStack(spacing: 8) {
-                Picker("Profile for prompt", selection: $recipeApplyProfileId) {
-                    Text("Select a profile").tag(String?.none)
-                    ForEach(model.profiles) { profile in
-                        Text(profile.name).tag(String?.some(profile.id))
-                    }
-                }
-                .labelsHidden()
-                .accessibilityLabel("Profile for prompt reuse")
-                .tint(Palette.accent)
-                .frame(maxWidth: 240)
-
-                Button {
-                    applyRecipePrompt(prompt)
-                } label: {
-                    Label("Open local agent", systemImage: "arrow.up.right.square")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
-                .disabled(
-                    recipeApplyProfileId == nil
-                        || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                )
-                .help("Prefill Profile → Agent with this prompt; this does not start a task")
-
-                Button {
-                    copyRecipePrompt(prompt)
-                } label: {
-                    Label(
-                        recipeCopiedHint ? "Copied" : "Copy prompt",
-                        systemImage: recipeCopiedHint ? "checkmark" : "doc.on.doc"
-                    )
-                }
-                .buttonStyle(SlabButtonStyle(tint: recipeCopiedHint ? Palette.live : Palette.textDim, compact: true))
-                .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .background(Palette.elevated.opacity(0.4))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Palette.stroke, lineWidth: 1)
+    func ensureDataRoot() {
+        try? FileManager.default.createDirectory(
+            at: model.server.dataRoot,
+            withIntermediateDirectories: true
         )
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    private func applyRecipePrompt(_ prompt: String) {
-        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let pid = recipeApplyProfileId, !trimmed.isEmpty else {
-            copyRecipePrompt(prompt)
-            model.banner = Banner(
-                level: .info,
-                text: "Prompt copied — open a profile’s Agent tab to paste."
-            )
-            return
+    func savePresets() {
+        ensureDataRoot()
+        guard let data = try? JSONEncoder().encode(presets) else { return }
+        try? data.write(to: presetsURL, options: .atomic)
+    }
+
+    func loadBuConfig() {
+        var loaded = BrowserUseConfig()
+        var migratedLegacyPlaintext = false
+        if let data = try? Data(contentsOf: buConfigURL),
+           let decoded = try? JSONDecoder().decode(BrowserUseConfig.self, from: data) {
+            loaded = decoded
+            if !decoded.apiKey.isEmpty {
+                if BrowserUseKeychain.save(decoded.apiKey) {
+                    migratedLegacyPlaintext = true
+                }
+            }
         }
-        model.openProfileAgent(profileId: pid, prompt: trimmed)
-    }
-
-    private func copyRecipePrompt(_ prompt: String) {
-        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(trimmed, forType: .string)
-        recipeCopiedHint = true
-        Task {
-            try? await Task.sleep(for: .seconds(2))
-            recipeCopiedHint = false
+        if let keychainKey = BrowserUseKeychain.load(), !keychainKey.isEmpty {
+            loaded.apiKey = keychainKey
+        } else if loaded.apiKey.isEmpty,
+                  let envKey = ProcessInfo.processInfo.environment["BROWSER_USE_API_KEY"],
+                  !envKey.isEmpty {
+            loaded.apiKey = envKey
         }
-    }
-
-    // MARK: - Task Execution
-
-    private func executeBrowserUseTask() {
-        let trimmedInput = buApiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedInput.isEmpty && trimmedInput != buConfig.apiKey {
-            buConfig.apiKey = trimmedInput
+        buConfig = loaded
+        buApiKeyInput = loaded.apiKey
+        if migratedLegacyPlaintext {
             saveBuConfig()
         }
-
-        let apiKey = buConfig.apiKey
-        guard !apiKey.isEmpty else {
-            buStatusText = "Please enter and save your Browser Use API key first."
-            return
-        }
-
-        buPollingTask?.cancel()
-        buPollingTask = nil
-        isBuExecuting = true
-        buStatusText = "Dispatching task to Browser Use Cloud…"
-        buCurrentRun = nil
-
-        let client = BrowserUseClient(apiKey: apiKey)
-        let task = buTaskPrompt
-        let modelChoice = buConfig.selectedModel == .auto ? nil : buConfig.selectedModel.rawValue
-
-        buPollingTask = Task {
-            do {
-                var run = try await client.createRun(task: task, model: modelChoice)
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    self.buCurrentRun = run
-                    self.buStatusText = "Run created (\(run.id.prefix(8))…). Checking status…"
-                }
-
-                // Poll run status every 2 seconds
-                while run.isRunning && !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(2))
-                    if Task.isCancelled { break }
-                    let updated = try await client.getRun(id: run.id)
-                    guard !Task.isCancelled else { return }
-                    run = updated
-                    await MainActor.run {
-                        self.buCurrentRun = run
-                    }
-                }
-
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    self.isBuExecuting = false
-                    if run.isCompleted {
-                        self.buStatusText = "Task completed successfully."
-                    } else if run.isFailed {
-                        self.buStatusText = run.error.map { "Run ended (\(run.status)): \($0)" }
-                            ?? "Run ended with status: \(run.status)."
-                    } else {
-                        self.buStatusText = "Monitoring stopped. The last reported status is shown below."
-                    }
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    self.isBuExecuting = false
-                    self.buStatusText = self.buCurrentRun == nil
-                        ? "Could not confirm the hosted run: \(error.localizedDescription). Check Browser Use Cloud if the request may have reached it."
-                        : "Monitoring error: \(error.localizedDescription). The hosted run may still be active; check Browser Use Cloud."
-                }
-            }
-        }
     }
 
-    private func cancelBrowserUseTask() {
-        buPollingTask?.cancel()
-        buPollingTask = nil
-        isBuExecuting = false
-        if let run = buCurrentRun {
-            let apiKey = buConfig.apiKey
-            let runId = run.id
-            buStatusText = "Sending cancellation request to Browser Use Cloud…"
-            Task {
-                let client = BrowserUseClient(apiKey: apiKey)
-                do {
-                    try await client.cancelRun(id: runId)
-                    await MainActor.run {
-                        self.buStatusText = "Cancellation confirmed by Browser Use Cloud."
-                        self.buCurrentRun?.status = "cancelled"
-                    }
-                } catch {
-                    await MainActor.run {
-                        self.buStatusText = "Could not cancel run on Browser Use Cloud: \(error.localizedDescription). Check cloud.browser-use.com."
-                    }
-                }
-            }
-        } else {
-            buStatusText = "Monitoring stopped before a run ID was available. No cancellation request could be sent; check Browser Use Cloud."
+    func saveBuConfig() {
+        ensureDataRoot()
+        let savedToKeychain = BrowserUseKeychain.save(buConfig.apiKey)
+        var diskConfig = buConfig
+        if savedToKeychain {
+            diskConfig.apiKey = ""
         }
-    }
-
-    // MARK: - MCP configuration
-
-    private var mcpConfigCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "MCP Server")
-            Card {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("The MCP server speaks stdio. An AI client launches it as a child process, so the process boundary is the trust boundary — no token is needed.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    configSnippet(
-                        title: "Claude Desktop",
-                        subtitle: "Add to ~/Library/Application Support/Claude/claude_desktop_config.json",
-                        content: claudeDesktopConfig,
-                        id: "claude-desktop"
-                    )
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    configSnippet(
-                        title: "Cursor / Generic MCP",
-                        subtitle: "Add to your MCP client's server list",
-                        content: cursorConfig,
-                        id: "cursor"
-                    )
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    toolsList
-                }
-            }
-        }
-    }
-
-    private var claudeDesktopConfig: String {
-        let dataRoot = model.server.dataRoot.path
-        let binary = ServerController.resolveMcpBinary()?.path ?? "/path/to/hollow-mcp"
-        return """
-        {
-          "mcpServers": {
-            "hollow": {
-              "command": "\(binary)",
-              "env": {
-                "HOLLOW_DATA_DIR": "\(dataRoot)"
-              }
-            }
-          }
-        }
-        """
-    }
-
-    private var cursorConfig: String {
-        let dataRoot = model.server.dataRoot.path
-        let binary = ServerController.resolveMcpBinary()?.path ?? "/path/to/hollow-mcp"
-        return """
-        {
-          "hollow": {
-            "command": "\(binary)",
-            "args": [],
-            "env": {
-              "HOLLOW_DATA_DIR": "\(dataRoot)"
-            }
-          }
-        }
-        """
+        guard let data = try? JSONEncoder().encode(diskConfig) else { return }
+        try? data.write(to: buConfigURL, options: .atomic)
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: buConfigURL.path
+        )
     }
 
     static let mcpTools: [(String, String)] = [
@@ -1695,492 +1032,4 @@ struct AgentsView: View {
         ("inspect_cookies", "Grade a cookie jar (A–D) before import"),
         ("set_profile_lifecycle", "Update profile lifecycle state or cooldown"),
     ]
-
-    private var toolsList: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Available MCP Tools (\(Self.mcpTools.count))")
-                .font(Typo.heading)
-                .foregroundStyle(Palette.text)
-
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 4) {
-                ForEach(Self.mcpTools, id: \.0) { tool, desc in
-                    HStack(spacing: 6) {
-                        Text(tool)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.accent)
-                            .lineLimit(1)
-                        Text(desc)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
-                            .lineLimit(1)
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - HTTP API configuration
-
-    private var httpConfigCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "HTTP API")
-            Card {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("For agents that call the REST API directly. Every request needs the bearer token from the data root.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    if case let .running(port) = model.serverState {
-                        row("BASE URL", "http://127.0.0.1:\(port)")
-                        row("TOKEN", model.server.dataRoot.appending(path: "api.token").path)
-
-                        Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                        configSnippet(
-                            title: "Example: curl",
-                            subtitle: "Read the token, then call any endpoint",
-                            content: curlExample(port: port),
-                            id: "curl"
-                        )
-                    } else {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.circle")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Palette.textFaint)
-                            Text("Start the server to see connection details.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func curlExample(port: Int) -> String {
-        let tokenPath = model.server.dataRoot.appending(path: "api.token").path
-        return """
-        TOKEN=$(cat \(shellSingleQuoted(tokenPath)))
-        curl -s http://127.0.0.1:\(port)/profiles \\
-          -H "Authorization: Bearer $TOKEN"
-        """
-    }
-
-    // MARK: - Agent presets
-
-    private var presetsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Agent Presets", trailing: presets.isEmpty ? nil : "\(presets.count)")
-            Card {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Presets are local notes about an agent’s provider, profile access, and capabilities. They do not enforce access or configure the provider automatically.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    HStack(spacing: 8) {
-                        Button {
-                            let preset = AgentPreset(name: "bu-ultra Automation Agent", provider: .browserUse)
-                            presets.append(preset)
-                            selectedPresetId = preset.id
-                        } label: {
-                            Label("Add preset", systemImage: "plus")
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-
-                        Spacer()
-                    }
-
-                    if presets.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "tray")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Palette.textFaint)
-                            Text("No presets yet. Add one to record an agent's configuration.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-                        }
-                    } else {
-                        presetList
-                    }
-                }
-            }
-
-            // Detail editor for the selected preset.
-            if let preset = selectedPreset {
-                presetEditor(preset: preset)
-            }
-        }
-    }
-
-    private var presetList: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(presets.enumerated()), id: \.element.id) { offset, preset in
-                presetRow(preset, isLast: offset == presets.count - 1)
-            }
-        }
-        .background(Palette.inset)
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Palette.stroke, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-    }
-
-    private func presetRow(_ preset: AgentPreset, isLast: Bool) -> some View {
-        let isSelected = selectedPresetId == preset.id
-        return HStack(spacing: 10) {
-            Button {
-                selectedPresetId = isSelected ? nil : preset.id
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: preset.provider.icon)
-                        .font(.system(size: 12))
-                        .foregroundStyle(isSelected ? Palette.accent : Palette.textDim)
-                        .frame(width: 18)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(preset.name.isEmpty ? "Untitled" : preset.name)
-                            .font(Typo.body.weight(isSelected ? .medium : .regular))
-                            .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
-                            .lineLimit(1)
-                        Text(preset.provider.rawValue)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
-                    }
-                    Spacer(minLength: 8)
-                    if !preset.allowedProfiles.isEmpty {
-                        PillBadge(
-                            text: "\(preset.allowedProfiles.count) profile\(preset.allowedProfiles.count == 1 ? "" : "s")",
-                            tint: Palette.textDim
-                        )
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(isSelected ? "Selected" : "Not selected")
-            .help("Show or hide this preset’s settings")
-
-            Button {
-                withAnimation {
-                    presets.removeAll { $0.id == preset.id }
-                    if selectedPresetId == preset.id { selectedPresetId = nil }
-                }
-            } label: {
-                Label("Delete", systemImage: "trash")
-            }
-            .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
-            .accessibilityLabel("Delete preset \(preset.name.isEmpty ? "Untitled" : preset.name)")
-            .help("Delete this preset")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(isSelected ? Palette.accent.opacity(0.12) : .clear)
-        .overlay(alignment: .bottom) {
-            if !isLast {
-                Rectangle().fill(Palette.stroke).frame(height: 0.5)
-            }
-        }
-    }
-
-    private func presetEditor(preset: Binding<AgentPreset>) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Configure: \(preset.wrappedValue.name.isEmpty ? "Untitled" : preset.wrappedValue.name)")
-            Card {
-                VStack(alignment: .leading, spacing: 14) {
-                    // Name & provider side by side
-                    HStack(alignment: .top, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("NAME")
-                                .font(Typo.monoSmall)
-                                .tracking(0.6)
-                                .foregroundStyle(Palette.textFaint)
-                            MonoField(placeholder: "Agent name", text: preset.name)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("PROVIDER")
-                                .font(Typo.monoSmall)
-                                .tracking(0.6)
-                                .foregroundStyle(Palette.textFaint)
-                            Picker("Provider", selection: preset.provider) {
-                                ForEach(AgentProvider.allCases, id: \.self) { p in
-                                    Label(p.rawValue, systemImage: p.icon).tag(p)
-                                }
-                            }
-                            .labelsHidden()
-                            .tint(Palette.accent)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    // Profile access
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Profile Access")
-                            .font(Typo.heading)
-                            .foregroundStyle(Palette.text)
-                        Text(preset.wrappedValue.allowedProfiles.isEmpty
-                            ? "No profile restriction recorded (all profiles)"
-                            : "\(preset.wrappedValue.allowedProfiles.count) profile\(preset.wrappedValue.allowedProfiles.count == 1 ? "" : "s") selected")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textDim)
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(model.profiles) { profile in
-                                    let selected = preset.wrappedValue.allowedProfiles.contains(profile.id)
-                                    Button {
-                                        if selected {
-                                            preset.wrappedValue.allowedProfiles.removeAll { $0 == profile.id }
-                                        } else {
-                                            preset.wrappedValue.allowedProfiles.append(profile.id)
-                                        }
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            profileLamp(profile.color, running: model.running[profile.id] != nil, size: 6)
-                                            Text(profile.name)
-                                                .font(Typo.monoSmall)
-                                                .lineLimit(1)
-                                            if selected {
-                                                Image(systemName: "checkmark")
-                                                    .font(.system(size: 9, weight: .semibold))
-                                            }
-                                        }
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 5)
-                                        .background(selected ? Palette.accent.opacity(0.2) : Palette.inset)
-                                        .foregroundStyle(selected ? Palette.accent : Palette.textDim)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .strokeBorder(selected ? Palette.accent.opacity(0.5) : Palette.strokeStrong, lineWidth: 1)
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityValue(selected ? "Selected" : "Not selected")
-                                    .accessibilityHint("Toggle this profile in the preset")
-                                }
-                            }
-                        }
-                    }
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    // Capabilities
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Capabilities")
-                            .font(Typo.heading)
-                            .foregroundStyle(Palette.text)
-                        Text("Advisory — record what this agent is allowed to do. The server trusts any holder of the token; enforcement is the client's responsibility. Cookie routes need a running profile (same as the Cookies UI).")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textFaint)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        let cols = [GridItem(.flexible()), GridItem(.flexible())]
-                        LazyVGrid(columns: cols, alignment: .leading, spacing: 6) {
-                            capToggle("Launch profiles", isOn: preset.capabilities.canLaunch)
-                            capToggle("Stop profiles", isOn: preset.capabilities.canStop)
-                            capToggle("Create profiles", isOn: preset.capabilities.canCreateProfiles)
-                            capToggle("Delete profiles", isOn: preset.capabilities.canDeleteProfiles)
-                            capToggle("Manage proxies", isOn: preset.capabilities.canManageProxies)
-                            capToggle("Fingerprint", isOn: preset.capabilities.canFingerprint)
-                            capToggle("Manage cookies", isOn: preset.capabilities.canManageCookies)
-                            capToggle("Set appearance", isOn: preset.capabilities.canSetAppearance)
-                        }
-                    }
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    // Notes (can seed Profile → Agent composer)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("NOTES / DEFAULT PROMPT")
-                            .font(Typo.monoSmall)
-                            .tracking(0.6)
-                            .foregroundStyle(Palette.textFaint)
-                        TextField("Optional notes / task prompt for this agent", text: preset.notes, axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .font(Typo.mono)
-                            .foregroundStyle(Palette.text)
-                            .lineLimit(2...4)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
-                            )
-                    }
-
-                    recipeApplyBar(prompt: preset.wrappedValue.notes)
-                }
-            }
-        }
-    }
-
-    private func capToggle(_ label: String, isOn: Binding<Bool>) -> some View {
-        Toggle(label, isOn: isOn)
-            .toggleStyle(.switch)
-            .font(Typo.body)
-            .foregroundStyle(Palette.textDim)
-            .controlSize(.small)
-    }
-
-    // MARK: - Helpers
-
-    private func row(_ label: String, _ value: String, tint: Color = Palette.textDim) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label)
-                .font(Typo.monoSmall)
-                .tracking(0.8)
-                .foregroundStyle(Palette.textFaint)
-                .frame(width: 64, alignment: .leading)
-            Text(value)
-                .font(Typo.mono)
-                .foregroundStyle(tint)
-                .textSelection(.enabled)
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-    }
-
-    private func configSnippet(title: String, subtitle: String, content: String, id: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(Typo.heading)
-                        .foregroundStyle(Palette.text)
-                    Text(subtitle)
-                        .font(Typo.monoSmall)
-                        .foregroundStyle(Palette.textFaint)
-                }
-                Spacer(minLength: 8)
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(content, forType: .string)
-                    copiedField = id
-                    Task {
-                        try? await Task.sleep(for: .seconds(2))
-                        if copiedField == id { copiedField = nil }
-                    }
-                } label: {
-                    Label(copiedField == id ? "Copied" : "Copy", systemImage: copiedField == id ? "checkmark" : "doc.on.doc")
-                }
-                .buttonStyle(SlabButtonStyle(tint: copiedField == id ? Palette.live : Palette.textDim, compact: true))
-            }
-
-            Text(content)
-                .font(Typo.monoSmall)
-                .foregroundStyle(Palette.textDim)
-                .textSelection(.enabled)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Palette.inset)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Palette.strokeStrong, lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        }
-    }
-
-    // MARK: - Persistence
-
-    private var presetsURL: URL {
-        model.server.dataRoot.appending(path: "agent-presets.json")
-    }
-
-    private var buConfigURL: URL {
-        model.server.dataRoot.appending(path: "browser-use-config.json")
-    }
-
-    private func loadPresets() {
-        if let data = try? Data(contentsOf: presetsURL),
-           let decoded = try? JSONDecoder().decode([AgentPreset].self, from: data) {
-            presets = decoded
-        } else {
-            // Default preset showcasing bu-ultra
-            presets = [
-                AgentPreset(
-                    name: "Browser Use bu-ultra Agent",
-                    provider: .browserUse,
-                    allowedProfiles: [],
-                    capabilities: AgentCapabilities(
-                        canLaunch: true,
-                        canStop: true,
-                        canCreateProfiles: true,
-                        canDeleteProfiles: false,
-                        canManageProxies: true,
-                        canFingerprint: true,
-                        canManageCookies: true,
-                        canSetAppearance: false
-                    ),
-                    notes: "Flagship autonomous vision-reasoning web agent (bu-ultra) on Browser Use Cloud."
-                )
-            ]
-            savePresets()
-        }
-    }
-
-    private func ensureDataRoot() {
-        try? FileManager.default.createDirectory(
-            at: model.server.dataRoot,
-            withIntermediateDirectories: true
-        )
-    }
-
-    private func savePresets() {
-        ensureDataRoot()
-        guard let data = try? JSONEncoder().encode(presets) else { return }
-        try? data.write(to: presetsURL, options: .atomic)
-    }
-
-    private func loadBuConfig() {
-        var loaded = BrowserUseConfig()
-        var migratedLegacyPlaintext = false
-        if let data = try? Data(contentsOf: buConfigURL),
-           let decoded = try? JSONDecoder().decode(BrowserUseConfig.self, from: data) {
-            loaded = decoded
-            if !decoded.apiKey.isEmpty {
-                // Migrate legacy plaintext key from JSON into macOS Keychain.
-                if BrowserUseKeychain.save(decoded.apiKey) {
-                    migratedLegacyPlaintext = true
-                }
-            }
-        }
-        if let keychainKey = BrowserUseKeychain.load(), !keychainKey.isEmpty {
-            loaded.apiKey = keychainKey
-        } else if loaded.apiKey.isEmpty,
-                  let envKey = ProcessInfo.processInfo.environment["BROWSER_USE_API_KEY"],
-                  !envKey.isEmpty {
-            loaded.apiKey = envKey
-        }
-        buConfig = loaded
-        buApiKeyInput = loaded.apiKey
-        if migratedLegacyPlaintext {
-            saveBuConfig()
-        }
-    }
-
-    private func saveBuConfig() {
-        ensureDataRoot()
-        let savedToKeychain = BrowserUseKeychain.save(buConfig.apiKey)
-        var diskConfig = buConfig
-        if savedToKeychain {
-            diskConfig.apiKey = ""
-        }
-        guard let data = try? JSONEncoder().encode(diskConfig) else { return }
-        try? data.write(to: buConfigURL, options: .atomic)
-        try? FileManager.default.setAttributes(
-            [.posixPermissions: 0o600],
-            ofItemAtPath: buConfigURL.path
-        )
-    }
 }

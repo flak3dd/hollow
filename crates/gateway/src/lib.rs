@@ -43,15 +43,20 @@
 //!   forgotten browser does not outlive the task that wanted it.
 
 mod budget;
+pub mod copilot;
 mod overlay;
 mod overrides;
 mod session;
 
 pub use budget::{ActionBudget, BudgetError};
+pub use copilot::{
+    CopilotCommand, CopilotConfig, CopilotEnvelope, CopilotTap, CopilotVisionClip,
+    RecordedBrowserStep, StagedFieldDiff,
+};
 pub use overlay::{DispatchError, Overlay, OverlayRun, OverlayTap};
 pub use overrides::{
     apply_overrides, apply_overrides_tolerant, has_any, supervise, supervise_overrides,
-    OverrideError, OverrideWatch,
+    supervise_with_copilot, OverrideError, OverrideWatch,
 };
 pub use session::{Session, SessionId, SessionManager, SessionManagerError, SessionStatus};
 

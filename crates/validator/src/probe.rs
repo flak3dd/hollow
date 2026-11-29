@@ -152,6 +152,96 @@ pub const PROBE: &str = r#"
   // `iframe_cdc_properties` is populated asynchronously by `AWAIT_ASYNC`.
   out.iframe_cdc_properties = [];
 
+  // Phase A extended synchronous surface: WebGL parameter depth, connection API,
+  // DPR/visualViewport/matchMedia parity, OS sentinel fonts, PDF/H.264 media,
+  // speech voices, and Function.prototype.toString tamper checks.
+  try {
+    const c2 = document.createElement("canvas");
+    const gl2 = c2.getContext("webgl") || c2.getContext("experimental-webgl");
+    if (gl2) {
+      out.webgl_max_texture_size = int(gl2.getParameter(gl2.MAX_TEXTURE_SIZE));
+      out.webgl_shading_language_version = str(gl2.getParameter(gl2.SHADING_LANGUAGE_VERSION));
+    } else {
+      out.webgl_max_texture_size = null;
+      out.webgl_shading_language_version = null;
+    }
+  } catch (e) {
+    out.webgl_max_texture_size = null;
+    out.webgl_shading_language_version = null;
+  }
+
+  try {
+    const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    out.connection_effective_type = conn ? str(conn.effectiveType) : null;
+    out.connection_rtt = conn && typeof conn.rtt === "number" ? int(conn.rtt) : null;
+  } catch (e) {
+    out.connection_effective_type = null;
+    out.connection_rtt = null;
+  }
+
+  try { out.device_pixel_ratio = num(window.devicePixelRatio); }
+  catch (e) { out.device_pixel_ratio = null; }
+  try {
+    out.visual_viewport_width = window.visualViewport ? int(window.visualViewport.width) : null;
+  } catch (e) { out.visual_viewport_width = null; }
+  try {
+    out.screen_is_extended = typeof screen.isExtended === "boolean" ? bool(screen.isExtended) : null;
+  } catch (e) { out.screen_is_extended = null; }
+  try {
+    out.css_device_width_matches_screen =
+      (typeof window.matchMedia === "function" && typeof screen.width === "number" && screen.width > 0)
+        ? bool(window.matchMedia("(device-width: " + Math.trunc(screen.width) + "px)").matches)
+        : null;
+  } catch (e) { out.css_device_width_matches_screen = null; }
+
+  try {
+    out.pdf_viewer_enabled = typeof navigator.pdfViewerEnabled === "boolean"
+      ? bool(navigator.pdfViewerEnabled)
+      : null;
+  } catch (e) { out.pdf_viewer_enabled = null; }
+
+  try {
+    const vid = document.createElement("video");
+    const h264 = vid && typeof vid.canPlayType === "function"
+      ? vid.canPlayType('video/mp4; codecs="avc1.42E01E"')
+      : "";
+    out.h264_supported = Boolean(h264 && h264 !== "");
+  } catch (e) { out.h264_supported = null; }
+
+  try {
+    out.speech_voices_count = (typeof speechSynthesis !== "undefined" && typeof speechSynthesis.getVoices === "function")
+      ? int(speechSynthesis.getVoices().length)
+      : null;
+  } catch (e) { out.speech_voices_count = null; }
+
+  try {
+    if (document && document.body) {
+      const probes = [
+        "Segoe UI", "Calibri", "Lucida Grande", "Helvetica Neue",
+        "DejaVu Sans", "Liberation Sans", "Ubuntu", "Roboto"
+      ];
+      const sp = document.createElement("span");
+      sp.textContent = "mmmmmmmmmmlliWW";
+      sp.style.cssText = "position:absolute;left:-9999px;top:-9999px;font-size:72px;visibility:hidden;";
+      document.body.appendChild(sp);
+      sp.style.fontFamily = "monospace";
+      const bw = sp.offsetWidth;
+      const bh = sp.offsetHeight;
+      out.detected_os_fonts = probes.filter((f) => {
+        sp.style.fontFamily = "'" + f + "', monospace";
+        return sp.offsetWidth !== bw || sp.offsetHeight !== bh;
+      });
+      sp.remove();
+    } else {
+      out.detected_os_fonts = null;
+    }
+  } catch (e) { out.detected_os_fonts = null; }
+
+  try {
+    out.function_tostring_symbols = Object.getOwnPropertySymbols(Function.prototype.toString)
+      .map((s) => String(s));
+  } catch (e) { out.function_tostring_symbols = []; }
+
   return JSON.stringify(out);
 })()
 "#;
@@ -185,6 +275,7 @@ pub const AWAIT_ASYNC: &str = r#"
   } catch (e) { out.permissions_notifications = null; }
 
   out.iframe_cdc_properties = [];
+  out.iframe_tostring_leak = false;
   try {
     const root = document.body || document.documentElement;
     if (root) {
@@ -197,10 +288,64 @@ pub const AWAIT_ASYNC: &str = r#"
         out.iframe_cdc_properties = w
           ? Object.getOwnPropertyNames(w).filter((n) => n.toLowerCase().startsWith("cdc_"))
           : [];
+        if (w && w.Function) {
+          const hcGet = Object.getOwnPropertyDescriptor(Navigator.prototype, "hardwareConcurrency")?.get;
+          if (hcGet) {
+            const rendered = w.Function.prototype.toString.call(hcGet);
+            if (!rendered.includes("[native code]")) {
+              out.iframe_tostring_leak = true;
+            }
+          }
+        }
       } catch (e) { out.iframe_cdc_properties = []; }
       try { f.remove(); } catch (e) { /* already gone */ }
     }
   } catch (e) { out.iframe_cdc_properties = []; }
+
+  out.webgpu_vendor = null;
+  out.webgpu_architecture = null;
+  try {
+    if (navigator.gpu && typeof navigator.gpu.requestAdapter === "function") {
+      const adapter = await Promise.race([
+        navigator.gpu.requestAdapter(),
+        new Promise((r) => setTimeout(() => r(null), 250)),
+      ]);
+      if (adapter && adapter.info) {
+        out.webgpu_vendor = typeof adapter.info.vendor === "string" && adapter.info.vendor ? adapter.info.vendor : null;
+        out.webgpu_architecture = typeof adapter.info.architecture === "string" && adapter.info.architecture ? adapter.info.architecture : null;
+      }
+    }
+  } catch (e) { /* WebGPU absent or blocked */ }
+
+  out.battery_present = typeof navigator.getBattery === "function";
+
+  out.webrtc_host_ip_leak = false;
+  try {
+    if (typeof RTCPeerConnection === "function") {
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      pc.createDataChannel("p");
+      const leaked = await new Promise((resolve) => {
+        let sawRawIp = false;
+        const done = () => { try { pc.close(); } catch (_) {} resolve(sawRawIp); };
+        const timer = setTimeout(done, 180);
+        pc.onicecandidate = (ev) => {
+          if (!ev || !ev.candidate) { clearTimeout(timer); done(); return; }
+          const cand = String(ev.candidate.candidate || "");
+          // Candidate format: candidate:foundation comp proto prio <addr> <port> typ host ...
+          const parts = cand.trim().split(/\s+/);
+          const addr = parts[4] || "";
+          const typ = parts[7] || "";
+          if (typ === "host" && addr && !addr.endsWith(".local") && (/^\d+\.\d+\.\d+\.\d+$/.test(addr) || addr.includes(":"))) {
+            if (!addr.startsWith("127.") && addr !== "::1") {
+              sawRawIp = true;
+            }
+          }
+        };
+        pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => { clearTimeout(timer); done(); });
+      });
+      out.webrtc_host_ip_leak = Boolean(leaked);
+    }
+  } catch (e) { out.webrtc_host_ip_leak = false; }
 
   return JSON.stringify(out);
 })()

@@ -11,31 +11,44 @@ use std::path::Path;
 use time::OffsetDateTime;
 
 mod automation;
+mod cloud_crypto;
 mod cookies;
 mod crypto;
 mod diagnostics;
 mod identity;
 mod keys;
+mod memory;
 mod proxy;
 
+pub use cloud_crypto::{
+    derive_cloud_vault_keys, generate_vault_secret_key, hkdf_sha256, hmac_sha256, hmac_sha256_hex,
+    normalize_vault_secret_key, pbkdf2_hmac_sha256, DEFAULT_KDF_ITERATIONS,
+};
+
 pub use automation::{
-    decode_totp_secret, generate_totp_at, normalize_strict_origin, now_rfc3339, sha256_bytes,
-    sha256_hex, totp_from_key_bytes, validate_vault_alias, BatchStore, PendingSelectorHeal,
-    PlaybookStore, ScheduleStore, ScopedTokenRecord, ScopedTokenStore, SealedVaultMaterial,
+    decode_totp_secret, generate_totp_at, is_ugc_or_multitenant_origin, normalize_strict_origin,
+    now_rfc3339, sha256_bytes, sha256_hex, totp_from_key_bytes, validate_vault_alias, BatchStore,
+    OriginAutonomyTier, OriginTrustStore, PendingSelectorHeal, PlaybookStore,
+    ProfileOriginTrustRow, ScheduleStore, ScopedTokenRecord, ScopedTokenStore, SealedVaultMaterial,
     StoredBatchRow, StoredPlaybookRow, StoredScheduleRow, StoredStepRow, StoredTaskRow,
-    TaskJournalStore, TokenCapabilities, VaultSecretRecord, VaultStore,
+    StoredTaskWorkspaceRow, TaskJournalStore, TaskWorkspaceStore, TokenCapabilities,
+    VaultSecretRecord, VaultStore, WorkspaceEntityFact, WorkspaceMilestone,
 };
 pub use cookies::{CookieStagingStore, StagedCookieImport};
 pub use crypto::{CryptoError, MasterKey, SecretBox};
 pub use diagnostics::{
-    get_proxy_probe, list_matrix_runs, list_proxy_probes, record_matrix_run, record_velocity_event,
-    summarize_profile_velocity, upsert_proxy_probe, MatrixRunRow, ProfileVelocitySummary,
-    StoredProxyProbeRow,
+    clear_profile_velocity_events, get_proxy_probe, list_matrix_runs, list_proxy_probes,
+    record_matrix_run, record_velocity_event, summarize_profile_velocity, upsert_proxy_probe,
+    MatrixRunRow, ProfileVelocitySummary, StoredProxyProbeRow,
 };
 pub use identity::IdentityStore;
 pub use keys::{
     default_key_sources, resolve_key, resolve_key_with_source, EnvKeySource, FileKeySource,
     KeySource, MemoryKeySource, ResolvedKey, NO_KEYCHAIN,
+};
+pub use memory::{
+    extract_intent_keywords, AgentMemoryKind, AgentMemoryStats, AgentMemoryStore,
+    StoredAgentMemoryRow, DEFAULT_MEMORY_ACCOUNT_ID,
 };
 pub use proxy::{ProxyStore, ProxySummary, StoredProxy};
 
@@ -693,7 +706,69 @@ const MIGRATIONS: &[Migration] = &[
         "diagnostics_and_lifecycle",
         V10_DIAGNOSTICS_AND_LIFECYCLE,
     ),
+    Migration::sql_only(
+        11,
+        "calm_agent_workspaces_and_trust",
+        V11_CALM_AGENT_WORKSPACES_AND_TRUST,
+    ),
+    Migration::sql_only(12, "agent_memories", V12_AGENT_MEMORIES),
 ];
+
+const V12_AGENT_MEMORIES: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_memories (
+    id                    TEXT PRIMARY KEY NOT NULL,
+    account_id            TEXT NOT NULL DEFAULT 'local-default',
+    profile_id            TEXT,
+    origin                TEXT NOT NULL DEFAULT '*',
+    kind                  TEXT NOT NULL,
+    trigger_keywords      TEXT NOT NULL DEFAULT '',
+    title                 TEXT NOT NULL,
+    content               TEXT NOT NULL,
+    confidence            REAL NOT NULL DEFAULT 0.78,
+    recall_count          INTEGER NOT NULL DEFAULT 0,
+    success_count         INTEGER NOT NULL DEFAULT 0,
+    fail_count            INTEGER NOT NULL DEFAULT 0,
+    avg_steps_to_complete REAL,
+    source_task_id        TEXT,
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL,
+    last_recalled_at      TEXT,
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_memories_account_origin
+    ON agent_memories(account_id, origin, confidence DESC, recall_count DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_memories_account_updated
+    ON agent_memories(account_id, updated_at DESC);
+"#;
+
+const V11_CALM_AGENT_WORKSPACES_AND_TRUST: &str = r#"
+CREATE TABLE IF NOT EXISTS task_workspaces (
+    task_id         TEXT PRIMARY KEY NOT NULL,
+    profile_id      TEXT NOT NULL,
+    goal            TEXT NOT NULL,
+    milestones_json TEXT NOT NULL DEFAULT '[]',
+    entities_json   TEXT NOT NULL DEFAULT '[]',
+    updated_at      TEXT NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES automation_tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_workspaces_profile
+    ON task_workspaces(profile_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS profile_origin_trust (
+    profile_id          TEXT NOT NULL,
+    origin              TEXT NOT NULL,
+    clean_runs          INTEGER NOT NULL DEFAULT 0,
+    undo_or_yield_count INTEGER NOT NULL DEFAULT 0,
+    trust_tier          TEXT NOT NULL DEFAULT 'stage',
+    muted_triggers_json TEXT NOT NULL DEFAULT '[]',
+    updated_at          TEXT NOT NULL,
+    PRIMARY KEY (profile_id, origin),
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+);
+"#;
 
 const V10_DIAGNOSTICS_AND_LIFECYCLE: &str = r#"
 ALTER TABLE profiles ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'quarantined';

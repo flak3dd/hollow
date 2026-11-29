@@ -4,10 +4,12 @@
 //! module only assembles the two front ends onto that shared layer.
 
 pub mod agent;
+pub mod agent_memory;
 pub mod appearance;
 pub mod archives;
 pub mod auth;
 pub mod batches;
+pub mod cloud_sync;
 pub mod cookies;
 pub mod fingerprint;
 pub mod http;
@@ -19,18 +21,28 @@ pub mod proofs;
 pub mod schedule;
 pub mod service;
 pub mod sessions;
+pub mod sidepanel_extension;
 pub mod theme_extension;
 pub mod vault;
 
 pub use agent::{
-    AgentConfig, AgentConfigHealth, AgentConfigInput, AgentConfigView, AgentError, AgentRunner,
-    LocalEndpoint, LocalEndpointInput, LocalEndpointView, ResumeTaskRequest, SiteCredential,
-    TaskEvent, TaskId, TaskSpec, TaskState, TaskView,
+    AgentConfig, AgentConfigHealth, AgentConfigInput, AgentConfigView, AgentError,
+    AgentMirrorFrameView, AgentRunner, LocalEndpoint, LocalEndpointInput, LocalEndpointView,
+    ResumeTaskRequest, SiteCredential, TaskEvent, TaskId, TaskSpec, TaskState, TaskView,
+    VisionClipSpec, YieldTaskRequest,
+};
+pub use agent_memory::{
+    AgentMemoryBankResponse, AgentMemoryCoordinator, AgentMemoryEnvInput, AgentMemoryEnvView,
+    AgentMemorySyncResult, ClearAgentMemoryInput, CreateAgentMemoryInput, MemoryCloudProvider,
 };
 pub use archives::{ArchiveExport, ArchiveInspectView, ArchiveOpError, ArchivePathBody};
 pub use batches::{
     BatchCoordinator, BatchEvent, BatchPartitionView, BatchSpec, BatchView, BatchWorkload,
     PartitionState,
+};
+pub use cloud_sync::{
+    CloudLeaseView, CloudSyncConfigInput, CloudSyncCoordinator, CloudSyncCounts, CloudSyncProvider,
+    CloudSyncRunResult, CloudSyncScopes, CloudSyncStatusView, GeneratedVaultKeyView,
 };
 pub use cookies::{CookieImportResult, CookieOpError};
 pub use fingerprint::{FingerprintError, FingerprintReport};

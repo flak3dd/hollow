@@ -348,6 +348,7 @@ final class ServerController {
                       self.state.isRunning
                 else { return }
                 self.shutdownChild()
+                self.reapStrandedBrowsers()
                 self.browserPorts.removeAll()
                 let msg = "The server exited unexpectedly (status \(status)). Press Start to bring it back."
                 exitLog.append("— server exited (status \(status)) —")

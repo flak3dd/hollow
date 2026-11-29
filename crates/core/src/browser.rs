@@ -131,6 +131,40 @@ pub const MIN_SCREEN_DIMENSION: u32 = 200;
 /// Maximum screen dimension accepted by `screen_width` / `screen_height`.
 pub const MAX_SCREEN_DIMENSION: u32 = 16384;
 
+/// 3-stop browser Co-Pilot presence dial controlling viewport pixel budget,
+/// ambient sentinels, field affordances, and Side Panel deduplication.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPresenceMode {
+    /// `0 px` at rest; selection pill + `⌃Space` in inputs; explicit user watches only.
+    #[default]
+    Whisper,
+    /// Focused-input `"✦ fill"` glyph, active workspace ribbon, and calm form/error chips.
+    CoPilot,
+    /// Full Side Panel (`⌘⇧A`) inspector, scratchpads, and step debugger; evicts duplicate in-page capsule.
+    Cockpit,
+}
+
+impl AgentPresenceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Whisper => "whisper",
+            Self::CoPilot => "co_pilot",
+            Self::Cockpit => "cockpit",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "co_pilot" | "copilot" => Self::CoPilot,
+            "cockpit" => Self::Cockpit,
+            _ => Self::Whisper,
+        }
+    }
+}
+
 /// The per-profile browser configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
@@ -248,6 +282,15 @@ pub struct BrowserSettings {
     #[serde(default)]
     pub humanize_input: bool,
 
+    /// 3-stop Co-Pilot presence mode (`whisper` default, `co_pilot`, `cockpit`).
+    #[serde(default)]
+    pub agent_presence: AgentPresenceMode,
+
+    /// Fail-closed pre-launch coherence gate: when `true`, launch is refused
+    /// unless the profile's Coherence Audit scores in the `ready` band (`>= 75.0`).
+    #[serde(default)]
+    pub require_coherence_ready: bool,
+
     /// Extra Chrome arguments, subject to [`RESERVED_ARGS`].
     pub extra_args: Vec<String>,
 
@@ -302,6 +345,8 @@ impl Default for BrowserSettings {
             screen_height: None,
             auto_purge_waf_on_egress_change: false,
             humanize_input: false,
+            agent_presence: AgentPresenceMode::Whisper,
+            require_coherence_ready: false,
             extra_args: Vec::new(),
             extensions: Vec::new(),
         }
@@ -350,6 +395,8 @@ pub struct PostLaunchOverrides {
     pub noise_seed: Option<u64>,
     pub screen_width: Option<u32>,
     pub screen_height: Option<u32>,
+    /// Optional proxy probe RTT in milliseconds used to align `navigator.connection.rtt`.
+    pub connection_rtt_ms: Option<u32>,
 }
 
 impl BrowserSettings {
@@ -371,6 +418,7 @@ impl BrowserSettings {
             noise_seed: self.noise_seed,
             screen_width: self.screen_width,
             screen_height: self.screen_height,
+            connection_rtt_ms: None,
         }
     }
 
@@ -397,6 +445,18 @@ impl BrowserSettings {
         if let Some(langs) = &self.accept_languages {
             if langs.contains(['\r', '\n']) {
                 return Err(DomainError::InvalidAcceptLanguages);
+            }
+        }
+
+        if let Some(tz) = &self.timezone {
+            let is_utc_or_gmt = tz.eq_ignore_ascii_case("UTC") || tz.eq_ignore_ascii_case("GMT");
+            let has_valid_slash = tz.contains('/') && tz.split('/').all(|seg| !seg.is_empty());
+            if tz.is_empty()
+                || tz.len() > 128
+                || tz.contains(|c: char| c.is_whitespace() || c.is_control())
+                || (!is_utc_or_gmt && !has_valid_slash)
+            {
+                return Err(DomainError::InvalidTimezone(truncate_for_error(tz)));
             }
         }
 
@@ -566,8 +626,28 @@ pub fn resolve_post_launch_overrides(
     identity: Option<&crate::GeoIdentity>,
     proxy_country: Option<&str>,
 ) -> PostLaunchOverrides {
+    resolve_post_launch_overrides_with_geo(
+        settings,
+        identity,
+        crate::ProxyGeoHint {
+            country: proxy_country,
+            timezone: None,
+            region: None,
+            city: None,
+        },
+    )
+}
+
+/// Resolves complete [`PostLaunchOverrides`] using a city-aware [`crate::ProxyGeoHint`]
+/// (preferring exact probed IANA `timezone`, e.g. `Australia/Perth`, over country-level
+/// defaults when `auto_adjust_from_proxy_geo` is enabled).
+pub fn resolve_post_launch_overrides_with_geo(
+    settings: &BrowserSettings,
+    identity: Option<&crate::GeoIdentity>,
+    proxy_geo: crate::ProxyGeoHint<'_>,
+) -> PostLaunchOverrides {
     let mut effective = settings.clone();
-    let _ = crate::apply_proxy_geo_to_settings(&mut effective, proxy_country);
+    let _ = crate::apply_proxy_geo_hint_to_settings(&mut effective, proxy_geo);
     let mut overrides = effective.post_launch_overrides();
 
     if let Some(identity) = identity {
@@ -583,8 +663,15 @@ pub fn resolve_post_launch_overrides(
             accuracy_metres: identity.accuracy_metres as f64,
         });
 
+        let ua_is_mobile = overrides.user_agent.as_deref().is_some_and(|u| {
+            let l = u.to_ascii_lowercase();
+            l.contains("android")
+                || l.contains("iphone")
+                || l.contains("ipad")
+                || l.contains("ipod")
+        });
         let os = identity.claimed_os;
-        if os.as_str() != std::env::consts::OS {
+        if os.as_str() != std::env::consts::OS && !ua_is_mobile {
             if overrides.user_agent.is_none() {
                 overrides.user_agent = Some(os.default_user_agent().to_string());
             }
@@ -609,10 +696,26 @@ pub fn resolve_post_launch_overrides(
     }
 
     // Coherent hardware/GPU/screen fallback when a custom User-Agent claims a
-    // non-host OS without explicit hardware footprint overrides.
+    // non-host or mobile OS without explicit hardware footprint overrides.
     if let Some(ua) = overrides.user_agent.as_deref() {
         let lower = ua.to_ascii_lowercase();
-        if lower.contains("android") {
+        if lower.contains("iphone") || lower.contains("ipad") || lower.contains("ipod") {
+            let is_ipad = lower.contains("ipad");
+            if overrides.webgl_vendor.is_none() {
+                overrides.webgl_vendor = Some("Apple Inc.".to_string());
+            }
+            if overrides.webgl_renderer.is_none() {
+                overrides.webgl_renderer = Some("Apple GPU".to_string());
+            }
+            if overrides.hardware_concurrency.is_none() {
+                overrides.hardware_concurrency = Some(6);
+            }
+            if overrides.screen_width.is_none() && overrides.screen_height.is_none() {
+                let (w, h) = if is_ipad { (820, 1180) } else { (390, 844) };
+                overrides.screen_width = Some(w);
+                overrides.screen_height = Some(h);
+            }
+        } else if lower.contains("android") {
             if overrides.webgl_vendor.is_none() {
                 overrides.webgl_vendor = Some("Google Inc. (ARM)".to_string());
             }
@@ -922,6 +1025,8 @@ mod tests {
             hide_automation: true,
             auto_purge_waf_on_egress_change: true,
             humanize_input: true,
+            agent_presence: AgentPresenceMode::CoPilot,
+            require_coherence_ready: true,
             hardware_concurrency: Some(8),
             device_memory: Some(16),
             webgl_vendor: Some("Google Inc. (NVIDIA)".into()),
@@ -1194,5 +1299,86 @@ mod tests {
     fn deserialising_without_extensions_gives_an_empty_list() {
         let s: BrowserSettings = serde_json::from_str(r#"{"headless":true}"#).unwrap();
         assert!(s.extensions.is_empty());
+    }
+
+    #[test]
+    fn timezone_validation_accepts_iana_and_utc_and_rejects_malformed_ids() {
+        for valid in [
+            "UTC",
+            "GMT",
+            "Australia/Sydney",
+            "America/New_York",
+            "America/Argentina/Buenos_Aires",
+            "Etc/UTC",
+            "Etc/GMT+5",
+        ] {
+            let s = BrowserSettings {
+                timezone: Some(valid.into()),
+                ..Default::default()
+            };
+            assert!(s.validate().is_ok(), "{valid} should be accepted");
+        }
+
+        for invalid in [
+            "",
+            "   ",
+            "Mars",
+            "EST",
+            "/",
+            "Australia/",
+            "/Sydney",
+            "Europe/ Berlin",
+            "Europe/Berlin\n",
+            "Europe/Berlin\0",
+        ] {
+            let s = BrowserSettings {
+                timezone: Some(invalid.into()),
+                ..Default::default()
+            };
+            assert!(
+                matches!(s.validate(), Err(DomainError::InvalidTimezone(_))),
+                "{invalid:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn ios_and_android_user_agents_populate_mobile_gpu_and_screen_overrides() {
+        let iphone = BrowserSettings {
+            user_agent: Some(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let o_iphone = resolve_post_launch_overrides(&iphone, None, None);
+        assert_eq!(o_iphone.webgl_vendor.as_deref(), Some("Apple Inc."));
+        assert_eq!(o_iphone.webgl_renderer.as_deref(), Some("Apple GPU"));
+        assert_eq!(o_iphone.screen_width, Some(390));
+        assert_eq!(o_iphone.screen_height, Some(844));
+
+        let ipad = BrowserSettings {
+            user_agent: Some(
+                "Mozilla/5.0 (iPad; CPU OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let o_ipad = resolve_post_launch_overrides(&ipad, None, None);
+        assert_eq!(o_ipad.webgl_vendor.as_deref(), Some("Apple Inc."));
+        assert_eq!(o_ipad.webgl_renderer.as_deref(), Some("Apple GPU"));
+        assert_eq!(o_ipad.screen_width, Some(820));
+        assert_eq!(o_ipad.screen_height, Some(1180));
+
+        let android = BrowserSettings {
+            user_agent: Some(
+                "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36"
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let o_android = resolve_post_launch_overrides(&android, None, None);
+        assert_eq!(o_android.screen_width, Some(412));
+        assert_eq!(o_android.screen_height, Some(915));
     }
 }

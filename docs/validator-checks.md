@@ -46,6 +46,20 @@ Some checks raise different severities depending on the [`Expectation`]
 | `os.no_languages` | warning | `navigator.languages` is undefined. |
 | `os.empty_languages` | warning | `navigator.languages` is empty. |
 | `os.app_version_mismatch` | warning | `navigator.appVersion` is not derived from the user agent as Chrome does. |
+| `os.touch_points_mismatch` | warning | Mobile user agent reports `navigator.maxTouchPoints == 0`. |
+| `gpu.os_renderer_mismatch` | fatal | WebGL unmasked renderer contradicts the OS claimed by the user agent. |
+| `automation.tostring_tamper` | fatal | `Function.prototype.toString` exposes own symbols or leaks wrapper source across a same-origin iframe. |
+| `browser.kernel_lag` | fatal / warning | Claimed Chrome milestone in User-Agent diverges from installed engine binary (`>4` warning, `>8` fatal). |
+| `browser.missing_google_chrome_brand` | warning | Desktop Chrome UA omits `"Google Chrome"` in `navigator.userAgentData.brands` (unpatched CfT signal). |
+| `entropy.font_os_mismatch` | fatal | Detected OS-sentinel fonts contradict the OS claimed by the user agent. |
+| `entropy.webgpu_leak` | fatal | `navigator.gpu` WebGPU adapter `vendor`/`architecture` contradicts claimed OS or WebGL vendor. |
+| `gpu.param_model_mismatch` | warning | WebGL `MAX_TEXTURE_SIZE` is implausibly small for the claimed GPU model. |
+| `entropy.connection_contradiction` | warning | `navigator.connection.rtt` is outside realistic network bounds. |
+| `os.dpr_mismatch` | warning | CSS `matchMedia('(device-width)')` disagrees with `screen.width` or `devicePixelRatio` is invalid. |
+| `os.pdf_viewer_disabled` | warning | `navigator.pdfViewerEnabled` is `false` despite non-empty desktop PDF plugins. |
+| `media.h264_missing` | warning | Proprietary H.264 playback (`avc1.42E01E`) is unsupported. |
+| `network.webrtc_host_leak` | fatal | WebRTC ICE exposed a raw non-mDNS host IP while `Expectation.proxied` is true. |
+| `locale.quality_weight_leak` | fatal | `navigator.languages` contains raw HTTP `;q=` quality weights. |
 
 Source of truth: `crates/validator/src/lib.rs` (`check` and its helpers).
 

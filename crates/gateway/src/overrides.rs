@@ -45,6 +45,7 @@ use hollow_cdp::{CdpClient, CdpEvent, EventHandler};
 use hollow_core::PostLaunchOverrides;
 use serde_json::json;
 
+use crate::copilot::{self, CopilotTap};
 use crate::overlay::{self, OverlayTap};
 
 /// A CDP command failed while applying overrides.
@@ -118,10 +119,23 @@ pub async fn apply_overrides_tolerant(
     apply_via(client, None, overrides, true, false).await
 }
 
+/// Whether `url` is a Chromium internal WebUI, DevTools, or extension page
+/// that must never be overridden, reloaded, or injected with Co-Pilot UI.
+fn is_internal_webui_url(url: &str) -> bool {
+    url.starts_with("chrome://")
+        || url.starts_with("chrome-untrusted://")
+        || url.starts_with("devtools://")
+        || url.starts_with("chrome-extension://")
+}
+
 /// Queries Chrome's native `User-Agent` when `accept_languages` must be applied
 /// without a custom UA override, since CDP `Network.setUserAgentOverride`
 /// requires a non-absent `userAgent` string.
-async fn native_user_agent(client: &CdpClient, session: Option<&str>) -> Option<String> {
+async fn native_user_agent(
+    client: &CdpClient,
+    session: Option<&str>,
+    is_worker: bool,
+) -> Option<String> {
     if let Ok(v) = send_via(client, None, "Browser.getVersion", json!({})).await {
         if let Some(ua) = v.get("userAgent").and_then(|u| u.as_str()) {
             if !ua.is_empty() {
@@ -129,17 +143,19 @@ async fn native_user_agent(client: &CdpClient, session: Option<&str>) -> Option<
             }
         }
     }
-    if let Ok(v) = send_via(
-        client,
-        session,
-        "Runtime.evaluate",
-        json!({ "expression": "navigator.userAgent", "returnByValue": true }),
-    )
-    .await
-    {
-        if let Some(ua) = v.pointer("/result/value").and_then(|u| u.as_str()) {
-            if !ua.is_empty() {
-                return Some(ua.to_string());
+    if !is_worker || session.is_none() {
+        if let Ok(v) = send_via(
+            client,
+            session,
+            "Runtime.evaluate",
+            json!({ "expression": "navigator.userAgent", "returnByValue": true }),
+        )
+        .await
+        {
+            if let Some(ua) = v.pointer("/result/value").and_then(|u| u.as_str()) {
+                if !ua.is_empty() {
+                    return Some(ua.to_string());
+                }
             }
         }
     }
@@ -181,22 +197,24 @@ async fn apply_via(
     tolerant: bool,
     is_worker: bool,
 ) -> Result<(), OverrideError> {
-    if let Some(tz) = &overrides.timezone {
-        send_override(
-            client,
-            session,
-            "Emulation.setTimezoneOverride",
-            json!({ "timezoneId": tz }),
-            "timezone",
-            tolerant,
-        )
-        .await?;
+    if !is_worker {
+        if let Some(tz) = &overrides.timezone {
+            send_override(
+                client,
+                session,
+                "Emulation.setTimezoneOverride",
+                json!({ "timezoneId": tz }),
+                "timezone",
+                tolerant,
+            )
+            .await?;
+        }
     }
 
     let needs_user_agent = overrides.user_agent.is_some();
     let needs_languages = overrides.accept_languages.is_some();
 
-    if needs_languages {
+    if !is_worker && needs_languages {
         send_override(
             client,
             session,
@@ -213,7 +231,7 @@ async fn apply_via(
     if needs_user_agent || needs_languages {
         let resolved_ua = match &overrides.user_agent {
             Some(ua) => Some(ua.clone()),
-            None => native_user_agent(client, session).await,
+            None => native_user_agent(client, session, is_worker).await,
         };
         if let Some(ua) = resolved_ua {
             let mut params = json!({ "userAgent": ua });
@@ -222,6 +240,8 @@ async fn apply_via(
                 if !platform.is_empty() {
                     params["platform"] = json!(platform);
                 }
+            }
+            if !ua.contains("HeadlessChrome") {
                 if let Some(metadata) = derive_user_agent_metadata(&ua) {
                     params["userAgentMetadata"] = metadata;
                 }
@@ -240,12 +260,32 @@ async fn apply_via(
             .await?;
             // The Emulation alias of the same override reaches the renderer's
             // `navigator` on some Chrome builds where the Network form alone does
-            // not. It is the same setting, so a failure is not fatal to the
-            // identity: the Network form is the one the headers depend on.
-            if let Err(e) =
-                send_via(client, session, "Emulation.setUserAgentOverride", params).await
-            {
-                tracing::debug!(error = %e, "the renderer-side user agent alias did not land");
+            // not. Worker targets do not support `Emulation.*` and deadlock if sent
+            // while paused. When desktop Chromium refuses `userAgentMetadata.mobile: true`,
+            // retry without `userAgentMetadata` so C++ `platform` and `userAgent`
+            // still land natively on the renderer.
+            if !is_worker {
+                if let Err(e) = send_via(
+                    client,
+                    session,
+                    "Emulation.setUserAgentOverride",
+                    params.clone(),
+                )
+                .await
+                {
+                    let mut fallback = json!({ "userAgent": ua });
+                    if let Some(p) = params.get("platform") {
+                        fallback["platform"] = p.clone();
+                    }
+                    if let Some(al) = params.get("acceptLanguage") {
+                        fallback["acceptLanguage"] = al.clone();
+                    }
+                    if let Err(e2) =
+                        send_via(client, session, "Emulation.setUserAgentOverride", fallback).await
+                    {
+                        tracing::debug!(error = %e, fallback_error = %e2, "the renderer-side user agent alias did not land");
+                    }
+                }
             }
         }
     }
@@ -276,29 +316,50 @@ async fn apply_via(
                     json!({ "enabled": true, "maxTouchPoints": 5 }),
                 )
                 .await;
+                if let (Some(w), Some(h)) = (overrides.screen_width, overrides.screen_height) {
+                    let _ = send_via(
+                        client,
+                        session,
+                        "Emulation.setDeviceMetricsOverride",
+                        json!({
+                            "width": w,
+                            "height": h,
+                            "deviceScaleFactor": 3,
+                            "mobile": true,
+                            "screenWidth": w,
+                            "screenHeight": h,
+                        }),
+                    )
+                    .await;
+                }
             }
         }
-    }
 
-    if let Some(cores) = overrides.hardware_concurrency {
-        let _ = send_via(
-            client,
-            session,
-            "Emulation.setHardwareConcurrencyOverride",
-            json!({ "hardwareConcurrency": cores }),
-        )
-        .await;
-    }
-
-    if is_worker {
-        if let Some(source) = build_worker_footprint_script(overrides) {
+        if let Some(cores) = overrides.hardware_concurrency {
             let _ = send_via(
                 client,
                 session,
-                "Runtime.evaluate",
-                json!({ "expression": source, "returnByValue": false }),
+                "Emulation.setHardwareConcurrencyOverride",
+                json!({ "hardwareConcurrency": cores }),
             )
             .await;
+        }
+    }
+
+    if is_worker {
+        // When `session.is_some()`, the worker is paused on line 0 (`waitForDebuggerOnStart`)
+        // and `Runtime.evaluate` would deadlock until `Runtime.runIfWaitingForDebugger` runs;
+        // `apply_to_attached` evaluates the worker footprint script right after releasing it.
+        if session.is_none() {
+            if let Some(source) = build_worker_footprint_script(overrides) {
+                let _ = send_via(
+                    client,
+                    session,
+                    "Runtime.evaluate",
+                    json!({ "expression": source, "returnByValue": false }),
+                )
+                .await;
+            }
         }
     } else if let Some(source) = build_footprint_script(overrides) {
         let _ = send_via(client, session, "Page.enable", json!({})).await;
@@ -341,8 +402,22 @@ async fn send_override(
     field: &'static str,
     tolerant: bool,
 ) -> Result<(), OverrideError> {
-    match send_via(client, session, method, params).await {
+    match send_via(client, session, method, params.clone()).await {
         Ok(_) => Ok(()),
+        Err(e) if tolerant && is_already_in_effect(&e) => {
+            // If an earlier short-lived validation session is still tearing down in
+            // Chrome, retry once after 60 ms so this persistent session acquires the
+            // timezone/locale lock before falling back to tolerant success.
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            match send_via(client, session, method, params).await {
+                Ok(_) => Ok(()),
+                Err(e2) if is_harmless_refusal(&e2) => Ok(()),
+                Err(e2) => Err(OverrideError {
+                    field,
+                    reason: e2.to_string(),
+                }),
+            }
+        }
         Err(e) if tolerant && is_harmless_refusal(&e) => {
             tracing::debug!(
                 field,
@@ -375,9 +450,13 @@ async fn send_override(
 fn is_harmless_refusal(e: &hollow_cdp::CdpError) -> bool {
     matches!(
         e,
-        hollow_cdp::CdpError::Protocol { message, .. }
-            if message.contains("is already in effect")
+        hollow_cdp::CdpError::Protocol { message, code, .. }
+            if matches!(code.0, Some(-32601 | -32001))
+                || message.contains("is already in effect")
                 || message.contains("dangerous operation")
+                || message.contains("wasn't found")
+                || message.contains("Session with given id not found")
+                || message.contains("No target with given id")
     )
 }
 
@@ -459,6 +538,17 @@ pub async fn supervise(
     overrides: &PostLaunchOverrides,
     tap: Option<&OverlayTap>,
 ) -> Result<OverrideWatch, OverrideError> {
+    supervise_with_copilot(port, overrides, tap, None).await
+}
+
+/// Like [`supervise`], additionally installing the isolated-world Co-Pilot UI
+/// (`Page.createIsolatedWorld` + scoped `Runtime.addBinding`) on every page target.
+pub async fn supervise_with_copilot(
+    port: u16,
+    overrides: &PostLaunchOverrides,
+    tap: Option<&OverlayTap>,
+    copilot: Option<&CopilotTap>,
+) -> Result<OverrideWatch, OverrideError> {
     let info = hollow_cdp::browser_endpoint(port)
         .await
         .map_err(|e| OverrideError {
@@ -480,10 +570,38 @@ pub async fn supervise(
     // The bar's channel rides the same connection: a page's
     // `Runtime.bindingCalled` is tagged with the session that added the
     // binding, so one watcher serves every tab.
-    let mut bindings = match tap.is_some() {
+    let mut bindings = match tap.is_some() || copilot.is_some() {
         true => Some(client.subscribe("Runtime.bindingCalled").await),
         false => None,
     };
+
+    // Count existing attachable non-WebUI `page`/`iframe` targets before enabling
+    // `Target.setAutoAttach` so we can wait up to 500 ms for their initial
+    // `apply_to_attached` pass to finish before returning `Ok(OverrideWatch)`.
+    let initial_attachable = match client.send("Target.getTargets", json!({})).await {
+        Ok(v) => v
+            .get("targetInfos")
+            .and_then(|arr| arr.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter(|info| {
+                        let kind = info
+                            .get("type")
+                            .and_then(|t| t.as_str())
+                            .unwrap_or_default();
+                        let url = info.get("url").and_then(|u| u.as_str()).unwrap_or_default();
+                        (kind == "page" || kind == "iframe") && !is_internal_webui_url(url)
+                    })
+                    .count()
+            })
+            .unwrap_or(0),
+        Err(_) => 0,
+    };
+    let initial_sync = std::sync::Arc::new((
+        std::sync::atomic::AtomicUsize::new(initial_attachable),
+        tokio::sync::Notify::new(),
+    ));
+
     client
         .send(
             "Target.setAutoAttach",
@@ -498,7 +616,9 @@ pub async fn supervise(
     let (stop, mut stop_rx) = tokio::sync::watch::channel(false);
     let supervised = overrides.clone();
     let supervised_tap = tap.cloned();
+    let supervised_copilot = copilot.cloned();
     let task_client = client.clone();
+    let task_initial_sync = initial_sync.clone();
     tokio::spawn(async move {
         loop {
             let ev = tokio::select! {
@@ -518,12 +638,30 @@ pub async fn supervise(
                     let c = task_client.clone();
                     let ov = supervised.clone();
                     let t = supervised_tap.clone();
+                    let cp = supervised_copilot.clone();
+                    let sync = task_initial_sync.clone();
                     tokio::spawn(async move {
-                        apply_to_attached(&c, &ov, t.as_ref(), ev.params).await;
+                        apply_to_attached(&c, &ov, t.as_ref(), cp.as_ref(), ev.params, Some(&sync))
+                            .await;
                     });
                 }
                 WatchEvent::Binding(ev) => {
-                    if let Some(tap) = supervised_tap.as_ref() {
+                    let name = ev.params.get("name").and_then(|n| n.as_str());
+                    if name == Some(copilot::COPILOT_BINDING) {
+                        if let Some(cp) = supervised_copilot.as_ref() {
+                            let payload = ev
+                                .params
+                                .get("payload")
+                                .and_then(|p| p.as_str())
+                                .unwrap_or_default();
+                            if let Err(reason) = cp.dispatch_raw(payload) {
+                                tracing::debug!(
+                                    reason,
+                                    "dropped malformed isolated-world copilot event"
+                                );
+                            }
+                        }
+                    } else if let Some(tap) = supervised_tap.as_ref() {
                         handle_binding(&task_client, tap, ev).await;
                     }
                 }
@@ -535,6 +673,19 @@ pub async fn supervise(
         // keep this connection - and its auto-attach - quietly alive.
         task_client.close().await;
     });
+
+    if initial_attachable > 0 {
+        let wait_initial = async {
+            while initial_sync.0.load(std::sync::atomic::Ordering::Acquire) > 0 {
+                let notified = initial_sync.1.notified();
+                if initial_sync.0.load(std::sync::atomic::Ordering::Acquire) == 0 {
+                    break;
+                }
+                notified.await;
+            }
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), wait_initial).await;
+    }
 
     Ok(OverrideWatch { stop })
 }
@@ -598,7 +749,9 @@ async fn apply_to_attached(
     client: &CdpClient,
     overrides: &PostLaunchOverrides,
     tap: Option<&OverlayTap>,
+    copilot: Option<&CopilotTap>,
     params: serde_json::Value,
+    initial_sync: Option<&std::sync::Arc<(std::sync::atomic::AtomicUsize, tokio::sync::Notify)>>,
 ) {
     let Some(session) = params.get("sessionId").and_then(|s| s.as_str()) else {
         return;
@@ -616,19 +769,187 @@ async fn apply_to_attached(
         .and_then(|w| w.as_bool())
         .unwrap_or(false);
 
+    if is_internal_webui_url(url) {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.send_in_session(session, "Runtime.runIfWaitingForDebugger", json!({})),
+        )
+        .await;
+        return;
+    }
+
+    struct InitialSyncGuard<'a>(
+        Option<&'a std::sync::Arc<(std::sync::atomic::AtomicUsize, tokio::sync::Notify)>>,
+    );
+    impl Drop for InitialSyncGuard<'_> {
+        fn drop(&mut self) {
+            if let Some(sync) = self.0 {
+                if sync.0.fetch_update(
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                    |n| (n > 0).then_some(n - 1),
+                ) == Ok(1)
+                {
+                    sync.1.notify_one();
+                }
+            }
+        }
+    }
+    let _initial_guard = InitialSyncGuard(
+        (kind == "page" || kind == "iframe")
+            .then_some(initial_sync)
+            .flatten(),
+    );
+
     // Pages, out-of-process iframes, and workers all carry a navigator /
     // WebGL context that fingerprinting scripts inspect. Tolerant mode: a
     // target that shares a renderer with one already overridden may refuse
     // a duplicate override, and that refusal is the state we wanted.
     let is_worker = matches!(kind, "worker" | "shared_worker" | "service_worker");
-    if kind == "page" || kind == "iframe" || is_worker {
-        if let Err(e) = apply_via(client, Some(session), overrides, true, is_worker).await {
-            tracing::warn!(
+    if kind == "page" || kind == "iframe" {
+        // Dedicated Web Workers (`new Worker(...)`) are child targets of the page/iframe
+        // session rather than the root browser session; enabling flattened auto-attach
+        // here pauses workers on line 0 so `apply_via(..., is_worker = true)` lands
+        // before any worker script inspects `WorkerNavigator` or `OffscreenCanvas`.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.send_in_session(
                 session,
-                kind,
-                error = %e,
-                "could not apply the profile's overrides to a new target"
-            );
+                "Target.setAutoAttach",
+                json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }),
+            ),
+        )
+        .await;
+    }
+    if kind == "page" || kind == "iframe" || is_worker {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            apply_via(client, Some(session), overrides, true, is_worker),
+        )
+        .await
+        {
+            Ok(Ok(())) => {
+                if !is_worker
+                    && copilot.is_some()
+                    && overrides.user_agent.is_none()
+                    && overrides.accept_languages.is_none()
+                {
+                    // Chrome for Testing omits `"Google Chrome"` from `navigator.userAgentData.brands`
+                    // by default. Supplying C++ `userAgentMetadata` derived from the binary's own
+                    // native User-Agent restores consumer `"Google Chrome"` Client Hints brands at
+                    // the exact binary version without injecting any page-world JavaScript.
+                    if let Ok(Some(native_ua)) = tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        native_user_agent(client, Some(session), is_worker),
+                    )
+                    .await
+                    {
+                        if !native_ua.contains("HeadlessChrome") {
+                            if let Some(metadata) = derive_user_agent_metadata(&native_ua) {
+                                let mut params = json!({
+                                    "userAgent": native_ua,
+                                    "userAgentMetadata": metadata,
+                                });
+                                let platform = derive_platform(&native_ua);
+                                if !platform.is_empty() {
+                                    params["platform"] = json!(platform);
+                                }
+                                let _ = tokio::time::timeout(
+                                    std::time::Duration::from_secs(2),
+                                    send_via(
+                                        client,
+                                        Some(session),
+                                        "Network.setUserAgentOverride",
+                                        params.clone(),
+                                    ),
+                                )
+                                .await;
+                                let _ = tokio::time::timeout(
+                                    std::time::Duration::from_secs(2),
+                                    send_via(
+                                        client,
+                                        Some(session),
+                                        "Emulation.setUserAgentOverride",
+                                        params,
+                                    ),
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    session,
+                    kind,
+                    error = %e,
+                    "could not apply the profile's overrides to a new target"
+                );
+            }
+            Err(_) => {
+                tracing::warn!(
+                    session,
+                    kind,
+                    "timed out applying overrides to attached target; releasing debugger"
+                );
+            }
+        }
+    }
+
+    // Resize the physical browser window to match the profile's blueprint dimensions
+    // (including when switching to a portrait Android resolution like 360×780 or 412×915).
+    if kind == "page" {
+        if let (Some(target_id), Some(w), Some(h)) = (
+            params
+                .pointer("/targetInfo/targetId")
+                .and_then(|t| t.as_str()),
+            overrides.screen_width,
+            overrides.screen_height,
+        ) {
+            let is_mobile = overrides
+                .user_agent
+                .as_deref()
+                .is_some_and(is_mobile_user_agent);
+            let outer_h = if is_mobile { h.saturating_add(86) } else { h };
+            if let Ok(win_info) = client
+                .send(
+                    "Browser.getWindowForTarget",
+                    json!({ "targetId": target_id }),
+                )
+                .await
+            {
+                if let Some(window_id) = win_info.get("windowId").and_then(|v| v.as_i64()) {
+                    let res = client
+                        .send(
+                            "Browser.setWindowBounds",
+                            json!({
+                                "windowId": window_id,
+                                "bounds": {
+                                    "windowState": "normal",
+                                    "width": w,
+                                    "height": outer_h,
+                                }
+                            }),
+                        )
+                        .await;
+                    if res.is_err() && w < 500 {
+                        let _ = client
+                            .send(
+                                "Browser.setWindowBounds",
+                                json!({
+                                    "windowId": window_id,
+                                    "bounds": {
+                                        "windowState": "normal",
+                                        "width": 500,
+                                        "height": outer_h,
+                                    }
+                                }),
+                            )
+                            .await;
+                    }
+                }
+            }
         }
     }
 
@@ -638,6 +959,11 @@ async fn apply_to_attached(
         if let Some(tap) = tap {
             if let Err(e) = overlay::install(client, session, tap.overlay()).await {
                 tracing::warn!(session, error = %e, "could not install the agent bar on a new tab");
+            }
+        }
+        if let Some(cp) = copilot {
+            if let Err(e) = copilot::install_isolated(client, session, cp.config()).await {
+                tracing::debug!(session, error = %e, "could not install isolated copilot on a new tab");
             }
         }
     }
@@ -652,6 +978,20 @@ async fn apply_to_attached(
         .await
     {
         tracing::debug!(session, error = %e, "could not release a waiting target");
+    }
+
+    if is_worker {
+        if let Some(source) = build_worker_footprint_script(overrides) {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                client.send_in_session(
+                    session,
+                    "Runtime.evaluate",
+                    json!({ "expression": source, "returnByValue": false }),
+                ),
+            )
+            .await;
+        }
     }
 
     // Targets attached with `waitingForDebugger == true` have not started their
@@ -678,6 +1018,17 @@ async fn apply_to_attached(
                         session,
                         error = %e,
                         "could not evaluate agent bar in current document"
+                    );
+                }
+            }
+            if let Some(cp) = copilot {
+                if let Err(e) =
+                    copilot::evaluate_current_isolated(client, session, cp.config()).await
+                {
+                    tracing::debug!(
+                        session,
+                        error = %e,
+                        "could not evaluate isolated copilot in current document"
                     );
                 }
             }
@@ -751,27 +1102,27 @@ pub fn derive_platform(ua: &str) -> &'static str {
 /// constants only for a UA too malformed to parse.
 pub fn derive_user_agent_metadata(ua: &str) -> Option<serde_json::Value> {
     let lower = ua.to_ascii_lowercase();
-    let (platform_name, mobile, architecture, bitness) =
-        if lower.contains("iphone") || lower.contains("ipad") || lower.contains("ipod") {
-            ("iOS", true, "arm", "64")
-        } else if lower.contains("android") {
-            ("Android", true, "arm", "64")
-        } else if lower.contains("windows") {
-            ("Windows", false, "x86", "64")
-        } else if lower.contains("macintosh") || lower.contains("mac os x") {
-            ("macOS", false, "arm", "64")
-        } else if lower.contains("linux") || lower.contains("x11") {
-            ("Linux", false, "x86", "64")
-        } else {
-            return None;
-        };
+    if lower.contains("iphone") || lower.contains("ipad") || lower.contains("ipod") {
+        // WebKit on iOS/iPadOS never exposes `navigator.userAgentData` or `Sec-CH-UA*`.
+        return None;
+    }
+    let (platform_name, mobile, architecture, bitness) = if lower.contains("android") {
+        ("Android", true, "arm", "64")
+    } else if lower.contains("windows") {
+        ("Windows", false, "x86", "64")
+    } else if lower.contains("macintosh") || lower.contains("mac os x") {
+        ("macOS", false, "arm", "64")
+    } else if lower.contains("linux") || lower.contains("x11") {
+        ("Linux", false, "x86", "64")
+    } else {
+        return None;
+    };
 
     // The platform version the UA itself claims, falling back to a current
     // release when the UA is too terse to name one.
     let platform_version = match platform_name {
         "Windows" => windows_platform_version(ua).unwrap_or_else(|| "10.0.0".into()),
-        "macOS" => macos_platform_version(ua).unwrap_or_else(|| "15.0.0".into()),
-        "iOS" => ios_platform_version(ua).unwrap_or_else(|| "18.1.0".into()),
+        "macOS" => macos_platform_version(ua).unwrap_or_else(|| "15.3.0".into()),
         "Android" => android_platform_version(ua).unwrap_or_else(|| "14.0.0".into()),
         _ => String::new(),
     };
@@ -786,6 +1137,7 @@ pub fn derive_user_agent_metadata(ua: &str) -> Option<serde_json::Value> {
 
     let mut brands = Vec::new();
     let mut full_versions = Vec::new();
+    let mut full_version: Option<&str> = None;
 
     // Chromium (`components/embedder_support/user_agent_utils.cc`) derives the
     // GREASE brand name, version, and 3-element permutation deterministically
@@ -801,6 +1153,7 @@ pub fn derive_user_agent_metadata(ua: &str) -> Option<serde_json::Value> {
         let (b, fv) = greased_brand_lists("Microsoft Edge", major, ver_str);
         brands = b;
         full_versions = fv;
+        full_version = Some(ver_str);
     } else if let Some(pos) = ua.find("Chrome/") {
         let ver_str = ua[pos + 7..]
             .split_whitespace()
@@ -810,6 +1163,7 @@ pub fn derive_user_agent_metadata(ua: &str) -> Option<serde_json::Value> {
         let (b, fv) = greased_brand_lists("Google Chrome", major, ver_str);
         brands = b;
         full_versions = fv;
+        full_version = Some(ver_str);
     }
 
     let mut meta = json!({
@@ -821,6 +1175,9 @@ pub fn derive_user_agent_metadata(ua: &str) -> Option<serde_json::Value> {
         "bitness": bitness,
         "wow64": false,
     });
+    if let Some(fv) = full_version {
+        meta["fullVersion"] = json!(fv);
+    }
     if !brands.is_empty() {
         meta["brands"] = json!(brands);
         meta["fullVersionList"] = json!(full_versions);
@@ -883,24 +1240,35 @@ fn windows_platform_version(ua: &str) -> Option<String> {
     Some(pad_version(ver))
 }
 
-/// `Mac OS X 10_15_7` → `10.15.7`.
+/// `Mac OS X 10_15_7` (Chrome's frozen desktop UA token) → `15.3.0`;
+/// explicit non-frozen versions like `14_5` → `14.5.0` or `10_14_6` → `10.14.6`.
 fn macos_platform_version(ua: &str) -> Option<String> {
     let rest = ua.split("Mac OS X ").nth(1)?;
     let ver = rest.split([' ', ';', ')']).next()?;
+    if ver.is_empty() {
+        return None;
+    }
     let dotted = ver.replace('_', ".");
-    if dotted.contains('.') {
+    if dotted == "10.15.7" {
+        return Some("15.3.0".into());
+    }
+    if dotted.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         Some(pad_version(&dotted))
     } else {
         None
     }
 }
 
-/// `iPhone OS 18_3` → `18.3.0`.
+/// `iPhone OS 18_3` or `CPU OS 18_3` (iPad) → `18.3.0`.
+#[allow(dead_code)]
 fn ios_platform_version(ua: &str) -> Option<String> {
-    let rest = ua.split("iPhone OS ").nth(1)?;
+    let rest = ua
+        .split("iPhone OS ")
+        .nth(1)
+        .or_else(|| ua.split("CPU OS ").nth(1))?;
     let ver = rest.split([' ', ';', ')']).next()?;
     let dotted = ver.replace('_', ".");
-    if dotted.contains('.') {
+    if dotted.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         Some(pad_version(&dotted))
     } else {
         None
@@ -1045,6 +1413,67 @@ fn derive_target_os(ua: &str) -> Option<&'static str> {
     }
 }
 
+fn derive_webgpu_profile(
+    webgl_vendor: Option<&str>,
+    webgl_renderer: Option<&str>,
+    target_os: Option<&str>,
+) -> (&'static str, &'static str) {
+    let combined = format!(
+        "{} {}",
+        webgl_vendor.unwrap_or_default(),
+        webgl_renderer.unwrap_or_default()
+    )
+    .to_ascii_lowercase();
+    if combined.contains("nvidia") {
+        if ["4060", "4070", "4080", "4090"]
+            .iter()
+            .any(|m| combined.contains(m))
+        {
+            ("nvidia", "ada")
+        } else if ["1650", "1660", "2060", "2070", "2080"]
+            .iter()
+            .any(|m| combined.contains(m))
+        {
+            ("nvidia", "turing")
+        } else {
+            ("nvidia", "ampere")
+        }
+    } else if combined.contains("amd") || combined.contains("radeon") {
+        if combined.contains("vega") {
+            ("amd", "gcn-5")
+        } else if ["6600", "6650", "6700", "6750", "6800", "6900", "6950"]
+            .iter()
+            .any(|m| combined.contains(m))
+        {
+            ("amd", "rdna-2")
+        } else {
+            ("amd", "rdna-3")
+        }
+    } else if combined.contains("adreno") || combined.contains("qualcomm") {
+        ("qualcomm", "adreno-7xx")
+    } else if combined.contains("samsung") || combined.contains("xclipse") {
+        ("samsung", "rdna-2")
+    } else if combined.contains("mali") || combined.contains("arm") {
+        ("arm", "valhall")
+    } else if combined.contains("apple") || combined.contains("metal") {
+        ("apple", "metal-3")
+    } else if combined.contains("intel") || combined.contains("arc") {
+        if combined.contains("arc") {
+            ("intel", "xe-lpg")
+        } else if combined.contains("620") || combined.contains("630") {
+            ("intel", "gen-9")
+        } else {
+            ("intel", "gen-12lp")
+        }
+    } else {
+        match target_os {
+            Some("macos" | "ios") => ("apple", "metal-3"),
+            Some("android") => ("arm", "valhall"),
+            _ => ("intel", "gen-12lp"),
+        }
+    }
+}
+
 /// Shared JavaScript helpers for hardware footprint and native-function cloaking.
 fn footprint_config_json(overrides: &PostLaunchOverrides) -> serde_json::Value {
     let raw64 = overrides.noise_seed.unwrap_or(0x9E37_79B9);
@@ -1073,9 +1502,45 @@ fn footprint_config_json(overrides: &PostLaunchOverrides) -> serde_json::Value {
     let target_os: Option<&'static str> =
         overrides.user_agent.as_deref().and_then(derive_target_os);
     let chrome_major: Option<u32> = overrides.user_agent.as_deref().and_then(parse_chrome_major);
+    let (webgpu_vendor, webgpu_arch) = derive_webgpu_profile(
+        overrides.webgl_vendor.as_deref(),
+        overrides.webgl_renderer.as_deref(),
+        target_os,
+    );
+    let is_mobile = overrides
+        .user_agent
+        .as_deref()
+        .is_some_and(is_mobile_user_agent);
+    let webgl_max_tex: u32 = if is_mobile { 8192 } else { 16384 };
+    let conn_rtt: u32 = overrides
+        .connection_rtt_ms
+        .map(|ms| ms.clamp(25, 450).div_ceil(25) * 25)
+        .unwrap_or(50);
+    let target_dpr: Option<u32> = match target_os {
+        Some("windows" | "linux") => Some(1),
+        Some("macos") => Some(2),
+        Some("ios" | "android") => Some(3),
+        _ => None,
+    };
+    let ua_metadata = overrides
+        .user_agent
+        .as_deref()
+        .and_then(derive_user_agent_metadata);
+    let worker_languages: Option<Vec<String>> = overrides
+        .accept_languages
+        .as_deref()
+        .map(strip_quality_values)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.split(',').map(str::to_string).collect());
+    let worker_language: Option<String> = worker_languages
+        .as_ref()
+        .and_then(|list| list.first().cloned());
     json!({
         "userAgent": overrides.user_agent,
         "platform": platform,
+        "uaMetadata": ua_metadata,
+        "language": worker_language,
+        "languages": worker_languages,
         "targetOs": target_os,
         "chromeMajor": chrome_major,
         "cores": overrides.hardware_concurrency,
@@ -1083,8 +1548,13 @@ fn footprint_config_json(overrides: &PostLaunchOverrides) -> serde_json::Value {
         "touchPoints": touch_points,
         "webglVendor": overrides.webgl_vendor,
         "webglRenderer": overrides.webgl_renderer,
+        "webglMaxTextureSize": webgl_max_tex,
+        "webgpuVendor": webgpu_vendor,
+        "webgpuArch": webgpu_arch,
         "screenWidth": overrides.screen_width,
         "screenHeight": overrides.screen_height,
+        "targetDpr": target_dpr,
+        "connectionRtt": conn_rtt,
         "taskbarInset": taskbar_inset,
         "canvasNoise": overrides.canvas_noise,
         "audioNoise": overrides.audio_noise,
@@ -1096,16 +1566,17 @@ fn footprint_config_json(overrides: &PostLaunchOverrides) -> serde_json::Value {
 
 /// Builds the document-start hardware footprint script for `Page.addScriptToEvaluateOnNewDocument`.
 ///
-/// Returns `None` when no hardware, WebGL, noise, or User-Agent overrides are
-/// enabled so an unconfigured profile injects nothing into pages.
-///
-/// Stores state inside the IIFE closure (and a non-enumerable symbol on
-/// `Function.prototype.toString` rather than any `window` global), uses
-/// concise object-method wrappers so `.prototype` is `undefined` and
-/// `.name`/`.length` match V8 built-ins, protects WebGL canvases from 2D canvas
-/// noise, normalizes `Keyboard.getLayoutMap` to standard 48-key US-QWERTY,
-/// normalizes JS font probes to the claimed OS's stock font set, and aligns
-/// `Navigator.prototype` properties with the claimed Chrome major version.
+/// Forensically hardened:
+/// - **Zero own properties or symbols on `Function.prototype.toString` or `window`.**
+/// - **`Proxy` + `Reflect.apply` cloaking** so V8 elides wrapper frames from `Error.stack`
+///   on `TypeError` probes and `.name`/`.length`/`.prototype` match built-ins.
+/// - **Cross-realm `HTMLIFrameElement.prototype.contentWindow` / `contentDocument` bridging**
+///   so `iframe.contentWindow.Function.prototype.toString.call(parentFn)` resolves against
+///   the shared `WeakMap` and returns `[native code]`.
+/// - **Leaves C++ CDP `Navigator` getters (`userAgent`, `appVersion`, `platform`,
+///   `hardwareConcurrency`) untouched** whenever C++ `Emulation` already set them.
+/// - **Covers all 5 OS font sets, WebGPU (`GPUAdapterInfo`), WebGL parameter depth,
+///   `OffscreenCanvas` 2D noise parity, and CSS `matchMedia` device-width alignment.**
 pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String> {
     if !needs_footprint_script(overrides) {
         return None;
@@ -1114,47 +1585,128 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     let cfg = footprint_config_json(overrides);
     Some(format!(
         r#"(() => {{
-  const nextCfg = {cfg};
-  const STATE_SYM = Symbol.for('v8::fp::state');
-  const existing = Function.prototype.toString && Function.prototype.toString[STATE_SYM];
-  if (existing && typeof existing.apply === 'function') {{
-    existing.apply(nextCfg);
-    return;
-  }}
-  const nativeToString = Function.prototype.toString;
+  const cfg = {cfg};
   const cloaked = new WeakMap();
+  const patchedRealms = new WeakSet();
+  const noisedAudio = new WeakMap();
+  const webglCanvases = new WeakSet();
+
   const markNative = (fn, name) => {{
     if (typeof fn === 'function') {{
       cloaked.set(fn, `function ${{name}}() {{ [native code] }}`);
     }}
     return fn;
   }};
-  const patchedToString = markNative(({{
-    toString() {{
-      if (typeof this === 'function' && cloaked.has(this)) {{
-        return cloaked.get(this);
+
+  const installToStringBridge = (win) => {{
+    if (!win || !win.Function || !win.Function.prototype) return;
+    const prevToString = win.Function.prototype.toString;
+    if (cloaked.has(prevToString)) return;
+    const proxiedToString = new Proxy(prevToString, {{
+      apply(target, thisArg, argArray) {{
+        if (typeof thisArg === 'function' && cloaked.has(thisArg)) {{
+          return cloaked.get(thisArg);
+        }}
+        return Reflect.apply(target, thisArg, argArray);
       }}
-      return nativeToString.apply(this, arguments);
-    }}
-  }}).toString, 'toString');
-  Object.defineProperty(Function.prototype, 'toString', {{
-    value: patchedToString,
-    writable: true,
-    configurable: true,
-    enumerable: false
-  }});
+    }});
+    markNative(proxiedToString, 'toString');
+    Object.defineProperty(win.Function.prototype, 'toString', {{
+      value: proxiedToString,
+      writable: true,
+      configurable: true,
+      enumerable: false
+    }});
+  }};
+
   const defineGetter = (proto, prop, val) => {{
     if (!proto) return;
-    const rawGetter = Object.getOwnPropertyDescriptor({{ get [prop]() {{ return val; }} }}, prop).get;
-    const getter = markNative(rawGetter, `get ${{prop}}`);
+    const origDesc = Object.getOwnPropertyDescriptor(proto, prop);
+    const hasOrigGetter = Boolean(origDesc && typeof origDesc.get === 'function');
+    const baseFn = hasOrigGetter
+      ? origDesc.get
+      : Object.getOwnPropertyDescriptor({{ get [prop]() {{ return val; }} }}, prop).get;
+    const getter = new Proxy(baseFn, {{
+      apply(target, thisArg, args) {{
+        if (hasOrigGetter) {{
+          Reflect.apply(target, thisArg, args);
+        }}
+        return val;
+      }}
+    }});
+    markNative(getter, `get ${{prop}}`);
     Object.defineProperty(proto, prop, {{
       get: getter,
-      enumerable: true,
+      enumerable: origDesc ? Boolean(origDesc.enumerable) : true,
       configurable: true
     }});
   }};
-  const noisedAudio = new WeakMap();
-  const webglCanvases = new WeakSet();
+
+  const wrapMethod = (proto, prop, handlerFn) => {{
+    if (!proto || typeof proto[prop] !== 'function') return;
+    const orig = proto[prop];
+    if (cloaked.has(orig)) return;
+    const proxied = new Proxy(orig, {{
+      apply(target, thisArg, args) {{
+        return handlerFn(target, thisArg, args);
+      }}
+    }});
+    markNative(proxied, prop);
+    Object.defineProperty(proto, prop, {{
+      value: proxied,
+      writable: true,
+      configurable: true,
+      enumerable: Object.getOwnPropertyDescriptor(proto, prop)?.enumerable ?? true
+    }});
+  }};
+
+  const perturbImageDataRegion = (img, rx, ry, cw, ch, rightCol, putPixel) => {{
+    if (!cfg.canvasNoise || !img || !img.data || !img.width || !img.height) return img;
+    const w = img.width | 0;
+    const h = img.height | 0;
+    if (w <= 0 || h <= 0) return img;
+    const d = img.data;
+    const rc = rightCol && rightCol.data && rightCol.height === h ? rightCol.data : null;
+    const seed = (cfg.seed >>> 0) || 0x9e3779b9;
+    const ox = rx | 0;
+    const oy = ry | 0;
+    for (let y = 0; y < h; y++) {{
+      const gy = oy + y;
+      if (gy < 0 || gy >= ch) continue;
+      const row = y * w * 4;
+      for (let x = 0; x < w; x++) {{
+        const gx = ox + x;
+        if (gx < 0 || gx + 1 >= cw) continue;
+        const i = row + x * 4;
+        if (d[i + 3] !== 255) continue;
+        let r2, g2, b2, a2;
+        if (x + 1 < w) {{
+          r2 = d[i + 4]; g2 = d[i + 5]; b2 = d[i + 6]; a2 = d[i + 7];
+        }} else if (rc) {{
+          const ri = y * 4;
+          r2 = rc[ri]; g2 = rc[ri + 1]; b2 = rc[ri + 2]; a2 = rc[ri + 3];
+        }} else {{
+          continue;
+        }}
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        const isEdge = (a2 === 255)
+          ? (((r >> 1) !== (r2 >> 1)) || ((g >> 1) !== (g2 >> 1)) || ((b >> 1) !== (b2 >> 1)))
+          : (a2 > 0 && a2 < 255);
+        if (!isEdge) continue;
+        let hsh = Math.imul((gx + 1), 0x85ebca6b) ^ Math.imul((gy + 1), 0xc2b2ae35) ^ seed;
+        hsh = Math.imul(hsh ^ (hsh >>> 16), 0x7feb352d);
+        if ((hsh & 0x1f) === 0) {{
+          const nb = (b & 0xfe) | ((hsh >>> 5) & 1);
+          if (nb !== b) {{
+            d[i + 2] = nb;
+            if (putPixel) putPixel(x, y);
+          }}
+        }}
+      }}
+    }}
+    return img;
+  }};
+
   const US_QWERTY_ENTRIES = [
     ['Backquote', '`'], ['Digit1', '1'], ['Digit2', '2'], ['Digit3', '3'], ['Digit4', '4'],
     ['Digit5', '5'], ['Digit6', '6'], ['Digit7', '7'], ['Digit8', '8'], ['Digit9', '9'],
@@ -1167,6 +1719,7 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     ['KeyV', 'v'], ['KeyB', 'b'], ['KeyN', 'n'], ['KeyM', 'm'], ['Comma', ','],
     ['Period', '.'], ['Slash', '/']
   ];
+
   const OS_FONTS = {{
     windows: new Set([
       'arial', 'arial black', 'bahnschrift', 'calibri', 'cambria', 'cambria math',
@@ -1217,6 +1770,37 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
       'telugu mn', 'telugu sangam mn', 'thonburi', 'times', 'times new roman',
       'trattatello', 'trebuchet ms', 'verdana', 'webdings', 'wingdings',
       'wingdings 2', 'wingdings 3', 'zapf dingbats', 'zapfino'
+    ]),
+    linux: new Set([
+      'arial', 'cantarell', 'comic sans ms', 'courier', 'courier new',
+      'dejavu math tex gyre', 'dejavu sans', 'dejavu sans mono', 'dejavu serif',
+      'droid sans fallback', 'freesans', 'freeserif', 'freemono', 'georgia',
+      'impact', 'liberation mono', 'liberation sans', 'liberation sans narrow',
+      'liberation serif', 'nimbus mono ps', 'nimbus roman', 'nimbus sans',
+      'noto color emoji', 'noto mono', 'noto sans', 'noto sans cjk jp',
+      'noto serif', 'times new roman', 'trebuchet ms', 'ubuntu', 'ubuntu condensed',
+      'ubuntu mono', 'urw bookman', 'urw gothic', 'verdana'
+    ]),
+    android: new Set([
+      'carrois gothic sc', 'coming soon', 'courier', 'cutive mono',
+      'dancing script', 'droid sans', 'droid sans mono', 'droid serif',
+      'noto color emoji', 'noto sans', 'noto serif', 'roboto', 'sans-serif-black',
+      'sans-serif-condensed', 'sans-serif-light', 'sans-serif-medium',
+      'sans-serif-smallcaps', 'sans-serif-thin', 'serif-monospace'
+    ]),
+    ios: new Set([
+      'academy engraved let', 'american typewriter', 'apple color emoji',
+      'apple sd gothic neo', 'arial', 'arial hebrew', 'arial rounded mt bold',
+      'avenir', 'avenir next', 'avenir next condensed', 'baskerville',
+      'bodoni 72', 'bradley hand', 'chalkboard se', 'chalkduster', 'charter',
+      'cochin', 'copperplate', 'courier', 'courier new', 'damascus',
+      'devanagari sangam mn', 'didot', 'euphemia ucas', 'futura', 'geeza pro',
+      'georgia', 'gill sans', 'helvetica', 'helvetica neue', 'hiragino maru gothic pro',
+      'hiragino mincho pro', 'hiragino sans', 'hoefler text', 'kailasa', 'kefa',
+      'kohinoor bangla', 'kohinoor devanagari', 'marker felt', 'menlo',
+      'noteworthy', 'optima', 'palatino', 'papyrus', 'party let', 'pingfang hk',
+      'pingfang sc', 'pingfang tc', 'savoye let', 'sf pro', 'snell roundhand',
+      'symbol', 'thonburi', 'times new roman', 'trebuchet ms', 'verdana', 'zapf dingbats', 'zapfino'
     ])
   }};
   const GENERIC_FONTS = new Set([
@@ -1231,561 +1815,885 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     }}
     return h;
   }};
-  const state = {{
-    cfg: nextCfg,
-    webglPatched: false,
-    canvasPatched: false,
-    audioPatched: false,
-    rectsPatched: false,
-    mediaPatched: false,
-    keyboardPatched: false,
-    fontsPatched: false,
-    apply(cfg) {{
-      this.cfg = cfg;
-      if (typeof Navigator !== 'undefined' && Navigator.prototype) {{
-        if (cfg.userAgent != null) {{
-          defineGetter(Navigator.prototype, 'userAgent', cfg.userAgent);
-          const appVer = cfg.userAgent.startsWith('Mozilla/') ? cfg.userAgent.slice(8) : cfg.userAgent;
-          defineGetter(Navigator.prototype, 'appVersion', appVer);
-        }}
-        if (cfg.platform != null) defineGetter(Navigator.prototype, 'platform', cfg.platform);
-        if (cfg.cores != null) defineGetter(Navigator.prototype, 'hardwareConcurrency', cfg.cores);
-        if (cfg.memory != null) defineGetter(Navigator.prototype, 'deviceMemory', cfg.memory);
-        if (cfg.touchPoints != null) defineGetter(Navigator.prototype, 'maxTouchPoints', cfg.touchPoints);
-        if (cfg.chromeMajor != null && cfg.chromeMajor < 150) {{
-          try {{ delete Navigator.prototype.cpuPerformance; }} catch (_) {{}}
-        }}
-        if (cfg.chromeMajor != null && cfg.chromeMajor < 132) {{
-          try {{ delete Navigator.prototype.devicePosture; }} catch (_) {{}}
-        }}
-      }}
-      if (!this.keyboardPatched && typeof Keyboard !== 'undefined' && Keyboard.prototype && typeof Keyboard.prototype.getLayoutMap === 'function') {{
-        this.keyboardPatched = true;
-        const wrappedGetLayoutMap = markNative(({{
-          getLayoutMap() {{
-            const backing = new Map(US_QWERTY_ENTRIES);
-            const proto = (typeof KeyboardLayoutMap !== 'undefined' && KeyboardLayoutMap.prototype)
-              ? KeyboardLayoutMap.prototype
-              : Object.prototype;
-            const view = Object.create(proto);
-            Object.defineProperties(view, {{
-              size: {{
-                get: markNative(Object.getOwnPropertyDescriptor({{ get size() {{ return backing.size; }} }}, 'size').get, 'get size'),
-                enumerable: true,
-                configurable: true
-              }},
-              get: {{
-                value: markNative(({{ get(k) {{ return backing.get(k); }} }}).get, 'get'),
-                writable: true, enumerable: false, configurable: true
-              }},
-              has: {{
-                value: markNative(({{ has(k) {{ return backing.has(k); }} }}).has, 'has'),
-                writable: true, enumerable: false, configurable: true
-              }},
-              keys: {{
-                value: markNative(({{ keys() {{ return backing.keys(); }} }}).keys, 'keys'),
-                writable: true, enumerable: false, configurable: true
-              }},
-              values: {{
-                value: markNative(({{ values() {{ return backing.values(); }} }}).values, 'values'),
-                writable: true, enumerable: false, configurable: true
-              }},
-              entries: {{
-                value: markNative(({{ entries() {{ return backing.entries(); }} }}).entries, 'entries'),
-                writable: true, enumerable: false, configurable: true
-              }},
-              forEach: {{
-                value: markNative(({{
-                  forEach(cb, thisArg) {{
-                    backing.forEach((v, k) => cb.call(thisArg, v, k, view));
-                  }}
-                }}).forEach, 'forEach'),
-                writable: true, enumerable: false, configurable: true
-              }},
-              [Symbol.iterator]: {{
-                value: markNative(({{ [Symbol.iterator]() {{ return backing.entries(); }} }})[Symbol.iterator], 'entries'),
-                writable: true, enumerable: false, configurable: true
-              }}
-            }});
-            return Promise.resolve(view);
+
+  const patchRealm = (win) => {{
+    if (!win || typeof win !== 'object' || patchedRealms.has(win)) return;
+    patchedRealms.add(win);
+    installToStringBridge(win);
+
+    // Bridge same-origin iframes synchronously on contentWindow / contentDocument access
+    if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype) {{
+      const cwDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow');
+      if (cwDesc && typeof cwDesc.get === 'function' && !cloaked.has(cwDesc.get)) {{
+        const origCwGet = cwDesc.get;
+        const proxiedCwGet = new Proxy(origCwGet, {{
+          apply(target, thisArg, args) {{
+            const cw = Reflect.apply(target, thisArg, args);
+            try {{ if (cw) patchRealm(cw); }} catch (_) {{}}
+            return cw;
           }}
-        }}).getLayoutMap, 'getLayoutMap');
-        Object.defineProperty(Keyboard.prototype, 'getLayoutMap', {{
-          value: wrappedGetLayoutMap,
-          writable: true,
+        }});
+        markNative(proxiedCwGet, 'get contentWindow');
+        Object.defineProperty(win.HTMLIFrameElement.prototype, 'contentWindow', {{
+          get: proxiedCwGet,
+          enumerable: cwDesc.enumerable,
           configurable: true
         }});
       }}
-      if (!this.fontsPatched && (cfg.targetOs === 'windows' || cfg.targetOs === 'macos') && typeof HTMLElement !== 'undefined' && HTMLElement.prototype) {{
-        this.fontsPatched = true;
-        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
-        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
-        if (wDesc && typeof wDesc.get === 'function' && hDesc && typeof hDesc.get === 'function') {{
-          const origW = wDesc.get;
-          const origH = hDesc.get;
-          let inMeasure = false;
-          const parseProbe = (el) => {{
-            if (!el || !el.style || el.childElementCount !== 0) return null;
-            const ff = el.style.fontFamily;
-            if (!ff || ff.indexOf(',') === -1) return null;
-            const parts = ff.split(',');
-            if (parts.length !== 2) return null;
-            const fallback = parts[1].trim().toLowerCase();
-            if (!GENERIC_FONTS.has(fallback)) return null;
-            const candidate = parts[0].trim().replace(/^['"]|['"]$/g, '').trim().toLowerCase();
-            if (!candidate || GENERIC_FONTS.has(candidate)) return null;
-            return {{ ff, candidate, fallback }};
-          }};
-          const isLoadedWebFont = (candidate) => {{
-            try {{
-              if (typeof document !== 'undefined' && document.fonts) {{
-                for (const face of document.fonts) {{
-                  if (face && face.status === 'loaded') {{
-                    const fam = String(face.family || '').replace(/^['"]|['"]$/g, '').trim().toLowerCase();
-                    if (fam === candidate) return true;
-                  }}
-                }}
-              }}
-            }} catch (_) {{}}
-            return false;
-          }};
-          const measureDim = (el, origGetter, isWidth) => {{
-            if (inMeasure) return origGetter.call(el);
-            const os = state.cfg.targetOs;
-            const allow = os && OS_FONTS[os];
-            if (!allow) return origGetter.call(el);
-            const probe = parseProbe(el);
-            if (!probe || isLoadedWebFont(probe.candidate)) return origGetter.call(el);
-            inMeasure = true;
-            try {{
-              const allowed = allow.has(probe.candidate);
-              if (!allowed) {{
-                el.style.fontFamily = probe.fallback;
-                const base = origGetter.call(el);
-                el.style.fontFamily = probe.ff;
-                return base;
-              }}
-              const actual = origGetter.call(el);
-              if (os === 'windows' && isWidth) {{
-                el.style.fontFamily = probe.fallback;
-                const baseW = origW.call(el);
-                const baseH = origH.call(el);
-                el.style.fontFamily = probe.ff;
-                const actualH = origH.call(el);
-                if (actual === baseW && actualH === baseH && actual > 0) {{
-                  return actual + 1 + (fontHash(probe.candidate) % 5);
-                }}
-              }}
-              return actual;
-            }} finally {{
-              inMeasure = false;
-            }}
-          }};
-          Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {{
-            get: markNative(Object.getOwnPropertyDescriptor({{
-              get offsetWidth() {{ return measureDim(this, origW, true); }}
-            }}, 'offsetWidth').get, 'get offsetWidth'),
-            enumerable: true,
-            configurable: true
-          }});
-          Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {{
-            get: markNative(Object.getOwnPropertyDescriptor({{
-              get offsetHeight() {{ return measureDim(this, origH, false); }}
-            }}, 'offsetHeight').get, 'get offsetHeight'),
-            enumerable: true,
-            configurable: true
-          }});
-        }}
-        if (typeof FontFaceSet !== 'undefined' && FontFaceSet.prototype && typeof FontFaceSet.prototype.check === 'function') {{
-          const origCheck = FontFaceSet.prototype.check;
-          Object.defineProperty(FontFaceSet.prototype, 'check', {{
-            value: markNative(({{
-              check(font, text) {{
-                const os = state.cfg.targetOs;
-                const allow = os && OS_FONTS[os];
-                if (allow && typeof font === 'string') {{
-                  const m = font.match(/(?:^|\s)(?:"([^"]+)"|'([^']+)'|([A-Za-z][A-Za-z0-9 -]+))$/);
-                  const fam = (m && (m[1] || m[2] || m[3]) || '').trim().toLowerCase();
-                  if (fam && !GENERIC_FONTS.has(fam)) {{
-                    return allow.has(fam);
-                  }}
-                }}
-                return origCheck.apply(this, arguments);
-              }}
-            }}).check, 'check'),
-            writable: true,
-            configurable: true
-          }});
-        }}
-      }}
-      if (typeof NetworkInformation !== 'undefined' && NetworkInformation.prototype) {{
-        defineGetter(NetworkInformation.prototype, 'downlink', 10);
-        defineGetter(NetworkInformation.prototype, 'effectiveType', '4g');
-        defineGetter(NetworkInformation.prototype, 'rtt', 50);
-        defineGetter(NetworkInformation.prototype, 'saveData', false);
-      }}
-      if ((cfg.screenWidth != null || cfg.screenHeight != null) && typeof Screen !== 'undefined' && Screen.prototype) {{
-        const sw = cfg.screenWidth != null ? cfg.screenWidth : window.screen.width;
-        const sh = cfg.screenHeight != null ? cfg.screenHeight : window.screen.height;
-        const ah = Math.max(100, sh - (cfg.taskbarInset || 0));
-        defineGetter(Screen.prototype, 'width', sw);
-        defineGetter(Screen.prototype, 'height', sh);
-        defineGetter(Screen.prototype, 'availWidth', sw);
-        defineGetter(Screen.prototype, 'availHeight', ah);
-        defineGetter(Screen.prototype, 'availTop', 0);
-        defineGetter(Screen.prototype, 'availLeft', 0);
-        defineGetter(Screen.prototype, 'colorDepth', 24);
-        defineGetter(Screen.prototype, 'pixelDepth', 24);
-        defineGetter(window, 'screenX', 0);
-        defineGetter(window, 'screenY', 0);
-        defineGetter(window, 'screenLeft', 0);
-        defineGetter(window, 'screenTop', 0);
-      }}
-      if (!this.webglPatched && (cfg.webglVendor != null || cfg.webglRenderer != null)) {{
-        this.webglPatched = true;
-        const patchWebGL = (proto) => {{
-          if (!proto || typeof proto.getParameter !== 'function') return;
-          const orig = proto.getParameter;
-          const wrapped = markNative(({{
-            getParameter(pname) {{
-              const c = state.cfg;
-              if (pname === 37445 && c.webglVendor != null) return c.webglVendor;
-              if (pname === 37446 && c.webglRenderer != null) return c.webglRenderer;
-              return orig.apply(this, arguments);
-            }}
-          }}).getParameter, 'getParameter');
-          Object.defineProperty(proto, 'getParameter', {{
-            value: wrapped,
-            writable: true,
-            configurable: true
-          }});
-        }};
-        if (typeof WebGLRenderingContext !== 'undefined') patchWebGL(WebGLRenderingContext.prototype);
-        if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext.prototype);
-      }}
-      if (!this.canvasPatched && cfg.canvasNoise && typeof CanvasRenderingContext2D !== 'undefined') {{
-        this.canvasPatched = true;
-        if (typeof HTMLCanvasElement !== 'undefined' && typeof HTMLCanvasElement.prototype.getContext === 'function') {{
-          const origGetContext = HTMLCanvasElement.prototype.getContext;
-          Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {{
-            value: markNative(({{
-              getContext(type) {{
-                const res = origGetContext.apply(this, arguments);
-                if (res && typeof type === 'string' && type.toLowerCase().indexOf('webgl') !== -1) {{
-                  webglCanvases.add(this);
-                }}
-                return res;
-              }}
-            }}).getContext, 'getContext'),
-            writable: true,
-            configurable: true
-          }});
-        }}
-        const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
-        const perturbImageData = (img) => {{
-          const c = state.cfg;
-          if (!c.canvasNoise || !img || !img.data || img.data.length < 4) return img;
-          let s = (c.seed >>> 0) || 0x9e3779b9;
-          const step = Math.max(4, ((s & 0x3f) + 8) * 4);
-          for (let i = 0; i < img.data.length; i += step) {{
-            s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
-            img.data[i] = (img.data[i] ^ (s & 1)) & 0xff;
+      const cdDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentDocument');
+      if (cdDesc && typeof cdDesc.get === 'function' && !cloaked.has(cdDesc.get)) {{
+        const origCdGet = cdDesc.get;
+        const proxiedCdGet = new Proxy(origCdGet, {{
+          apply(target, thisArg, args) {{
+            const cd = Reflect.apply(target, thisArg, args);
+            try {{ if (cd && cd.defaultView) patchRealm(cd.defaultView); }} catch (_) {{}}
+            return cd;
           }}
-          return img;
-        }};
-        const wrappedGetImageData = markNative(({{
-          getImageData(sx, sy, sw, sh) {{
-            return perturbImageData(origGetImageData.apply(this, arguments));
-          }}
-        }}).getImageData, 'getImageData');
-        Object.defineProperty(CanvasRenderingContext2D.prototype, 'getImageData', {{
-          value: wrappedGetImageData,
-          writable: true,
-          configurable: true
         }});
-        const cloneNoisedCanvas = (sourceCanvas) => {{
-          if (!sourceCanvas || webglCanvases.has(sourceCanvas) || sourceCanvas.width <= 0 || sourceCanvas.height <= 0 || typeof document === 'undefined') return null;
-          try {{
-            const clone = document.createElement('canvas');
-            clone.width = sourceCanvas.width;
-            clone.height = sourceCanvas.height;
-            const cctx = clone.getContext('2d');
-            if (!cctx) return null;
-            cctx.drawImage(sourceCanvas, 0, 0);
-            const w = Math.min(clone.width, 16);
-            const h = Math.min(clone.height, 16);
-            const img = origGetImageData.call(cctx, 0, 0, w, h);
-            perturbImageData(img);
-            cctx.putImageData(img, 0, 0);
-            return clone;
-          }} catch (_) {{
-            return null;
-          }}
-        }};
-        if (typeof HTMLCanvasElement !== 'undefined') {{
-          const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
-          const wrappedToDataURL = markNative(({{
-            toDataURL() {{
-              if (state.cfg.canvasNoise && !webglCanvases.has(this)) {{
-                const clone = cloneNoisedCanvas(this);
-                if (clone) return origToDataURL.apply(clone, arguments);
-              }}
-              return origToDataURL.apply(this, arguments);
-            }}
-          }}).toDataURL, 'toDataURL');
-          Object.defineProperty(HTMLCanvasElement.prototype, 'toDataURL', {{
-            value: wrappedToDataURL,
-            writable: true,
-            configurable: true
-          }});
-          if (typeof HTMLCanvasElement.prototype.toBlob === 'function') {{
-            const origToBlob = HTMLCanvasElement.prototype.toBlob;
-            const wrappedToBlob = markNative(({{
-              toBlob(callback) {{
-                if (state.cfg.canvasNoise && !webglCanvases.has(this)) {{
-                  const clone = cloneNoisedCanvas(this);
-                  if (clone) return origToBlob.apply(clone, arguments);
-                }}
-                return origToBlob.apply(this, arguments);
-              }}
-            }}).toBlob, 'toBlob');
-            Object.defineProperty(HTMLCanvasElement.prototype, 'toBlob', {{
-              value: wrappedToBlob,
-              writable: true,
-              configurable: true
-            }});
-          }}
-        }}
-      }}
-      if (!this.audioPatched && cfg.audioNoise && typeof AudioBuffer !== 'undefined' && AudioBuffer.prototype) {{
-        this.audioPatched = true;
-        const perturbAudio = (buf) => {{
-          const c = state.cfg;
-          if (!c.audioNoise || !buf || !buf.length || noisedAudio.get(buf) === c.seed) return buf;
-          noisedAudio.set(buf, c.seed);
-          let s = (c.seed >>> 0) || 0x9e3779b9;
-          const step = Math.max(1, (s & 0x1f) + 7);
-          for (let i = 0; i < buf.length; i += step) {{
-            s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
-            buf[i] += ((s & 0x0f) - 8) * 1e-7;
-          }}
-          return buf;
-        }};
-        const origGetChannelData = AudioBuffer.prototype.getChannelData;
-        const wrappedGetChannelData = markNative(({{
-          getChannelData(channel) {{
-            return perturbAudio(origGetChannelData.apply(this, arguments));
-          }}
-        }}).getChannelData, 'getChannelData');
-        Object.defineProperty(AudioBuffer.prototype, 'getChannelData', {{
-          value: wrappedGetChannelData,
-          writable: true,
-          configurable: true
-        }});
-        if (typeof AudioBuffer.prototype.copyFromChannel === 'function') {{
-          const origCopyFrom = AudioBuffer.prototype.copyFromChannel;
-          const wrappedCopyFrom = markNative(({{
-            copyFromChannel(destination, channelNumber) {{
-              origCopyFrom.apply(this, arguments);
-              perturbAudio(destination);
-            }}
-          }}).copyFromChannel, 'copyFromChannel');
-          Object.defineProperty(AudioBuffer.prototype, 'copyFromChannel', {{
-            value: wrappedCopyFrom,
-            writable: true,
-            configurable: true
-          }});
-        }}
-      }}
-      if (!this.rectsPatched && cfg.clientRectsNoise && typeof Element !== 'undefined' && typeof DOMRect !== 'undefined') {{
-        this.rectsPatched = true;
-        const perturbRect = (r) => {{
-          const c = state.cfg;
-          if (!c.clientRectsNoise || !r || (r.width === 0 && r.height === 0)) return r;
-          const delta = (((c.seed & 0xff) - 128) || 7) * 1e-6;
-          return new DOMRect(r.x + delta, r.y + delta, r.width + delta, r.height + delta);
-        }};
-        const patchRects = (proto) => {{
-          if (!proto) return;
-          if (typeof proto.getBoundingClientRect === 'function') {{
-            const origBCR = proto.getBoundingClientRect;
-            const wrappedBCR = markNative(({{
-              getBoundingClientRect() {{
-                return perturbRect(origBCR.apply(this, arguments));
-              }}
-            }}).getBoundingClientRect, 'getBoundingClientRect');
-            Object.defineProperty(proto, 'getBoundingClientRect', {{
-              value: wrappedBCR,
-              writable: true,
-              configurable: true
-            }});
-          }}
-          if (typeof proto.getClientRects === 'function') {{
-            const origCR = proto.getClientRects;
-            const wrappedCR = markNative(({{
-              getClientRects() {{
-                const list = origCR.apply(this, arguments);
-                if (!state.cfg.clientRectsNoise || !list || !list.length) return list;
-                const rects = [];
-                for (let i = 0; i < list.length; i++) {{
-                  rects.push(perturbRect(list[i]));
-                }}
-                const fakeProto = typeof DOMRectList !== 'undefined' ? DOMRectList.prototype : Array.prototype;
-                const fakeList = Object.create(fakeProto);
-                for (let i = 0; i < rects.length; i++) {{
-                  Object.defineProperty(fakeList, i, {{ value: rects[i], enumerable: true, configurable: true }});
-                }}
-                const lenDesc = Object.getOwnPropertyDescriptor({{ get length() {{ return rects.length; }} }}, 'length');
-                Object.defineProperty(fakeList, 'length', {{
-                  get: markNative(lenDesc.get, 'get length'),
-                  enumerable: true,
-                  configurable: true
-                }});
-                Object.defineProperty(fakeList, 'item', {{
-                  value: markNative(({{ item(index) {{ return rects[index >>> 0] || null; }} }}).item, 'item'),
-                  enumerable: true,
-                  configurable: true
-                }});
-                if (typeof Symbol !== 'undefined' && Symbol.iterator) {{
-                  Object.defineProperty(fakeList, Symbol.iterator, {{
-                    value: markNative(({{ [Symbol.iterator]() {{ return rects[Symbol.iterator](); }} }})[Symbol.iterator], 'values'),
-                    enumerable: false,
-                    configurable: true
-                  }});
-                }}
-                return fakeList;
-              }}
-            }}).getClientRects, 'getClientRects');
-            Object.defineProperty(proto, 'getClientRects', {{
-              value: wrappedCR,
-              writable: true,
-              configurable: true
-            }});
-          }}
-        }};
-        patchRects(Element.prototype);
-        if (typeof Range !== 'undefined') patchRects(Range.prototype);
-      }}
-      if (!this.mediaPatched && cfg.mediaDevicesSpoof && typeof MediaDevices !== 'undefined' && MediaDevices.prototype) {{
-        this.mediaPatched = true;
-        const origEnumerate = MediaDevices.prototype.enumerateDevices;
-        const wrappedEnumerate = markNative(({{
-          enumerateDevices() {{
-            const c = state.cfg;
-            if (!c.mediaDevicesSpoof) return origEnumerate.apply(this, arguments);
-            const mkDevice = (kind) => {{
-              const proto = (typeof MediaDeviceInfo !== 'undefined' && MediaDeviceInfo.prototype) ? MediaDeviceInfo.prototype : Object.prototype;
-              const obj = Object.create(proto);
-              Object.defineProperties(obj, {{
-                deviceId: {{ value: '', enumerable: true }},
-                kind: {{ value: kind, enumerable: true }},
-                label: {{ value: '', enumerable: true }},
-                groupId: {{ value: '', enumerable: true }},
-                toJSON: {{
-                  value: markNative(({{
-                    toJSON() {{
-                      return {{ deviceId: '', kind, label: '', groupId: '' }};
-                    }}
-                  }}).toJSON, 'toJSON'),
-                  enumerable: false
-                }}
-              }});
-              return obj;
-            }};
-            return Promise.resolve([
-              mkDevice('audioinput'),
-              mkDevice('videoinput'),
-              mkDevice('audiooutput')
-            ]);
-          }}
-        }}).enumerateDevices, 'enumerateDevices');
-        Object.defineProperty(MediaDevices.prototype, 'enumerateDevices', {{
-          value: wrappedEnumerate,
-          writable: true,
+        markNative(proxiedCdGet, 'get contentDocument');
+        Object.defineProperty(win.HTMLIFrameElement.prototype, 'contentDocument', {{
+          get: proxiedCdGet,
+          enumerable: cdDesc.enumerable,
           configurable: true
         }});
       }}
     }}
+
+    if (win.Navigator && win.Navigator.prototype) {{
+      const uaAlreadyNative = Boolean(
+        cfg.userAgent != null &&
+        win.navigator &&
+        win.navigator.userAgent === cfg.userAgent &&
+        (cfg.platform == null || win.navigator.platform === cfg.platform)
+      );
+      if (!uaAlreadyNative) {{
+        if (cfg.userAgent != null) {{
+          defineGetter(win.Navigator.prototype, 'userAgent', cfg.userAgent);
+          const appVer = cfg.userAgent.startsWith('Mozilla/') ? cfg.userAgent.slice(8) : cfg.userAgent;
+          defineGetter(win.Navigator.prototype, 'appVersion', appVer);
+        }}
+        if (cfg.platform != null) {{
+          defineGetter(win.Navigator.prototype, 'platform', cfg.platform);
+        }}
+      }}
+      if (cfg.targetOs === 'ios') {{
+        try {{ delete win.Navigator.prototype.userAgentData; }} catch (_) {{}}
+      }} else if (cfg.uaMetadata != null && (!win.navigator || !win.navigator.userAgentData || win.navigator.userAgentData.platform !== cfg.uaMetadata.platform || win.navigator.userAgentData.mobile !== Boolean(cfg.uaMetadata.mobile))) {{
+        const meta = cfg.uaMetadata;
+        const uaDataProto = (win.NavigatorUAData && win.NavigatorUAData.prototype) ? win.NavigatorUAData.prototype : win.Object.prototype;
+        const uaData = win.Object.create(uaDataProto);
+        const brandsCopy = () => (meta.brands || []).map((b) => ({{ brand: b.brand, version: b.version }}));
+        defineGetter(uaData, 'brands', brandsCopy());
+        defineGetter(uaData, 'mobile', Boolean(meta.mobile));
+        defineGetter(uaData, 'platform', String(meta.platform || ''));
+        const toJsonFn = new Proxy(function toJSON() {{}}, {{
+          apply() {{ return {{ brands: brandsCopy(), mobile: Boolean(meta.mobile), platform: String(meta.platform || '') }}; }}
+        }});
+        markNative(toJsonFn, 'toJSON');
+        const highEntropyFn = new Proxy(function getHighEntropyValues() {{}}, {{
+          apply(_t, _s, args) {{
+            const hints = Array.isArray(args[0]) ? args[0] : [];
+            const out = {{ brands: brandsCopy(), mobile: Boolean(meta.mobile), platform: String(meta.platform || '') }};
+            for (const h of hints) {{
+              if (h === 'architecture') out.architecture = String(meta.architecture || '');
+              else if (h === 'bitness') out.bitness = String(meta.bitness || '');
+              else if (h === 'model') out.model = String(meta.model || '');
+              else if (h === 'platformVersion') out.platformVersion = String(meta.platformVersion || '');
+              else if (h === 'uaFullVersion') out.uaFullVersion = String(meta.fullVersion || '');
+              else if (h === 'fullVersionList') out.fullVersionList = (meta.fullVersionList || []).map((b) => ({{ brand: b.brand, version: b.version }}));
+              else if (h === 'wow64') out.wow64 = false;
+              else if (h === 'formFactors') out.formFactors = meta.mobile ? ['Mobile'] : ['Desktop'];
+            }}
+            return win.Promise.resolve(out);
+          }}
+        }});
+        markNative(highEntropyFn, 'getHighEntropyValues');
+        win.Object.defineProperty(uaData, 'toJSON', {{ value: toJsonFn, writable: true, enumerable: true, configurable: true }});
+        win.Object.defineProperty(uaData, 'getHighEntropyValues', {{ value: highEntropyFn, writable: true, enumerable: true, configurable: true }});
+        defineGetter(win.Navigator.prototype, 'userAgentData', uaData);
+      }}
+      if (cfg.cores != null && win.navigator && win.navigator.hardwareConcurrency !== cfg.cores) {{
+        defineGetter(win.Navigator.prototype, 'hardwareConcurrency', cfg.cores);
+      }}
+      if (cfg.memory != null && win.navigator && win.navigator.deviceMemory !== cfg.memory) {{
+        defineGetter(win.Navigator.prototype, 'deviceMemory', cfg.memory);
+      }}
+      if (cfg.touchPoints != null && win.navigator && win.navigator.maxTouchPoints !== cfg.touchPoints) {{
+        defineGetter(win.Navigator.prototype, 'maxTouchPoints', cfg.touchPoints);
+      }}
+      if (cfg.chromeMajor != null && cfg.chromeMajor < 150) {{
+        try {{
+          if (win === window) delete Navigator.prototype.cpuPerformance;
+          else delete win.Navigator.prototype.cpuPerformance;
+        }} catch (_) {{}}
+      }}
+      if (cfg.chromeMajor != null && cfg.chromeMajor < 132) {{
+        try {{ delete win.Navigator.prototype.devicePosture; }} catch (_) {{}}
+      }}
+    }}
+
+    if (win.Keyboard && win.Keyboard.prototype && typeof win.Keyboard.prototype.getLayoutMap === 'function') {{
+      wrapMethod(win.Keyboard.prototype, 'getLayoutMap', () => {{
+        const backing = new Map(US_QWERTY_ENTRIES);
+        const proto = (win.KeyboardLayoutMap && win.KeyboardLayoutMap.prototype) ? win.KeyboardLayoutMap.prototype : win.Object.prototype;
+        const view = win.Object.create(proto);
+        defineGetter(view, 'size', backing.size);
+        let entriesFn = null;
+        for (const m of ['get', 'has', 'keys', 'values', 'entries', 'forEach']) {{
+          const fn = new Proxy(Map.prototype[m], {{
+            apply(t, _self, a) {{
+              if (m === 'forEach' && typeof a[0] === 'function') {{
+                const cb = a[0];
+                const cbThis = a[1];
+                return backing.forEach((v, k) => Reflect.apply(cb, cbThis, [v, k, view]));
+              }}
+              return Reflect.apply(t, backing, a);
+            }}
+          }});
+          markNative(fn, m);
+          if (m === 'entries') entriesFn = fn;
+          win.Object.defineProperty(view, m, {{ value: fn, writable: true, enumerable: false, configurable: true }});
+        }}
+        const symIter = (win.Symbol && win.Symbol.iterator) || (typeof Symbol !== 'undefined' && Symbol.iterator);
+        if (symIter && entriesFn) {{
+          win.Object.defineProperty(view, symIter, {{ value: entriesFn, writable: true, enumerable: false, configurable: true }});
+        }}
+        return win.Promise.resolve(view);
+      }});
+    }}
+
+    const allowFonts = cfg.targetOs && OS_FONTS[cfg.targetOs];
+    let inFontMeasure = false;
+    const parseElementFontProbe = (el) => {{
+      if (!allowFonts || !el || !el.style || el.childElementCount !== 0) return null;
+      const ff = el.style.fontFamily;
+      if (!ff || ff.indexOf(',') === -1) return null;
+      const parts = ff.split(',');
+      if (parts.length !== 2) return null;
+      const fallback = parts[1].trim().replace(/^['"]|['"]$/g, '').trim().toLowerCase();
+      if (!GENERIC_FONTS.has(fallback)) return null;
+      const candidate = parts[0].trim().replace(/^['"]|['"]$/g, '').trim().toLowerCase();
+      if (!candidate || GENERIC_FONTS.has(candidate)) return null;
+      return {{ ff, candidate, fallback }};
+    }};
+    const parseCssFontString = (fontStr) => {{
+      if (!allowFonts || typeof fontStr !== 'string' || fontStr.indexOf(',') === -1) return null;
+      const commaIdx = fontStr.lastIndexOf(',');
+      if (commaIdx <= 0) return null;
+      const fallback = fontStr.slice(commaIdx + 1).trim().replace(/^['"]|['"]$/g, '').trim().toLowerCase();
+      if (!GENERIC_FONTS.has(fallback)) return null;
+      const left = fontStr.slice(0, commaIdx);
+      const m = left.match(/^(.*?\b\d+(?:\.\d+)?(?:px|pt|pc|em|rem|ex|ch|vw|vh|vmin|vmax|cm|mm|in|%)(?:\s*\/\s*[^\s]+)?\s+)(.+)$/i);
+      if (!m) return null;
+      const prefix = m[1];
+      const famPart = m[2].trim();
+      if (famPart.indexOf(',') !== -1) return null;
+      const candidate = famPart.replace(/^['"]|['"]$/g, '').trim().toLowerCase();
+      if (!candidate || GENERIC_FONTS.has(candidate)) return null;
+      return {{ orig: fontStr, prefix, candidate, fallback }};
+    }};
+    const isLoadedWebFont = (candidate) => {{
+      try {{
+        if (win.document && win.document.fonts) {{
+          for (const face of win.document.fonts) {{
+            if (face && face.status === 'loaded') {{
+              const fam = String(face.family || '').replace(/^['"]|['"]$/g, '').trim().toLowerCase();
+              if (fam === candidate) return true;
+            }}
+          }}
+        }}
+      }} catch (_) {{}}
+      return false;
+    }};
+    if (allowFonts) {{
+      const patchDimPair = (proto, widthProp, heightProp) => {{
+        if (!proto) return;
+        const wDesc = Object.getOwnPropertyDescriptor(proto, widthProp);
+        const hDesc = Object.getOwnPropertyDescriptor(proto, heightProp);
+        if (!wDesc || typeof wDesc.get !== 'function' || !hDesc || typeof hDesc.get !== 'function' || cloaked.has(wDesc.get)) return;
+        const origW = wDesc.get;
+        const origH = hDesc.get;
+        const measureDim = (el, origGetter, isWidth) => {{
+          if (inFontMeasure) return origGetter.call(el);
+          const probe = parseElementFontProbe(el);
+          if (!probe || isLoadedWebFont(probe.candidate)) return origGetter.call(el);
+          inFontMeasure = true;
+          try {{
+            if (!allowFonts.has(probe.candidate)) {{
+              el.style.fontFamily = probe.fallback;
+              const base = origGetter.call(el);
+              el.style.fontFamily = probe.ff;
+              return base;
+            }}
+            const actual = origGetter.call(el);
+            if (cfg.targetOs !== 'macos' && isWidth) {{
+              el.style.fontFamily = probe.fallback;
+              const baseW = origW.call(el);
+              const baseH = origH.call(el);
+              el.style.fontFamily = probe.ff;
+              const actualH = origH.call(el);
+              if (actual === baseW && actualH === baseH && actual > 0) {{
+                return actual + 1 + (fontHash(probe.candidate) % 5);
+              }}
+            }}
+            return actual;
+          }} finally {{
+            inFontMeasure = false;
+          }}
+        }};
+        const gw = new Proxy(origW, {{ apply(_t, thisArg) {{ return measureDim(thisArg, origW, true); }} }});
+        const gh = new Proxy(origH, {{ apply(_t, thisArg) {{ return measureDim(thisArg, origH, false); }} }});
+        markNative(gw, `get ${{widthProp}}`);
+        markNative(gh, `get ${{heightProp}}`);
+        Object.defineProperty(proto, widthProp, {{ get: gw, enumerable: wDesc.enumerable, configurable: true }});
+        Object.defineProperty(proto, heightProp, {{ get: gh, enumerable: hDesc.enumerable, configurable: true }});
+      }};
+      if (win.HTMLElement && win.HTMLElement.prototype) {{
+        patchDimPair(win.HTMLElement.prototype, 'offsetWidth', 'offsetHeight');
+      }}
+      if (win.Element && win.Element.prototype) {{
+        patchDimPair(win.Element.prototype, 'scrollWidth', 'scrollHeight');
+        patchDimPair(win.Element.prototype, 'clientWidth', 'clientHeight');
+      }}
+      const patchMeasureText = (proto) => {{
+        if (!proto || typeof proto.measureText !== 'function') return;
+        wrapMethod(proto, 'measureText', (target, thisArg, args) => {{
+          if (inFontMeasure || !thisArg) return Reflect.apply(target, thisArg, args);
+          const probe = parseCssFontString(thisArg.font);
+          if (!probe || isLoadedWebFont(probe.candidate)) return Reflect.apply(target, thisArg, args);
+          inFontMeasure = true;
+          const savedFont = thisArg.font;
+          try {{
+            if (!allowFonts.has(probe.candidate)) {{
+              thisArg.font = probe.prefix + probe.fallback;
+              return Reflect.apply(target, thisArg, args);
+            }}
+            const actual = Reflect.apply(target, thisArg, args);
+            if (cfg.targetOs !== 'macos' && actual && actual.width > 0) {{
+              thisArg.font = probe.prefix + probe.fallback;
+              const base = Reflect.apply(target, thisArg, args);
+              if (base && actual.width === base.width) {{
+                const synthW = actual.width + 1 + ((fontHash(probe.candidate) % 40) / 10);
+                const tmProto = (win.TextMetrics && win.TextMetrics.prototype) ? win.TextMetrics.prototype : win.Object.prototype;
+                const view = win.Object.create(tmProto);
+                for (const k of [
+                  'actualBoundingBoxLeft', 'actualBoundingBoxRight',
+                  'actualBoundingBoxAscent', 'actualBoundingBoxDescent',
+                  'fontBoundingBoxAscent', 'fontBoundingBoxDescent',
+                  'emHeightAscent', 'emHeightDescent',
+                  'hangingBaseline', 'alphabeticBaseline', 'ideographicBaseline'
+                ]) {{
+                  if (k in actual) defineGetter(view, k, k === 'actualBoundingBoxRight' ? synthW : actual[k]);
+                }}
+                defineGetter(view, 'width', synthW);
+                return view;
+              }}
+            }}
+            return actual;
+          }} finally {{
+            try {{ thisArg.font = savedFont; }} catch (_) {{}}
+            inFontMeasure = false;
+          }}
+        }});
+      }};
+      if (win.CanvasRenderingContext2D) patchMeasureText(win.CanvasRenderingContext2D.prototype);
+      if (win.OffscreenCanvasRenderingContext2D) patchMeasureText(win.OffscreenCanvasRenderingContext2D.prototype);
+      if (win.FontFaceSet && win.FontFaceSet.prototype && typeof win.FontFaceSet.prototype.check === 'function') {{
+        wrapMethod(win.FontFaceSet.prototype, 'check', (target, thisArg, args) => {{
+          const font = args[0];
+          if (typeof font === 'string') {{
+            const head = font.indexOf(',') !== -1 ? font.slice(0, font.indexOf(',')) : font;
+            const m = head.match(/(?:^|\s)(?:"([^"]+)"|'([^']+)'|([A-Za-z][A-Za-z0-9 -]+))\s*$/);
+            const fam = (m && (m[1] || m[2] || m[3]) || '').trim().toLowerCase();
+            if (fam && !GENERIC_FONTS.has(fam) && !isLoadedWebFont(fam)) {{
+              return allowFonts.has(fam);
+            }}
+          }}
+          return Reflect.apply(target, thisArg, args);
+        }});
+      }}
+    }}
+
+    if (win.NetworkInformation && win.NetworkInformation.prototype) {{
+      defineGetter(win.NetworkInformation.prototype, 'downlink', 10);
+      defineGetter(win.NetworkInformation.prototype, 'effectiveType', '4g');
+      defineGetter(win.NetworkInformation.prototype, 'rtt', cfg.connectionRtt || 50);
+      defineGetter(win.NetworkInformation.prototype, 'saveData', false);
+    }}
+
+    if ((cfg.screenWidth != null || cfg.screenHeight != null) && win.Screen && win.Screen.prototype) {{
+      const sw = cfg.screenWidth != null ? cfg.screenWidth : win.screen.width;
+      const sh = cfg.screenHeight != null ? cfg.screenHeight : win.screen.height;
+      const ah = Math.max(100, sh - (cfg.taskbarInset || 0));
+      defineGetter(win.Screen.prototype, 'width', sw);
+      defineGetter(win.Screen.prototype, 'height', sh);
+      defineGetter(win.Screen.prototype, 'availWidth', sw);
+      defineGetter(win.Screen.prototype, 'availHeight', ah);
+      defineGetter(win.Screen.prototype, 'availTop', 0);
+      defineGetter(win.Screen.prototype, 'availLeft', 0);
+      defineGetter(win.Screen.prototype, 'colorDepth', 24);
+      defineGetter(win.Screen.prototype, 'pixelDepth', 24);
+      if (cfg.targetDpr != null && win.devicePixelRatio !== cfg.targetDpr) {{
+        defineGetter(win, 'devicePixelRatio', cfg.targetDpr);
+      }}
+      if (typeof win.matchMedia === 'function') {{
+        wrapMethod(win, 'matchMedia', (target, thisArg, args) => {{
+          const q = String(args[0] || '').trim();
+          const mql = Reflect.apply(target, thisArg, args);
+          const mDevW = q.match(/^\(\s*(min-|max-)?device-width\s*:\s*(\d+)px\s*\)$/i);
+          const mGamutP3 = /^\(\s*color-gamut\s*:\s*p3\s*\)$/i.test(q);
+          const mRes = q.match(/^\(\s*(min-|max-)?resolution\s*:\s*(\d+(?:\.\d+)?)dppx\s*\)$/i);
+          let overrideMatch = null;
+          if (mDevW) {{
+            const n = Number(mDevW[2]);
+            const pref = (mDevW[1] || '').toLowerCase();
+            overrideMatch = pref === 'min-' ? sw >= n : pref === 'max-' ? sw <= n : sw === n;
+          }} else if (mGamutP3 && (cfg.targetOs === 'windows' || cfg.targetOs === 'linux')) {{
+            overrideMatch = false;
+          }} else if (mRes && cfg.targetDpr != null) {{
+            const r = Number(mRes[2]);
+            const pref = (mRes[1] || '').toLowerCase();
+            overrideMatch = pref === 'min-' ? cfg.targetDpr >= r : pref === 'max-' ? cfg.targetDpr <= r : cfg.targetDpr === r;
+          }}
+          if (overrideMatch !== null && mql && mql.matches !== overrideMatch) {{
+            defineGetter(mql, 'matches', overrideMatch);
+          }}
+          return mql;
+        }});
+      }}
+    }}
+    if ((cfg.targetOs === 'android' || cfg.targetOs === 'ios') && cfg.screenWidth != null && cfg.screenHeight != null && win.outerWidth > cfg.screenWidth) {{
+      defineGetter(win, 'outerWidth', cfg.screenWidth);
+      defineGetter(win, 'outerHeight', cfg.screenHeight);
+    }}
+
+    if (cfg.webglVendor != null || cfg.webglRenderer != null) {{
+      const patchWebGL = (proto) => {{
+        if (!proto) return;
+        wrapMethod(proto, 'getParameter', (target, thisArg, args) => {{
+          const pname = args[0];
+          if (pname === 37445 && cfg.webglVendor != null) return cfg.webglVendor;
+          if (pname === 37446 && cfg.webglRenderer != null) return cfg.webglRenderer;
+          if ((pname === 3379 || pname === 34076) && cfg.webglMaxTextureSize != null) return cfg.webglMaxTextureSize;
+          return Reflect.apply(target, thisArg, args);
+        }});
+      }};
+      if (win.WebGLRenderingContext) patchWebGL(win.WebGLRenderingContext.prototype);
+      if (win.WebGL2RenderingContext) patchWebGL(win.WebGL2RenderingContext.prototype);
+    }}
+
+    if (win.GPUAdapterInfo && win.GPUAdapterInfo.prototype && (cfg.webglVendor != null || cfg.webglRenderer != null || cfg.targetOs != null)) {{
+      defineGetter(win.GPUAdapterInfo.prototype, 'vendor', cfg.webgpuVendor || 'intel');
+      defineGetter(win.GPUAdapterInfo.prototype, 'architecture', cfg.webgpuArch || 'gen-12lp');
+      defineGetter(win.GPUAdapterInfo.prototype, 'device', '');
+      defineGetter(win.GPUAdapterInfo.prototype, 'description', '');
+    }}
+
+    if (cfg.canvasNoise) {{
+      const applyCtxGetImageData = (target, thisArg, args) => {{
+        const img = Reflect.apply(target, thisArg, args);
+        if (!img || !thisArg || !thisArg.canvas) return img;
+        const cw = thisArg.canvas.width | 0;
+        const ch = thisArg.canvas.height | 0;
+        if (cw < 2 || ch < 1) return img;
+        const sx = Math.trunc(Number(args[0]) || 0);
+        const sy = Math.trunc(Number(args[1]) || 0);
+        const sw = Math.trunc(Number(args[2]) || 0);
+        const sh = Math.trunc(Number(args[3]) || 0);
+        const rx = sw < 0 ? sx + sw : sx;
+        const ry = sh < 0 ? sy + sh : sy;
+        let rightCol = null;
+        const rightX = rx + img.width;
+        if (rightX >= 0 && rightX < cw && img.height > 0 && img.height <= 4096) {{
+          try {{ rightCol = Reflect.apply(target, thisArg, [rightX, ry, 1, img.height]); }} catch (_) {{}}
+        }}
+        return perturbImageDataRegion(img, rx, ry, cw, ch, rightCol, null);
+      }};
+      if (win.HTMLCanvasElement && win.HTMLCanvasElement.prototype) {{
+        wrapMethod(win.HTMLCanvasElement.prototype, 'getContext', (target, thisArg, args) => {{
+          const res = Reflect.apply(target, thisArg, args);
+          const t = args[0];
+          if (res && typeof t === 'string' && t.toLowerCase().indexOf('webgl') !== -1) {{
+            webglCanvases.add(thisArg);
+          }}
+          return res;
+        }});
+      }}
+      if (win.CanvasRenderingContext2D && win.CanvasRenderingContext2D.prototype) {{
+        const origGetImageData = win.CanvasRenderingContext2D.prototype.getImageData;
+        const origPutImageData = win.CanvasRenderingContext2D.prototype.putImageData;
+        wrapMethod(win.CanvasRenderingContext2D.prototype, 'getImageData', applyCtxGetImageData);
+        const cloneNoisedCanvas = (sourceCanvas) => {{
+          if (!sourceCanvas || webglCanvases.has(sourceCanvas) || sourceCanvas.width < 2 || sourceCanvas.height < 1 || sourceCanvas.width > 4096 || sourceCanvas.height > 4096 || !win.document) return null;
+          try {{
+            const cw = sourceCanvas.width | 0;
+            const ch = sourceCanvas.height | 0;
+            const clone = win.document.createElement('canvas');
+            clone.width = cw;
+            clone.height = ch;
+            const cctx = clone.getContext('2d');
+            if (!cctx) return null;
+            cctx.drawImage(sourceCanvas, 0, 0);
+            const img = origGetImageData.call(cctx, 0, 0, cw, ch);
+            perturbImageDataRegion(img, 0, 0, cw, ch, null, (px, py) => {{
+              origPutImageData.call(cctx, img, 0, 0, px, py, 1, 1);
+            }});
+            return clone;
+          }} catch (_) {{ return null; }}
+        }};
+        if (win.HTMLCanvasElement && win.HTMLCanvasElement.prototype) {{
+          wrapMethod(win.HTMLCanvasElement.prototype, 'toDataURL', (target, thisArg, args) => {{
+            if (!webglCanvases.has(thisArg)) {{
+              const clone = cloneNoisedCanvas(thisArg);
+              if (clone) return Reflect.apply(target, clone, args);
+            }}
+            return Reflect.apply(target, thisArg, args);
+          }});
+          if (typeof win.HTMLCanvasElement.prototype.toBlob === 'function') {{
+            wrapMethod(win.HTMLCanvasElement.prototype, 'toBlob', (target, thisArg, args) => {{
+              if (!webglCanvases.has(thisArg)) {{
+                const clone = cloneNoisedCanvas(thisArg);
+                if (clone) return Reflect.apply(target, clone, args);
+              }}
+              return Reflect.apply(target, thisArg, args);
+            }});
+          }}
+        }}
+      }}
+      if (win.OffscreenCanvasRenderingContext2D && win.OffscreenCanvasRenderingContext2D.prototype) {{
+        const origOffGet = win.OffscreenCanvasRenderingContext2D.prototype.getImageData;
+        const origOffPut = win.OffscreenCanvasRenderingContext2D.prototype.putImageData;
+        wrapMethod(win.OffscreenCanvasRenderingContext2D.prototype, 'getImageData', applyCtxGetImageData);
+        if (win.OffscreenCanvas && win.OffscreenCanvas.prototype && typeof win.OffscreenCanvas.prototype.convertToBlob === 'function') {{
+          wrapMethod(win.OffscreenCanvas.prototype, 'getContext', (target, thisArg, args) => {{
+            const res = Reflect.apply(target, thisArg, args);
+            const t = args[0];
+            if (res && typeof t === 'string' && t.toLowerCase().indexOf('webgl') !== -1) {{
+              webglCanvases.add(thisArg);
+            }}
+            return res;
+          }});
+          wrapMethod(win.OffscreenCanvas.prototype, 'convertToBlob', (target, thisArg, args) => {{
+            if (!webglCanvases.has(thisArg) && thisArg && thisArg.width >= 2 && thisArg.height >= 1 && thisArg.width <= 4096 && thisArg.height <= 4096) {{
+              try {{
+                const cw = thisArg.width | 0;
+                const ch = thisArg.height | 0;
+                const clone = new win.OffscreenCanvas(cw, ch);
+                const cctx = clone.getContext('2d');
+                if (cctx) {{
+                  cctx.drawImage(thisArg, 0, 0);
+                  const img = origOffGet.call(cctx, 0, 0, cw, ch);
+                  perturbImageDataRegion(img, 0, 0, cw, ch, null, (px, py) => {{
+                    origOffPut.call(cctx, img, 0, 0, px, py, 1, 1);
+                  }});
+                  return Reflect.apply(target, clone, args);
+                }}
+              }} catch (_) {{}}
+            }}
+            return Reflect.apply(target, thisArg, args);
+          }});
+        }}
+      }}
+    }}
+
+    if (cfg.audioNoise && win.AudioBuffer && win.AudioBuffer.prototype) {{
+      const perturbAudio = (buf) => {{
+        if (!buf || !buf.length || noisedAudio.get(buf) === cfg.seed) return buf;
+        noisedAudio.set(buf, cfg.seed);
+        let s = (cfg.seed >>> 0) || 0x9e3779b9;
+        const step = Math.max(1, (s & 0x1f) + 7);
+        for (let i = 0; i < buf.length; i += step) {{
+          s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+          buf[i] += ((s & 0x0f) - 8) * 1e-7;
+        }}
+        return buf;
+      }};
+      wrapMethod(win.AudioBuffer.prototype, 'getChannelData', (target, thisArg, args) => {{
+        return perturbAudio(Reflect.apply(target, thisArg, args));
+      }});
+      if (typeof win.AudioBuffer.prototype.copyFromChannel === 'function') {{
+        wrapMethod(win.AudioBuffer.prototype, 'copyFromChannel', (target, thisArg, args) => {{
+          try {{
+            if (thisArg && typeof thisArg.getChannelData === 'function') {{
+              thisArg.getChannelData(args[1] >>> 0);
+            }}
+          }} catch (_) {{}}
+          return Reflect.apply(target, thisArg, args);
+        }});
+      }}
+    }}
+
+    if ((cfg.clientRectsNoise || allowFonts) && win.Element && win.DOMRect) {{
+      const perturbRect = (r) => {{
+        if (!cfg.clientRectsNoise || !r || (r.width === 0 && r.height === 0)) return r;
+        const delta = (((cfg.seed & 0xff) - 128) || 7) * 1e-6;
+        return new win.DOMRect(r.x + delta, r.y + delta, r.width + delta, r.height + delta);
+      }};
+      const evalFontAwareRect = (target, thisArg, args, isList) => {{
+        if (!allowFonts || inFontMeasure) return Reflect.apply(target, thisArg, args);
+        const probe = parseElementFontProbe(thisArg);
+        if (!probe || isLoadedWebFont(probe.candidate)) return Reflect.apply(target, thisArg, args);
+        inFontMeasure = true;
+        try {{
+          if (!allowFonts.has(probe.candidate)) {{
+            thisArg.style.fontFamily = probe.fallback;
+            const base = Reflect.apply(target, thisArg, args);
+            thisArg.style.fontFamily = probe.ff;
+            return base;
+          }}
+          const actual = Reflect.apply(target, thisArg, args);
+          if (cfg.targetOs !== 'macos') {{
+            thisArg.style.fontFamily = probe.fallback;
+            const base = Reflect.apply(target, thisArg, args);
+            thisArg.style.fontFamily = probe.ff;
+            const bump = 1 + (fontHash(probe.candidate) % 5);
+            if (!isList && actual && base && actual.width === base.width && actual.height === base.height && actual.width > 0) {{
+              return new win.DOMRect(actual.x, actual.y, actual.width + bump, actual.height);
+            }}
+            if (isList && actual && base && actual.length === 1 && base.length === 1 && actual[0].width === base[0].width && actual[0].height === base[0].height && actual[0].width > 0) {{
+              return [new win.DOMRect(actual[0].x, actual[0].y, actual[0].width + bump, actual[0].height)];
+            }}
+          }}
+          return actual;
+        }} finally {{
+          inFontMeasure = false;
+        }}
+      }};
+      const wrapRectList = (items) => {{
+        const listProto = (win.DOMRectList && win.DOMRectList.prototype) ? win.DOMRectList.prototype : win.Object.prototype;
+        const out = win.Object.create(listProto);
+        for (let i = 0; i < items.length; i++) {{
+          win.Object.defineProperty(out, i, {{ value: items[i], enumerable: true }});
+        }}
+        defineGetter(out, 'length', items.length);
+        const itemFn = new Proxy(function item() {{}}, {{
+          apply(_t, _s, a) {{ const idx = a[0] >>> 0; return idx < items.length ? items[idx] : null; }}
+        }});
+        markNative(itemFn, 'item');
+        win.Object.defineProperty(out, 'item', {{ value: itemFn, enumerable: false, configurable: true, writable: true }});
+        return out;
+      }};
+      const patchRects = (proto, fontAware) => {{
+        if (!proto) return;
+        wrapMethod(proto, 'getBoundingClientRect', (target, thisArg, args) => {{
+          const raw = fontAware ? evalFontAwareRect(target, thisArg, args, false) : Reflect.apply(target, thisArg, args);
+          return perturbRect(raw);
+        }});
+        if (typeof proto.getClientRects === 'function') {{
+          wrapMethod(proto, 'getClientRects', (target, thisArg, args) => {{
+            const raw = fontAware ? evalFontAwareRect(target, thisArg, args, true) : Reflect.apply(target, thisArg, args);
+            if (!raw || !raw.length) return raw;
+            if (!cfg.clientRectsNoise && !Array.isArray(raw)) return raw;
+            const items = Array.from(raw, perturbRect);
+            return wrapRectList(items);
+          }});
+        }}
+      }};
+      patchRects(win.Element.prototype, true);
+      if (cfg.clientRectsNoise && win.Range) patchRects(win.Range.prototype, false);
+    }}
+
+    if (cfg.mediaDevicesSpoof && win.MediaDevices && win.MediaDevices.prototype) {{
+      wrapMethod(win.MediaDevices.prototype, 'enumerateDevices', () => {{
+        const mkDevice = (kind) => {{
+          const isInput = kind === 'audioinput' || kind === 'videoinput';
+          const proto = (isInput && win.InputDeviceInfo && win.InputDeviceInfo.prototype)
+            ? win.InputDeviceInfo.prototype
+            : (win.MediaDeviceInfo && win.MediaDeviceInfo.prototype)
+              ? win.MediaDeviceInfo.prototype
+              : win.Object.prototype;
+          const obj = win.Object.create(proto);
+          const toJsonFn = new Proxy(function toJSON() {{}}, {{
+            apply() {{ return {{ deviceId: '', kind, label: '', groupId: '' }}; }}
+          }});
+          markNative(toJsonFn, 'toJSON');
+          const props = {{
+            deviceId: {{ value: '', enumerable: true }},
+            kind: {{ value: kind, enumerable: true }},
+            label: {{ value: '', enumerable: true }},
+            groupId: {{ value: '', enumerable: true }},
+            toJSON: {{ value: toJsonFn, enumerable: false }}
+          }};
+          if (isInput) {{
+            const getCapFn = new Proxy(function getCapabilities() {{}}, {{
+              apply() {{ return new win.Object(); }}
+            }});
+            markNative(getCapFn, 'getCapabilities');
+            props.getCapabilities = {{ value: getCapFn, writable: true, enumerable: false, configurable: true }};
+          }}
+          win.Object.defineProperties(obj, props);
+          return obj;
+        }};
+        return win.Promise.resolve([
+          mkDevice('audioinput'),
+          mkDevice('videoinput'),
+          mkDevice('audiooutput')
+        ]);
+      }});
+    }}
   }};
-  Object.defineProperty(patchedToString, STATE_SYM, {{
-    value: state,
-    configurable: true,
-    enumerable: false,
-    writable: false
-  }});
-  state.apply(nextCfg);
+
+  patchRealm(window);
 }})();"#
     ))
 }
 
-/// Builds a worker-safe footprint script (`WorkerNavigator` and `OffscreenCanvas`
-/// WebGL) evaluated in Dedicated, Shared, and Service Worker contexts.
+/// Builds a worker-safe footprint script (`WorkerNavigator`, `OffscreenCanvas` 2D &
+/// WebGL, and `GPUAdapterInfo` WebGPU) evaluated in Dedicated, Shared, and Service Workers.
 pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<String> {
-    if !needs_footprint_script(overrides) {
+    if !needs_footprint_script(overrides) && overrides.accept_languages.is_none() {
         return None;
     }
     let cfg = footprint_config_json(overrides);
     Some(format!(
         r#"(() => {{
   const cfg = {cfg};
-  const nativeToString = Function.prototype.toString;
+  const g = typeof self !== 'undefined' ? self : globalThis;
   const cloaked = new WeakMap();
   const markNative = (fn, name) => {{
     if (typeof fn === 'function') cloaked.set(fn, `function ${{name}}() {{ [native code] }}`);
     return fn;
   }};
-  const patchedToString = markNative(({{
-    toString() {{
-      if (typeof this === 'function' && cloaked.has(this)) return cloaked.get(this);
-      return nativeToString.apply(this, arguments);
-    }}
-  }}).toString, 'toString');
-  Object.defineProperty(Function.prototype, 'toString', {{
-    value: patchedToString,
-    writable: true,
-    configurable: true,
-    enumerable: false
-  }});
+  const prevToString = Function.prototype.toString;
+  if (!cloaked.has(prevToString)) {{
+    const proxiedToString = new Proxy(prevToString, {{
+      apply(target, thisArg, args) {{
+        if (typeof thisArg === 'function' && cloaked.has(thisArg)) return cloaked.get(thisArg);
+        return Reflect.apply(target, thisArg, args);
+      }}
+    }});
+    markNative(proxiedToString, 'toString');
+    Object.defineProperty(Function.prototype, 'toString', {{
+      value: proxiedToString,
+      writable: true,
+      configurable: true,
+      enumerable: false
+    }});
+  }}
   const defineGetter = (proto, prop, val) => {{
     if (!proto) return;
-    const rawGetter = Object.getOwnPropertyDescriptor({{ get [prop]() {{ return val; }} }}, prop).get;
+    const origDesc = Object.getOwnPropertyDescriptor(proto, prop);
+    const hasOrigGetter = Boolean(origDesc && typeof origDesc.get === 'function');
+    const baseFn = hasOrigGetter
+      ? origDesc.get
+      : Object.getOwnPropertyDescriptor({{ get [prop]() {{ return val; }} }}, prop).get;
+    const getter = new Proxy(baseFn, {{
+      apply(target, thisArg, args) {{
+        if (hasOrigGetter) {{
+          Reflect.apply(target, thisArg, args);
+        }}
+        return val;
+      }}
+    }});
+    markNative(getter, `get ${{prop}}`);
     Object.defineProperty(proto, prop, {{
-      get: markNative(rawGetter, `get ${{prop}}`),
-      enumerable: true,
+      get: getter,
+      enumerable: origDesc ? Boolean(origDesc.enumerable) : true,
       configurable: true
     }});
   }};
+  const wrapMethod = (proto, prop, handlerFn) => {{
+    if (!proto || typeof proto[prop] !== 'function') return;
+    const orig = proto[prop];
+    const proxied = new Proxy(orig, {{
+      apply(target, thisArg, args) {{ return handlerFn(target, thisArg, args); }}
+    }});
+    markNative(proxied, prop);
+    Object.defineProperty(proto, prop, {{
+      value: proxied,
+      writable: true,
+      configurable: true,
+      enumerable: Object.getOwnPropertyDescriptor(proto, prop)?.enumerable ?? true
+    }});
+  }};
   if (typeof WorkerNavigator !== 'undefined' && WorkerNavigator.prototype) {{
-    if (cfg.userAgent != null) {{
-      defineGetter(WorkerNavigator.prototype, 'userAgent', cfg.userAgent);
-      const appVer = cfg.userAgent.startsWith('Mozilla/') ? cfg.userAgent.slice(8) : cfg.userAgent;
-      defineGetter(WorkerNavigator.prototype, 'appVersion', appVer);
+    const uaAlreadyNative = Boolean(
+      cfg.userAgent != null &&
+      g.navigator &&
+      g.navigator.userAgent === cfg.userAgent &&
+      (cfg.platform == null || g.navigator.platform === cfg.platform)
+    );
+    if (!uaAlreadyNative) {{
+      if (cfg.userAgent != null) {{
+        defineGetter(WorkerNavigator.prototype, 'userAgent', cfg.userAgent);
+        const appVer = cfg.userAgent.startsWith('Mozilla/') ? cfg.userAgent.slice(8) : cfg.userAgent;
+        defineGetter(WorkerNavigator.prototype, 'appVersion', appVer);
+      }}
+      if (cfg.platform != null) {{
+        defineGetter(WorkerNavigator.prototype, 'platform', cfg.platform);
+      }}
     }}
-    if (cfg.platform != null) defineGetter(WorkerNavigator.prototype, 'platform', cfg.platform);
-    if (cfg.cores != null) defineGetter(WorkerNavigator.prototype, 'hardwareConcurrency', cfg.cores);
-    if (cfg.memory != null) defineGetter(WorkerNavigator.prototype, 'deviceMemory', cfg.memory);
+    if (cfg.language != null && (!g.navigator || g.navigator.language !== cfg.language)) {{
+      defineGetter(WorkerNavigator.prototype, 'language', cfg.language);
+    }}
+    if (Array.isArray(cfg.languages) && cfg.languages.length > 0) {{
+      const frozenLangs = Object.freeze(cfg.languages.slice());
+      defineGetter(WorkerNavigator.prototype, 'languages', frozenLangs);
+    }}
+    if (cfg.targetOs === 'ios') {{
+      try {{ delete WorkerNavigator.prototype.userAgentData; }} catch (_) {{}}
+    }} else if (cfg.uaMetadata != null && (!g.navigator || !g.navigator.userAgentData || g.navigator.userAgentData.platform !== cfg.uaMetadata.platform || g.navigator.userAgentData.mobile !== Boolean(cfg.uaMetadata.mobile))) {{
+      const meta = cfg.uaMetadata;
+      const uaDataProto = (typeof NavigatorUAData !== 'undefined' && NavigatorUAData.prototype) ? NavigatorUAData.prototype : Object.prototype;
+      const uaData = Object.create(uaDataProto);
+      const brandsCopy = () => (meta.brands || []).map((b) => ({{ brand: b.brand, version: b.version }}));
+      defineGetter(uaData, 'brands', brandsCopy());
+      defineGetter(uaData, 'mobile', Boolean(meta.mobile));
+      defineGetter(uaData, 'platform', String(meta.platform || ''));
+      const toJsonFn = new Proxy(function toJSON() {{}}, {{
+        apply() {{ return {{ brands: brandsCopy(), mobile: Boolean(meta.mobile), platform: String(meta.platform || '') }}; }}
+      }});
+      markNative(toJsonFn, 'toJSON');
+      const highEntropyFn = new Proxy(function getHighEntropyValues() {{}}, {{
+        apply(_t, _s, args) {{
+          const hints = Array.isArray(args[0]) ? args[0] : [];
+          const out = {{ brands: brandsCopy(), mobile: Boolean(meta.mobile), platform: String(meta.platform || '') }};
+          for (const h of hints) {{
+            if (h === 'architecture') out.architecture = String(meta.architecture || '');
+            else if (h === 'bitness') out.bitness = String(meta.bitness || '');
+            else if (h === 'model') out.model = String(meta.model || '');
+            else if (h === 'platformVersion') out.platformVersion = String(meta.platformVersion || '');
+            else if (h === 'uaFullVersion') out.uaFullVersion = String(meta.fullVersion || '');
+            else if (h === 'fullVersionList') out.fullVersionList = (meta.fullVersionList || []).map((b) => ({{ brand: b.brand, version: b.version }}));
+            else if (h === 'wow64') out.wow64 = false;
+            else if (h === 'formFactors') out.formFactors = meta.mobile ? ['Mobile'] : ['Desktop'];
+          }}
+          return Promise.resolve(out);
+        }}
+      }});
+      markNative(highEntropyFn, 'getHighEntropyValues');
+      Object.defineProperty(uaData, 'toJSON', {{ value: toJsonFn, writable: true, enumerable: true, configurable: true }});
+      Object.defineProperty(uaData, 'getHighEntropyValues', {{ value: highEntropyFn, writable: true, enumerable: true, configurable: true }});
+      defineGetter(WorkerNavigator.prototype, 'userAgentData', uaData);
+    }}
+    if (cfg.cores != null && g.navigator && g.navigator.hardwareConcurrency !== cfg.cores) {{
+      defineGetter(WorkerNavigator.prototype, 'hardwareConcurrency', cfg.cores);
+    }}
+    if (cfg.memory != null && g.navigator && g.navigator.deviceMemory !== cfg.memory) {{
+      defineGetter(WorkerNavigator.prototype, 'deviceMemory', cfg.memory);
+    }}
     if (cfg.chromeMajor != null && cfg.chromeMajor < 150) {{
       try {{ delete WorkerNavigator.prototype.cpuPerformance; }} catch (_) {{}}
     }}
   }}
   if (cfg.webglVendor != null || cfg.webglRenderer != null) {{
     const patchGL = (proto) => {{
-      if (!proto || typeof proto.getParameter !== 'function') return;
-      const orig = proto.getParameter;
-      Object.defineProperty(proto, 'getParameter', {{
-        value: markNative(({{
-          getParameter(pname) {{
-            if (pname === 37445 && cfg.webglVendor != null) return cfg.webglVendor;
-            if (pname === 37446 && cfg.webglRenderer != null) return cfg.webglRenderer;
-            return orig.apply(this, arguments);
-          }}
-        }}).getParameter, 'getParameter'),
-        writable: true,
-        configurable: true
+      if (!proto) return;
+      wrapMethod(proto, 'getParameter', (target, thisArg, args) => {{
+        const pname = args[0];
+        if (pname === 37445 && cfg.webglVendor != null) return cfg.webglVendor;
+        if (pname === 37446 && cfg.webglRenderer != null) return cfg.webglRenderer;
+        if ((pname === 3379 || pname === 34076) && cfg.webglMaxTextureSize != null) return cfg.webglMaxTextureSize;
+        return Reflect.apply(target, thisArg, args);
       }});
     }};
     if (typeof WebGLRenderingContext !== 'undefined') patchGL(WebGLRenderingContext.prototype);
     if (typeof WebGL2RenderingContext !== 'undefined') patchGL(WebGL2RenderingContext.prototype);
+  }}
+  if (typeof GPUAdapterInfo !== 'undefined' && GPUAdapterInfo.prototype && (cfg.webglVendor != null || cfg.webglRenderer != null || cfg.targetOs != null)) {{
+    defineGetter(GPUAdapterInfo.prototype, 'vendor', cfg.webgpuVendor || 'intel');
+    defineGetter(GPUAdapterInfo.prototype, 'architecture', cfg.webgpuArch || 'gen-12lp');
+    defineGetter(GPUAdapterInfo.prototype, 'device', '');
+    defineGetter(GPUAdapterInfo.prototype, 'description', '');
+  }}
+  if (cfg.canvasNoise && typeof OffscreenCanvasRenderingContext2D !== 'undefined' && OffscreenCanvasRenderingContext2D.prototype) {{
+    const webglOffscreen = new WeakSet();
+    const origOffGet = OffscreenCanvasRenderingContext2D.prototype.getImageData;
+    const origOffPut = OffscreenCanvasRenderingContext2D.prototype.putImageData;
+    const perturbRegion = (img, rx, ry, cw, ch, rightCol, putPixel) => {{
+      if (!img || !img.data || !img.width || !img.height) return img;
+      const w = img.width | 0;
+      const h = img.height | 0;
+      if (w <= 0 || h <= 0) return img;
+      const d = img.data;
+      const rc = rightCol && rightCol.data && rightCol.height === h ? rightCol.data : null;
+      const seed = (cfg.seed >>> 0) || 0x9e3779b9;
+      const ox = rx | 0;
+      const oy = ry | 0;
+      for (let y = 0; y < h; y++) {{
+        const gy = oy + y;
+        if (gy < 0 || gy >= ch) continue;
+        const row = y * w * 4;
+        for (let x = 0; x < w; x++) {{
+          const gx = ox + x;
+          if (gx < 0 || gx + 1 >= cw) continue;
+          const i = row + x * 4;
+          if (d[i + 3] !== 255) continue;
+          let r2, g2, b2, a2;
+          if (x + 1 < w) {{
+            r2 = d[i + 4]; g2 = d[i + 5]; b2 = d[i + 6]; a2 = d[i + 7];
+          }} else if (rc) {{
+            const ri = y * 4;
+            r2 = rc[ri]; g2 = rc[ri + 1]; b2 = rc[ri + 2]; a2 = rc[ri + 3];
+          }} else {{
+            continue;
+          }}
+          const r = d[i], g = d[i + 1], b = d[i + 2];
+          const isEdge = (a2 === 255)
+            ? (((r >> 1) !== (r2 >> 1)) || ((g >> 1) !== (g2 >> 1)) || ((b >> 1) !== (b2 >> 1)))
+            : (a2 > 0 && a2 < 255);
+          if (!isEdge) continue;
+          let hsh = Math.imul((gx + 1), 0x85ebca6b) ^ Math.imul((gy + 1), 0xc2b2ae35) ^ seed;
+          hsh = Math.imul(hsh ^ (hsh >>> 16), 0x7feb352d);
+          if ((hsh & 0x1f) === 0) {{
+            const nb = (b & 0xfe) | ((hsh >>> 5) & 1);
+            if (nb !== b) {{
+              d[i + 2] = nb;
+              if (putPixel) putPixel(x, y);
+            }}
+          }}
+        }}
+      }}
+      return img;
+    }};
+    wrapMethod(OffscreenCanvasRenderingContext2D.prototype, 'getImageData', (target, thisArg, args) => {{
+      const img = Reflect.apply(target, thisArg, args);
+      if (!img || !thisArg || !thisArg.canvas) return img;
+      const cw = thisArg.canvas.width | 0;
+      const ch = thisArg.canvas.height | 0;
+      if (cw < 2 || ch < 1) return img;
+      const sx = Math.trunc(Number(args[0]) || 0);
+      const sy = Math.trunc(Number(args[1]) || 0);
+      const sw = Math.trunc(Number(args[2]) || 0);
+      const sh = Math.trunc(Number(args[3]) || 0);
+      const rx = sw < 0 ? sx + sw : sx;
+      const ry = sh < 0 ? sy + sh : sy;
+      let rightCol = null;
+      const rightX = rx + img.width;
+      if (rightX >= 0 && rightX < cw && img.height > 0 && img.height <= 4096) {{
+        try {{ rightCol = Reflect.apply(target, thisArg, [rightX, ry, 1, img.height]); }} catch (_) {{}}
+      }}
+      return perturbRegion(img, rx, ry, cw, ch, rightCol, null);
+    }});
+    if (typeof OffscreenCanvas !== 'undefined' && OffscreenCanvas.prototype && typeof OffscreenCanvas.prototype.convertToBlob === 'function') {{
+      wrapMethod(OffscreenCanvas.prototype, 'getContext', (target, thisArg, args) => {{
+        const res = Reflect.apply(target, thisArg, args);
+        const t = args[0];
+        if (res && typeof t === 'string' && t.toLowerCase().indexOf('webgl') !== -1) {{
+          webglOffscreen.add(thisArg);
+        }}
+        return res;
+      }});
+      wrapMethod(OffscreenCanvas.prototype, 'convertToBlob', (target, thisArg, args) => {{
+        if (!webglOffscreen.has(thisArg) && thisArg && thisArg.width >= 2 && thisArg.height >= 1 && thisArg.width <= 4096 && thisArg.height <= 4096) {{
+          try {{
+            const cw = thisArg.width | 0;
+            const ch = thisArg.height | 0;
+            const clone = new OffscreenCanvas(cw, ch);
+            const cctx = clone.getContext('2d');
+            if (cctx) {{
+              cctx.drawImage(thisArg, 0, 0);
+              const img = origOffGet.call(cctx, 0, 0, cw, ch);
+              perturbRegion(img, 0, 0, cw, ch, null, (px, py) => {{
+                origOffPut.call(cctx, img, 0, 0, px, py, 1, 1);
+              }});
+              return Reflect.apply(target, clone, args);
+            }}
+          }} catch (_) {{}}
+        }}
+        return Reflect.apply(target, thisArg, args);
+      }});
+    }}
   }}
 }})();"#
     ))
@@ -1928,15 +2836,29 @@ mod tests {
         let meta = derive_user_agent_metadata(win10).expect("metadata");
         assert_eq!(meta["platformVersion"], "10.0.0");
 
-        // macOS: the underscore form becomes dotted.
-        let mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6778.86 Safari/537.36";
-        let meta = derive_user_agent_metadata(mac).expect("metadata");
-        assert_eq!(meta["platformVersion"], "10.15.7");
+        // macOS: Chrome's frozen `10_15_7` token maps to `15.3.0`, while explicit
+        // non-frozen versions (`14_5`, `10_14_6`) parse directly from the UA.
+        let mac_frozen = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6778.86 Safari/537.36";
+        let meta = derive_user_agent_metadata(mac_frozen).expect("metadata");
+        assert_eq!(meta["platformVersion"], "15.3.0");
 
-        // iOS: "iPhone OS 18_3" becomes 18.3.0.
+        let mac_explicit = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6778.86 Safari/537.36";
+        let meta = derive_user_agent_metadata(mac_explicit).expect("metadata");
+        assert_eq!(meta["platformVersion"], "14.5.0");
+
+        let mac_mojave = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6778.86 Safari/537.36";
+        let meta = derive_user_agent_metadata(mac_mojave).expect("metadata");
+        assert_eq!(meta["platformVersion"], "10.14.6");
+
+        // iOS/iPadOS: WebKit never exposes `navigator.userAgentData` or `Sec-CH-UA*`,
+        // while `ios_platform_version` parses both `iPhone OS` and `CPU OS`.
         let iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1";
-        let meta = derive_user_agent_metadata(iphone).expect("metadata");
-        assert_eq!(meta["platformVersion"], "18.3.0");
+        assert!(derive_user_agent_metadata(iphone).is_none());
+        assert_eq!(ios_platform_version(iphone).as_deref(), Some("18.3.0"));
+
+        let ipad = "Mozilla/5.0 (iPad; CPU OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1";
+        assert!(derive_user_agent_metadata(ipad).is_none());
+        assert_eq!(ios_platform_version(ipad).as_deref(), Some("18.3.0"));
 
         // Android: the release integer is padded to three components.
         let android = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6778.86 Mobile Safari/537.36";
@@ -1982,6 +2904,7 @@ mod tests {
     fn brand_versions_come_from_the_user_agent() {
         let chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6778.86 Safari/537.36";
         let meta = derive_user_agent_metadata(chrome).expect("metadata");
+        assert_eq!(meta["fullVersion"], "133.0.6778.86");
         let brands = meta["brands"].as_array().expect("brands");
         assert!(brands
             .iter()
@@ -1993,6 +2916,7 @@ mod tests {
 
         let edge = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6778.86 Safari/537.36 Edg/133.0.2839.75";
         let meta = derive_user_agent_metadata(edge).expect("metadata");
+        assert_eq!(meta["fullVersion"], "133.0.2839.75");
         let brands = meta["brands"].as_array().expect("brands");
         assert!(brands
             .iter()
@@ -2031,6 +2955,23 @@ mod tests {
                 data: None,
             };
             assert!(is_harmless_refusal(&e), "should be harmless: {message:?}");
+        }
+
+        for (code, message) in [
+            (-32601, "'Emulation.setTimezoneOverride' wasn't found"),
+            (-32001, "Session with given id not found."),
+            (-32001, "No target with given id found"),
+        ] {
+            let e = hollow_cdp::CdpError::Protocol {
+                method: "Emulation.setTimezoneOverride".into(),
+                message: message.into(),
+                code: hollow_cdp::Code(Some(code)),
+                data: None,
+            };
+            assert!(
+                is_harmless_refusal(&e),
+                "should be harmless: code={code} {message:?}"
+            );
         }
 
         // A genuine protocol error — malformed params, not a structural
@@ -2105,8 +3046,539 @@ mod tests {
         assert!(script.contains("webglCanvases"));
         assert!(script.contains("OS_FONTS"));
         assert!(script.contains("offsetWidth"));
+        assert!(script.contains("measureText"));
+        assert!(script.contains("scrollWidth"));
+        assert!(script.contains("perturbImageDataRegion"));
+        assert!(script.contains("convertToBlob"));
 
         let worker_script = build_worker_footprint_script(&o).expect("worker script");
         assert!(worker_script.contains("delete WorkerNavigator.prototype.cpuPerformance"));
+        assert!(worker_script.contains("convertToBlob"));
+    }
+
+    #[test]
+    fn canvas_noise_is_idempotent_and_font_probes_align_with_target_os() {
+        let Ok(node_check) = std::process::Command::new("node").arg("--version").output() else {
+            return;
+        };
+        if !node_check.status.success() {
+            return;
+        }
+        let o = PostLaunchOverrides {
+            user_agent: Some(
+                "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.7680.178 Mobile Safari/537.36"
+                    .into(),
+            ),
+            canvas_noise: true,
+            client_rects_noise: true,
+            noise_seed: Some(0xdead_beef_cafe_1234),
+            ..Default::default()
+        };
+        let page_script = build_footprint_script(&o).expect("page script");
+        let worker_script = build_worker_footprint_script(&o).expect("worker script");
+
+        let harness = format!(
+            r#"
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+
+// Syntax-check both scripts first
+new vm.Script({page_json});
+new vm.Script({worker_json});
+
+class FakeDOMRect {{
+  constructor(x = 0, y = 0, width = 0, height = 0) {{
+    this.x = x; this.y = y; this.width = width; this.height = height;
+  }}
+}}
+class FakeTextMetrics {{}}
+class FakeCanvasRenderingContext2D {{
+  constructor(canvas) {{
+    this.canvas = canvas;
+    this.font = '10px sans-serif';
+  }}
+  drawImage(src) {{
+    this.canvas._buf = new Uint8ClampedArray(src._buf);
+  }}
+  getImageData(sx, sy, sw, sh) {{
+    const out = new Uint8ClampedArray(sw * sh * 4);
+    for (let y = 0; y < sh; y++) {{
+      for (let x = 0; x < sw; x++) {{
+        const si = ((sy + y) * this.canvas.width + (sx + x)) * 4;
+        const di = (y * sw + x) * 4;
+        out[di] = this.canvas._buf[si];
+        out[di + 1] = this.canvas._buf[si + 1];
+        out[di + 2] = this.canvas._buf[si + 2];
+        out[di + 3] = this.canvas._buf[si + 3];
+      }}
+    }}
+    return {{ data: out, width: sw, height: sh }};
+  }}
+  putImageData(img, dx, dy, dirtyX = 0, dirtyY = 0, dirtyW = img.width, dirtyH = img.height) {{
+    for (let y = dirtyY; y < dirtyY + dirtyH; y++) {{
+      for (let x = dirtyX; x < dirtyX + dirtyW; x++) {{
+        const si = (y * img.width + x) * 4;
+        const ti = ((dy + y) * this.canvas.width + (dx + x)) * 4;
+        this.canvas._buf[ti] = img.data[si];
+        this.canvas._buf[ti + 1] = img.data[si + 1];
+        this.canvas._buf[ti + 2] = img.data[si + 2];
+        this.canvas._buf[ti + 3] = img.data[si + 3];
+      }}
+    }}
+  }}
+  measureText(txt) {{
+    // Simulate macOS host where Monaco/Helvetica Neue exist natively (width 118)
+    // and Roboto does NOT exist natively (falls back to monospace = 100).
+    const f = this.font.toLowerCase();
+    const w = (f.includes('monaco') || f.includes('helvetica neue')) ? 118 : 100;
+    const m = Object.create(FakeTextMetrics.prototype);
+    m.width = w;
+    m.actualBoundingBoxRight = w;
+    return m;
+  }}
+}}
+class FakeHTMLCanvasElement {{
+  constructor(w = 64, h = 16) {{
+    this.width = w;
+    this.height = h;
+    this._buf = new Uint8ClampedArray(w * h * 4);
+    this._ctx = null;
+  }}
+  getContext(t) {{
+    if (t === '2d') {{
+      if (!this._ctx) this._ctx = new FakeCanvasRenderingContext2D(this);
+      return this._ctx;
+    }}
+    return null;
+  }}
+  toDataURL() {{
+    return Buffer.from(this._buf).toString('base64');
+  }}
+}}
+class FakeFontFaceSet {{
+  check(q) {{
+    return q.toLowerCase().includes('monaco') || q.toLowerCase().includes('courier');
+  }}
+  *[Symbol.iterator]() {{}}
+}}
+class FakeElement {{
+  constructor() {{
+    this.style = {{ fontFamily: '' }};
+    this.childElementCount = 0;
+  }}
+  getBoundingClientRect() {{
+    const ff = this.style.fontFamily.toLowerCase();
+    const w = ff.includes('monaco') ? 118 : 100;
+    return new FakeDOMRect(0, 0, w, 20);
+  }}
+  getClientRects() {{ return [this.getBoundingClientRect()]; }}
+}}
+class FakeHTMLElement extends FakeElement {{
+  get offsetWidth() {{ return this.style.fontFamily.toLowerCase().includes('monaco') ? 118 : 100; }}
+  get offsetHeight() {{ return 20; }}
+}}
+class FakeNavigator {{}}
+
+const win = {{
+  Object, Array, Promise, Map, WeakMap, WeakSet, Set, Proxy, Reflect, Number, String, Boolean, Math, Function,
+  DOMRect: FakeDOMRect,
+  TextMetrics: FakeTextMetrics,
+  CanvasRenderingContext2D: FakeCanvasRenderingContext2D,
+  HTMLCanvasElement: FakeHTMLCanvasElement,
+  FontFaceSet: FakeFontFaceSet,
+  Element: FakeElement,
+  HTMLElement: FakeHTMLElement,
+  Navigator: FakeNavigator,
+  navigator: Object.create(FakeNavigator.prototype),
+  document: {{
+    fonts: new FakeFontFaceSet(),
+    createElement(tag) {{
+      if (tag === 'canvas') return new FakeHTMLCanvasElement(64, 16);
+      return new FakeHTMLElement();
+    }}
+  }}
+}};
+win.window = win;
+win.globalThis = win;
+vm.runInNewContext({page_json}, win);
+
+// 1. Blank transparent canvas must remain 100% zeroed on both getImageData and toDataURL
+const blank = new FakeHTMLCanvasElement(64, 16);
+const bctx = blank.getContext('2d');
+const blankImg = bctx.getImageData(0, 0, 64, 16);
+assert.equal(blankImg.data.every((v) => v === 0), true, 'blank canvas must not be dirtied');
+assert.equal(blank.toDataURL(), Buffer.alloc(64 * 16 * 4, 0).toString('base64'));
+
+// 2. Solid opaque fillRect must remain 100% untouched
+const solid = new FakeHTMLCanvasElement(64, 16);
+for (let i = 0; i < solid._buf.length; i += 4) {{
+  solid._buf[i] = 120; solid._buf[i + 1] = 180; solid._buf[i + 2] = 60; solid._buf[i + 3] = 255;
+}}
+const sctx = solid.getContext('2d');
+assert.equal(Buffer.from(sctx.getImageData(0, 0, 64, 16).data).toString('base64'), solid.toDataURL());
+
+// 3. Anti-aliased scene: toDataURL, full getImageData, 1x1 sub-getImageData, and 2nd-canvas re-read must ALL match 100%!
+const scene = new FakeHTMLCanvasElement(64, 16);
+const rawCopy = new Uint8ClampedArray(64 * 16 * 4);
+for (let y = 0; y < 16; y++) {{
+  for (let x = 0; x < 64; x++) {{
+    const i = (y * 64 + x) * 4;
+    // Create opaque gradient + semi-transparent glyph borders
+    const a = (x % 7 === 6) ? 140 : 255;
+    const r = (x * 11 + y * 5) & 0xff;
+    const g = (x * 7 + y * 13) & 0xff;
+    const b = (x * 3 + y * 17) & 0xff;
+    scene._buf[i] = rawCopy[i] = r;
+    scene._buf[i + 1] = rawCopy[i + 1] = g;
+    scene._buf[i + 2] = rawCopy[i + 2] = b;
+    scene._buf[i + 3] = rawCopy[i + 3] = a;
+  }}
+}}
+const ctx = scene.getContext('2d');
+const fullImg = ctx.getImageData(0, 0, 64, 16);
+assert.notEqual(Buffer.from(fullImg.data).toString('base64'), Buffer.from(rawCopy).toString('base64'), 'edges must be perturbed');
+assert.equal(Buffer.from(fullImg.data).toString('base64'), scene.toDataURL(), 'getImageData and toDataURL must match byte-for-byte');
+
+// Check 1x1 sub-region reads across all pixels
+for (let y = 0; y < 16; y++) {{
+  for (let x = 0; x < 64; x++) {{
+    const px = ctx.getImageData(x, y, 1, 1).data;
+    const fi = (y * 64 + x) * 4;
+    assert.equal(px[0], fullImg.data[fi]);
+    assert.equal(px[1], fullImg.data[fi + 1]);
+    assert.equal(px[2], fullImg.data[fi + 2]);
+    assert.equal(px[3], fullImg.data[fi + 3]);
+  }}
+}}
+
+// Check idempotency when toDataURL() is decoded onto a 2nd canvas and read again via getImageData / toDataURL
+const canvas2 = new FakeHTMLCanvasElement(64, 16);
+canvas2._buf = new Uint8ClampedArray(Buffer.from(scene.toDataURL(), 'base64'));
+const ctx2 = canvas2.getContext('2d');
+assert.equal(Buffer.from(ctx2.getImageData(0, 0, 64, 16).data).toString('base64'), scene.toDataURL(), 're-reading decoded PNG must be 100% idempotent');
+assert.equal(canvas2.toDataURL(), scene.toDataURL(), '2nd toDataURL must be 100% idempotent');
+
+// 4. Font probing: macOS Monaco/Helvetica Neue must collapse to fallback (100), Android Roboto must diverge (> 100)
+ctx.font = '72px "Monaco", monospace';
+assert.equal(ctx.measureText('mmmmmmmmmmlli').width, 100, 'Monaco hidden in measureText');
+assert.equal(ctx.font, '72px "Monaco", monospace', 'ctx.font restored');
+
+ctx.font = '72px "Roboto", monospace';
+assert.equal(ctx.measureText('mmmmmmmmmmlli').width > 100, true, 'Roboto synthesized on Android');
+
+assert.equal(win.document.fonts.check('12px "Monaco", monospace'), false, 'Monaco hidden in FontFaceSet.check');
+assert.equal(win.document.fonts.check('12px "Roboto", monospace'), true, 'Roboto present in FontFaceSet.check');
+
+const probeEl = new FakeHTMLElement();
+probeEl.style.fontFamily = '"Monaco", monospace';
+assert.equal(probeEl.offsetWidth, 100, 'Monaco hidden in offsetWidth');
+probeEl.style.fontFamily = '"Roboto", monospace';
+assert.equal(probeEl.offsetWidth > 100, true, 'Roboto synthesized in offsetWidth');
+"#,
+            page_json = serde_json::to_string(&page_script).unwrap(),
+            worker_json = serde_json::to_string(&worker_script).unwrap(),
+        );
+
+        let out = std::process::Command::new("node")
+            .arg("-e")
+            .arg(&harness)
+            .output()
+            .expect("run node");
+        assert!(
+            out.status.success(),
+            "node VM verification failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn webgpu_profiles_webui_filter_and_js_footprint_hardening_invariants() {
+        assert!(is_internal_webui_url("chrome://newtab/"));
+        assert!(is_internal_webui_url("chrome-untrusted://ntp-microsoft/"));
+        assert!(is_internal_webui_url(
+            "devtools://devtools/bundled/inspector.html"
+        ));
+        assert!(is_internal_webui_url(
+            "chrome-extension://abcdef/sidepanel.html"
+        ));
+        assert!(!is_internal_webui_url("https://example.com/"));
+        assert!(!is_internal_webui_url("about:blank"));
+
+        assert_eq!(
+            derive_webgpu_profile(Some("NVIDIA"), Some("GeForce GTX 1660 Ti"), Some("windows")),
+            ("nvidia", "turing")
+        );
+        assert_eq!(
+            derive_webgpu_profile(Some("NVIDIA"), Some("GeForce RTX 2080"), Some("windows")),
+            ("nvidia", "turing")
+        );
+        assert_eq!(
+            derive_webgpu_profile(Some("NVIDIA"), Some("GeForce RTX 4080"), Some("windows")),
+            ("nvidia", "ada")
+        );
+        assert_eq!(
+            derive_webgpu_profile(Some("AMD"), Some("AMD Radeon RX 6700 XT"), Some("linux")),
+            ("amd", "rdna-2")
+        );
+        assert_eq!(
+            derive_webgpu_profile(Some("AMD"), Some("AMD Radeon RX Vega 64"), Some("windows")),
+            ("amd", "gcn-5")
+        );
+        assert_eq!(
+            derive_webgpu_profile(
+                Some("Intel"),
+                Some("Intel(R) UHD Graphics 630"),
+                Some("windows")
+            ),
+            ("intel", "gen-9")
+        );
+        assert_eq!(
+            derive_webgpu_profile(
+                Some("Intel"),
+                Some("Intel(R) Arc(TM) A770 Graphics"),
+                Some("windows")
+            ),
+            ("intel", "xe-lpg")
+        );
+
+        let Ok(node_check) = std::process::Command::new("node").arg("--version").output() else {
+            return;
+        };
+        if !node_check.status.success() {
+            return;
+        }
+
+        let android_ua = "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.7680.178 Mobile Safari/537.36";
+        let o_android = PostLaunchOverrides {
+            user_agent: Some(android_ua.into()),
+            accept_languages: Some("de-DE,de;q=0.9,en-US;q=0.8".into()),
+            hardware_concurrency: Some(8),
+            screen_width: Some(412),
+            screen_height: Some(915),
+            audio_noise: true,
+            media_devices_spoof: true,
+            noise_seed: Some(0x1357_2468_ace0_bdf1),
+            ..Default::default()
+        };
+        let page_android = build_footprint_script(&o_android).expect("android page script");
+        let worker_android =
+            build_worker_footprint_script(&o_android).expect("android worker script");
+
+        let ios_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1";
+        let o_ios = PostLaunchOverrides {
+            user_agent: Some(ios_ua.into()),
+            screen_width: Some(390),
+            screen_height: Some(844),
+            ..Default::default()
+        };
+        let page_ios = build_footprint_script(&o_ios).expect("ios page script");
+        let worker_ios = build_worker_footprint_script(&o_ios).expect("ios worker script");
+
+        let harness = format!(
+            r#"
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+
+(async () => {{
+  // 1. Receiver brand check, native UA getter preservation, KeyboardLayoutMap iterator/forEach,
+  //    AudioBuffer.copyFromChannel single-perturbation, MediaDevices InputDeviceInfo, and mobile outerWidth.
+  class FakeNavigator {{}}
+  const nativeUaGetter = function userAgent() {{
+    if (!(this instanceof FakeNavigator)) throw new TypeError('Illegal invocation');
+    return {android_ua_json};
+  }};
+  const nativePlatformGetter = function platform() {{
+    if (!(this instanceof FakeNavigator)) throw new TypeError('Illegal invocation');
+    return 'Linux armv8l';
+  }};
+  const nativeCoresGetter = function hardwareConcurrency() {{
+    if (!(this instanceof FakeNavigator)) throw new TypeError('Illegal invocation');
+    return 4;
+  }};
+  Object.defineProperty(FakeNavigator.prototype, 'userAgent', {{ get: nativeUaGetter, enumerable: true, configurable: true }});
+  Object.defineProperty(FakeNavigator.prototype, 'platform', {{ get: nativePlatformGetter, enumerable: true, configurable: true }});
+  Object.defineProperty(FakeNavigator.prototype, 'hardwareConcurrency', {{ get: nativeCoresGetter, enumerable: true, configurable: true }});
+
+  class FakeScreen {{
+    get width() {{
+      if (!(this instanceof FakeScreen)) throw new TypeError('Illegal invocation');
+      return 1512;
+    }}
+    get height() {{
+      if (!(this instanceof FakeScreen)) throw new TypeError('Illegal invocation');
+      return 982;
+    }}
+  }}
+
+  class FakeKeyboardLayoutMap {{}}
+  class FakeKeyboard {{
+    getLayoutMap() {{ return Promise.resolve(new FakeKeyboardLayoutMap()); }}
+  }}
+
+  class FakeMediaDeviceInfo {{}}
+  class FakeInputDeviceInfo extends FakeMediaDeviceInfo {{}}
+  class FakeMediaDevices {{
+    enumerateDevices() {{ return Promise.resolve([]); }}
+  }}
+
+  class FakeAudioBuffer {{
+    constructor(len) {{
+      this.length = len;
+      this._ch0 = new Float32Array(len);
+      for (let i = 0; i < len; i++) this._ch0[i] = 0.25;
+    }}
+    getChannelData(ch) {{
+      if (ch !== 0) throw new RangeError('bad channel');
+      return this._ch0;
+    }}
+    copyFromChannel(dest, ch, startInChannel = 0) {{
+      dest.set(this._ch0.subarray(startInChannel, startInChannel + dest.length));
+    }}
+  }}
+
+  const win = {{
+    Object, Array, Promise, Map, WeakMap, WeakSet, Set, Proxy, Reflect, Number, String, Boolean, Math, Function, Symbol, TypeError, Float32Array,
+    Navigator: FakeNavigator,
+    navigator: new FakeNavigator(),
+    Screen: FakeScreen,
+    screen: new FakeScreen(),
+    Keyboard: FakeKeyboard,
+    KeyboardLayoutMap: FakeKeyboardLayoutMap,
+    MediaDeviceInfo: FakeMediaDeviceInfo,
+    InputDeviceInfo: FakeInputDeviceInfo,
+    MediaDevices: FakeMediaDevices,
+    AudioBuffer: FakeAudioBuffer,
+    outerWidth: 500,
+    outerHeight: 982,
+    devicePixelRatio: 2,
+  }};
+  win.window = win;
+  win.globalThis = win;
+  vm.runInNewContext({page_android_json}, win);
+
+  // Native userAgent & platform getters were NOT wrapped because they already matched cfg!
+  assert.equal(Object.getOwnPropertyDescriptor(FakeNavigator.prototype, 'userAgent').get, nativeUaGetter);
+  assert.equal(Object.getOwnPropertyDescriptor(FakeNavigator.prototype, 'platform').get, nativePlatformGetter);
+
+  // Overridden hardwareConcurrency returns 8 on instance and throws Illegal invocation on prototype!
+  assert.equal(win.navigator.hardwareConcurrency, 8);
+  assert.throws(() => FakeNavigator.prototype.hardwareConcurrency, TypeError);
+  assert.equal(win.screen.width, 412);
+  assert.throws(() => FakeScreen.prototype.width, TypeError);
+
+  // Mobile outerWidth / outerHeight clamped from 500 -> 412x915
+  assert.equal(win.outerWidth, 412);
+  assert.equal(win.outerHeight, 915);
+
+  // High-entropy uaFullVersion comes from meta.fullVersion
+  const he = await win.navigator.userAgentData.getHighEntropyValues(['uaFullVersion', 'platformVersion']);
+  assert.equal(he.uaFullVersion, '146.0.7680.178');
+  assert.equal(he.platformVersion, '14.0.0');
+
+  // KeyboardLayoutMap supports spread `[...map]` and `forEach`
+  const kmap = await (new FakeKeyboard()).getLayoutMap();
+  const spreadEntries = [...kmap];
+  assert.equal(spreadEntries.length, kmap.size);
+  assert.deepEqual(spreadEntries[0], ['Backquote', '`']);
+  let seenCount = 0;
+  kmap.forEach((v, k, m) => {{
+    seenCount++;
+    assert.equal(m, kmap);
+    assert.equal(kmap.get(k), v);
+  }});
+  assert.equal(seenCount, kmap.size);
+
+  // AudioBuffer.copyFromChannel matches getChannelData exactly (no double perturbation!)
+  const ab = new FakeAudioBuffer(64);
+  const copied1 = new Float32Array(64);
+  ab.copyFromChannel(copied1, 0);
+  const direct = ab.getChannelData(0);
+  const copied2 = new Float32Array(64);
+  ab.copyFromChannel(copied2, 0);
+  assert.deepEqual(Array.from(copied1), Array.from(direct));
+  assert.deepEqual(Array.from(copied2), Array.from(direct));
+
+  // MediaDevices.enumerateDevices uses InputDeviceInfo + getCapabilities for inputs, MediaDeviceInfo for output
+  const devs = await (new FakeMediaDevices()).enumerateDevices();
+  assert.equal(devs.length, 3);
+  assert.equal(devs[0] instanceof FakeInputDeviceInfo, true);
+  assert.equal(devs[1] instanceof FakeInputDeviceInfo, true);
+  assert.equal(devs[2] instanceof FakeInputDeviceInfo, false);
+  assert.equal(devs[2] instanceof FakeMediaDeviceInfo, true);
+  const caps = devs[0].getCapabilities();
+  assert.equal(Object.getPrototypeOf(caps), win.Object.prototype);
+  assert.equal(Object.keys(caps).length, 0);
+  assert.equal(win.Function.prototype.toString.call(devs[0].getCapabilities), 'function getCapabilities() {{ [native code] }}');
+  assert.equal(typeof devs[2].getCapabilities, 'undefined');
+
+  // 2. Worker script sets WorkerNavigator.(userAgentData, language, languages)
+  class FakeWorkerNavigator {{}}
+  const workerCtx = {{
+    Object, Array, Promise, WeakMap, WeakSet, Proxy, Reflect, Number, String, Boolean, Math, Function,
+    WorkerNavigator: FakeWorkerNavigator,
+    navigator: new FakeWorkerNavigator(),
+  }};
+  workerCtx.self = workerCtx;
+  workerCtx.globalThis = workerCtx;
+  vm.runInNewContext({worker_android_json}, workerCtx);
+  assert.equal(workerCtx.navigator.language, 'de-DE');
+  assert.deepEqual(Array.from(workerCtx.navigator.languages), ['de-DE', 'de', 'en-US', 'en']);
+  assert.equal(workerCtx.navigator.userAgentData.platform, 'Android');
+  const workerHe = await workerCtx.navigator.userAgentData.getHighEntropyValues(['uaFullVersion']);
+  assert.equal(workerHe.uaFullVersion, '146.0.7680.178');
+
+  // 3. iOS page + worker scripts delete userAgentData
+  class FakeIosNavigator {{}}
+  FakeIosNavigator.prototype.userAgentData = {{ platform: 'macOS' }};
+  const iosWin = {{
+    Object, Array, Promise, Map, WeakMap, WeakSet, Set, Proxy, Reflect, Number, String, Boolean, Math, Function,
+    Navigator: FakeIosNavigator,
+    navigator: new FakeIosNavigator(),
+    outerWidth: 500,
+    outerHeight: 900,
+  }};
+  iosWin.window = iosWin;
+  iosWin.globalThis = iosWin;
+  vm.runInNewContext({page_ios_json}, iosWin);
+  assert.equal('userAgentData' in FakeIosNavigator.prototype, false);
+  assert.equal(iosWin.navigator.userAgentData, undefined);
+  assert.equal(iosWin.outerWidth, 390);
+  assert.equal(iosWin.outerHeight, 844);
+
+  class FakeIosWorkerNav {{}}
+  FakeIosWorkerNav.prototype.userAgentData = {{ platform: 'macOS' }};
+  const iosWorker = {{
+    Object, Array, Promise, WeakMap, WeakSet, Proxy, Reflect, Number, String, Boolean, Math, Function,
+    WorkerNavigator: FakeIosWorkerNav,
+    navigator: new FakeIosWorkerNav(),
+  }};
+  iosWorker.self = iosWorker;
+  iosWorker.globalThis = iosWorker;
+  vm.runInNewContext({worker_ios_json}, iosWorker);
+  assert.equal('userAgentData' in FakeIosWorkerNav.prototype, false);
+}})().catch((err) => {{
+  console.error(err);
+  process.exit(1);
+}});
+"#,
+            android_ua_json = serde_json::to_string(android_ua).unwrap(),
+            page_android_json = serde_json::to_string(&page_android).unwrap(),
+            worker_android_json = serde_json::to_string(&worker_android).unwrap(),
+            page_ios_json = serde_json::to_string(&page_ios).unwrap(),
+            worker_ios_json = serde_json::to_string(&worker_ios).unwrap(),
+        );
+
+        let out = std::process::Command::new("node")
+            .arg("-e")
+            .arg(&harness)
+            .output()
+            .expect("run node");
+        assert!(
+            out.status.success(),
+            "node VM hardening check failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

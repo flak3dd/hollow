@@ -68,6 +68,18 @@ struct HelpView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel(text: "Calm-Browser Co-Pilot & Presence Dial")
+                    Card {
+                        VStack(alignment: .leading, spacing: 10) {
+                            bullet("Whisper (default): zero ambient chrome at rest. Summon on demand with ⌘K Spotlight or ⌃Space inside any input.")
+                            bullet("Co-Pilot: shows a single focused ✦ fill affordance, cell-by-cell ghost-diff previews (Tab to apply, ⌘Z to undo), and calm 15-minute ambient sentinels.")
+                            bullet("Cockpit: opens the persistent ⌘⇧A Chrome Side Panel companion and evicts the in-page capsule so only one surface is active at a time.")
+                            bullet("Vault (@vault:alias): AES-256-GCM origin-pinned credentials injected strictly at the CDP fill boundary — plaintext never reaches the LLM.")
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
                     SectionLabel(text: "Keyboard shortcuts")
                     Card {
                         VStack(alignment: .leading, spacing: 10) {
@@ -75,7 +87,13 @@ struct HelpView: View {
                             row("⌘R", "Refresh")
                             row("⌘S", "Save profile draft")
                             row("↑ / ↓", "Move profile selection in the sidebar")
-                            row("Esc", "Clear profile filter")
+                            row("⌘K / ⌘⇧K", "In-browser Co-Pilot Spotlight & Playbook recorder")
+                            row("⌃Space", "Inline ✦ fill on the focused browser input")
+                            row("Tab / ⌘Z", "Apply staged form ghost-diffs / Undo last agent write")
+                            row("⌥Click", "Pin exact DOM element into Co-Pilot")
+                            row("⌘⇧E", "Vision snip region for multimodal prompt")
+                            row("⌘⇧A", "Toggle Chrome Side Panel companion")
+                            row("Esc", "Dismiss top transient browser surface or yield task")
                         }
                     }
                 }

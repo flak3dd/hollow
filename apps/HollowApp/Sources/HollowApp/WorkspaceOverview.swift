@@ -50,6 +50,17 @@ struct WorkspaceOverview: View {
                             value: availableCount(model.identities.count),
                             detail: "Saved geo settings"
                         )
+                        let liveTasks = model.agentTasks.filter(\.isLive).count
+                        let gatedTasks = model.agentTasks.filter(\.isAwaitingHuman).count
+                        MetricTile(
+                            icon: "sparkles",
+                            label: "Agent runs",
+                            value: model.hasCurrentWorkspaceData ? "\(liveTasks) live" : "—",
+                            detail: gatedTasks > 0
+                                ? "\(gatedTasks) awaiting review"
+                                : "\(model.agentTasks.count) recent run\(model.agentTasks.count == 1 ? "" : "s")",
+                            tint: gatedTasks > 0 ? Palette.starting : (liveTasks > 0 ? Palette.live : Palette.accent)
+                        )
                     }
                     if model.hasCurrentWorkspaceData {
                         Text("Counts reflect loaded data and may be incomplete or out of date.")
@@ -218,6 +229,7 @@ struct WorkspaceOverview: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
+                PillBadge(text: profile.settings.agentPresence.label, tint: Palette.accent)
                 PillBadge(text: running ? "Running" : "Stopped", tint: running ? Palette.live : Palette.textDim)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))

@@ -23,7 +23,8 @@
 //! problem - see `mcp.rs`.
 
 use crate::agent::{
-    AgentConfigInput, AgentError, AgentRunner, ResumeTaskRequest, TaskId, TaskSpec,
+    AgentConfigInput, AgentError, AgentRunner, NudgeTaskRequest, ResumeTaskRequest, TaskId,
+    TaskSpec, YieldTaskRequest,
 };
 use crate::auth::Auth;
 use crate::batches::BatchSpec;
@@ -65,6 +66,8 @@ struct AppState {
     rate_windows: Arc<std::sync::Mutex<HashMap<String, (Instant, u32)>>>,
     /// The schedule CRUD/firing coordinator, wired once at startup.
     schedule_coordinator: Arc<crate::schedule::ScheduleCoordinator>,
+    /// Optional zero-knowledge client-side encrypted Cloud Vault coordinator.
+    cloud_sync: Arc<crate::cloud_sync::CloudSyncCoordinator>,
 }
 
 pub fn router(
@@ -87,6 +90,7 @@ fn router_with_schedules(
     agents: Arc<AgentRunner>,
     schedule_coordinator: Arc<crate::schedule::ScheduleCoordinator>,
 ) -> Router {
+    let cloud_sync = agents.cloud_sync().clone();
     let state = AppState {
         rate_windows: Arc::new(std::sync::Mutex::new(HashMap::new())),
         service,
@@ -94,6 +98,7 @@ fn router_with_schedules(
         launcher,
         agents,
         schedule_coordinator,
+        cloud_sync,
     };
     // Annotated so the middleware layer can see which state it will extract
     // from; inference cannot work backwards through `with_state`.
@@ -143,6 +148,15 @@ fn router_with_schedules(
         .route("/running", get(list_running))
         .route("/profiles/{id}/launch", post(launch_profile))
         .route("/profiles/{id}/stop", post(stop_profile))
+        .route("/profiles/{id}/tabs", get(list_profile_tabs))
+        .route(
+            "/profiles/{id}/trust",
+            get(list_profile_trust).delete(reset_profile_trust),
+        )
+        .route(
+            "/profiles/{id}/sidepanel-presence",
+            post(post_sidepanel_presence),
+        )
         .route("/profiles/{id}/fingerprint", post(fingerprint_profile))
         .route(
             "/profiles/{id}/coherence",
@@ -165,6 +179,20 @@ fn router_with_schedules(
         .route("/profiles/{id}/export", post(export_profile_archive))
         .route("/archives/inspect", post(inspect_archive))
         .route("/archives/import", post(import_archive))
+        // Zero-Knowledge Encrypted Cloud Sync & Dedicated Vault
+        .route("/cloud-sync/status", get(get_cloud_sync_status))
+        .route("/cloud-sync/generate-key", post(generate_cloud_sync_key))
+        .route(
+            "/cloud-sync/config",
+            put(put_cloud_sync_config).delete(delete_cloud_sync_config),
+        )
+        .route("/cloud-sync/push", post(push_cloud_sync))
+        .route("/cloud-sync/pull", post(pull_cloud_sync))
+        .route("/cloud-sync/leases", get(list_cloud_sync_leases))
+        .route(
+            "/cloud-sync/leases/{profile_id}",
+            delete(release_cloud_sync_lease),
+        )
         // Tier 1: Stateful imperative browser sessions
         .route("/profiles/{id}/sessions", post(open_session))
         .route("/sessions", get(list_sessions))
@@ -193,14 +221,33 @@ fn router_with_schedules(
             "/profiles/{id}/playbooks/{pid}/run",
             post(run_playbook_http),
         )
-        // Tier 3: Durable autonomous sagas + SSE + Human Gate + Fleet Batches
+        .route(
+            "/profiles/{id}/playbooks/record",
+            post(record_profile_playbook),
+        )
+        // Tier 3: Durable autonomous sagas + SSE + Human Gate + Fleet Batches + Mirrored Focus + Memory Cloud
+        .route("/profiles/{id}/agent-mirror", get(get_profile_agent_mirror))
         .route("/profiles/{id}/task", post(start_task))
         .route("/profiles/{id}/tasks", post(start_task))
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(get_task))
         .route("/tasks/{id}/cancel", post(cancel_task))
+        .route("/tasks/{id}/yield", post(yield_task))
+        .route("/tasks/{id}/nudge", post(nudge_task))
         .route("/tasks/{id}/resume", post(resume_task))
         .route("/tasks/{id}/events", get(stream_task_events))
+        .route("/agent/events", get(stream_all_agent_events))
+        .route(
+            "/agent/memory",
+            get(get_agent_memory_bank).post(create_agent_memory_http),
+        )
+        .route(
+            "/agent/memory/env",
+            get(get_agent_memory_env).put(put_agent_memory_env),
+        )
+        .route("/agent/memory/sync", post(sync_agent_memory_cloud))
+        .route("/agent/memory/clear", post(clear_agent_memories_http))
+        .route("/agent/memory/{id}", delete(delete_agent_memory_http))
         .route("/batches", get(list_batches).post(start_batch))
         .route("/batches/{id}", get(get_batch))
         .route("/batches/{id}/cancel", post(cancel_batch))
@@ -303,9 +350,15 @@ async fn authorize_scoped_request(
     let caps = &rec.capabilities;
     let is_read = matches!(*method, Method::GET | Method::HEAD);
 
-    // Scoped tokens can NEVER mint/revoke tokens or unlock panel bootstrap.
+    // Scoped tokens can NEVER mint/revoke tokens, unlock panel bootstrap, or reconfigure E2EE Cloud Vault.
     if path.starts_with("/auth/") || path.starts_with("/panel/") {
         return false;
+    }
+    if path.starts_with("/cloud-sync/") {
+        return is_read
+            && path == "/cloud-sync/status"
+            && rec.allowed_profiles.is_empty()
+            && caps.observe;
     }
     if path == "/healthz" {
         return true;
@@ -383,7 +436,16 @@ async fn authorize_scoped_request(
                     Method::DELETE => caps.delete_profiles,
                     _ => caps.manage_profiles,
                 },
-                ["route"] => caps.observe,
+                ["route"] | ["tabs"] => caps.observe,
+                ["agent-mirror"] => *method == Method::GET && caps.observe,
+                ["trust"] => {
+                    if is_read {
+                        caps.observe || caps.run_tasks
+                    } else {
+                        caps.manage_profiles || caps.run_tasks
+                    }
+                }
+                ["sidepanel-presence"] => caps.observe || caps.run_tasks,
                 ["launch"] | ["stop"] => caps.session_act || caps.run_tasks || caps.run_playbooks,
                 ["fingerprint"] => caps.fingerprint,
                 ["coherence"] | ["coherence", "history"] => caps.fingerprint || caps.observe,
@@ -393,6 +455,7 @@ async fn authorize_scoped_request(
                 ["export"] => caps.manage_profiles,
                 ["sessions"] => caps.observe || caps.session_act,
                 ["task"] | ["tasks"] => caps.run_tasks,
+                ["playbooks", "record"] => caps.run_playbooks,
                 ["playbooks", _, "run"] => caps.run_playbooks,
                 _ => false,
             }
@@ -489,6 +552,14 @@ async fn authorize_scoped_request(
             }
         }
         ["agent", "budget"] => !restricted && is_read && caps.observe,
+        ["agent", "events"] => !restricted && is_read && (caps.observe || caps.run_tasks),
+        ["agent", "memory", ..] => {
+            if *method == Method::GET {
+                caps.observe
+            } else {
+                caps.run_tasks && !restricted
+            }
+        }
         ["agent", "overlay-run"] => {
             if restricted {
                 return false;
@@ -806,6 +877,15 @@ async fn update_profile(
                 s.launcher
                     .refresh_running_profile(&v, upstream.as_ref(), identity.as_ref())
                     .await;
+                s.launcher
+                    .push_copilot_to_profile(
+                        &id,
+                        &serde_json::json!({
+                            "type": "presence",
+                            "presence": v.settings.agent_presence.as_str(),
+                        }),
+                    )
+                    .await;
             }
             Json(v).into_response()
         }
@@ -877,6 +957,11 @@ async fn delete_profile(State(s): State<AppState>, Path(id): Path<String>) -> Re
         Ok(id) => id,
         Err(e) => return e.into_response(),
     };
+    for sess in s.agents.sessions().list().await {
+        if sess.profile_id == id {
+            let _ = s.agents.sessions().close(&sess.id, Some(false)).await;
+        }
+    }
     // Best effort is not enough here: `stop` is a no-op for a profile that is
     // not running, so an error is a real failure to terminate.
     if let Err(e) = s.launcher.stop(&id).await {
@@ -890,6 +975,12 @@ async fn delete_profile(State(s): State<AppState>, Path(id): Path<String>) -> Re
             // couple of gigabytes named after a profile nobody can open.
             s.launcher.forget_branding(&id);
             s.launcher.forget_profile_data(&id);
+            let root = s.launcher.data_root();
+            let _ = std::fs::remove_file(root.join("locks").join(format!("{id}.lease")));
+            let _ =
+                std::fs::remove_dir_all(root.join("agent-sidepanel-profiles").join(id.to_string()));
+            s.launcher.clear_focus_reticle(&id).await;
+            let _ = s.cloud_sync.force_release_lease(&id).await;
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => e.into_response(),
@@ -931,6 +1022,18 @@ async fn launch_profile(
         },
         None => None,
     };
+    if let Err(e) = s.service.enforce_launch_lifecycle_gate(&profile) {
+        return e.into_response();
+    }
+    if let Err(e) =
+        crate::fingerprint::enforce_prelaunch_coherence_gate(&s.service, &s.launcher, &profile)
+            .await
+    {
+        return e.into_response();
+    }
+    if let Err(e) = s.cloud_sync.acquire_launch_lease(&id, &profile.name).await {
+        return e.into_response();
+    }
     match s
         .launcher
         .launch(&profile, upstream.as_ref(), identity.as_ref(), req.themed)
@@ -943,6 +1046,7 @@ async fn launch_profile(
             (StatusCode::OK, Json(l)).into_response()
         }
         Err(e) => {
+            let _ = s.cloud_sync.force_release_lease(&id).await;
             let _ = s
                 .service
                 .record_velocity_event(&id, "launch", "failed")
@@ -953,7 +1057,7 @@ async fn launch_profile(
                     body["code"] = serde_json::json!(crate::service::PROXY_CREDENTIAL_UNLOCK);
                     body["subject_id"] = serde_json::json!(up.id.to_string());
                     body["subject_name"] = serde_json::json!(up.name);
-                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response();
+                    return (StatusCode::CONFLICT, Json(body)).into_response();
                 }
             }
             launch_error_response(&e)
@@ -965,7 +1069,13 @@ async fn stop_profile(State(s): State<AppState>, Path(id): Path<String>) -> Resp
     match parse_id(&id) {
         Err(e) => e.into_response(),
         Ok(id) => match s.launcher.stop(&id).await {
-            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Ok(()) => {
+                let cs = s.cloud_sync.clone();
+                tokio::spawn(async move {
+                    cs.on_profile_stopped(&id).await;
+                });
+                StatusCode::NO_CONTENT.into_response()
+            }
             Err(e) => launch_error_response(&e),
         },
     }
@@ -1006,31 +1116,57 @@ async fn fingerprint_profile(State(s): State<AppState>, Path(id): Path<String>) 
     }
 }
 
-/// Runs the 4-Pillar, 7-Gate Multiplicative Coherence & Hygiene Audit.
+#[derive(Debug, Default, serde::Deserialize)]
+struct CoherenceAuditQuery {
+    /// Whether to include `amiunique.org/fingerprint` check (defaults to `true`).
+    #[serde(default)]
+    amiunique: Option<bool>,
+}
+
+/// Runs the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit
+/// (including `amiunique.org/fingerprint` verification by default).
 ///
 /// Works offline (pre-launch) without requiring the browser to be running, and
-/// incorporates live CDP findings when the profile is running.
-async fn coherence_profile(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+/// incorporates live CDP + browser-routed `amiunique.org` findings when running.
+async fn coherence_profile(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<CoherenceAuditQuery>,
+) -> Response {
     let id = match parse_id(&id) {
         Ok(id) => id,
         Err(e) => return e.into_response(),
     };
-    match crate::fingerprint::audit_coherence(&s.service, &s.launcher, &id).await {
+    let opts = crate::fingerprint::CoherenceAuditOptions {
+        include_amiunique: q.amiunique.unwrap_or(true),
+    };
+    match crate::fingerprint::audit_coherence_with_options(&s.service, &s.launcher, &id, opts).await
+    {
         Ok(report) => (StatusCode::OK, Json(report)).into_response(),
         Err(e) => e.into_response(),
     }
 }
 
-/// Automatically repairs auto-fixable browser coherence & hygiene settings
-/// (proxy leak lock, automation concealment, geo/locale alignment, OS-GPU
-/// parity, hardware/screen normalization, entropy noise seeds, and stale WAF
-/// clearance tokens) and returns the updated profile plus refreshed report.
-async fn fix_coherence_profile(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+/// Automatically repairs auto-fixable browser & AmIUnique coherence settings
+/// (proxy leak lock, automation concealment, geo/locale + base-tag `Accept-Language`
+/// alignment, OS/UA/Client-Hints/WebGL parity, hardware/screen normalization,
+/// entropy noise seeds, stale WAF clearance tokens, and live browser hot-sync)
+/// and returns the updated profile plus refreshed report.
+async fn fix_coherence_profile(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<CoherenceAuditQuery>,
+) -> Response {
     let id = match parse_id(&id) {
         Ok(id) => id,
         Err(e) => return e.into_response(),
     };
-    match crate::fingerprint::auto_fix_coherence(&s.service, &s.launcher, &id).await {
+    let opts = crate::fingerprint::CoherenceAuditOptions {
+        include_amiunique: q.amiunique.unwrap_or(true),
+    };
+    match crate::fingerprint::auto_fix_coherence_with_options(&s.service, &s.launcher, &id, opts)
+        .await
+    {
         Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(e) => e.into_response(),
     }
@@ -1641,7 +1777,10 @@ async fn create_vault_secret(
     Json(input): Json<VaultSecretInput>,
 ) -> Response {
     match s.service.create_vault_secret(input).await {
-        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Ok(v) => {
+            sync_launcher_vault_aliases(&s.service, &s.launcher).await;
+            (StatusCode::CREATED, Json(v)).into_response()
+        }
         Err(e) => e.into_response(),
     }
 }
@@ -1652,15 +1791,28 @@ async fn update_vault_secret(
     Json(input): Json<VaultSecretInput>,
 ) -> Response {
     match s.service.update_vault_secret(&id, input).await {
-        Ok(v) => Json(v).into_response(),
+        Ok(v) => {
+            sync_launcher_vault_aliases(&s.service, &s.launcher).await;
+            Json(v).into_response()
+        }
         Err(e) => e.into_response(),
     }
 }
 
 async fn delete_vault_secret(State(s): State<AppState>, Path(id): Path<String>) -> Response {
     match s.service.delete_vault_secret(&id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            sync_launcher_vault_aliases(&s.service, &s.launcher).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => e.into_response(),
+    }
+}
+
+async fn sync_launcher_vault_aliases(service: &Service, launcher: &Launcher) {
+    if let Ok(secrets) = service.list_vault_secrets().await {
+        let aliases = secrets.into_iter().map(|s| s.alias).collect();
+        launcher.set_vault_aliases(aliases).await;
     }
 }
 
@@ -1871,7 +2023,124 @@ async fn run_playbook_http(
     }
 }
 
-// ---- task resume, SSE events & fleet batches (Tier 3) ----
+// ---- task resume, yield, tabs, recorded playbooks, SSE events & fleet batches ----
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct RecordPlaybookBody {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    steps: Vec<hollow_gateway::RecordedBrowserStep>,
+}
+
+async fn list_profile_tabs(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let pid = match parse_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.service.get_profile(&pid).await {
+        return e.into_response();
+    }
+    let Some(port) = s.launcher.debug_port(&pid).await else {
+        return Json(Vec::<hollow_cdp::Tab>::new()).into_response();
+    };
+    match hollow_cdp::list_tabs_on_port(port).await {
+        Ok(tabs) => Json(tabs).into_response(),
+        Err(_) => Json(Vec::<hollow_cdp::Tab>::new()).into_response(),
+    }
+}
+
+async fn record_profile_playbook(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<RecordPlaybookBody>,
+) -> Response {
+    let pid = match parse_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.service.get_profile(&pid).await {
+        return e.into_response();
+    }
+    if body.steps.is_empty() {
+        return ApiError::BadRequest("recorded steps must not be empty".into()).into_response();
+    }
+    let compiled = crate::playbooks::compile_recorded_playbook(body.name, body.steps);
+    match s.service.create_playbook(compiled).await {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn yield_task(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<YieldTaskRequest>>,
+) -> Response {
+    let tid = match parse_task_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    match s.agents.yield_task(&tid, req.reason).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => agent_error_response(&e),
+    }
+}
+
+async fn nudge_task(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<NudgeTaskRequest>,
+) -> Response {
+    let tid = match parse_task_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    match s.agents.nudge(&tid, req.message).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => agent_error_response(&e),
+    }
+}
+
+async fn stream_all_agent_events(State(s): State<AppState>) -> Response {
+    let live_views: Vec<_> = s
+        .agents
+        .list()
+        .await
+        .into_iter()
+        .filter(|t| t.state.is_live())
+        .collect();
+    let rx = s.agents.subscribe_all();
+    let mut initial = std::collections::VecDeque::new();
+    if let Ok(snap_json) = serde_json::to_string(&live_views) {
+        initial.push_back(SseEvent::default().event("active_tasks").data(snap_json));
+    }
+
+    let stream = futures_util::stream::unfold((initial, rx), |(mut pending, mut rx)| async move {
+        if let Some(ev) = pending.pop_front() {
+            return Some((Ok::<SseEvent, Infallible>(ev), (pending, rx)));
+        }
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let data = serde_json::to_string(&ev).unwrap_or_default();
+                    let sse = SseEvent::default()
+                        .id(ev.seq.to_string())
+                        .event(ev.kind)
+                        .data(data);
+                    return Some((Ok(sse), (pending, rx)));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
+}
 
 async fn resume_task(
     State(s): State<AppState>,
@@ -2035,6 +2304,176 @@ fn parse_task_id(s: &str) -> Result<TaskId, ApiError> {
         .map_err(|_| ApiError::BadRequest(format!("{s:?} is not a task id")))
 }
 
+async fn get_cloud_sync_status(State(s): State<AppState>) -> Response {
+    Json(s.cloud_sync.status().await).into_response()
+}
+
+async fn generate_cloud_sync_key(State(s): State<AppState>) -> Response {
+    Json(s.cloud_sync.generate_secret_key()).into_response()
+}
+
+async fn put_cloud_sync_config(
+    State(s): State<AppState>,
+    Json(input): Json<crate::cloud_sync::CloudSyncConfigInput>,
+) -> Response {
+    match s.cloud_sync.update_config(input).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn delete_cloud_sync_config(State(s): State<AppState>) -> Response {
+    match s.cloud_sync.disconnect().await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn push_cloud_sync(State(s): State<AppState>) -> Response {
+    match s.cloud_sync.push().await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn pull_cloud_sync(State(s): State<AppState>) -> Response {
+    match s.cloud_sync.pull().await {
+        Ok(v) => {
+            sync_launcher_vault_aliases(&s.service, &s.launcher).await;
+            Json(v).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn list_cloud_sync_leases(State(s): State<AppState>) -> Response {
+    match s.cloud_sync.list_leases().await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn release_cloud_sync_lease(
+    State(s): State<AppState>,
+    Path(profile_id): Path<String>,
+) -> Response {
+    let pid = match parse_id(&profile_id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    match s.cloud_sync.force_release_lease(&pid).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct SidepanelPresenceBody {
+    #[serde(default)]
+    open: bool,
+    #[serde(default)]
+    agent_presence: Option<hollow_core::AgentPresenceMode>,
+}
+
+async fn list_profile_trust(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let pid = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.service.get_profile(&pid).await {
+        return e.into_response();
+    }
+    match s.service.list_profile_origin_trust(&pid).await {
+        Ok(rows) => {
+            let views: Vec<serde_json::Value> = rows
+                .into_iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "profile_id": r.profile_id,
+                        "origin": r.origin,
+                        "autonomy_tier": r.trust_tier,
+                        "clean_runs": r.clean_runs,
+                        "undo_count": r.undo_or_yield_count,
+                        "yield_count": 0,
+                        "muted_triggers": r.muted_triggers,
+                        "updated_at": r.updated_at,
+                    })
+                })
+                .collect();
+            Json(views).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct ResetTrustQuery {
+    #[serde(default)]
+    origin: Option<String>,
+}
+
+async fn reset_profile_trust(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<ResetTrustQuery>,
+) -> Response {
+    let pid = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    let res = match q.origin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(orig) => {
+            s.service
+                .delete_profile_origin_trust_entry(&pid, orig)
+                .await
+        }
+        None => s.service.reset_profile_origin_trust(&pid).await,
+    };
+    match res {
+        Ok(removed) => Json(serde_json::json!({ "removed": removed })).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn post_sidepanel_presence(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<SidepanelPresenceBody>>,
+) -> Response {
+    let pid = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    let (open, next_mode) = body
+        .map(|Json(b)| (b.open, b.agent_presence))
+        .unwrap_or((false, None));
+    if let Some(mode) = next_mode {
+        if let Ok(existing) = s.service.get_profile(&pid).await {
+            let mut settings = existing.settings.clone();
+            settings.agent_presence = mode;
+            let spec = ProfileSpec {
+                name: existing.name,
+                color: None,
+                geometry: None,
+                settings: Some(settings),
+                proxy_id: None,
+                identity_id: None,
+                proxy_required: Some(existing.proxy_required),
+            };
+            let _ = s.service.update_profile(&pid, spec).await;
+        }
+    }
+    let mut payload = serde_json::json!({
+        "type": "presence",
+        "sidepanel_open": open,
+    });
+    if let Some(mode) = next_mode {
+        payload["presence"] = serde_json::Value::String(mode.as_str().to_string());
+    }
+    s.launcher.push_copilot_to_profile(&pid, &payload).await;
+    StatusCode::NO_CONTENT.into_response()
+}
+
 /// The body of `POST /profiles/{id}/launch`.
 ///
 /// One field, and it is optional, because a launch with no body is a valid
@@ -2064,9 +2503,159 @@ fn parse_id(s: &str) -> Result<ProfileId, ApiError> {
         .map_err(|_| ApiError::BadRequest(format!("{s:?} is not a profile id")))
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+struct AgentMemoryQuery {
+    #[serde(default)]
+    profile_id: Option<String>,
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default, alias = "query")]
+    q: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn get_profile_agent_mirror(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let pid = match parse_id(&id) {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    match s.agents.capture_profile_mirror(&pid).await {
+        Ok(view) => Json(view).into_response(),
+        Err(crate::agent::AgentError::NoSuchProfile) => {
+            ApiError::NotFound(format!("profile {id}")).into_response()
+        }
+        Err(e) => ApiError::BadRequest(e.to_string()).into_response(),
+    }
+}
+
+async fn get_agent_memory_bank(
+    State(s): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<AgentMemoryQuery>,
+) -> Response {
+    let pid = match q.profile_id.as_deref().filter(|v| !v.trim().is_empty()) {
+        Some(raw) => match parse_id(raw) {
+            Ok(p) => Some(p),
+            Err(e) => return e.into_response(),
+        },
+        None => None,
+    };
+    let kind = q
+        .kind
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .map(hollow_store::AgentMemoryKind::from_str_lossy);
+    match s
+        .agents
+        .memory()
+        .bank(
+            pid.as_ref(),
+            q.origin.as_deref(),
+            kind,
+            q.q.as_deref(),
+            q.limit.unwrap_or(120),
+        )
+        .await
+    {
+        Ok(bank) => Json(bank).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn create_agent_memory_http(
+    State(s): State<AppState>,
+    Json(input): Json<crate::agent_memory::CreateAgentMemoryInput>,
+) -> Response {
+    let acct = s.agents.memory().active_account_id();
+    let row = hollow_store::StoredAgentMemoryRow {
+        id: String::new(),
+        account_id: acct,
+        profile_id: input.profile_id,
+        origin: input.origin.unwrap_or_else(|| "*".into()),
+        kind: input
+            .kind
+            .unwrap_or(hollow_store::AgentMemoryKind::OperatorRule),
+        trigger_keywords: input.trigger_keywords.unwrap_or_default(),
+        title: crate::agent_memory::scrub_secrets(&input.title),
+        content: crate::agent_memory::scrub_secrets(&input.content),
+        confidence: 0.98,
+        recall_count: 0,
+        success_count: 1,
+        fail_count: 0,
+        avg_steps_to_complete: None,
+        source_task_id: None,
+        created_at: String::new(),
+        updated_at: String::new(),
+        last_recalled_at: None,
+    };
+    match s.service.upsert_agent_memory(&row).await {
+        Ok(saved) => {
+            if s.agents.memory().env_view().await.auto_cloud_sync {
+                let _ = s.agents.memory().sync_cloud().await;
+            }
+            (StatusCode::CREATED, Json(saved)).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_agent_memory_env(State(s): State<AppState>) -> Response {
+    Json(s.agents.memory().env_view().await).into_response()
+}
+
+async fn put_agent_memory_env(
+    State(s): State<AppState>,
+    Json(input): Json<crate::agent_memory::AgentMemoryEnvInput>,
+) -> Response {
+    match s.agents.memory().update_env(input).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn sync_agent_memory_cloud(State(s): State<AppState>) -> Response {
+    match s.agents.memory().sync_cloud().await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn clear_agent_memories_http(
+    State(s): State<AppState>,
+    Json(input): Json<crate::agent_memory::ClearAgentMemoryInput>,
+) -> Response {
+    let acct = s.agents.memory().active_account_id();
+    match s
+        .service
+        .clear_agent_memories(&acct, input.origin.as_deref())
+        .await
+    {
+        Ok(deleted) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn delete_agent_memory_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let acct = s.agents.memory().active_account_id();
+    match s.service.delete_agent_memory(&acct, &id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => ApiError::NotFound(format!("memory {id}")).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Path to the live loopback socket discovery file (`<data_root>/api.addr`)
+/// read by `hollow-mcp` to share one unified session & task bus when `hollow-api` is running.
+pub fn api_addr_path(data_root: &std::path::Path) -> std::path::PathBuf {
+    data_root.join("api.addr")
+}
+
 /// A running server.
 pub struct ServerHandle {
     local_addr: SocketAddr,
+    addr_file: Option<std::path::PathBuf>,
     shutdown: tokio::sync::oneshot::Sender<()>,
     ticker_shutdown: tokio::sync::watch::Sender<bool>,
     /// Held so a test can read and write through the same service the routes
@@ -2086,6 +2675,9 @@ impl ServerHandle {
     }
 
     pub async fn shutdown(self) {
+        if let Some(ref p) = self.addr_file {
+            let _ = std::fs::remove_file(p);
+        }
         let _ = self.ticker_shutdown.send(true);
         let _ = self.shutdown.send(());
     }
@@ -2116,6 +2708,9 @@ pub async fn serve(
     let listener = tokio::net::TcpListener::bind(SocketAddr::new(ip, port)).await?;
     let local_addr = listener.local_addr()?;
 
+    let addr_file = api_addr_path(data_root);
+    let _ = std::fs::write(&addr_file, local_addr.to_string());
+
     let auth = Arc::new(Auth::new(token, local_addr.port()));
     let schedules = Arc::new(crate::schedule::ScheduleCoordinator::new(
         service.clone(),
@@ -2124,27 +2719,68 @@ pub async fn serve(
     let (ticker_tx, ticker_rx) = tokio::sync::watch::channel(false);
     schedules.spawn_ticker_with_shutdown(15, ticker_rx);
     // Wire the launcher's overlay-run sender to a receiver and start draining it.
-    // `wire_overlay` creates the channel, gives the sender to the launcher (so a
-    // future bar can reach us), and hands back the receiver for `serve_overlay`
-    // to drain into the agent runner.
     let mut overlay_rx = None;
     crate::schedule::wire_overlay(&launcher, &agents, &mut overlay_rx).await;
     if let Some(rx) = overlay_rx.take() {
         crate::schedule::serve_overlay(&agents, rx);
     }
+
+    // Wire the isolated-world browser Co-Pilot (`⌘K`, `⌥Click`, `⌘⇧E`, Yield/Approve, Recorder)
+    // and Chrome Side Panel MV3 companion (`⌘⇧A` with a least-privilege scoped token).
+    sync_launcher_vault_aliases(&service, &launcher).await;
+    let (copilot_tx, copilot_rx) = tokio::sync::mpsc::unbounded_channel();
+    launcher.set_copilot_sender(copilot_tx).await;
+    agents.clone().serve_copilot_events(copilot_rx);
+
+    if let Ok(existing_tokens) = service.list_scoped_tokens().await {
+        for t in existing_tokens {
+            if t.name == "hollow-sidepanel-companion" {
+                let _ = service.revoke_scoped_token(&t.id).await;
+            }
+        }
+    }
+    if let Ok(minted) = service
+        .mint_scoped_token(ScopedTokenInput {
+            name: "hollow-sidepanel-companion".into(),
+            capabilities: crate::vault::ScopedTokenCapabilitiesInput {
+                observe: true,
+                run_tasks: true,
+                run_playbooks: true,
+                ..Default::default()
+            },
+            allowed_profiles: Vec::new(),
+            rate_limit_per_min: Some(240),
+            ttl_seconds: Some(86_400 * 7),
+        })
+        .await
+    {
+        let sp_cfg = crate::sidepanel_extension::SidepanelRuntimeConfig {
+            api_origin: format!("http://{local_addr}"),
+            bearer_token: minted.token,
+            default_profile_id: None,
+            default_profile_name: None,
+            default_presence: None,
+        };
+        let _ = crate::sidepanel_extension::write_sidepanel_extension(data_root, &sp_cfg);
+        launcher.set_sidepanel_runtime(sp_cfg).await;
+    }
+
     let app = router_with_schedules(service.clone(), auth, launcher, agents, schedules);
 
     let (tx, rx) = tokio::sync::oneshot::channel();
+    let cleanup_addr_file = addr_file.clone();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)
             .with_graceful_shutdown(async {
                 let _ = rx.await;
             })
             .await;
+        let _ = std::fs::remove_file(&cleanup_addr_file);
     });
 
     Ok(ServerHandle {
         local_addr,
+        addr_file: Some(addr_file),
         service: service.clone(),
         shutdown: tx,
         ticker_shutdown: ticker_tx,
@@ -2158,14 +2794,14 @@ pub enum ServeError {
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod launch_route_tests;
-#[cfg(test)]
-mod cookie_route_tests;
-#[cfg(test)]
 mod agent_route_tests;
 #[cfg(test)]
 mod archive_route_tests;
 #[cfg(test)]
+mod cookie_route_tests;
+#[cfg(test)]
 mod delete_profile_tests;
+#[cfg(test)]
+mod launch_route_tests;
+#[cfg(test)]
+mod tests;

@@ -1198,6 +1198,7 @@ fn cross_os_identity_footprint_passes_live_browser_and_validator_audit() {
                 host_os: "windows".to_string(),
                 headless_expected: true,
                 software_gpu_expected: false,
+                ..Default::default()
             },
         );
         assert!(
@@ -1296,6 +1297,7 @@ fn cross_os_identity_footprint_passes_live_browser_and_validator_audit() {
                 host_os: "linux".to_string(),
                 headless_expected: true,
                 software_gpu_expected: false,
+                ..Default::default()
             },
         );
         assert!(

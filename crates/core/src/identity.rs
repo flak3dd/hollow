@@ -101,13 +101,13 @@ impl ClaimedOs {
     pub fn default_user_agent(&self) -> &'static str {
         match self {
             Self::Macos => {
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
             }
             Self::Windows => {
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
             }
             Self::Linux => {
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
             }
         }
     }
@@ -306,5 +306,16 @@ mod tests {
             bad_lang.validate(),
             Err(crate::DomainError::InvalidIdentityLanguage { .. })
         ));
+    }
+
+    #[test]
+    fn default_user_agents_align_to_chrome_146() {
+        for os in [ClaimedOs::Macos, ClaimedOs::Windows, ClaimedOs::Linux] {
+            let ua = os.default_user_agent();
+            assert!(
+                ua.contains("Chrome/146.0.0.0"),
+                "expected Chrome/146.0.0.0 in {ua}"
+            );
+        }
     }
 }

@@ -151,6 +151,7 @@ fn accept_loop(
         match listener.accept() {
             Ok((conn, _peer)) => {
                 let _ = conn.set_nonblocking(false);
+                let _ = conn.set_nodelay(true);
                 let _ = conn.set_read_timeout(Some(socks5::HANDSHAKE_TIMEOUT));
                 let _ = conn.set_write_timeout(Some(socks5::HANDSHAKE_TIMEOUT));
                 live.fetch_add(1, Ordering::Relaxed);

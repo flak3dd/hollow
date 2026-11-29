@@ -75,6 +75,23 @@ pub enum LaunchError {
     Spawn(String),
 }
 
+/// Live element bounding box & pointer coordinates highlighted in the Mirrored
+/// Focus Browser Container while an autonomous agent manoeuvres a page.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct AgentFocusReticle {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub cursor_x: f64,
+    pub cursor_y: f64,
+    pub action_verb: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_id: Option<String>,
+    pub label: String,
+    pub updated_at_ms: u64,
+}
+
 /// What a successful launch produced.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct Launched {
@@ -111,6 +128,13 @@ pub fn pinned_engine_version(data_root: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Parses the major Chromium milestone (e.g. `146` from `146.0.7680.31`) pinned
+/// in `<data_root>/engines/current`, when present.
+pub fn pinned_engine_major(data_root: &Path) -> Option<u32> {
+    let ver = pinned_engine_version(data_root)?;
+    ver.split('.').next()?.trim().parse::<u32>().ok()
+}
+
 /// A browser this launcher started, plus what has to stay alive alongside it.
 struct Tracked {
     instance: RunningInstance,
@@ -123,6 +147,9 @@ struct Tracked {
     /// Which proxy (if any) was bound into Chrome's `--proxy-server` flag at
     /// launch time.
     applied_proxy_id: Option<hollow_core::ProxyId>,
+    /// Live egress geo (`ip`, `country`, `city`, `region`, `timezone`) observed
+    /// through the proxy tunnel, used for city-level IANA timezone alignment.
+    observed_egress: Option<hollow_proxy::Egress>,
     /// Held so the proxy endpoint outlives the browser, and stops when this is
     /// dropped. See the note in `hollow-proxy`: a proxy that outlives its
     /// profile is a listener that outlives it. That is also why this is
@@ -164,6 +191,49 @@ impl Drop for TransitionGuard<'_> {
     fn drop(&mut self) {
         let mut guard = self.set.lock().unwrap_or_else(|e| e.into_inner());
         guard.remove(&self.id);
+    }
+}
+
+/// Armed RAII guard ensuring that if `Launcher::launch` returns an `Err` or its
+/// future is cancelled/dropped before inserting into `self.running`, any spawned
+/// browser process is terminated, any started local proxy is stopped, and the
+/// reserved CDP debug port is released back to `Supervisor`.
+struct PendingLaunchGuard<'a> {
+    armed: bool,
+    profile_id: ProfileId,
+    port: u16,
+    supervisor: Arc<Mutex<Supervisor>>,
+    proxies: &'a ProxyManager,
+    instance: Option<RunningInstance>,
+}
+
+impl PendingLaunchGuard<'_> {
+    fn disarm(&mut self) -> Option<RunningInstance> {
+        self.armed = false;
+        self.instance.take()
+    }
+}
+
+impl Drop for PendingLaunchGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(mut instance) = self.instance.take() {
+            let _ = hollow_supervisor::terminate_instance(&mut instance, 500);
+        }
+        self.proxies.stop(self.profile_id);
+        let port = self.port;
+        if let Ok(mut sup) = self.supervisor.try_lock() {
+            sup.release_port(port);
+        } else {
+            let supervisor = self.supervisor.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    supervisor.lock().await.release_port(port);
+                });
+            }
+        }
     }
 }
 
@@ -377,12 +447,21 @@ fn cleanup_stale_singleton_lock(user_data_dir: &Path) {
 /// If the toggle is on but `proxy_country` is `None`, blank, or not in the
 /// country table, step 2 is a no-op: existing free-form timezone / languages
 /// are kept. Hollow never invents a locale from an unknown country.
+#[cfg(test)]
 pub(crate) fn post_launch_overrides_for(
     settings: &BrowserSettings,
     identity: Option<&GeoIdentity>,
     proxy_country: Option<&str>,
 ) -> PostLaunchOverrides {
     hollow_core::resolve_post_launch_overrides(settings, identity, proxy_country)
+}
+
+pub(crate) fn post_launch_overrides_for_geo(
+    settings: &BrowserSettings,
+    identity: Option<&GeoIdentity>,
+    proxy_geo: hollow_core::ProxyGeoHint<'_>,
+) -> PostLaunchOverrides {
+    hollow_core::resolve_post_launch_overrides_with_geo(settings, identity, proxy_geo)
 }
 
 /// Infers the OS token (`macos`, `windows`, `linux`, `android`, `ios`) a
@@ -420,18 +499,25 @@ async fn apply_identity_overrides(
     port: u16,
     settings: &BrowserSettings,
     identity: Option<&GeoIdentity>,
-    proxy_country: Option<&str>,
+    proxy_geo: hollow_core::ProxyGeoHint<'_>,
     tap: Option<&hollow_gateway::OverlayTap>,
+    copilot: Option<&hollow_gateway::CopilotTap>,
     attach_timeout: Duration,
 ) -> Result<Option<hollow_gateway::OverrideWatch>, String> {
-    let overrides = post_launch_overrides_for(settings, identity, proxy_country);
-    // Either half alone is a reason to watch: a profile with no overrides but
-    // a task field still needs the bar in its pages.
-    if !hollow_gateway::has_any(&overrides) && tap.is_none() {
+    let overrides = post_launch_overrides_for_geo(settings, identity, proxy_geo);
+    // Either half alone is a reason to watch: a profile with no overrides still
+    // installs the isolated-world Co-Pilot UI when `hollow-api` is active.
+    if !hollow_gateway::has_any(&overrides) && tap.is_none() && copilot.is_none() {
         return Ok(None);
     }
 
-    let target = hollow_cdp::attach_first_page(port, attach_timeout)
+    let effective_timeout = if hollow_gateway::has_any(&overrides) {
+        attach_timeout
+    } else {
+        attach_timeout.min(Duration::from_secs(4))
+    };
+
+    let target = hollow_cdp::attach_first_page(port, effective_timeout)
         .await
         .map_err(|e| format!("could not attach to the browser to apply overrides: {e}"))?;
     let client = hollow_cdp::CdpClient::connect(&target.ws_url)
@@ -445,12 +531,14 @@ async fn apply_identity_overrides(
     let apply_res = hollow_gateway::apply_overrides(&client, &overrides).await;
     // Close the validation session before `supervise` attaches its persistent
     // browser-level session. Otherwise `client` still holds Chrome's
-    // per-renderer locale/timezone override lock when `Target.setAutoAttach`
-    // fires, and dropping `client` on return reverts them.
+    // per-renderer locale/timezone/UA override lock when `Target.setAutoAttach`
+    // fires, and dropping `client` asynchronously reverts `navigator.platform`
+    // and `Intl` timezone back to host values.
     client.close().await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
     apply_res.map_err(|e| e.to_string())?;
 
-    let watch = hollow_gateway::supervise(port, &overrides, tap)
+    let watch = hollow_gateway::supervise_with_copilot(port, &overrides, tap, copilot)
         .await
         .map_err(|e| e.to_string())?;
     Ok(Some(watch))
@@ -462,7 +550,7 @@ async fn apply_identity_overrides(
 /// launch, and a launch is the only operation that needs it. The proxy manager
 /// is already internally synchronised and is cloned freely.
 pub struct Launcher {
-    supervisor: Mutex<Supervisor>,
+    supervisor: Arc<Mutex<Supervisor>>,
     proxies: ProxyManager,
     /// The running instances, kept so a stop has something to act on.
     running: Mutex<std::collections::HashMap<ProfileId, Tracked>>,
@@ -470,18 +558,41 @@ pub struct Launcher {
     in_transition: std::sync::Mutex<std::collections::HashSet<ProfileId>>,
     data_root: PathBuf,
     overlay_runs: Mutex<Option<tokio::sync::mpsc::UnboundedSender<hollow_gateway::OverlayRun>>>,
+    copilot_events:
+        Mutex<Option<tokio::sync::mpsc::UnboundedSender<hollow_gateway::CopilotEnvelope>>>,
+    sidepanel_runtime: Mutex<Option<crate::sidepanel_extension::SidepanelRuntimeConfig>>,
+    vault_aliases: Mutex<Vec<String>>,
+    recent_prompts: Mutex<Vec<String>>,
+    focus_reticles: Mutex<std::collections::HashMap<ProfileId, AgentFocusReticle>>,
 }
 
 impl Launcher {
     pub fn new(data_root: impl Into<PathBuf>) -> Self {
         Self {
-            supervisor: Mutex::new(Supervisor::new()),
+            supervisor: Arc::new(Mutex::new(Supervisor::new())),
             proxies: ProxyManager::new(),
             running: Mutex::new(std::collections::HashMap::new()),
             in_transition: std::sync::Mutex::new(std::collections::HashSet::new()),
             data_root: data_root.into(),
             overlay_runs: Mutex::new(None),
+            copilot_events: Mutex::new(None),
+            sidepanel_runtime: Mutex::new(None),
+            vault_aliases: Mutex::new(Vec::new()),
+            recent_prompts: Mutex::new(Vec::new()),
+            focus_reticles: Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    pub async fn set_focus_reticle(&self, id: ProfileId, reticle: AgentFocusReticle) {
+        self.focus_reticles.lock().await.insert(id, reticle);
+    }
+
+    pub async fn clear_focus_reticle(&self, id: &ProfileId) {
+        self.focus_reticles.lock().await.remove(id);
+    }
+
+    pub async fn get_focus_reticle(&self, id: &ProfileId) -> Option<AgentFocusReticle> {
+        self.focus_reticles.lock().await.get(id).cloned()
     }
 
     /// Kept for API compatibility; page-world agent bar injection is disabled.
@@ -490,6 +601,64 @@ impl Launcher {
         runs: tokio::sync::mpsc::UnboundedSender<hollow_gateway::OverlayRun>,
     ) {
         *self.overlay_runs.lock().await = Some(runs);
+    }
+
+    /// Wires the isolated-world Co-Pilot channel (`Page.createIsolatedWorld` +
+    /// scoped `__hollowCopilot` binding) so every launched page gets `⌘K`,
+    /// `⌥Click`, selection pills, `⌘⇧E` snip, and the demonstration recorder.
+    pub async fn set_copilot_sender(
+        &self,
+        tx: tokio::sync::mpsc::UnboundedSender<hollow_gateway::CopilotEnvelope>,
+    ) {
+        *self.copilot_events.lock().await = Some(tx);
+    }
+
+    /// Updates the list of Vault aliases surfaced as `@vault:<alias>` chips in the
+    /// isolated-world `⌘K` bar (aliases only, never secret material).
+    pub async fn set_vault_aliases(&self, aliases: Vec<String>) {
+        *self.vault_aliases.lock().await = aliases;
+    }
+
+    /// Updates recent task prompts surfaced for fuzzy recall inside `⌘K` Spotlight.
+    pub async fn set_recent_prompts(&self, prompts: Vec<String>) {
+        *self.recent_prompts.lock().await = prompts;
+    }
+
+    /// Configures the Chrome Side Panel MV3 extension (`⌘⇧A`) loaded alongside
+    /// vendored themed Chrome launches when `hollow-api` is active.
+    pub async fn set_sidepanel_runtime(
+        &self,
+        cfg: crate::sidepanel_extension::SidepanelRuntimeConfig,
+    ) {
+        *self.sidepanel_runtime.lock().await = Some(cfg);
+    }
+
+    /// Pushes a live Surface Arbiter message (e.g. `presence` or `workspace`) into
+    /// the currently focused page of a running profile.
+    pub async fn push_copilot_to_profile(&self, id: &ProfileId, message: &serde_json::Value) {
+        let Some(port) = self.debug_port(id).await else {
+            return;
+        };
+        let Ok(target) = hollow_cdp::attach_active_page(port, Duration::from_millis(800)).await
+        else {
+            return;
+        };
+        let Ok(client) = hollow_cdp::CdpClient::connect(&target.ws_url).await else {
+            return;
+        };
+        hollow_gateway::copilot::push_to_page(&client, message).await;
+        client.close().await;
+    }
+
+    async fn copilot_tap(&self, profile: &Profile) -> Option<hollow_gateway::CopilotTap> {
+        let tx = self.copilot_events.lock().await.clone()?;
+        let aliases = self.vault_aliases.lock().await.clone();
+        let recent = self.recent_prompts.lock().await.clone();
+        Some(hollow_gateway::CopilotTap::new(
+            hollow_gateway::CopilotConfig::new(profile.id, profile.name.clone(), aliases)
+                .with_presence_and_recall(profile.settings.agent_presence, recent),
+            tx,
+        ))
     }
 
     /// Page-world agent bar (`__hollowRun`) is disabled so untrusted pages and
@@ -625,7 +794,8 @@ impl Launcher {
         }
     }
 
-    /// Removes a deleted profile's on-disk user-data directory (`profiles/<id>/`).
+    /// Removes a deleted profile's on-disk user-data directory (`profiles/<id>/`),
+    /// lease file (`locks/<id>.lease`), and per-profile Side Panel directory.
     pub fn forget_profile_data(&self, id: &ProfileId) {
         let dir = self.data_root.join("profiles").join(id.to_string());
         if let Err(e) = std::fs::remove_dir_all(&dir) {
@@ -637,6 +807,11 @@ impl Launcher {
                 );
             }
         }
+        let _ = std::fs::remove_file(self.data_root.join("locks").join(format!("{id}.lease")));
+        let _ = std::fs::remove_dir_all(crate::sidepanel_extension::profile_sidepanel_dir(
+            &self.data_root,
+            id,
+        ));
     }
 
     /// Starts a profile's browser.
@@ -704,6 +879,20 @@ impl Launcher {
                     tracing::warn!(%e, "could not write the theme extension; launching unthemed")
                 }
             }
+            if let Some(mut sp_cfg) = self.sidepanel_runtime.lock().await.clone() {
+                sp_cfg.default_profile_id = Some(profile.id);
+                sp_cfg.default_profile_name = Some(profile.name.clone());
+                sp_cfg.default_presence =
+                    Some(profile.settings.agent_presence.as_str().to_string());
+                let sp_dir =
+                    crate::sidepanel_extension::profile_sidepanel_dir(&self.data_root, &profile.id);
+                match crate::sidepanel_extension::write_sidepanel_extension_at(&sp_dir, &sp_cfg) {
+                    Ok(dir) => extensions.push(dir),
+                    Err(e) => {
+                        tracing::warn!(%e, "could not write sidepanel companion extension")
+                    }
+                }
+            }
         }
 
         // Custom extensions from the profile's settings, after the theme so
@@ -742,6 +931,15 @@ impl Launcher {
             .allocate_port(9222)
             .map_err(|_| LaunchError::NoPort)?;
 
+        let mut launch_guard = PendingLaunchGuard {
+            armed: true,
+            profile_id: profile.id,
+            port,
+            supervisor: self.supervisor.clone(),
+            proxies: &self.proxies,
+            instance: None,
+        };
+
         // The profile's own settings, not a fresh default. A launch that
         // discarded these would silently ignore the timezone, locale, and user
         // agent the profile was configured with, and the profile would report
@@ -753,14 +951,41 @@ impl Launcher {
         // homepage before CDP identity overrides and staged cookies have been
         // applied. Callers invoke `open_homepage` after `apply_staged`.
         let initial_url = Some("about:blank".to_string());
+        let is_mobile = settings.user_agent.as_deref().is_some_and(|ua| {
+            let l = ua.to_ascii_lowercase();
+            l.contains("android")
+                || l.contains("iphone")
+                || l.contains("ipad")
+                || l.contains("ipod")
+                || l.contains("mobile")
+        });
+        let mut window = (profile.geometry.max_width > 0 && profile.geometry.max_height > 0)
+            .then_some((profile.geometry.max_width, profile.geometry.max_height));
+        if let (Some(sw), Some(sh)) = (
+            settings.screen_width.filter(|&w| w > 0),
+            settings.screen_height.filter(|&h| h > 0),
+        ) {
+            if is_mobile {
+                window = Some((sw, sh));
+            } else {
+                match window {
+                    Some((mw, _)) if mw < 600 || mw > sw => {
+                        window = Some((sw, sh));
+                    }
+                    None => {
+                        window = Some((sw, sh));
+                    }
+                    _ => {}
+                }
+            }
+        }
         let req = LaunchRequest {
             profile_id: profile.id,
             engine: engine.clone(),
             user_data_dir: self.user_data_dir(&profile.id),
             debug_port: port,
             initial_url,
-            window: (profile.geometry.max_width > 0 && profile.geometry.max_height > 0)
-                .then_some((profile.geometry.max_width, profile.geometry.max_height)),
+            window,
             proxy_server: proxy_arg,
             settings,
             extensions,
@@ -768,19 +993,9 @@ impl Launcher {
 
         cleanup_stale_singleton_lock(&req.user_data_dir);
 
-        let instance = match self.spawn_after_port(&req).await {
-            Ok(instance) => instance,
-            Err(e) => {
-                // The port was reserved for a process that will never exist, and
-                // the proxy is a listener with nothing to proxy for. The handle
-                // drops with this binding and takes the endpoint with it, but the
-                // port is only known to the supervisor.
-                self.supervisor.lock().await.release_port(port);
-                self.proxies.stop(profile.id);
-                return Err(e);
-            }
-        };
+        let instance = self.spawn_after_port(&req).await?;
         let _ = lease.record_running(instance.pid, port, &req.user_data_dir);
+        launch_guard.instance = Some(instance);
 
         // Overrides cannot be command-line flags - a user agent on the command
         // line is visible in the process table - so they are applied here, once
@@ -790,27 +1005,49 @@ impl Launcher {
         // task field in the browser is installed here or nowhere.
         //
         // A failure is warned about and swallowed rather than failing the
-        // launch. The browser is up and usable, the user asked for a window, and
-        // tearing it down because one CDP call did not land would be a worse
-        // outcome than a browser reporting the host's locale. It is not silent
-        // though: the profile's own validator run will report the resulting
-        // disagreement, which is the honest place for the user to see it.
-        let proxy_country = upstream.and_then(|u| u.expected_country.as_deref());
+        // launch unless `require_coherence_ready` is enabled on the profile.
+        let mut live_egress = proxy.as_ref().and_then(|h| h.egress());
+        if live_egress.is_none() && req.settings.auto_adjust_from_proxy_geo {
+            if let Some(up) = upstream.cloned() {
+                live_egress = tokio::task::spawn_blocking(move || {
+                    hollow_proxy::geo::resolve_with_timeout(&up, Duration::from_secs(4)).ok()
+                })
+                .await
+                .ok()
+                .flatten();
+            }
+        }
+        let proxy_geo = hollow_core::ProxyGeoHint {
+            country: live_egress
+                .as_ref()
+                .and_then(|e| e.country.as_deref())
+                .or_else(|| upstream.and_then(|u| u.expected_country.as_deref())),
+            timezone: live_egress.as_ref().and_then(|e| e.timezone.as_deref()),
+            region: live_egress.as_ref().and_then(|e| e.region.as_deref()),
+            city: live_egress.as_ref().and_then(|e| e.city.as_deref()),
+        };
         // The bar is built from the profile as it was launched, and is what
         // makes the launched browser's task field answer for *this* profile.
         let tap = self.overlay_tap(profile).await;
+        let copilot = self.copilot_tap(profile).await;
         let watch = match apply_identity_overrides(
             port,
             &req.settings,
             identity,
-            proxy_country,
+            proxy_geo,
             tap.as_ref(),
+            copilot.as_ref(),
             attach_timeout,
         )
         .await
         {
             Ok(w) => w,
             Err(e) => {
+                if profile.settings.require_coherence_ready {
+                    return Err(LaunchError::Spawn(format!(
+                        "identity overrides failed while require_coherence_ready is enabled: {e}"
+                    )));
+                }
                 tracing::warn!(%e, "could not apply a profile override; the browser will report the host's value");
                 None
             }
@@ -821,26 +1058,29 @@ impl Launcher {
         // profile's own extensions must not be able to make an unthemed launch
         // report itself themed — nor a failed theme write hide behind them.
         let themed = theme_written;
-        let resolved_overrides = post_launch_overrides_for(&req.settings, identity, proxy_country);
+        let resolved_overrides = post_launch_overrides_for_geo(&req.settings, identity, proxy_geo);
         let expected_os = infer_expected_os(&resolved_overrides, identity);
         let headless_expected = req.settings.headless;
-        let egress_ip = proxy
-            .as_ref()
-            .and_then(|h| h.egress())
-            .map(|e| e.ip.to_string());
-        self.running.lock().await.insert(
+        let egress_ip = live_egress.as_ref().map(|e| e.ip.clone());
+        let mut running = self.running.lock().await;
+        let instance = launch_guard
+            .disarm()
+            .expect("launch_guard holds spawned instance");
+        running.insert(
             profile.id,
             Tracked {
                 instance,
                 expected_os,
                 headless_expected,
                 applied_proxy_id: upstream.map(|u| u.id),
+                observed_egress: live_egress,
                 _proxy: proxy,
                 _watch: watch,
                 _lease: lease,
                 attach_timeout,
             },
         );
+        drop(running);
 
         Ok(Launched {
             profile_id: profile.id,
@@ -917,6 +1157,12 @@ impl Launcher {
 
     /// Re-applies post-launch overrides and refreshes the target watcher on a
     /// running profile when its settings or attached identity change.
+    pub async fn set_running_observed_egress(&self, id: &ProfileId, egress: hollow_proxy::Egress) {
+        if let Some(tracked) = self.running.lock().await.get_mut(id) {
+            tracked.observed_egress = Some(egress);
+        }
+    }
+
     pub async fn refresh_running_profile(
         &self,
         profile: &Profile,
@@ -924,7 +1170,7 @@ impl Launcher {
         identity: Option<&GeoIdentity>,
     ) {
         self.reap().await;
-        let (port, attach_timeout) = {
+        let (port, attach_timeout, cached_egress) = {
             let mut running = self.running.lock().await;
             let Some(tracked) = running.get_mut(&profile.id) else {
                 return;
@@ -932,18 +1178,32 @@ impl Launcher {
             // Drop the existing watch first so its browser-level CDP session
             // closes and releases per-renderer locale/timezone locks.
             tracked._watch = None;
-            (tracked.instance.debug_port, tracked.attach_timeout)
+            (
+                tracked.instance.debug_port,
+                tracked.attach_timeout,
+                tracked.observed_egress.clone(),
+            )
         };
         tokio::time::sleep(Duration::from_millis(40)).await;
 
-        let proxy_country = upstream.and_then(|u| u.expected_country.as_deref());
+        let proxy_geo = hollow_core::ProxyGeoHint {
+            country: cached_egress
+                .as_ref()
+                .and_then(|e| e.country.as_deref())
+                .or_else(|| upstream.and_then(|u| u.expected_country.as_deref())),
+            timezone: cached_egress.as_ref().and_then(|e| e.timezone.as_deref()),
+            region: cached_egress.as_ref().and_then(|e| e.region.as_deref()),
+            city: cached_egress.as_ref().and_then(|e| e.city.as_deref()),
+        };
         let tap = self.overlay_tap(profile).await;
+        let copilot = self.copilot_tap(profile).await;
         let watch = match apply_identity_overrides(
             port,
             &profile.settings,
             identity,
-            proxy_country,
+            proxy_geo,
             tap.as_ref(),
+            copilot.as_ref(),
             attach_timeout,
         )
         .await
@@ -960,7 +1220,7 @@ impl Launcher {
         };
 
         let resolved_overrides =
-            post_launch_overrides_for(&profile.settings, identity, proxy_country);
+            post_launch_overrides_for_geo(&profile.settings, identity, proxy_geo);
         let expected_os = infer_expected_os(&resolved_overrides, identity);
         let headless_expected = profile.settings.headless;
         if let Some(tracked) = self.running.lock().await.get_mut(&profile.id) {
@@ -985,6 +1245,22 @@ impl Launcher {
         if let Some(url) = req.settings.homepage.as_deref() {
             if let Err(e) = hollow_profile::apply_homepage_prefs(&req.user_data_dir, url) {
                 tracing::warn!(%e, "could not write homepage Preferences; relying on --homepage / initial URL");
+            }
+        } else {
+            let _ = hollow_profile::apply_homepage_prefs(&req.user_data_dir, "about:blank");
+        }
+        if let Some((w, h)) = req.window {
+            let is_mobile = req.settings.user_agent.as_deref().is_some_and(|ua| {
+                let l = ua.to_ascii_lowercase();
+                l.contains("android")
+                    || l.contains("iphone")
+                    || l.contains("ipad")
+                    || l.contains("ipod")
+                    || l.contains("mobile")
+            });
+            let outer_h = if is_mobile { h.saturating_add(86) } else { h };
+            if let Err(e) = hollow_profile::apply_window_prefs(&req.user_data_dir, w, outer_h) {
+                tracing::warn!(%e, "could not write window_placement Preferences");
             }
         }
         self.supervisor
@@ -1345,6 +1621,6 @@ impl Launcher {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
-#[cfg(test)]
 mod proxy_lifetime_tests;
+#[cfg(test)]
+pub(crate) mod tests;

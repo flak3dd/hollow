@@ -139,6 +139,80 @@ pub async fn attach_tab(port: u16, target_id: &str, timeout: Duration) -> Result
     CdpClient::connect_with_timeout(&hit.websocket_url, timeout).await
 }
 
+/// Lists open page tabs directly from Chrome's `/json/list` HTTP endpoint on `port`,
+/// marking the active/preferred tab as `focused`.
+pub async fn list_tabs_on_port(port: u16) -> Result<Vec<Tab>> {
+    let targets = list_targets(port).await?;
+    let active_id = crate::target::attach_active_page(port, Duration::from_millis(350))
+        .await
+        .ok()
+        .map(|p| p.info.id);
+    Ok(targets
+        .into_iter()
+        .filter(|t| t.is_page() && !t.websocket_url.is_empty())
+        .map(|t| {
+            let focused = active_id.as_deref() == Some(t.id.as_str());
+            Tab {
+                id: t.id,
+                url: t.url,
+                title: t.title,
+                focused,
+                background: false,
+            }
+        })
+        .collect())
+}
+
+/// Captures a bounded read-only text & interactive-element excerpt from a specific
+/// open tab (`@Tab1` / `@tab:<query>` multi-tab context chips).
+pub async fn snapshot_tab_excerpt(
+    port: u16,
+    target_id: &str,
+    max_chars: usize,
+) -> Result<(Tab, String)> {
+    let targets = list_targets(port).await?;
+    let hit = targets
+        .iter()
+        .find(|t| t.is_page() && t.id == target_id)
+        .ok_or(CdpError::NoPageTarget)?;
+    let tab = Tab {
+        id: hit.id.clone(),
+        url: hit.url.clone(),
+        title: hit.title.clone(),
+        focused: false,
+        background: false,
+    };
+    let client = attach_tab(port, target_id, Duration::from_secs(3)).await?;
+    let opts = crate::page::ObserveOptions {
+        element_limit: 40,
+        text_limit: max_chars.clamp(256, 6_000),
+        include_text: true,
+        roles: None,
+        include_hidden: false,
+        viewport_only: false,
+        scope_selector: None,
+    };
+    let res = client.observe(&opts).await;
+    if let Ok((_, ref table)) = res {
+        table.release(&client).await;
+    }
+    client.close().await;
+    let (snap, _) = res?;
+    let mut summary = format!("URL: {}\nTitle: {}\n", snap.url, snap.title);
+    if !snap.text.trim().is_empty() {
+        summary.push_str("Visible text:\n");
+        summary.push_str(snap.text.trim());
+        summary.push('\n');
+    }
+    if !snap.elements.is_empty() {
+        summary.push_str("Key controls:\n");
+        for el in snap.elements.iter().take(15) {
+            summary.push_str(&format!("- [{}] {:?}\n", el.role, el.name));
+        }
+    }
+    Ok((tab, summary))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

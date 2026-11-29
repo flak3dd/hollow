@@ -47,10 +47,13 @@ pub use page::{
     InputRealism, ObserveOptions, PageSnapshot, Ref, RefError, RefInputMeta, RefTable,
     DEFAULT_ELEMENT_LIMIT, DEFAULT_TEXT_LIMIT,
 };
-pub use tabs::{attach_tab, Tab};
-pub use target::{attach_first_page, browser_endpoint, BrowserInfo, PageTarget};
+pub use tabs::{attach_tab, list_tabs_on_port, snapshot_tab_excerpt, Tab};
+pub use target::{
+    attach_active_page, attach_first_page, browser_endpoint, preferred_page, BrowserInfo,
+    PageTarget,
+};
 pub use types::TargetInfo;
 pub use types::*;
 pub use types::{ScreenshotFormat, Viewport};
-pub use verbs::{ClickOptions, ElementBox, Extracted, TypeOptions};
+pub use verbs::{ClickOptions, ElementBox, Extracted, ScreenshotClip, TypeOptions};
 pub use wait::{WaitFor, WaitOutcome, POLL_INTERVAL};

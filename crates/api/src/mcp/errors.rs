@@ -95,4 +95,3 @@ pub(super) fn cookie_mcp_error(e: crate::cookies::CookieOpError) -> McpError {
 pub(super) fn bad_id(id: &str) -> McpError {
     ErrorData::invalid_params(format!("{id:?} is not an id"), None)
 }
-

@@ -298,6 +298,7 @@ struct ProfileDetailView: View {
                         }
                     case .agent:
                         ProfileAgentPane(model: model, profileId: profileId)
+                            .id(profileId)
                     case .browser:
                         hardwareFootprintCard(draft: draft)
                         TwoColumnRow {
@@ -380,7 +381,13 @@ struct ProfileDetailView: View {
                                 }
                             },
                             onPurgeWafTokens: { Task { await model.purgeWafTokens(profileId: profileId) } },
-                            onLoadHistory: { Task { await model.loadCoherenceHistory(profileId: profileId) } }
+                            onLoadHistory: { Task { await model.loadCoherenceHistory(profileId: profileId) } },
+                            requireCoherenceReady: draft.wrappedValue.settings.requireCoherenceReady,
+                            onToggleRequireCoherenceReady: { enabled in
+                                draft.wrappedValue.settings.requireCoherenceReady = enabled
+                                let spec = draft.wrappedValue.spec
+                                Task { _ = await model.save(profileId: profileId, spec: spec) }
+                            }
                         )
                     }
                 }
@@ -523,6 +530,18 @@ struct ProfileDetailView: View {
                     value: screenSummary,
                     detail: noiseSummary,
                     tint: s.canvasNoise ? Palette.live : Palette.textDim
+                )
+                MetricTile(
+                    icon: "sparkles",
+                    label: "Agent presence",
+                    value: s.agentPresence.label,
+                    detail: {
+                        var flags: [String] = []
+                        if s.humanizeInput { flags.append("Humanized cadence") }
+                        if s.autoPurgeWafOnEgressChange { flags.append("WAF auto-purge") }
+                        return flags.isEmpty ? s.agentPresence.subtitle : flags.joined(separator: " · ")
+                    }(),
+                    tint: Palette.accent
                 )
             }
         }
@@ -727,11 +746,11 @@ struct ProfileDetailView: View {
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
-                    Toggle("Match language & timezone to proxy country", isOn: draft.settings.autoAdjustFromProxyGeo)
+                    Toggle("Match language & exact IANA timezone to proxy geo", isOn: draft.settings.autoAdjustFromProxyGeo)
                         .toggleStyle(.switch)
                         .font(Typo.body)
                         .foregroundStyle(Palette.textDim)
-                        .help("Uses the attached proxy's expected country. Off by default. An attached Identity still wins at launch.")
+                        .help("Syncs language and exact city-level IANA timezone (e.g. Australia/Perth, America/Los_Angeles) from the proxy's live geo lookup. An attached Identity still wins at launch.")
                     Text(proxyGeoHelp(draft.wrappedValue))
                         .font(Typo.small)
                         .foregroundStyle(Palette.textFaint)
@@ -952,9 +971,21 @@ struct ProfileDetailView: View {
                         }
                         .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
 
+                        Button {
+                            randomizeMobileFootprint(draft: draft)
+                        } label: {
+                            Label("Randomize Mobile (15)", systemImage: "iphone")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.live))
+
                         if s.hasHardwareFootprint {
                             Button {
-                                draft.wrappedValue.settings.clearHardwareFootprint()
+                                var updated = draft.wrappedValue
+                                updated.settings.userAgent = nil
+                                updated.settings.clearHardwareFootprint()
+                                updated.geometry.maxWidth = 1512
+                                updated.geometry.maxHeight = 982
+                                draft.wrappedValue = updated
                             } label: {
                                 Label("Reset to Host", systemImage: "arrow.counterclockwise")
                             }
@@ -1017,8 +1048,28 @@ struct ProfileDetailView: View {
                                 }
                             )
                         ) {
-                            ForEach(HardwareFootprintPreset.all) { preset in
-                                Text("\(preset.platform) · \(preset.name)").tag(preset.id)
+                            Section("macOS (15 Apple Silicon Blueprints)") {
+                                ForEach(HardwareFootprintPreset.macosPresets) { preset in
+                                    Text("macOS · \(preset.name) (\(preset.windowWidth)×\(preset.windowHeight))").tag(preset.id)
+                                }
+                            }
+                            Divider()
+                            Section("Windows (15 Desktop & Laptop Blueprints)") {
+                                ForEach(HardwareFootprintPreset.windowsPresets) { preset in
+                                    Text("Windows · \(preset.name) (\(preset.windowWidth)×\(preset.windowHeight))").tag(preset.id)
+                                }
+                            }
+                            Divider()
+                            Section("Mobile (15 Android Devices)") {
+                                ForEach(HardwareFootprintPreset.mobilePresets) { preset in
+                                    Text("Android · \(preset.name) (\(preset.windowWidth)×\(preset.windowHeight))").tag(preset.id)
+                                }
+                            }
+                            Divider()
+                            Section("Linux") {
+                                ForEach(HardwareFootprintPreset.linuxPresets) { preset in
+                                    Text("Linux · \(preset.name) (\(preset.windowWidth)×\(preset.windowHeight))").tag(preset.id)
+                                }
                             }
                             Text("Custom").tag("__custom")
                         }
@@ -1201,6 +1252,23 @@ struct ProfileDetailView: View {
         draft.wrappedValue = updated
     }
 
+    private func randomizeMobileFootprint(draft: Binding<ProfileDraft>) {
+        let chosen = HardwareFootprintPreset.randomMobile(
+            avoidingUserAgent: draft.wrappedValue.settings.userAgent,
+            avoidingRenderer: draft.wrappedValue.settings.webglRenderer
+        )
+        var updated = draft.wrappedValue
+        // Detach any desktop-bound GeoIdentity so claimedOs cannot conflict with Android
+        updated.identityId = nil
+        updated.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
+        chosen.apply(
+            to: &updated.settings,
+            geometry: &updated.geometry,
+            enableNoise: true
+        )
+        draft.wrappedValue = updated
+    }
+
     private func webglOsMismatch(_ draft: ProfileDraft) -> (message: String, preset: HardwareFootprintPreset)? {
         guard let ua = draft.settings.userAgent?.lowercased(), !ua.isEmpty else { return nil }
         let renderer = (draft.settings.webglRenderer ?? "").lowercased()
@@ -1352,6 +1420,29 @@ struct ProfileDetailView: View {
                         .font(Typo.body)
                         .foregroundStyle(Palette.textDim)
                         .help("Uses seeded human-cadence pointer curves, typing jitter, and multi-step inertia wheel bursts during automation sessions and agent runs.")
+                    Toggle("Auto-purge stale WAF tokens on proxy IP change", isOn: draft.settings.autoPurgeWafOnEgressChange)
+                        .toggleStyle(.switch)
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.textDim)
+                        .help("Selectively clears IP-bound Cloudflare, Akamai, DataDome, and Kasada challenge cookies when observed egress IP changes, preserving login cookies.")
+
+                    Rectangle().fill(Palette.stroke).frame(height: 1)
+
+                    FieldRow(label: "Agent presence") {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Picker("Agent presence", selection: draft.settings.agentPresence) {
+                                ForEach(AgentPresenceMode.allCases, id: \.self) { mode in
+                                    Text(mode.label).tag(mode)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(maxWidth: 280)
+                            Text(draft.wrappedValue.settings.agentPresence.subtitle)
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textFaint)
+                        }
+                    }
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
@@ -1516,7 +1607,7 @@ struct ProfileDetailView: View {
     /// country on the proxy, or (after save) values left unchanged.
     private func proxyGeoHelp(_ draft: ProfileDraft) -> String {
         guard draft.settings.autoAdjustFromProxyGeo else {
-            return "When on, Save and Launch set language and timezone from the proxy's expected country. Off by default."
+            return "When on, Save, Autofix, and Launch set language and exact city-level IANA timezone (e.g. Australia/Perth, America/Los_Angeles) from the proxy's geo lookup. Off by default."
         }
         if let identityId = draft.identityId {
             guard model.identities.contains(where: { $0.id == identityId }) else {
@@ -1525,16 +1616,24 @@ struct ProfileDetailView: View {
             return "Identity is attached — its timezone and languages win at launch. Proxy-geo values still fill the free-form fields on Save for when you detach the identity."
         }
         guard let proxyId = draft.proxyId else {
-            return "No proxy attached. Attach one with an Expected country, or turn this off and set language/timezone yourself."
+            return "No proxy attached. Attach one or turn this off and set language/timezone yourself."
         }
         guard let proxy = model.proxies.first(where: { $0.id == proxyId }) else {
-            return "The configured proxy is unavailable. Check the Proxy selection before relying on its country."
+            return "The configured proxy is unavailable. Check the Proxy selection before relying on its geo."
+        }
+        if let probedTz = model.proxyTestReports[proxyId]?.egress?.timezone, !probedTz.isEmpty {
+            let loc = [model.proxyTestReports[proxyId]?.egress?.city, model.proxyTestReports[proxyId]?.egress?.country]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: ", ")
+            let locSuffix = loc.isEmpty ? "" : " (\(loc))"
+            return "On Save/Launch, timezone & language follow probed proxy exit \(probedTz)\(locSuffix)."
         }
         if let country = proxy.expectedCountry?.trimmingCharacters(in: .whitespacesAndNewlines),
            !country.isEmpty {
-            return "On Save/Launch, language and timezone follow proxy country \(country.uppercased()). Unlisted countries leave your free-form values unchanged."
+            return "On Launch, Hollow probes the proxy exit's exact city-level IANA timezone (fallback country \(country.uppercased()))."
         }
-        return "Proxy “\(proxy.name)” has no Expected country — geo unknown. Free-form language/timezone stay as set; add a country on the proxy to auto-fill."
+        return "On Launch or Coherence Autofix, Hollow probes “\(proxy.name)” through the tunnel to apply its exact city-level IANA timezone and locale."
     }
 
     /// Wraps an optional string field so the view deals in `String` and the
@@ -1861,16 +1960,16 @@ struct UserAgentPreset: Identifiable, Hashable, Sendable {
     static let all: [UserAgentPreset] = [
         UserAgentPreset(
             id: "win-chrome",
-            name: "Chrome 157 (Windows 11)",
+            name: "Chrome 146 (Windows 11)",
             platform: "Windows",
             icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             footprint: HardwareFootprintPreset(
                 id: "win-chrome",
-                name: "Chrome 157 · Intel UHD Graphics",
+                name: "Chrome 146 · Intel UHD Graphics",
                 platform: "Windows",
                 icon: "desktopcomputer",
-                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (Intel)",
@@ -1881,16 +1980,16 @@ struct UserAgentPreset: Identifiable, Hashable, Sendable {
         ),
         UserAgentPreset(
             id: "win-chrome-158",
-            name: "Chrome 158 (Windows 11)",
+            name: "Chrome 146 · Iris Xe (Windows 11)",
             platform: "Windows",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             footprint: HardwareFootprintPreset(
                 id: "win-chrome-158",
-                name: "Chrome 158 · Intel Iris Xe",
+                name: "Chrome 146 · Intel Iris Xe",
                 platform: "Windows",
                 icon: "laptopcomputer",
-                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (Intel)",
@@ -1901,16 +2000,16 @@ struct UserAgentPreset: Identifiable, Hashable, Sendable {
         ),
         UserAgentPreset(
             id: "macos-chrome",
-            name: "Chrome 157 (macOS)",
+            name: "Chrome 146 (macOS)",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             footprint: HardwareFootprintPreset(
                 id: "macos-chrome",
-                name: "Chrome 157 · Apple M1",
+                name: "Chrome 146 · Apple M1",
                 platform: "macOS",
                 icon: "laptopcomputer",
-                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (Apple)",
@@ -1921,16 +2020,16 @@ struct UserAgentPreset: Identifiable, Hashable, Sendable {
         ),
         UserAgentPreset(
             id: "macos-chrome-158",
-            name: "Chrome 158 (macOS)",
+            name: "Chrome 146 · M2 (macOS)",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             footprint: HardwareFootprintPreset(
                 id: "macos-chrome-158",
-                name: "Chrome 158 · Apple M2",
+                name: "Chrome 146 · Apple M2",
                 platform: "macOS",
                 icon: "laptopcomputer",
-                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (Apple)",
@@ -1941,16 +2040,16 @@ struct UserAgentPreset: Identifiable, Hashable, Sendable {
         ),
         UserAgentPreset(
             id: "win-edge",
-            name: "Edge 157 (Windows 11)",
+            name: "Edge 146 (Windows 11)",
             platform: "Windows",
             icon: "window.shade.closed",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36 Edg/146.0.0.0",
             footprint: HardwareFootprintPreset(
                 id: "win-edge",
-                name: "Edge 157 · Intel UHD Graphics",
+                name: "Edge 146 · Intel UHD Graphics",
                 platform: "Windows",
                 icon: "window.shade.closed",
-                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
+                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36 Edg/146.0.0.0",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (Intel)",
@@ -1961,16 +2060,16 @@ struct UserAgentPreset: Identifiable, Hashable, Sendable {
         ),
         UserAgentPreset(
             id: "linux-chrome",
-            name: "Chrome 157 (Linux)",
+            name: "Chrome 146 (Linux)",
             platform: "Linux",
             icon: "terminal",
-            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             footprint: HardwareFootprintPreset(
                 id: "linux-chrome",
-                name: "Chrome 157 · Mesa Intel UHD 620",
+                name: "Chrome 146 · Mesa Intel UHD 620",
                 platform: "Linux",
                 icon: "terminal",
-                userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+                userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (Intel)",
@@ -1981,16 +2080,16 @@ struct UserAgentPreset: Identifiable, Hashable, Sendable {
         ),
         UserAgentPreset(
             id: "android-chrome",
-            name: "Chrome 157 (Pixel 9)",
+            name: "Chrome 146 (Pixel 9)",
             platform: "Android",
             icon: "phone",
-            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
             footprint: HardwareFootprintPreset(
                 id: "android-chrome",
                 name: "Pixel 9 Mobile",
                 platform: "Android",
                 icon: "phone",
-                userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
+                userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
                 hardwareConcurrency: 8,
                 deviceMemory: 8,
                 webglVendor: "Google Inc. (ARM)",
@@ -2040,6 +2139,10 @@ struct UserAgentStudio: View {
 
     private var matchingPreset: UserAgentPreset? {
         guard let ua = userAgent, !ua.isEmpty else { return nil }
+        if let r = currentRenderer, !r.isEmpty,
+           let exact = UserAgentPreset.all.first(where: { $0.userAgent == ua && $0.footprint.webglRenderer == r }) {
+            return exact
+        }
         return UserAgentPreset.all.first { $0.userAgent == ua }
     }
 
@@ -2126,7 +2229,7 @@ struct UserAgentStudio: View {
                         ))
 
                         ForEach(UserAgentPreset.all) { preset in
-                            let isSelected = userAgent == preset.userAgent
+                            let isSelected = matchingPreset?.id == preset.id
                             Button {
                                 withAnimation(Harmonica.spring()) {
                                     if let onApplyFootprint {

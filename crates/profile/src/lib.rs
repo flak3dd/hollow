@@ -27,7 +27,7 @@ pub use archive::{
 pub use branding::{brand, bundle_of, display_name, BrandStamp, Branded, STAMP_FILE};
 pub use engine::{Engine, EngineError, EngineKind, LaunchOptions, HOST_RESOLVER_RULES};
 pub use manager::{ProfileError, ProfileManager};
-pub use prefs::apply_homepage_prefs;
+pub use prefs::{apply_homepage_prefs, apply_window_prefs};
 
 use serde::{Deserialize, Serialize};
 

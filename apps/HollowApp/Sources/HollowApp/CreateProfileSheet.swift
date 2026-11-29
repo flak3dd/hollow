@@ -20,6 +20,7 @@ struct CreateProfileSheet: View {
     @State private var proxyId: String? = nil
     @State private var identityId: String? = nil
     @State private var blueprintSelection: String = "random"
+    @State private var agentPresence: AgentPresenceMode = .whisper
     @State private var creating = false
     @State private var launchingAfterCreate = false
     @State private var creationError: String?
@@ -161,14 +162,43 @@ struct CreateProfileSheet: View {
                                         Text("Common crowd (recommended)").tag("random")
                                         Text("Host hardware (unmodified)").tag("host")
                                         Divider()
-                                        ForEach(HardwareFootprintPreset.all) { preset in
-                                            Text("\(preset.platform) · \(preset.name)").tag(preset.id)
+                                        Section("macOS (15 Apple Silicon Blueprints)") {
+                                            ForEach(HardwareFootprintPreset.macosPresets) { preset in
+                                                Text("macOS · \(preset.name) (\(preset.windowWidth)×\(preset.windowHeight))").tag(preset.id)
+                                            }
+                                        }
+                                        Divider()
+                                        Section("Windows (15 Desktop & Laptop Blueprints)") {
+                                            ForEach(HardwareFootprintPreset.windowsPresets) { preset in
+                                                Text("Windows · \(preset.name) (\(preset.windowWidth)×\(preset.windowHeight))").tag(preset.id)
+                                            }
+                                        }
+                                        Divider()
+                                        Section("Mobile (15 Android Devices)") {
+                                            ForEach(HardwareFootprintPreset.mobilePresets) { preset in
+                                                Text("Android · \(preset.name) (\(preset.windowWidth)×\(preset.windowHeight))").tag(preset.id)
+                                            }
+                                        }
+                                        Divider()
+                                        Section("Linux") {
+                                            ForEach(HardwareFootprintPreset.linuxPresets) { preset in
+                                                Text("Linux · \(preset.name) (\(preset.windowWidth)×\(preset.windowHeight))").tag(preset.id)
+                                            }
                                         }
                                     }
                                     .labelsHidden()
                                     .tint(Palette.accent)
                                 }
-                                Text("You can review and change browser settings after creating the profile.")
+                                FieldRow(label: "Presence") {
+                                    Picker("Agent presence", selection: $agentPresence) {
+                                        ForEach(AgentPresenceMode.allCases, id: \.self) { mode in
+                                            Text(mode.label).tag(mode)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .pickerStyle(.segmented)
+                                }
+                                Text(agentPresence.subtitle)
                                     .font(Typo.small)
                                     .foregroundStyle(Palette.textDim)
                             }
@@ -249,7 +279,8 @@ struct CreateProfileSheet: View {
             proxyId: proxyId,
             homepage: homepage,
             identityId: identityId,
-            hardwarePreset: resolvedBlueprint
+            hardwarePreset: resolvedBlueprint,
+            agentPresence: agentPresence
         )
         guard let created else {
             creationError = model.banner?.id != previousBannerID && model.banner?.level == .failure

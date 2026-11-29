@@ -213,6 +213,64 @@ pub struct CoherenceAuditFinding {
     pub fix_action: Option<String>,
 }
 
+/// Live browser-routed telemetry observed on `https://amiunique.org/fingerprint`
+/// inside the profile's own Chromium instance (traversing its attached proxy and
+/// post-launch overrides).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AmiUniqueSnapshot {
+    /// Whether an AmIUnique live browser check was attempted during this audit.
+    pub checked: bool,
+    /// Whether `amiunique.org` was reachable and returned fingerprint attributes.
+    pub reachable: bool,
+    /// Canonical probe URL (`https://amiunique.org/fingerprint`).
+    pub url: String,
+    /// Human-readable uniqueness or similarity headline extracted from AmIUnique.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    /// Whether AmIUnique classified the browser fingerprint as unique in its dataset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_unique: Option<bool>,
+    /// HTTP `User-Agent` header echoed by AmIUnique's backend (`myFp` / HTTP table).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_user_agent: Option<String>,
+    /// JavaScript `navigator.userAgent` observed on the AmIUnique page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub js_user_agent: Option<String>,
+    /// HTTP `Accept-Language` header echoed by AmIUnique's backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_accept_language: Option<String>,
+    /// JavaScript `navigator.languages` array observed on the AmIUnique page.
+    #[serde(default)]
+    pub js_languages: Vec<String>,
+    /// HTTP `Sec-CH-UA` Client Hints header echoed by AmIUnique, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sec_ch_ua: Option<String>,
+    /// HTTP `Sec-CH-UA-Platform` Client Hints header echoed by AmIUnique, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sec_ch_ua_platform: Option<String>,
+    /// JavaScript `navigator.platform` observed on the AmIUnique page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub js_platform: Option<String>,
+    /// JavaScript IANA timezone observed on the AmIUnique page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    /// Unmasked WebGL vendor observed on the AmIUnique page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webgl_vendor: Option<String>,
+    /// Unmasked WebGL renderer observed on the AmIUnique page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webgl_renderer: Option<String>,
+    /// Screen geometry summary (`WxH · avail WxH · 24-bit`) observed on AmIUnique.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_resolution: Option<String>,
+    /// Rare/anomalous (<0.1% similarity or contradictory) attribute notes spotted on AmIUnique.
+    #[serde(default)]
+    pub anomalies: Vec<String>,
+    /// Diagnostic reason when `checked` is true (or skipped because stopped) and `reachable` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Complete input to the pure [`evaluate_coherence`] scorer.
 #[derive(Debug, Clone, Default)]
 pub struct CoherenceInput {
@@ -224,6 +282,8 @@ pub struct CoherenceInput {
     pub geo_locale_alignment: GeoLocaleAlignment,
     /// Optional live CDP validator report (when the profile is running).
     pub live_report: Option<Report>,
+    /// Optional live `amiunique.org/fingerprint` snapshot (when probed in the profile's browser).
+    pub amiunique: Option<AmiUniqueSnapshot>,
     /// Static configuration fatal/warning counts when running offline pre-launch.
     pub static_fatal_count: usize,
     pub static_warning_count: usize,
@@ -244,8 +304,14 @@ pub struct CoherenceInput {
     /// Card-term multiplier already resolved upstream (e.g. `0.0` if a red-banded
     /// card must not be submitted at all). `None` = derive internally from the gates.
     pub card_term_override: Option<f64>,
+    /// Estimated crowd-blending similarity percentile (`0.0..=100.0`) against mainstream configurations.
+    pub crowd_similarity_pct: Option<f64>,
     /// Structured static/hygiene findings gathered before scoring.
     pub audit_findings: Vec<CoherenceAuditFinding>,
+}
+
+fn default_crowd_similarity_pct() -> f64 {
+    85.0
 }
 
 /// Complete output of the 4-Pillar, 10-Gate Multiplicative Coherence Engine.
@@ -261,10 +327,16 @@ pub struct CoherenceReport {
     /// Card-term multiplier in `0.0..=1.0` applied to the final score (1.0 when
     /// no card context). When `0.0`, the card transaction must not be submitted.
     pub card_term: f64,
+    /// Estimated crowd-blending similarity percentage (`0.0..=100.0`; <5% indicates rare outlier combo).
+    #[serde(default = "default_crowd_similarity_pct")]
+    pub crowd_similarity_pct: f64,
     pub storage: StorageForensics,
     pub workspace_collision: WorkspaceIpCollision,
     /// True when live CDP browser signals were included alongside offline checks.
     pub live_cdp_included: bool,
+    /// Live `https://amiunique.org/fingerprint` verification telemetry, when collected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amiunique: Option<AmiUniqueSnapshot>,
     /// Explicit honest framing reminder for UIs and API consumers.
     pub disclaimer: String,
     /// Structured hygiene & browser configuration findings (ordered worst-first).
@@ -331,13 +403,30 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
     };
 
     // --- Pillar L3: Browser & Hardware Integrity (0..100) ---
+    let amiunique_findings = input
+        .amiunique
+        .as_ref()
+        .map(evaluate_amiunique_findings)
+        .unwrap_or_default();
+    let amiu_fatal = amiunique_findings
+        .iter()
+        .filter(|f| f.severity == "fatal")
+        .count();
+    let amiu_warn = amiunique_findings
+        .iter()
+        .filter(|f| f.severity == "warning")
+        .count();
     let (fatal_count, warning_count, info_count) = match &input.live_report {
         Some(rep) => (
-            rep.count_at(Severity::Fatal) + input.static_fatal_count,
-            rep.count_at(Severity::Warning) + input.static_warning_count,
+            rep.count_at(Severity::Fatal) + input.static_fatal_count + amiu_fatal,
+            rep.count_at(Severity::Warning) + input.static_warning_count + amiu_warn,
             rep.count_at(Severity::Info),
         ),
-        None => (input.static_fatal_count, input.static_warning_count, 0),
+        None => (
+            input.static_fatal_count + amiu_fatal,
+            input.static_warning_count + amiu_warn,
+            0,
+        ),
     };
     let l3 = (96.0
         - (fatal_count as f64) * 35.0
@@ -693,9 +782,9 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
             multiplier: 0.35,
             status: GateStatus::Veto,
             remediation_code: "attempt_velocity_exceeded".into(),
-            summary: format!("{n} recent failed attempts; exceeds the safe cooldown threshold."),
+            summary: format!("{n} consecutive unrecovered failed attempts; exceeds safe velocity threshold."),
             remedy: Some(
-                "Abandon this card for now—repeated declines compound issuer velocity risk.".into(),
+                "Resolve the underlying launch/route failure, then run Auto-Fix Coherence (or launch cleanly) to clear the velocity cooldown.".into(),
             ),
         },
         Some(n) if n >= 1 => CoherenceGate {
@@ -704,9 +793,9 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
             multiplier: 0.70,
             status: GateStatus::Caution,
             remediation_code: "elevated_attempt_velocity".into(),
-            summary: format!("{n} recent failed attempt(s); cooldown still winding down."),
+            summary: format!("{n} unrecovered failed attempt(s); velocity cooldown dampening active."),
             remedy: Some(
-                "Wait for the cooldown window to expire before retrying this card.".into(),
+                "Launch cleanly or click Auto-Fix Coherence to clear the transient velocity cooldown flag.".into(),
             ),
         },
         Some(_) => CoherenceGate {
@@ -715,7 +804,7 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
             multiplier: 1.00,
             status: GateStatus::Pass,
             remediation_code: "ok".into(),
-            summary: "No recent failed attempts inside the cooldown window.".into(),
+            summary: "No unrecovered failed attempts inside the cooldown window.".into(),
             remedy: None,
         },
         None => CoherenceGate {
@@ -724,7 +813,7 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
             multiplier: 1.00,
             status: GateStatus::Pass,
             remediation_code: "ok".into(),
-            summary: "No card context; attempt velocity not evaluated.".into(),
+            summary: "No active velocity cooldown or unrecovered failed attempts.".into(),
             remedy: None,
         },
     };
@@ -828,14 +917,35 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
                     auto_fixable: matches!(
                         f.check.as_str(),
                         "webdriver"
+                            | "automation.webdriver"
                             | "headless_ua"
+                            | "os.headless_user_agent"
+                            | "os.headless_ua_brands"
                             | "webgl_software"
+                            | "gpu.software_renderer"
                             | "webgl_os_mismatch"
+                            | "gpu.os_renderer_mismatch"
                             | "platform_ua_mismatch"
+                            | "os.platform_ua_mismatch"
+                            | "os.client_hints_ua_mismatch"
+                            | "os.unexpected_platform"
+                            | "automation.tostring_tamper"
+                            | "browser.kernel_lag"
+                            | "browser.missing_google_chrome_brand"
+                            | "entropy.font_os_mismatch"
+                            | "entropy.webgpu_leak"
+                            | "gpu.param_model_mismatch"
+                            | "os.dpr_mismatch"
+                            | "locale.quality_weight_leak"
                     ),
                     fix_action: f.remedy.clone(),
                 });
             }
+        }
+    }
+    for af in amiunique_findings {
+        if seen_ids.insert(af.id.clone()) {
+            audit_findings.push(af);
         }
     }
 
@@ -845,6 +955,7 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
         _ => 2u8,
     });
 
+    let amiunique_live = input.amiunique.as_ref().is_some_and(|a| a.reachable);
     let auto_fixable_count = audit_findings.iter().filter(|f| f.auto_fixable).count();
     let short_report = build_short_report(
         score,
@@ -853,6 +964,7 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
         &audit_findings,
         auto_fixable_count,
         input.live_report.is_some(),
+        amiunique_live,
     );
 
     CoherenceReport {
@@ -868,15 +980,285 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
         gate_product,
         gates,
         card_term,
+        crowd_similarity_pct: round2(
+            input
+                .crowd_similarity_pct
+                .unwrap_or_else(default_crowd_similarity_pct)
+                .clamp(0.0, 100.0),
+        ),
         storage: input.storage.clone(),
         workspace_collision: input.workspace_collision.clone(),
         live_cdp_included: input.live_report.is_some(),
+        amiunique: input.amiunique.clone(),
         disclaimer:
             "Diagnostic coherence and hygiene score only—not a guarantee of anonymity or evasion."
                 .into(),
         audit_findings,
         auto_fixable_count,
         short_report,
+    }
+}
+
+/// Evaluates cross-layer HTTP-vs-JS and similarity rules against a live
+/// `amiunique.org/fingerprint` snapshot.
+pub fn evaluate_amiunique_findings(snap: &AmiUniqueSnapshot) -> Vec<CoherenceAuditFinding> {
+    if !snap.reachable {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+
+    // 1. HTTP User-Agent vs JS navigator.userAgent parity
+    if let (Some(http_ua), Some(js_ua)) = (
+        snap.http_user_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        snap.js_user_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        if http_ua != js_ua {
+            out.push(CoherenceAuditFinding {
+                id: "amiunique_ua_header_js_mismatch".into(),
+                category: "amiunique".into(),
+                severity: "fatal".into(),
+                title: "AmIUnique: HTTP User-Agent != JS navigator.userAgent".into(),
+                detail: format!(
+                    "amiunique.org received HTTP User-Agent '{http_ua}' while JS reported '{js_ua}'."
+                ),
+                auto_fixable: true,
+                fix_action: Some(
+                    "Re-align User-Agent across Network + Emulation overrides and refresh live browser tabs."
+                        .into(),
+                ),
+            });
+        }
+    }
+
+    // 2. Sec-CH-UA-Platform vs JS navigator.platform / UA OS parity
+    let ua_ref = snap
+        .js_user_agent
+        .as_deref()
+        .or(snap.http_user_agent.as_deref());
+    let ua_os = ua_ref.and_then(amiunique_ua_os);
+    if let (Some(ch_plat), Some(expected_os)) = (
+        snap.sec_ch_ua_platform
+            .as_deref()
+            .map(|s| s.trim().trim_matches('"'))
+            .filter(|s| !s.is_empty()),
+        ua_os,
+    ) {
+        if let Some(ch_os) = amiunique_platform_os(ch_plat) {
+            if ch_os != expected_os {
+                out.push(CoherenceAuditFinding {
+                    id: "amiunique_client_hints_mismatch".into(),
+                    category: "amiunique".into(),
+                    severity: "fatal".into(),
+                    title: "AmIUnique: Sec-CH-UA-Platform contradicts User-Agent OS".into(),
+                    detail: format!(
+                        "amiunique.org observed Sec-CH-UA-Platform='{ch_plat}' ({ch_os}) while User-Agent claims '{expected_os}'."
+                    ),
+                    auto_fixable: true,
+                    fix_action: Some(
+                        "Apply a coherent OS User-Agent blueprint with matching Client Hints metadata."
+                            .into(),
+                    ),
+                });
+            }
+        }
+    }
+    if let (Some(js_plat), Some(expected_os)) = (
+        snap.js_platform
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        ua_os,
+    ) {
+        if let Some(p_os) = amiunique_platform_os(js_plat) {
+            if p_os != expected_os {
+                out.push(CoherenceAuditFinding {
+                    id: "amiunique_js_platform_mismatch".into(),
+                    category: "amiunique".into(),
+                    severity: "fatal".into(),
+                    title: "AmIUnique: navigator.platform contradicts User-Agent OS".into(),
+                    detail: format!(
+                        "amiunique.org observed navigator.platform='{js_plat}' ({p_os}) while User-Agent claims '{expected_os}'."
+                    ),
+                    auto_fixable: true,
+                    fix_action: Some(
+                        "Align User-Agent and navigator.platform to a coherent OS blueprint.".into(),
+                    ),
+                });
+            }
+        }
+    }
+
+    // 3. HTTP Accept-Language base-tag parity & navigator.languages `;q=` leak check
+    if let Some(accept) = snap
+        .http_accept_language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if accept_language_missing_base_tag(accept) {
+            out.push(CoherenceAuditFinding {
+                id: "amiunique_accept_language_anomaly".into(),
+                category: "amiunique".into(),
+                severity: "warning".into(),
+                title: "AmIUnique: Accept-Language missing base language tag (0.00% similarity risk)"
+                    .into(),
+                detail: format!(
+                    "amiunique.org observed Content-Language '{accept}' with a regional BCP-47 tag missing its base language (e.g. 'en' after 'en-US')."
+                ),
+                auto_fixable: true,
+                fix_action: Some(
+                    "Normalize Accept-Language to include base language tags with standard Chromium quality weights."
+                        .into(),
+                ),
+            });
+        }
+    }
+    if snap.js_languages.iter().any(|l| l.contains(";q=")) {
+        out.push(CoherenceAuditFinding {
+            id: "amiunique_js_languages_quality_leak".into(),
+            category: "amiunique".into(),
+            severity: "fatal".into(),
+            title: "AmIUnique: HTTP quality weights (;q=) leaked into navigator.languages".into(),
+            detail: format!(
+                "amiunique.org observed navigator.languages={:?}, exposing raw HTTP quality weights.",
+                snap.js_languages
+            ),
+            auto_fixable: true,
+            fix_action: Some(
+                "Normalize Accept-Language and refresh browser overrides so navigator.languages exposes clean BCP-47 tags."
+                    .into(),
+            ),
+        });
+    }
+
+    // 4. WebGL renderer software or OS contradiction observed on AmIUnique
+    if let Some(renderer) = snap
+        .webgl_renderer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let r_lower = renderer.to_ascii_lowercase();
+        if r_lower.contains("swiftshader")
+            || r_lower.contains("llvmpipe")
+            || r_lower.contains("basic render")
+        {
+            out.push(CoherenceAuditFinding {
+                id: "amiunique_software_webgl".into(),
+                category: "amiunique".into(),
+                severity: "fatal".into(),
+                title: "AmIUnique: Software WebGL renderer exposed".into(),
+                detail: format!("amiunique.org observed software WebGL renderer '{renderer}'."),
+                auto_fixable: true,
+                fix_action: Some(
+                    "Apply a hardware ANGLE WebGL vendor/renderer matching the profile OS.".into(),
+                ),
+            });
+        } else if let Some(expected_os) = ua_os {
+            let looks_apple = r_lower.contains("apple") || r_lower.contains("metal");
+            let looks_d3d = r_lower.contains("direct3d") || r_lower.contains("d3d11");
+            let mismatch = match expected_os {
+                "windows" => looks_apple,
+                "macos" | "ios" => looks_d3d,
+                "linux" | "android" => looks_apple || looks_d3d,
+                _ => false,
+            };
+            if mismatch {
+                out.push(CoherenceAuditFinding {
+                    id: "amiunique_webgl_os_mismatch".into(),
+                    category: "amiunique".into(),
+                    severity: "fatal".into(),
+                    title: "AmIUnique: WebGL GPU contradicts claimed User-Agent OS".into(),
+                    detail: format!(
+                        "amiunique.org observed WebGL renderer '{renderer}' on claimed OS '{expected_os}'."
+                    ),
+                    auto_fixable: true,
+                    fix_action: Some(
+                        "Align WebGL vendor and renderer to a coherent GPU for the claimed OS."
+                            .into(),
+                    ),
+                });
+            }
+        }
+    }
+
+    // 5. Explicit anomalies surfaced from AmIUnique's similarity table
+    for (idx, note) in snap.anomalies.iter().take(4).enumerate() {
+        out.push(CoherenceAuditFinding {
+            id: format!("amiunique_anomaly_{idx}"),
+            category: "amiunique".into(),
+            severity: "warning".into(),
+            title: "AmIUnique similarity anomaly".into(),
+            detail: note.clone(),
+            auto_fixable: true,
+            fix_action: Some(
+                "Run Coherence Autofix to normalize browser headers, locale, hardware, and entropy seed."
+                    .into(),
+            ),
+        });
+    }
+
+    out
+}
+
+/// Returns true when an `Accept-Language` header contains a regional tag such as
+/// `en-US` or `de-DE` without also listing its base language (`en`, `de`), which
+/// real Chrome always includes and AmIUnique flags as `<0.01%` similarity.
+pub fn accept_language_missing_base_tag(header: &str) -> bool {
+    let tags: Vec<String> = header
+        .split(',')
+        .filter_map(|part| {
+            let tag = part.split(';').next()?.trim();
+            (!tag.is_empty()).then(|| tag.to_ascii_lowercase())
+        })
+        .collect();
+    for tag in &tags {
+        if let Some((base, region)) = tag.split_once('-') {
+            if !base.is_empty() && !region.is_empty() && !tags.iter().any(|other| other == base) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn amiunique_ua_os(ua: &str) -> Option<&'static str> {
+    let lower = ua.to_ascii_lowercase();
+    if lower.contains("iphone") || lower.contains("ipad") || lower.contains("ipod") {
+        Some("ios")
+    } else if lower.contains("android") {
+        Some("android")
+    } else if lower.contains("windows") {
+        Some("windows")
+    } else if lower.contains("macintosh") || lower.contains("mac os x") {
+        Some("macos")
+    } else if lower.contains("linux") || lower.contains("x11") {
+        Some("linux")
+    } else {
+        None
+    }
+}
+
+fn amiunique_platform_os(plat: &str) -> Option<&'static str> {
+    let lower = plat.to_ascii_lowercase();
+    if lower.contains("iphone") || lower.contains("ipad") || lower.contains("ios") {
+        Some("ios")
+    } else if lower.contains("android") || lower.contains("armv8") {
+        Some("android")
+    } else if lower.contains("win") {
+        Some("windows")
+    } else if lower.contains("mac") {
+        Some("macos")
+    } else if lower.contains("linux") {
+        Some("linux")
+    } else {
+        None
     }
 }
 
@@ -887,16 +1269,18 @@ fn build_short_report(
     findings: &[CoherenceAuditFinding],
     auto_fixable_count: usize,
     live_cdp: bool,
+    amiunique_live: bool,
 ) -> String {
     let band_label = match band {
         CoherenceBand::Ready => "READY",
         CoherenceBand::Caution => "CAUTION",
         CoherenceBand::Veto => "VETO",
     };
-    let mode = if live_cdp {
-        "Live CDP + Offline"
-    } else {
-        "Offline Pre-Launch"
+    let mode = match (live_cdp, amiunique_live) {
+        (true, true) => "Live CDP + AmIUnique.org",
+        (false, true) => "AmIUnique.org + Offline",
+        (true, false) => "Live CDP + Offline",
+        (false, false) => "Offline Pre-Launch",
     };
     let veto_gates = gates
         .iter()
@@ -1398,5 +1782,99 @@ mod tests {
         );
         assert_eq!(waf_clearance_vendor("session_id"), None);
         assert_eq!(waf_clearance_vendor("auth_token"), None);
+    }
+
+    #[test]
+    fn amiunique_snapshot_flags_cross_layer_mismatches_as_autofixable_and_passes_when_coherent() {
+        let broken = AmiUniqueSnapshot {
+            checked: true,
+            reachable: true,
+            url: "https://amiunique.org/fingerprint".into(),
+            verdict: Some("Unique".into()),
+            is_unique: Some(true),
+            http_user_agent: Some(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+                    .into(),
+            ),
+            js_user_agent: Some(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+                    .into(),
+            ),
+            http_accept_language: Some("de-DE,en-US;q=0.9".into()),
+            js_languages: vec!["de-DE".into(), "en-US;q=0.9".into()],
+            sec_ch_ua_platform: Some("\"macOS\"".into()),
+            js_platform: Some("MacIntel".into()),
+            webgl_vendor: Some("Google Inc. (Apple)".into()),
+            webgl_renderer: Some(
+                "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)".into(),
+            ),
+            ..Default::default()
+        };
+
+        let report = evaluate_coherence(&CoherenceInput {
+            has_proxy: true,
+            proxy_required: true,
+            observed_egress_ip: Some("185.220.101.42".into()),
+            storage: aged_storage(),
+            amiunique: Some(broken),
+            ..Default::default()
+        });
+        assert_eq!(report.band, CoherenceBand::Veto);
+        assert!(report.auto_fixable_count >= 4);
+        assert!(report
+            .audit_findings
+            .iter()
+            .any(|f| f.id == "amiunique_ua_header_js_mismatch" && f.auto_fixable));
+        assert!(report
+            .audit_findings
+            .iter()
+            .any(|f| f.id == "amiunique_client_hints_mismatch" && f.auto_fixable));
+        assert!(report
+            .audit_findings
+            .iter()
+            .any(|f| f.id == "amiunique_accept_language_anomaly" && f.auto_fixable));
+        assert!(report
+            .audit_findings
+            .iter()
+            .any(|f| f.id == "amiunique_webgl_os_mismatch" && f.auto_fixable));
+        assert!(report.short_report.contains("AmIUnique.org"));
+
+        let coherent = AmiUniqueSnapshot {
+            checked: true,
+            reachable: true,
+            url: "https://amiunique.org/fingerprint".into(),
+            verdict: Some("Consistent with desktop macOS Chrome".into()),
+            is_unique: Some(false),
+            http_user_agent: Some(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+                    .into(),
+            ),
+            js_user_agent: Some(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+                    .into(),
+            ),
+            http_accept_language: Some("en-US,en;q=0.9".into()),
+            js_languages: vec!["en-US".into(), "en".into()],
+            sec_ch_ua_platform: Some("\"macOS\"".into()),
+            js_platform: Some("MacIntel".into()),
+            timezone: Some("America/New_York".into()),
+            webgl_vendor: Some("Google Inc. (Apple)".into()),
+            webgl_renderer: Some(
+                "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)".into(),
+            ),
+            screen_resolution: Some("1512×982 · 24-bit".into()),
+            ..Default::default()
+        };
+        let clean_report = evaluate_coherence(&CoherenceInput {
+            has_proxy: true,
+            proxy_required: true,
+            observed_egress_ip: Some("185.220.101.42".into()),
+            storage: aged_storage(),
+            amiunique: Some(coherent),
+            ..Default::default()
+        });
+        assert_eq!(clean_report.band, CoherenceBand::Ready);
+        assert_eq!(clean_report.auto_fixable_count, 0);
+        assert!(clean_report.short_report.contains("AmIUnique.org"));
     }
 }

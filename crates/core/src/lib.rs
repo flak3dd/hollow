@@ -10,11 +10,16 @@ pub mod proxy;
 pub mod skin;
 
 pub use browser::{
-    resolve_post_launch_overrides, BrowserSettings, GeolocationOverride, PostLaunchOverrides,
+    resolve_post_launch_overrides, resolve_post_launch_overrides_with_geo, AgentPresenceMode,
+    BrowserSettings, GeolocationOverride, PostLaunchOverrides,
 };
 pub use browser_theme::{theme_manifest, Rgb, ThemeColors};
 pub use cookie::{Cookie, CookieFormat, CookieParse, SameSite};
-pub use geo_locale::{apply_proxy_geo_to_settings, locale_for_country, CountryLocale};
+pub use geo_locale::{
+    apply_proxy_geo_hint_to_settings, apply_proxy_geo_to_settings,
+    infer_iana_timezone_from_city_region, is_valid_iana_timezone, locale_for_country,
+    resolve_proxy_geo_locale, CountryLocale, ProxyGeoHint,
+};
 pub use identity::{ClaimedOs, GeoIdentity, IdentityId};
 pub use profile::{
     Profile, ProfileId, ProfileLifecycleState, ProfileSummary, WindowColor, WindowGeometry,

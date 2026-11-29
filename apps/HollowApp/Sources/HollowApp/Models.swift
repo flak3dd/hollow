@@ -183,6 +183,28 @@ struct WindowGeometry: Codable, Hashable, Sendable {
 
 // MARK: - Browser settings
 
+enum AgentPresenceMode: String, Codable, Hashable, CaseIterable, Sendable {
+    case whisper
+    case coPilot = "co_pilot"
+    case cockpit
+
+    var label: String {
+        switch self {
+        case .whisper: "Whisper"
+        case .coPilot: "Co-Pilot"
+        case .cockpit: "Cockpit"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .whisper: "0 px at rest · summon via ⌘K or ⌃Space only"
+        case .coPilot: "Focused ✦ fill · Tab ghost-diffs · calm 15m sentinels"
+        case .cockpit: "Persistent ⌘⇧A Side Panel · in-page capsule evicted"
+        }
+    }
+}
+
 struct BrowserSettings: Codable, Hashable, Sendable {
     var headless: Bool
     var userAgent: String?
@@ -197,6 +219,8 @@ struct BrowserSettings: Codable, Hashable, Sendable {
     var hideAutomation: Bool
     var autoPurgeWafOnEgressChange: Bool
     var humanizeInput: Bool
+    var agentPresence: AgentPresenceMode
+    var requireCoherenceReady: Bool
     var hardwareConcurrency: Int?
     var deviceMemory: Int?
     var webglVendor: String?
@@ -260,7 +284,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case headless, userAgent, acceptLanguages, timezone, homepage
         case autoAdjustFromProxyGeo, hideAutomation
-        case autoPurgeWafOnEgressChange, humanizeInput
+        case autoPurgeWafOnEgressChange, humanizeInput, agentPresence, requireCoherenceReady
         case hardwareConcurrency, deviceMemory, webglVendor, webglRenderer
         case canvasNoise, audioNoise, clientRectsNoise, mediaDevicesSpoof, noiseSeed
         case screenWidth, screenHeight
@@ -277,6 +301,8 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         hideAutomation: Bool,
         autoPurgeWafOnEgressChange: Bool = false,
         humanizeInput: Bool = false,
+        agentPresence: AgentPresenceMode = .whisper,
+        requireCoherenceReady: Bool = false,
         hardwareConcurrency: Int? = nil,
         deviceMemory: Int? = nil,
         webglVendor: String? = nil,
@@ -300,6 +326,8 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         self.hideAutomation = hideAutomation
         self.autoPurgeWafOnEgressChange = autoPurgeWafOnEgressChange
         self.humanizeInput = humanizeInput
+        self.agentPresence = agentPresence
+        self.requireCoherenceReady = requireCoherenceReady
         self.hardwareConcurrency = hardwareConcurrency
         self.deviceMemory = deviceMemory
         self.webglVendor = webglVendor
@@ -328,6 +356,8 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         hideAutomation = try c.decodeIfPresent(Bool.self, forKey: .hideAutomation) ?? false
         autoPurgeWafOnEgressChange = try c.decodeIfPresent(Bool.self, forKey: .autoPurgeWafOnEgressChange) ?? false
         humanizeInput = try c.decodeIfPresent(Bool.self, forKey: .humanizeInput) ?? false
+        agentPresence = try c.decodeIfPresent(AgentPresenceMode.self, forKey: .agentPresence) ?? .whisper
+        requireCoherenceReady = try c.decodeIfPresent(Bool.self, forKey: .requireCoherenceReady) ?? false
         hardwareConcurrency = try c.decodeIfPresent(Int.self, forKey: .hardwareConcurrency)
         deviceMemory = try c.decodeIfPresent(Int.self, forKey: .deviceMemory)
         webglVendor = try c.decodeIfPresent(String.self, forKey: .webglVendor)
@@ -356,6 +386,8 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         try c.encode(hideAutomation, forKey: .hideAutomation)
         try c.encode(autoPurgeWafOnEgressChange, forKey: .autoPurgeWafOnEgressChange)
         try c.encode(humanizeInput, forKey: .humanizeInput)
+        try c.encode(agentPresence, forKey: .agentPresence)
+        try c.encode(requireCoherenceReady, forKey: .requireCoherenceReady)
         try c.encodeIfPresent(hardwareConcurrency, forKey: .hardwareConcurrency)
         try c.encodeIfPresent(deviceMemory, forKey: .deviceMemory)
         try c.encodeIfPresent(webglVendor, forKey: .webglVendor)
@@ -414,6 +446,17 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         }
         geometry.maxWidth = windowWidth
         geometry.maxHeight = windowHeight
+        if (geometry.minWidth ?? 0) > windowWidth || (geometry.minHeight ?? 0) > windowHeight {
+            geometry.minWidth = nil
+            geometry.minHeight = nil
+        }
+    }
+
+    func apply(
+        to draft: inout ProfileDraft,
+        enableNoise: Bool = true
+    ) {
+        apply(to: &draft.settings, geometry: &draft.geometry, enableNoise: enableNoise)
     }
 
     static func defaultFor(claimedOs: ClaimedOs) -> HardwareFootprintPreset {
@@ -429,15 +472,18 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         UInt64(UInt32.random(in: 0x1000_0000...0xFFFF_FFFE))
     }
 
-    /// Selects a high-frequency, crowd-blending desktop fingerprint for the
-    /// requested OS (preferring the host OS when `claimedOs` is `nil` so WebGL
-    /// rendering parameters, GPU data, and system fonts stay natively aligned),
-    /// avoiding the currently active UA/GPU pair so consecutive clicks rotate.
+    /// Selects a high-frequency, crowd-blending footprint for the requested OS
+    /// (staying within the 15-device Android mobile pool when the active UA is
+    /// already Android and no desktop `claimedOs` is pinned), avoiding the
+    /// currently active UA/GPU pair so consecutive clicks rotate.
     static func randomCommon(
         for claimedOs: ClaimedOs? = nil,
         avoidingUserAgent currentUA: String? = nil,
         avoidingRenderer currentRenderer: String? = nil
     ) -> HardwareFootprintPreset {
+        if claimedOs == nil, let ua = currentUA?.lowercased(), ua.contains("android") {
+            return randomMobile(avoidingUserAgent: currentUA, avoidingRenderer: currentRenderer)
+        }
         let candidates: [HardwareFootprintPreset] = switch claimedOs {
         case .macos:
             commonPool.filter { $0.platform == "macOS" }
@@ -459,6 +505,45 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         return pool.randomElement() ?? all[0]
     }
 
+    /// All 15 mobile device footprints (`platform == "Android"`).
+    static var mobilePresets: [HardwareFootprintPreset] {
+        presets(for: "Android")
+    }
+
+    /// All 15 macOS device blueprints (`platform == "macOS"`).
+    static var macosPresets: [HardwareFootprintPreset] {
+        presets(for: "macOS")
+    }
+
+    /// All 15 Windows device blueprints (`platform == "Windows"`).
+    static var windowsPresets: [HardwareFootprintPreset] {
+        presets(for: "Windows")
+    }
+
+    /// All Linux device blueprints (`platform == "Linux"`).
+    static var linuxPresets: [HardwareFootprintPreset] {
+        presets(for: "Linux")
+    }
+
+    /// All desktop device blueprints (`macOS`, `Windows`, `Linux`).
+    static var desktopPresets: [HardwareFootprintPreset] {
+        all.filter { $0.platform.caseInsensitiveCompare("Android") != .orderedSame }
+    }
+
+    /// Picks a random mobile footprint from the 15-device Android catalogue,
+    /// avoiding the currently selected UA/renderer so consecutive clicks rotate.
+    static func randomMobile(
+        avoidingUserAgent currentUA: String? = nil,
+        avoidingRenderer currentRenderer: String? = nil
+    ) -> HardwareFootprintPreset {
+        let candidates = mobilePresets
+        let filtered = candidates.filter {
+            $0.userAgent != currentUA || $0.webglRenderer != currentRenderer
+        }
+        let pool = filtered.isEmpty ? candidates : filtered
+        return pool.randomElement() ?? candidates[0]
+    }
+
     /// Short one-line hardware summary for tooltips and blueprint pickers.
     var summary: String {
         "\(hardwareConcurrency) cores · \(deviceMemory) GB · \(windowWidth)×\(windowHeight)"
@@ -476,13 +561,13 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
     }
 
     static let all: [HardwareFootprintPreset] = [
-        // MARK: macOS
+        // MARK: macOS (15 Apple Silicon Blueprints)
         HardwareFootprintPreset(
             id: "macos-m3-pro",
-            name: "MacBook Apple M1/M3",
+            name: "MacBook Air 13\" M1",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -492,23 +577,36 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "macos-m2-air",
-            name: "MacBook Air M2",
+            name: "MacBook Air 13\" M2",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
             webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
-            windowWidth: 1440,
-            windowHeight: 900
+            windowWidth: 1470,
+            windowHeight: 956
+        ),
+        HardwareFootprintPreset(
+            id: "macos-m2-air-15",
+            name: "MacBook Air 15\" M2",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+            windowWidth: 1710,
+            windowHeight: 1107
         ),
         HardwareFootprintPreset(
             id: "macos-m3-air",
             name: "MacBook Air 13\" M3",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -517,11 +615,102 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowHeight: 956
         ),
         HardwareFootprintPreset(
+            id: "macos-m3-air-15",
+            name: "MacBook Air 15\" M3",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+            windowWidth: 1710,
+            windowHeight: 1107
+        ),
+        HardwareFootprintPreset(
+            id: "macos-m1-pro-14",
+            name: "MacBook Pro 14\" M1 Pro",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 10,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)",
+            windowWidth: 1512,
+            windowHeight: 982
+        ),
+        HardwareFootprintPreset(
+            id: "macos-m1-max-16",
+            name: "MacBook Pro 16\" M1 Max",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 10,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max, Unspecified Version)",
+            windowWidth: 1728,
+            windowHeight: 1117
+        ),
+        HardwareFootprintPreset(
+            id: "macos-m2-pro-14",
+            name: "MacBook Pro 14\" M2 Pro",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 10,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)",
+            windowWidth: 1512,
+            windowHeight: 982
+        ),
+        HardwareFootprintPreset(
+            id: "macos-m2-max-16",
+            name: "MacBook Pro 16\" M2 Max",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 12,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Max, Unspecified Version)",
+            windowWidth: 1728,
+            windowHeight: 1117
+        ),
+        HardwareFootprintPreset(
+            id: "macos-m3-pro-14",
+            name: "MacBook Pro 14\" M3 Pro",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 12,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)",
+            windowWidth: 1512,
+            windowHeight: 982
+        ),
+        HardwareFootprintPreset(
+            id: "macos-m3-max-16",
+            name: "MacBook Pro 16\" M3 Max",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 14,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Max, Unspecified Version)",
+            windowWidth: 1728,
+            windowHeight: 1117
+        ),
+        HardwareFootprintPreset(
             id: "macos-m4-pro",
             name: "MacBook Pro 14\" M4",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 10,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -530,11 +719,37 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowHeight: 982
         ),
         HardwareFootprintPreset(
+            id: "macos-m4-pro-16",
+            name: "MacBook Pro 16\" M4 Pro",
+            platform: "macOS",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 14,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)",
+            windowWidth: 1728,
+            windowHeight: 1117
+        ),
+        HardwareFootprintPreset(
+            id: "macos-mini-m4",
+            name: "Mac mini M4 (FHD)",
+            platform: "macOS",
+            icon: "desktopcomputer",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 10,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Apple)",
+            webglRenderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
             id: "macos-studio-m2",
             name: "Mac Studio M2 Max",
             platform: "macOS",
             icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 12,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -543,13 +758,13 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowHeight: 1440
         ),
 
-        // MARK: Windows
+        // MARK: Windows (15 NVIDIA / Intel / AMD Blueprints)
         HardwareFootprintPreset(
             id: "win11-rtx3060",
             name: "RTX 3060 Desktop",
             platform: "Windows",
             icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (NVIDIA)",
@@ -562,7 +777,7 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             name: "Intel UHD / Iris Xe Laptop",
             platform: "Windows",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -571,15 +786,93 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowHeight: 1080
         ),
         HardwareFootprintPreset(
-            id: "win11-rtx4070",
-            name: "RTX 4070 Workstation",
+            id: "win11-iris-xe-1536",
+            name: "Intel Iris Xe Laptop (125% Scale)",
+            platform: "Windows",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Intel)",
+            webglRenderer: "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1536,
+            windowHeight: 864
+        ),
+        HardwareFootprintPreset(
+            id: "win11-uhd-620",
+            name: "ThinkPad · Intel UHD 620",
+            platform: "Windows",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Intel)",
+            webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics 620 (0x00005917) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "win11-uhd-770",
+            name: "Core i7 Office · Intel UHD 770",
             platform: "Windows",
             icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 12,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Intel)",
+            webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics 770 (0x00004680) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "win11-arc-graphics",
+            name: "Core Ultra · Intel Arc Graphics",
+            platform: "Windows",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 16,
             deviceMemory: 8,
+            webglVendor: "Google Inc. (Intel)",
+            webglRenderer: "ANGLE (Intel, Intel(R) Arc(TM) Graphics (0x00007D55) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1200
+        ),
+        HardwareFootprintPreset(
+            id: "win11-gtx-1650",
+            name: "GTX 1650 Mainstream Desktop",
+            platform: "Windows",
+            icon: "desktopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
             webglVendor: "Google Inc. (NVIDIA)",
-            webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 (0x00002786) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 (0x00001F82) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "win11-rtx-3050-laptop",
+            name: "RTX 3050 Creator Laptop",
+            platform: "Windows",
+            icon: "laptopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (NVIDIA)",
+            webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 3050 Laptop GPU (0x000025A2) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "win11-rtx-3070-qhd",
+            name: "RTX 3070 Desktop (QHD)",
+            platform: "Windows",
+            icon: "desktopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 12,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (NVIDIA)",
+            webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 (0x00002484) Direct3D11 vs_5_0 ps_5_0, D3D11)",
             windowWidth: 2560,
             windowHeight: 1440
         ),
@@ -588,7 +881,7 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             name: "RTX 4060 Gaming Laptop",
             platform: "Windows",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 12,
             deviceMemory: 8,
             webglVendor: "Google Inc. (NVIDIA)",
@@ -597,11 +890,50 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowHeight: 1080
         ),
         HardwareFootprintPreset(
+            id: "win11-rtx-4060-desktop",
+            name: "RTX 4060 Desktop",
+            platform: "Windows",
+            icon: "desktopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 12,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (NVIDIA)",
+            webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 1920,
+            windowHeight: 1080
+        ),
+        HardwareFootprintPreset(
+            id: "win11-rtx4070",
+            name: "RTX 4070 Workstation (QHD)",
+            platform: "Windows",
+            icon: "desktopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 16,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (NVIDIA)",
+            webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 (0x00002786) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 2560,
+            windowHeight: 1440
+        ),
+        HardwareFootprintPreset(
+            id: "win11-rtx-4080-4k",
+            name: "RTX 4080 Enthusiast (4K)",
+            platform: "Windows",
+            icon: "desktopcomputer",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            hardwareConcurrency: 16,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (NVIDIA)",
+            webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4080 (0x00002704) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            windowWidth: 3840,
+            windowHeight: 2160
+        ),
+        HardwareFootprintPreset(
             id: "win11-radeon-780m",
             name: "Ryzen Radeon 780M Laptop",
             platform: "Windows",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (AMD)",
@@ -611,10 +943,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "win11-edge-iris-xe",
-            name: "Edge 157 · Intel Iris Xe",
+            name: "Edge · Intel Iris Xe Business",
             platform: "Windows",
             icon: "window.shade.closed",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36 Edg/146.0.0.0",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -629,7 +961,7 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             name: "Radeon RX 6700 XT",
             platform: "Linux",
             icon: "terminal",
-            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (AMD)",
@@ -642,7 +974,7 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             name: "Ubuntu · Mesa Intel Iris Xe",
             platform: "Linux",
             icon: "terminal",
-            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -655,7 +987,7 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             name: "Fedora · NVIDIA RTX 3070",
             platform: "Linux",
             icon: "terminal",
-            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 12,
             deviceMemory: 8,
             webglVendor: "Google Inc. (NVIDIA Corporation)",
@@ -664,13 +996,13 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowHeight: 1440
         ),
 
-        // MARK: Mobile
+        // MARK: Mobile (15 Crowd-Blending Android Device Blueprints)
         HardwareFootprintPreset(
             id: "android-pixel9",
             name: "Pixel 9 Mobile",
             platform: "Android",
-            icon: "phone",
-            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (ARM)",
@@ -679,11 +1011,63 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowHeight: 915
         ),
         HardwareFootprintPreset(
+            id: "android-pixel9-pro",
+            name: "Pixel 9 Pro",
+            platform: "Android",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (ARM)",
+            webglRenderer: "ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)",
+            windowWidth: 427,
+            windowHeight: 952
+        ),
+        HardwareFootprintPreset(
+            id: "android-pixel9-pro-xl",
+            name: "Pixel 9 Pro XL",
+            platform: "Android",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro XL) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (ARM)",
+            webglRenderer: "ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)",
+            windowWidth: 448,
+            windowHeight: 998
+        ),
+        HardwareFootprintPreset(
+            id: "android-pixel8-pro",
+            name: "Pixel 8 Pro",
+            platform: "Android",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (ARM)",
+            webglRenderer: "ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)",
+            windowWidth: 412,
+            windowHeight: 915
+        ),
+        HardwareFootprintPreset(
+            id: "android-pixel8a",
+            name: "Pixel 8a",
+            platform: "Android",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 8a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (ARM)",
+            webglRenderer: "ANGLE (ARM, Mali-G715 MC7, OpenGL ES 3.2)",
+            windowWidth: 412,
+            windowHeight: 892
+        ),
+        HardwareFootprintPreset(
             id: "android-galaxy-s24",
             name: "Galaxy S24 Ultra",
             platform: "Android",
-            icon: "phone",
-            userAgent: "Mozilla/5.0 (Linux; Android 15; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Qualcomm)",
@@ -691,21 +1075,138 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
             windowWidth: 384,
             windowHeight: 832
         ),
+        HardwareFootprintPreset(
+            id: "android-galaxy-s24-plus",
+            name: "Galaxy S24+ (Snapdragon)",
+            platform: "Android",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; SM-S926U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Qualcomm)",
+            webglRenderer: "ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)",
+            windowWidth: 384,
+            windowHeight: 832
+        ),
+        HardwareFootprintPreset(
+            id: "android-galaxy-s24-exynos",
+            name: "Galaxy S24 (Exynos Xclipse)",
+            platform: "Android",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Samsung Electronics Co., Ltd.)",
+            webglRenderer: "ANGLE (Samsung Electronics Co., Ltd., Samsung Xclipse 940, OpenGL ES 3.2)",
+            windowWidth: 360,
+            windowHeight: 780
+        ),
+        HardwareFootprintPreset(
+            id: "android-galaxy-s23-ultra",
+            name: "Galaxy S23 Ultra",
+            platform: "Android",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Qualcomm)",
+            webglRenderer: "ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)",
+            windowWidth: 384,
+            windowHeight: 824
+        ),
+        HardwareFootprintPreset(
+            id: "android-galaxy-s23",
+            name: "Galaxy S23",
+            platform: "Android",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Qualcomm)",
+            webglRenderer: "ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)",
+            windowWidth: 360,
+            windowHeight: 780
+        ),
+        HardwareFootprintPreset(
+            id: "android-galaxy-a55",
+            name: "Galaxy A55 5G",
+            platform: "Android",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 14; SM-A556E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Samsung Electronics Co., Ltd.)",
+            webglRenderer: "ANGLE (Samsung Electronics Co., Ltd., Samsung Xclipse 530, OpenGL ES 3.2)",
+            windowWidth: 384,
+            windowHeight: 854
+        ),
+        HardwareFootprintPreset(
+            id: "android-galaxy-a54",
+            name: "Galaxy A54 5G",
+            platform: "Android",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 14; SM-A546B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (ARM)",
+            webglRenderer: "ANGLE (ARM, Mali-G68 MC4, OpenGL ES 3.2)",
+            windowWidth: 384,
+            windowHeight: 854
+        ),
+        HardwareFootprintPreset(
+            id: "android-galaxy-zfold6",
+            name: "Galaxy Z Fold6 (Cover)",
+            platform: "Android",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; SM-F956B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Qualcomm)",
+            webglRenderer: "ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)",
+            windowWidth: 368,
+            windowHeight: 884
+        ),
+        HardwareFootprintPreset(
+            id: "android-oneplus-12",
+            name: "OnePlus 12",
+            platform: "Android",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 15; CPH2581) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Qualcomm)",
+            webglRenderer: "ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)",
+            windowWidth: 360,
+            windowHeight: 800
+        ),
+        HardwareFootprintPreset(
+            id: "android-xiaomi-14",
+            name: "Xiaomi 14",
+            platform: "Android",
+            icon: "iphone",
+            userAgent: "Mozilla/5.0 (Linux; Android 14; 23127PN0CG) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+            webglVendor: "Google Inc. (Qualcomm)",
+            webglRenderer: "ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)",
+            windowWidth: 393,
+            windowHeight: 873
+        ),
     ]
 
     /// Extended catalogue of high-frequency, crowd-blending desktop fingerprints
     /// used by User-Agent and Blueprint randomisation. Every entry pairs a
-    /// current stable Chromium release (Chrome 157 & 158 / Edge 157 & 158) with
+    /// current stable Chromium release (Chrome 146 / Edge 146) with
     /// Chromium's 8 GB `deviceMemory` cap, 8 logical CPU cores, and top-share
     /// GPU/resolution pairs.
     static let commonPool: [HardwareFootprintPreset] = [
         // Windows (14 crowd entries)
         HardwareFootprintPreset(
             id: "common-win-chrome157-uhd",
-            name: "Chrome 157 · Intel UHD Graphics",
+            name: "Chrome 146 · Intel UHD Graphics",
             platform: "Windows",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -715,10 +1216,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-win-chrome157-irisxe",
-            name: "Chrome 157 · Intel Iris Xe",
+            name: "Chrome 146 · Intel Iris Xe",
             platform: "Windows",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -728,10 +1229,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-win-chrome158-uhd",
-            name: "Chrome 158 · Intel UHD Graphics",
+            name: "Chrome 146 · Intel UHD Graphics",
             platform: "Windows",
             icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -741,10 +1242,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-win-chrome158-irisxe",
-            name: "Chrome 158 · Intel Iris Xe",
+            name: "Chrome 146 · Intel Iris Xe",
             platform: "Windows",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -754,10 +1255,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-win-chrome157-uhd620",
-            name: "Chrome 157 · Intel UHD 620",
+            name: "Chrome 146 · Intel UHD 620",
             platform: "Windows",
             icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -767,10 +1268,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-win-chrome158-uhd770",
-            name: "Chrome 158 · Intel UHD 770",
+            name: "Chrome 146 · Intel UHD 770",
             platform: "Windows",
             icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -780,10 +1281,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-win-chrome157-rtx3060",
-            name: "Chrome 157 · NVIDIA RTX 3060",
+            name: "Chrome 146 · NVIDIA RTX 3060",
             platform: "Windows",
             icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (NVIDIA)",
@@ -793,10 +1294,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-win-chrome158-rtx3060",
-            name: "Chrome 158 · NVIDIA RTX 3060",
+            name: "Chrome 146 · NVIDIA RTX 3060",
             platform: "Windows",
             icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (NVIDIA)",
@@ -806,10 +1307,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-win-chrome157-rtx4060",
-            name: "Chrome 157 · NVIDIA RTX 4060",
+            name: "Chrome 146 · NVIDIA RTX 4060",
             platform: "Windows",
             icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (NVIDIA)",
@@ -819,10 +1320,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-win-chrome158-gtx1650",
-            name: "Chrome 158 · NVIDIA GTX 1650",
+            name: "Chrome 146 · NVIDIA GTX 1650",
             platform: "Windows",
             icon: "desktopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (NVIDIA)",
@@ -832,10 +1333,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-win-chrome157-radeon-vega",
-            name: "Chrome 157 · AMD Radeon Graphics",
+            name: "Chrome 146 · AMD Radeon Graphics",
             platform: "Windows",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (AMD)",
@@ -845,10 +1346,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-win-chrome158-radeon-780m",
-            name: "Chrome 158 · AMD Radeon 780M",
+            name: "Chrome 146 · AMD Radeon 780M",
             platform: "Windows",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (AMD)",
@@ -858,10 +1359,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-win-edge157-uhd",
-            name: "Edge 157 · Intel UHD Graphics",
+            name: "Edge 146 · Intel UHD Graphics",
             platform: "Windows",
             icon: "window.shade.closed",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36 Edg/146.0.0.0",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -871,10 +1372,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-win-edge158-irisxe",
-            name: "Edge 158 · Intel Iris Xe",
+            name: "Edge 146 · Intel Iris Xe",
             platform: "Windows",
             icon: "window.shade.closed",
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36 Edg/146.0.0.0",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -886,10 +1387,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         // macOS (10 crowd entries — Apple M1/M2/M3/M4 & native logical displays)
         HardwareFootprintPreset(
             id: "common-mac-chrome157-m1",
-            name: "Chrome 157 · Apple M1",
+            name: "Chrome 146 · Apple M1",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -899,10 +1400,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-mac-chrome158-m1",
-            name: "Chrome 158 · Apple M1",
+            name: "Chrome 146 · Apple M1",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -912,10 +1413,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-mac-chrome157-m1pro",
-            name: "Chrome 157 · Apple M1 Pro",
+            name: "Chrome 146 · Apple M1 Pro",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -925,10 +1426,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-mac-chrome157-m2",
-            name: "Chrome 157 · Apple M2",
+            name: "Chrome 146 · Apple M2",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -938,10 +1439,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-mac-chrome158-m2",
-            name: "Chrome 158 · Apple M2",
+            name: "Chrome 146 · Apple M2",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -951,10 +1452,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-mac-chrome158-m2pro",
-            name: "Chrome 158 · Apple M2 Pro",
+            name: "Chrome 146 · Apple M2 Pro",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -964,10 +1465,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-mac-chrome157-m3",
-            name: "Chrome 157 · Apple M3",
+            name: "Chrome 146 · Apple M3",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -977,10 +1478,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-mac-chrome158-m3",
-            name: "Chrome 158 · Apple M3",
+            name: "Chrome 146 · Apple M3",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -990,10 +1491,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-mac-chrome157-m4",
-            name: "Chrome 157 · Apple M4",
+            name: "Chrome 146 · Apple M4",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -1003,10 +1504,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-mac-chrome158-m4",
-            name: "Chrome 158 · Apple M4",
+            name: "Chrome 146 · Apple M4",
             platform: "macOS",
             icon: "laptopcomputer",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Apple)",
@@ -1018,10 +1519,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         // Linux (6 crowd entries — Mesa Intel / AMD Radeon / NVIDIA)
         HardwareFootprintPreset(
             id: "common-linux-chrome157-uhd620",
-            name: "Chrome 157 · Mesa Intel UHD 620",
+            name: "Chrome 146 · Mesa Intel UHD 620",
             platform: "Linux",
             icon: "terminal",
-            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -1031,10 +1532,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-linux-chrome158-irisxe",
-            name: "Chrome 158 · Mesa Intel Iris Xe",
+            name: "Chrome 146 · Mesa Intel Iris Xe",
             platform: "Linux",
             icon: "terminal",
-            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -1044,10 +1545,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-linux-chrome157-rpl",
-            name: "Chrome 157 · Mesa Intel Graphics (RPL-P)",
+            name: "Chrome 146 · Mesa Intel Graphics (RPL-P)",
             platform: "Linux",
             icon: "terminal",
-            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (Intel)",
@@ -1057,10 +1558,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-linux-chrome158-radeon",
-            name: "Chrome 158 · AMD Radeon RX 6700 XT",
+            name: "Chrome 146 · AMD Radeon RX 6700 XT",
             platform: "Linux",
             icon: "terminal",
-            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (AMD)",
@@ -1070,10 +1571,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-linux-chrome157-radeon6600",
-            name: "Chrome 157 · AMD Radeon RX 6600",
+            name: "Chrome 146 · AMD Radeon RX 6600",
             platform: "Linux",
             icon: "terminal",
-            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (AMD)",
@@ -1083,10 +1584,10 @@ struct HardwareFootprintPreset: Identifiable, Hashable, Sendable {
         ),
         HardwareFootprintPreset(
             id: "common-linux-chrome158-rtx3060",
-            name: "Chrome 158 · NVIDIA RTX 3060",
+            name: "Chrome 146 · NVIDIA RTX 3060",
             platform: "Linux",
             icon: "terminal",
-            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
             hardwareConcurrency: 8,
             deviceMemory: 8,
             webglVendor: "Google Inc. (NVIDIA Corporation)",
@@ -1224,6 +1725,8 @@ struct ProxyEgress: Codable, Hashable, Sendable {
     let ip: String
     let country: String?
     let city: String?
+    var region: String? = nil
+    var timezone: String? = nil
     let asn: String?
     var ipClass: String? = nil
     var wire: ProxyWireTelemetry? = nil
@@ -1303,6 +1806,16 @@ struct FingerprintSnapshot: Codable, Hashable, Sendable {
     var languages: [String]?
     var plugins: [String]?
     var pluginsLength: Int?
+    var webgpuVendor: String?
+    var webgpuArchitecture: String?
+    var webglMaxTextureSize: Int?
+    var devicePixelRatio: Double?
+    var detectedOsFonts: [String]?
+    var connectionEffectiveType: String?
+    var connectionRtt: Int?
+    var pdfViewerEnabled: Bool?
+    var h264Supported: Bool?
+    var webrtcHostIpLeak: Bool?
 
     var effectivePluginsCount: Int? {
         plugins?.count ?? pluginsLength
@@ -1625,6 +2138,355 @@ struct ResumeTaskBody: Codable, Sendable {
     var operatorNote: String?
 }
 
+/// Payload for `POST /tasks/{id}/yield` (Zero-Friction Co-Pilot Shared Control).
+struct YieldTaskBody: Codable, Sendable {
+    var reason: String?
+}
+
+/// Payload for `POST /tasks/{id}/nudge` (`#12` Mid-Run Note Injection).
+struct NudgeTaskBody: Codable, Sendable {
+    let message: String
+}
+
+/// Incremental SSE event payload streamed over `GET /agent/events` and `GET /tasks/{id}/events`.
+struct AgentSSEEventModel: Codable, Sendable {
+    let seq: Int
+    let taskId: String
+    let kind: String
+    let state: String
+    var stepIndex: Int? = nil
+    var detail: String? = nil
+    let timestamp: String
+}
+
+/// Per-step token accounting reported by OpenAI-compatible providers (`#6`).
+struct StepTokenUsageModel: Codable, Hashable, Sendable {
+    let promptTokens: Int
+    let completionTokens: Int
+    let totalTokens: Int
+}
+
+/// Task-level aggregated token usage and estimated USD spend (`#6`).
+struct TaskUsageViewModel: Codable, Hashable, Sendable {
+    var promptTokens: Int = 0
+    var completionTokens: Int = 0
+    var totalTokens: Int = 0
+    var estimatedCostUsd: Double = 0.0
+}
+
+/// Open browser tab summary from `GET /profiles/{id}/tabs` (`@Tab` context chips).
+struct ProfileTabView: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let url: String
+    let title: String
+    let focused: Bool
+    let background: Bool
+}
+
+/// Secret-free Vault metadata from `GET /vault/secrets` (`@vault:<alias>` chips & Vault studio).
+struct VaultSecretChipView: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let alias: String
+    let primaryOrigin: String
+    var allowedOrigins: [String]? = nil
+    var profileId: String? = nil
+    var allowNonPasswordInput: Bool? = nil
+    var hasUsername: Bool? = nil
+    var hasPassword: Bool? = nil
+    var hasTotp: Bool? = nil
+    var hasToken: Bool? = nil
+    let handles: [String]
+    var updatedAt: String? = nil
+}
+
+/// Payload for creating or updating an encrypted Vault secret (`POST / PUT /vault/secrets`).
+struct VaultSecretInputModel: Codable, Sendable {
+    var alias: String
+    var primaryOrigin: String
+    var allowedOrigins: [String] = []
+    var profileId: String? = nil
+    var allowNonPasswordInput: Bool = false
+    var username: String? = nil
+    var password: String? = nil
+    var totpSecret: String? = nil
+    var apiToken: String? = nil
+}
+
+/// Typed `{{param.x}}` slot on a Hybrid Playbook.
+struct PlaybookParameterModel: Codable, Hashable, Sendable {
+    let name: String
+    var description: String = ""
+    var required: Bool = false
+    var defaultValue: String? = nil
+}
+
+/// Quarantined role-constrained selector self-heal awaiting operator promotion (`Decision A4`).
+struct PendingHealModel: Codable, Identifiable, Hashable, Sendable {
+    var id: String { healId }
+    let healId: String
+    let stepIndex: Int
+    let originalLocator: String
+    let proposedLocator: String
+    let matchedRole: String
+    let matchedName: String
+    let observedUrl: String
+    let createdAt: String
+}
+
+/// One step in a saved or demonstration-recorded Hybrid Playbook.
+struct PlaybookStepModel: Codable, Hashable, Sendable {
+    let step: String
+    var url: String? = nil
+    var locator: String? = nil
+    var value: String? = nil
+    var key: String? = nil
+    var option: String? = nil
+    var kind: String? = nil
+    var expression: String? = nil
+    var outputKey: String? = nil
+    var goal: String? = nil
+
+    var summaryLabel: String {
+        switch step {
+        case "navigate": "navigate \(url ?? "")"
+        case "click": "click \(locator ?? "")"
+        case "fill": "fill \(locator ?? "") ← \(value ?? "")"
+        case "press": "press \(key ?? "")"
+        case "select": "select \(option ?? "") on \(locator ?? "")"
+        case "wait": "wait \(kind ?? "")"
+        case "extract": "extract → \(outputKey ?? "")"
+        case "export_cookies": "export_cookies → \(outputKey ?? "")"
+        case "agent_step": "agent_step: \(goal ?? "")"
+        default: step
+        }
+    }
+}
+
+/// Saved or demonstration-recorded Hybrid Playbook (`GET /playbooks`).
+struct PlaybookSummaryView: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let description: String
+    let version: Int
+    var parameters: [PlaybookParameterModel]? = nil
+    var steps: [PlaybookStepModel]? = nil
+    var onLocatorMiss: String? = nil
+    var pendingHeals: [PendingHealModel]? = nil
+}
+
+/// Request body for `POST /profiles/{id}/playbooks/{pid}/run`.
+struct RunPlaybookBody: Codable, Sendable {
+    var params: [String: String] = [:]
+    var closureTier: String = "auto"
+    var stopBrowserOnComplete: Bool = false
+}
+
+/// Request body for `POST /playbooks/{id}/promote-heals`.
+struct PromoteHealsBody: Codable, Sendable {
+    var healIds: [String] = []
+}
+
+/// Declarative external completion proof sent on `AgentTaskSpec`.
+struct ProofSpecInputModel: Codable, Hashable, Sendable {
+    var type: String
+    var pattern: String? = nil
+    var substring: String? = nil
+    var selector: String? = nil
+    var name: String? = nil
+
+    var summaryLabel: String {
+        switch type {
+        case "url_matches": "URL matches \(pattern ?? "")"
+        case "title_contains": "Title contains “\(substring ?? "")”"
+        case "page_text_contains": "Page contains “\(substring ?? "")”"
+        case "page_text_excludes": "Page excludes “\(substring ?? "")”"
+        case "selector_present": "Selector present \(selector ?? "")"
+        case "selector_absent": "Selector absent \(selector ?? "")"
+        case "cookie_present": "Cookie \(name ?? "")"
+        default: type
+        }
+    }
+}
+
+/// Multi-profile Fleet Batch models (`GET / POST /batches`).
+struct BatchPartitionModel: Codable, Hashable, Sendable {
+    let profileId: String
+    let state: String
+    let taskId: String?
+    let expectedEgressIp: String?
+    let error: String?
+}
+
+struct BatchViewModel: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let state: String
+    let concurrency: Int
+    let partitions: [BatchPartitionModel]
+    let succeededCount: Int
+    let failedCount: Int
+    let createdAt: String
+    let updatedAt: String
+
+    var isLive: Bool { state == "queued" || state == "running" }
+}
+
+struct BatchWorkloadInputModel: Codable, Sendable {
+    var kind: String
+    var playbookId: String? = nil
+    var params: [String: String]? = nil
+    var spec: AgentTaskSpec? = nil
+}
+
+struct BatchSpecInputModel: Codable, Sendable {
+    var name: String
+    var profileIds: [String]
+    var workload: BatchWorkloadInputModel
+    var concurrency: Int? = nil
+    var enforceUniqueEgressIp: Bool = false
+    var stopBrowserOnComplete: Bool = true
+    var staggerMs: Int = 250
+}
+
+/// Recurring automation schedule models (`GET / POST /agent/schedules`).
+struct ScheduleSpecModel: Codable, Hashable, Sendable {
+    var id: String? = nil
+    var name: String
+    var profileId: String
+    var task: String
+    var cronish: String? = nil
+    var repeatWindowSecs: Int? = nil
+    var jitterSecs: Int? = nil
+}
+
+struct ScheduleViewModel: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let profileId: String
+    let active: Bool
+    let spec: ScheduleSpecModel
+    let createdAt: String
+    let updatedAt: String
+
+    var cadenceLabel: String {
+        if let c = spec.cronish, !c.isEmpty { return "cron: \(c)" }
+        if let s = spec.repeatWindowSecs { return "every \(s)s" }
+        return "scheduled"
+    }
+}
+
+/// Live runner concurrency, session budget & cumulative token/spend telemetry (`GET /agent/budget`).
+struct AgentBudgetModel: Codable, Equatable, Sendable {
+    let activeTasks: Int
+    let maxConcurrentTasks: Int
+    let openSessions: Int
+    let maxConcurrentSessions: Int
+    let batchConcurrency: Int
+    let batchConcurrencyMax: Int
+    var totalPromptTokens: Int? = nil
+    var totalCompletionTokens: Int? = nil
+    var totalTokens: Int? = nil
+    var estimatedCostUsd: Double? = nil
+    var completedTasks: Int? = nil
+    var failedTasks: Int? = nil
+}
+
+/// Least-privilege scoped automation token models (`GET / POST /auth/tokens`).
+struct ScopedTokenCapabilitiesModel: Codable, Hashable, Sendable {
+    var observe: Bool = true
+    var sessionAct: Bool = true
+    var runTasks: Bool = true
+    var runPlaybooks: Bool = true
+    var runBatches: Bool = false
+    var manageProfiles: Bool = false
+    var deleteProfiles: Bool = false
+    var manageProxies: Bool = false
+    var manageCookies: Bool = true
+    var manageVault: Bool = false
+    var fingerprint: Bool = true
+    var appearance: Bool = false
+}
+
+struct ScopedTokenInputModel: Codable, Sendable {
+    var name: String
+    var allowedProfiles: [String] = []
+    var capabilities: ScopedTokenCapabilitiesModel = ScopedTokenCapabilitiesModel()
+    var rateLimitPerMin: Int? = 120
+    var ttlSeconds: Int? = 86400 * 30
+}
+
+struct ScopedTokenViewModel: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let tokenPrefix: String
+    let allowedProfiles: [String]
+    let capabilities: ScopedTokenCapabilitiesModel
+    let rateLimitPerMin: Int
+    let expiresAt: String?
+    let createdAt: String
+    let lastUsedAt: String?
+}
+
+struct MintedScopedTokenModel: Codable, Sendable {
+    let token: String
+    let record: ScopedTokenViewModel
+}
+
+/// Result summary from `POST /profiles/{id}/playbooks/{pid}/run`.
+struct PlaybookRunResponseView: Codable, Sendable {
+    let playbookId: String
+    let passed: Bool
+    let error: String?
+}
+
+/// Typed task workspace milestone (`Decision::UpdateWorkspace`).
+struct WorkspaceMilestoneModel: Codable, Hashable, Sendable {
+    let label: String
+    let done: Bool
+}
+
+/// Provenance-verified extracted fact in a typed task workspace.
+struct WorkspaceEntityModel: Codable, Hashable, Sendable {
+    let key: String
+    let value: String
+    let sourceUrl: String
+    let rawQuote: String
+    let verified: Bool
+}
+
+/// Persisted typed task workspace surfaced in the single Capsule & HollowApp.
+struct TaskWorkspaceModel: Codable, Hashable, Sendable {
+    let taskId: String
+    let profileId: String
+    let goal: String
+    let milestones: [WorkspaceMilestoneModel]
+    let entities: [WorkspaceEntityModel]
+    let updatedAt: String
+
+    var doneCount: Int { milestones.filter(\.done).count }
+}
+
+/// Per-profile, per-origin learned autonomy record (`GET /profiles/{id}/trust`).
+struct OriginTrustModel: Codable, Identifiable, Hashable, Sendable {
+    var id: String { origin }
+    let profileId: String
+    let origin: String
+    let autonomyTier: String
+    let cleanRuns: Int
+    let undoCount: Int
+    let yieldCount: Int
+    let mutedTriggers: [String]
+    let updatedAt: String
+
+    var tierLabel: String {
+        switch autonomyTier {
+        case "auto_reversible": "AUTO + ⌘Z"
+        case "stage": "STAGE"
+        default: "CONFIRM"
+        }
+    }
+}
+
 /// A task the agent runs on a profile's browser.
 struct AgentTaskSpec: Codable, Sendable {
     var task: String
@@ -1633,6 +2495,13 @@ struct AgentTaskSpec: Codable, Sendable {
     var credentials: [SiteCredentialModel]
     var idempotencyKey: String? = nil
     var closureTier: String? = nil
+    var inputRealism: String? = nil
+    var proofs: [ProofSpecInputModel]? = nil
+    var requireActionApproval: Bool = false
+    var targetTabId: String? = nil
+    var selectedText: String? = nil
+    var scopeSelector: String? = nil
+    var pinnedLocator: String? = nil
 }
 
 /// One task, as the server returns it.
@@ -1646,6 +2515,10 @@ struct AgentTaskView: Codable, Identifiable, Sendable {
     let error: String?
     let humanGate: HumanGateModel?
     let proofResults: [ProofResultModel]?
+    var workspace: TaskWorkspaceModel? = nil
+    var failureKind: String? = nil
+    var usage: TaskUsageViewModel? = nil
+    var recalledMemories: [String]? = nil
     let createdAt: String
     let updatedAt: String
 
@@ -1660,6 +2533,22 @@ struct AgentTaskView: Codable, Identifiable, Sendable {
     var isAwaitingHuman: Bool { state == "awaiting_human" }
     var isDone: Bool { state == "done" }
     var isFailed: Bool { state == "failed" || state == "cancelled" || state == "detached" }
+
+    var failureKindLabel: String? {
+        switch failureKind {
+        case "provider_error": "PROVIDER ERROR"
+        case "model_refused": "MODEL DECLINED"
+        case "budget_exhausted": "STEP LIMIT"
+        case "proof_failed": "PROOF FAILED"
+        case "browser_error": "BROWSER ERROR"
+        case "gate_timeout": "GATE EXPIRED"
+        default: failureKind?.replacingOccurrences(of: "_", with: " ").uppercased()
+        }
+    }
+
+    var totalDurationMs: Int {
+        steps.compactMap(\.durationMs).reduce(0, +)
+    }
 
     var summary: String {
         if let gate = humanGate, isAwaitingHuman {
@@ -1677,17 +2566,83 @@ struct AgentStep: Codable, Sendable {
     let index: Int
     let action: AgentAction
     let outcome: String
+    var durationMs: Int? = nil
+    var usage: StepTokenUsageModel? = nil
+    var screenshotDataUrl: String? = nil
+}
+
+struct StagedFieldPreviewModel: Codable, Hashable, Sendable {
+    let reference: String
+    let label: String?
+    let value: String
 }
 
 struct AgentAction: Codable, Sendable {
     let action: String
-    let reference: String?
-    let value: String?
-    let url: String?
-    let expression: String?
-    let result: String?
-    let reason: String?
-    let thought: String?
+    var reference: String? = nil
+    var value: String? = nil
+    var url: String? = nil
+    var expression: String? = nil
+    var result: String? = nil
+    var reason: String? = nil
+    var thought: String? = nil
+    var key: String? = nil
+    var option: String? = nil
+    var dx: Double? = nil
+    var dy: Double? = nil
+    var edge: String? = nil
+    var kind: String? = nil
+    var timeoutMs: Int? = nil
+    var targetId: String? = nil
+    var files: [String]? = nil
+    var accept: Bool? = nil
+    var format: String? = nil
+    var fields: [StagedFieldPreviewModel]? = nil
+    var milestones: [WorkspaceMilestoneModel]? = nil
+    var playbookId: String? = nil
+    var params: [String: String]? = nil
+
+    var targetSummary: String? {
+        switch action {
+        case "navigate": return url
+        case "click", "toggle", "hover": return reference
+        case "fill":
+            if let r = reference { return "\(r) ← \(value ?? "")" }
+            return value
+        case "stage_fills":
+            return "\(fields?.count ?? 0) field diff(s)"
+        case "press":
+            if let r = reference { return "\(key ?? "") on \(r)" }
+            return key
+        case "select":
+            if let r = reference { return "\(option ?? "") on \(r)" }
+            return option
+        case "scroll":
+            if let e = edge { return "to \(e)" }
+            if let dy { return "dy \(Int(dy))" }
+            return reference
+        case "wait":
+            return kind
+        case "switch_tab", "close_tab":
+            return targetId
+        case "new_tab":
+            return url ?? "about:blank"
+        case "upload_file":
+            return "\(files?.count ?? 0) file(s) → \(reference ?? "")"
+        case "handle_dialog":
+            return "accept=\(accept ?? true)"
+        case "update_workspace":
+            return "\(milestones?.count ?? 0) milestone(s)"
+        case "invoke_playbook":
+            return playbookId
+        case "extract":
+            return expression
+        case "request_human":
+            return kind
+        default:
+            return nil
+        }
+    }
 }
 
 struct LocalEndpointView: Codable, Identifiable, Hashable, Sendable {
@@ -1696,14 +2651,26 @@ struct LocalEndpointView: Codable, Identifiable, Hashable, Sendable {
     let baseUrl: String
     let model: String
     let hasApiKey: Bool
+    var timeoutSecs: Int? = nil
+    var structuredOutputs: Bool? = nil
+    var visionEnabled: Bool? = nil
+    var contextWindowTokens: Int? = nil
+    var costPer1mInputUsd: Double? = nil
+    var costPer1mOutputUsd: Double? = nil
 }
 
 struct LocalEndpointInput: Codable, Sendable {
-    var id: String?
+    var id: String? = nil
     var name: String
     var baseUrl: String
     var model: String
-    var apiKey: String?
+    var apiKey: String? = nil
+    var timeoutSecs: Int? = nil
+    var structuredOutputs: Bool? = nil
+    var visionEnabled: Bool? = nil
+    var contextWindowTokens: Int? = nil
+    var costPer1mInputUsd: Double? = nil
+    var costPer1mOutputUsd: Double? = nil
 }
 
 struct AgentConfigView: Codable, Sendable {
@@ -1713,6 +2680,12 @@ struct AgentConfigView: Codable, Sendable {
     /// Saved local OpenAI-compatible endpoints; empty only before first load.
     var endpoints: [LocalEndpointView]
     var activeEndpointId: String?
+    var timeoutSecs: Int? = nil
+    var structuredOutputs: Bool? = nil
+    var visionEnabled: Bool? = nil
+    var contextWindowTokens: Int? = nil
+    var costPer1mInputUsd: Double? = nil
+    var costPer1mOutputUsd: Double? = nil
 }
 
 struct AgentConfigHealth: Codable, Equatable, Sendable {
@@ -1726,11 +2699,90 @@ struct AgentConfigHealth: Codable, Equatable, Sendable {
 }
 
 struct AgentConfigInput: Codable, Sendable {
-    var baseUrl: String?
-    var model: String?
-    var apiKey: String?
-    var endpoints: [LocalEndpointInput]?
-    var activeEndpointId: String?
+    var baseUrl: String? = nil
+    var model: String? = nil
+    var apiKey: String? = nil
+    var endpoints: [LocalEndpointInput]? = nil
+    var activeEndpointId: String? = nil
+    var timeoutSecs: Int? = nil
+    var structuredOutputs: Bool? = nil
+    var visionEnabled: Bool? = nil
+    var contextWindowTokens: Int? = nil
+    var costPer1mInputUsd: Double? = nil
+    var costPer1mOutputUsd: Double? = nil
+}
+
+typealias AgentConfigUpdate = AgentConfigInput
+
+enum HollowWireCoding {
+    private struct LiteralKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
+
+    /// Converts camelCase property names to snake_case while preserving
+    /// already-snake_case `CodingKeys` and encoding `Per1m` as `_per_1m` so
+    /// Rust's `cost_per_1m_*` fields round-trip losslessly.
+    static func camelToSnake(_ raw: String) -> String {
+        if raw.contains("_") || raw.isEmpty { return raw }
+        var out = ""
+        out.reserveCapacity(raw.count + 4)
+        let chars = Array(raw)
+        for i in chars.indices {
+            let c = chars[i]
+            if c.isUppercase {
+                if i > 0 {
+                    let prev = chars[i - 1]
+                    let nextIsLower = (i + 1 < chars.count) && chars[i + 1].isLowercase
+                    if prev.isLowercase || prev.isNumber || (prev.isUppercase && nextIsLower) {
+                        out.append("_")
+                    }
+                }
+                out.append(contentsOf: c.lowercased())
+            } else {
+                out.append(c)
+            }
+        }
+        return out.replacingOccurrences(of: "_per1m_", with: "_per_1m_")
+    }
+
+    /// Converts snake_case JSON keys to camelCase, capitalizing only the first
+    /// character of each segment so `_1m_` becomes `1m` (matching Swift
+    /// `costPer1mInputUsd`) rather than Foundation's `1M`.
+    static func snakeToCamel(_ raw: String) -> String {
+        guard raw.contains("_"), !raw.isEmpty else { return raw }
+        let parts = raw.split(separator: "_", omittingEmptySubsequences: true)
+        guard let first = parts.first else { return raw }
+        var out = String(first)
+        for part in parts.dropFirst() {
+            guard let head = part.first else { continue }
+            out.append(contentsOf: head.uppercased())
+            out.append(contentsOf: part.dropFirst())
+        }
+        return out
+    }
+
+    static func makeEncoder() -> JSONEncoder {
+        let e = JSONEncoder()
+        e.keyEncodingStrategy = .custom { path in
+            guard let last = path.last else { return LiteralKey(stringValue: "") }
+            if last.intValue != nil { return last }
+            return LiteralKey(stringValue: camelToSnake(last.stringValue))
+        }
+        return e
+    }
+
+    static func makeDecoder() -> JSONDecoder {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .custom { path in
+            guard let last = path.last else { return LiteralKey(stringValue: "") }
+            if last.intValue != nil { return last }
+            return LiteralKey(stringValue: snakeToCamel(last.stringValue))
+        }
+        return d
+    }
 }
 
 // MARK: - 4-Pillar, 7-Gate Coherence & Hygiene Audit
@@ -1812,6 +2864,55 @@ struct CoherenceAuditFinding: Decodable, Identifiable, Equatable, Sendable {
     let fixAction: String?
 }
 
+struct AmiUniqueSnapshot: Decodable, Equatable, Sendable {
+    let checked: Bool
+    let reachable: Bool
+    let url: String
+    let verdict: String?
+    let isUnique: Bool?
+    let httpUserAgent: String?
+    let jsUserAgent: String?
+    let httpAcceptLanguage: String?
+    let jsLanguages: [String]
+    let secChUa: String?
+    let secChUaPlatform: String?
+    let jsPlatform: String?
+    let timezone: String?
+    let webglVendor: String?
+    let webglRenderer: String?
+    let screenResolution: String?
+    let anomalies: [String]
+    let error: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case checked, reachable, url, verdict, isUnique, httpUserAgent, jsUserAgent
+        case httpAcceptLanguage, jsLanguages, secChUa, secChUaPlatform, jsPlatform
+        case timezone, webglVendor, webglRenderer, screenResolution, anomalies, error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        checked = try c.decodeIfPresent(Bool.self, forKey: .checked) ?? false
+        reachable = try c.decodeIfPresent(Bool.self, forKey: .reachable) ?? false
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? "https://amiunique.org/fingerprint"
+        verdict = try c.decodeIfPresent(String.self, forKey: .verdict)
+        isUnique = try c.decodeIfPresent(Bool.self, forKey: .isUnique)
+        httpUserAgent = try c.decodeIfPresent(String.self, forKey: .httpUserAgent)
+        jsUserAgent = try c.decodeIfPresent(String.self, forKey: .jsUserAgent)
+        httpAcceptLanguage = try c.decodeIfPresent(String.self, forKey: .httpAcceptLanguage)
+        jsLanguages = try c.decodeIfPresent([String].self, forKey: .jsLanguages) ?? []
+        secChUa = try c.decodeIfPresent(String.self, forKey: .secChUa)
+        secChUaPlatform = try c.decodeIfPresent(String.self, forKey: .secChUaPlatform)
+        jsPlatform = try c.decodeIfPresent(String.self, forKey: .jsPlatform)
+        timezone = try c.decodeIfPresent(String.self, forKey: .timezone)
+        webglVendor = try c.decodeIfPresent(String.self, forKey: .webglVendor)
+        webglRenderer = try c.decodeIfPresent(String.self, forKey: .webglRenderer)
+        screenResolution = try c.decodeIfPresent(String.self, forKey: .screenResolution)
+        anomalies = try c.decodeIfPresent([String].self, forKey: .anomalies) ?? []
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
 struct CoherenceReport: Decodable, Equatable, Sendable {
     let score: Double
     let band: CoherenceBand
@@ -1819,17 +2920,19 @@ struct CoherenceReport: Decodable, Equatable, Sendable {
     let gateProduct: Double
     let gates: [CoherenceGate]
     let cardTerm: Double
+    let crowdSimilarityPct: Double
     let storage: StorageForensics
     let workspaceCollision: WorkspaceIpCollision
     let liveCdpIncluded: Bool
+    let amiunique: AmiUniqueSnapshot?
     let disclaimer: String
     let auditFindings: [CoherenceAuditFinding]
     let autoFixableCount: Int
     let shortReport: String
 
     private enum CodingKeys: String, CodingKey {
-        case score, band, pillars, gateProduct, gates, cardTerm, storage
-        case workspaceCollision, liveCdpIncluded, disclaimer
+        case score, band, pillars, gateProduct, gates, cardTerm, crowdSimilarityPct, storage
+        case workspaceCollision, liveCdpIncluded, amiunique, disclaimer
         case auditFindings, autoFixableCount, shortReport
     }
 
@@ -1841,9 +2944,11 @@ struct CoherenceReport: Decodable, Equatable, Sendable {
         gateProduct = try c.decode(Double.self, forKey: .gateProduct)
         gates = try c.decode([CoherenceGate].self, forKey: .gates)
         cardTerm = try c.decodeIfPresent(Double.self, forKey: .cardTerm) ?? 1.0
+        crowdSimilarityPct = try c.decodeIfPresent(Double.self, forKey: .crowdSimilarityPct) ?? 85.0
         storage = try c.decode(StorageForensics.self, forKey: .storage)
         workspaceCollision = try c.decode(WorkspaceIpCollision.self, forKey: .workspaceCollision)
         liveCdpIncluded = try c.decode(Bool.self, forKey: .liveCdpIncluded)
+        amiunique = try c.decodeIfPresent(AmiUniqueSnapshot.self, forKey: .amiunique)
         disclaimer = try c.decode(String.self, forKey: .disclaimer)
         auditFindings = try c.decodeIfPresent([CoherenceAuditFinding].self, forKey: .auditFindings) ?? []
         autoFixableCount = try c.decodeIfPresent(Int.self, forKey: .autoFixableCount) ?? 0
@@ -1905,4 +3010,331 @@ struct MatrixRunRow: Decodable, Identifiable, Equatable, Sendable {
     let gateMultiplier: Double
     let cardTerm: Double
     let shortReport: String
+}
+
+// MARK: - Zero-Knowledge Encrypted Cloud Vault
+
+enum CloudSyncProviderModel: String, Codable, CaseIterable, Hashable, Sendable {
+    case hollowCloud = "hollow_cloud"
+    case s3Compatible = "s3_compatible"
+    case localFolder = "local_folder"
+
+    var label: String {
+        switch self {
+        case .hollowCloud: "Hollow Cloud Vault"
+        case .s3Compatible: "BYO S3 / Cloudflare R2"
+        case .localFolder: "Encrypted Folder / iCloud"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .hollowCloud: "Dedicated per-account hosted encrypted vault (zero-knowledge)"
+        case .s3Compatible: "Direct AWS SigV4 to your own Cloudflare R2, S3, B2, or MinIO bucket"
+        case .localFolder: "Write XChaCha20-Poly1305 encrypted vault files to iCloud Drive, Tailscale, or NAS"
+        }
+    }
+}
+
+struct CloudSyncScopesModel: Codable, Equatable, Hashable, Sendable {
+    var playbooks: Bool = true
+    var workspacesAndTrust: Bool = true
+    var agentMemories: Bool = true
+    var schedules: Bool = true
+    var profilesAndRoutes: Bool = true
+    var vaultSecrets: Bool = true
+    var cleanCookies: Bool = false
+
+    init(
+        playbooks: Bool = true,
+        workspacesAndTrust: Bool = true,
+        agentMemories: Bool = true,
+        schedules: Bool = true,
+        profilesAndRoutes: Bool = true,
+        vaultSecrets: Bool = true,
+        cleanCookies: Bool = false
+    ) {
+        self.playbooks = playbooks
+        self.workspacesAndTrust = workspacesAndTrust
+        self.agentMemories = agentMemories
+        self.schedules = schedules
+        self.profilesAndRoutes = profilesAndRoutes
+        self.vaultSecrets = vaultSecrets
+        self.cleanCookies = cleanCookies
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case playbooks
+        case workspacesAndTrust
+        case agentMemories
+        case schedules
+        case profilesAndRoutes
+        case vaultSecrets
+        case cleanCookies
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        playbooks = try c.decodeIfPresent(Bool.self, forKey: .playbooks) ?? true
+        workspacesAndTrust = try c.decodeIfPresent(Bool.self, forKey: .workspacesAndTrust) ?? true
+        agentMemories = try c.decodeIfPresent(Bool.self, forKey: .agentMemories) ?? true
+        schedules = try c.decodeIfPresent(Bool.self, forKey: .schedules) ?? true
+        profilesAndRoutes = try c.decodeIfPresent(Bool.self, forKey: .profilesAndRoutes) ?? true
+        vaultSecrets = try c.decodeIfPresent(Bool.self, forKey: .vaultSecrets) ?? true
+        cleanCookies = try c.decodeIfPresent(Bool.self, forKey: .cleanCookies) ?? false
+    }
+}
+
+struct CloudSyncCountsModel: Codable, Equatable, Hashable, Sendable {
+    let profiles: Int
+    let proxies: Int
+    let identities: Int
+    let vaultSecrets: Int
+    let playbooks: Int
+    let workspaces: Int
+    let originTrust: Int
+    var agentMemories: Int? = nil
+    let schedules: Int
+    let cookieJars: Int
+}
+
+struct CloudSyncConfigInputModel: Codable, Sendable {
+    var enabled: Bool
+    var provider: CloudSyncProviderModel
+    var tenantId: String
+    var deviceName: String? = nil
+    var endpointUrl: String? = nil
+    var accountToken: String? = nil
+    var s3Bucket: String? = nil
+    var s3Region: String? = nil
+    var s3AccessKeyId: String? = nil
+    var s3SecretAccessKey: String? = nil
+    var localFolderPath: String? = nil
+    var vaultSecretKey: String? = nil
+    var passphrase: String? = nil
+    var scopes: CloudSyncScopesModel = CloudSyncScopesModel()
+    var enforceLeaseLock: Bool = true
+    var autoSyncOnStop: Bool = false
+}
+
+struct CloudSyncStatusModel: Codable, Equatable, Sendable {
+    let configured: Bool
+    let enabled: Bool
+    let provider: CloudSyncProviderModel
+    let tenantId: String
+    let deviceId: String
+    let deviceName: String
+    let endpointUrl: String
+    let s3Bucket: String?
+    let s3Region: String?
+    let s3AccessKeyId: String?
+    let localFolderPath: String?
+    let hasEncryptionKey: Bool
+    let hasAccountToken: Bool
+    let hasS3SecretKey: Bool
+    let scopes: CloudSyncScopesModel
+    let enforceLeaseLock: Bool
+    let autoSyncOnStop: Bool
+    let lastSyncedAt: String?
+    let lastRevision: Int
+    let lastSnapshotBytes: Int?
+    let lastError: String?
+}
+
+struct CloudSyncRunResultModel: Codable, Equatable, Sendable {
+    let direction: String
+    let revision: Int
+    let encryptedBytes: Int
+    let payloadSha256: String
+    let syncedAt: String
+    let counts: CloudSyncCountsModel
+}
+
+struct CloudLeaseModel: Codable, Identifiable, Equatable, Sendable {
+    var id: String { profileId }
+    let profileId: String
+    let deviceId: String
+    let deviceName: String
+    let isThisDevice: Bool
+    let acquiredAt: String
+    let expiresAt: String
+}
+
+struct GeneratedVaultKeyModel: Codable, Sendable {
+    let secretKey: String
+}
+
+// MARK: - Mirrored Focus Browser & Continuous-Learning Memory Cloud Env
+
+struct AgentFocusReticleModel: Codable, Equatable, Hashable, Sendable {
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+    let cursorX: Double
+    let cursorY: Double
+    let actionVerb: String
+    var refId: String? = nil
+    let label: String
+    let updatedAtMs: UInt64
+}
+
+struct AgentMirrorFrameModel: Codable, Equatable, Sendable {
+    let profileId: String
+    let browserRunning: Bool
+    let url: String
+    let title: String
+    let viewportWidth: Double
+    let viewportHeight: Double
+    var frameDataUrl: String? = nil
+    var activeTaskId: String? = nil
+    var taskState: String? = nil
+    var stepIndex: Int? = nil
+    var maxSteps: Int? = nil
+    var activeActionLabel: String? = nil
+    var activeThought: String? = nil
+    var focusReticle: AgentFocusReticleModel? = nil
+    var recalledMemories: [String]? = nil
+    let memoryAccountId: String
+    let capturedAtMs: UInt64
+
+    var recalledMemoryLabels: [String] {
+        recalledMemories ?? []
+    }
+}
+
+enum MemoryCloudProviderModel: String, Codable, CaseIterable, Hashable, Sendable {
+    case encryptedCloudFolder = "encrypted_cloud_folder"
+    case hollowMemoryCloud = "hollow_memory_cloud"
+
+    var label: String {
+        switch self {
+        case .encryptedCloudFolder: "Encrypted Cloud Folder"
+        case .hollowMemoryCloud: "Hollow Memory Cloud"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .encryptedCloudFolder:
+            "Per-account XChaCha20-Poly1305 encrypted snapshot folder (iCloud Drive, Tailscale, NAS, or local cloud replica)"
+        case .hollowMemoryCloud:
+            "Dedicated per-account hosted Memory Cloud endpoint with client-side XChaCha20-Poly1305 E2EE"
+        }
+    }
+}
+
+enum AgentMemoryKindModel: String, Codable, CaseIterable, Hashable, Sendable {
+    case fastPath = "fast_path"
+    case pitfallAvoidance = "pitfall_avoidance"
+    case selectorHint = "selector_hint"
+    case domainFact = "domain_fact"
+    case operatorRule = "operator_rule"
+
+    var label: String {
+        switch self {
+        case .fastPath: "Fast Path"
+        case .pitfallAvoidance: "Avoid Pitfall"
+        case .selectorHint: "Selector Hint"
+        case .domainFact: "Domain Fact"
+        case .operatorRule: "Operator Rule"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .fastPath: "bolt.fill"
+        case .pitfallAvoidance: "exclamationmark.shield.fill"
+        case .selectorHint: "scope"
+        case .domainFact: "globe"
+        case .operatorRule: "pin.fill"
+        }
+    }
+}
+
+struct AgentMemoryItemModel: Codable, Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    let accountId: String
+    var profileId: String? = nil
+    let origin: String
+    let kind: AgentMemoryKindModel
+    var triggerKeywords: String? = nil
+    let title: String
+    let content: String
+    let confidence: Double
+    let recallCount: UInt64
+    let successCount: UInt64
+    let failCount: UInt64
+    var avgStepsToComplete: Double? = nil
+    var sourceTaskId: String? = nil
+    let createdAt: String
+    let updatedAt: String
+    var lastRecalledAt: String? = nil
+}
+
+struct AgentMemoryStatsModel: Codable, Equatable, Hashable, Sendable {
+    let accountId: String
+    let totalMemories: Int
+    let distinctOrigins: Int
+    let fastPathsCount: Int
+    let pitfallsCount: Int
+    let totalRecalls: UInt64
+    let totalSuccesses: UInt64
+    let avgConfidence: Double
+    var avgStepsLearned: Double? = nil
+    let estimatedSpeedupPct: Double
+}
+
+struct AgentMemoryEnvModel: Codable, Equatable, Hashable, Sendable {
+    let accountId: String
+    let provider: MemoryCloudProviderModel
+    let endpointUrl: String
+    let effectiveFolderPath: String
+    let envOverrideActive: Bool
+    let autoRecall: Bool
+    let autoLearn: Bool
+    let autoCloudSync: Bool
+    let encryptionArmed: Bool
+    let hasApiToken: Bool
+    var lastSyncedAt: String? = nil
+    let lastRevision: UInt64
+    var lastEncryptedBytes: Int? = nil
+    var lastError: String? = nil
+    let envVarsTemplate: String
+}
+
+struct AgentMemoryEnvInputModel: Codable, Sendable {
+    var accountId: String
+    var provider: MemoryCloudProviderModel
+    var endpointUrl: String? = nil
+    var folderPath: String? = nil
+    var autoRecall: Bool = true
+    var autoLearn: Bool = true
+    var autoCloudSync: Bool = true
+    var apiToken: String? = nil
+    var encryptionPassphrase: String? = nil
+}
+
+struct CreateAgentMemoryInputModel: Codable, Sendable {
+    var profileId: String? = nil
+    var origin: String? = nil
+    var kind: AgentMemoryKindModel = .operatorRule
+    var title: String
+    var content: String
+    var triggerKeywords: String? = nil
+}
+
+struct AgentMemoryBankModel: Codable, Equatable, Sendable {
+    let env: AgentMemoryEnvModel
+    let stats: AgentMemoryStatsModel
+    let memories: [AgentMemoryItemModel]
+}
+
+struct AgentMemorySyncResultModel: Codable, Equatable, Sendable {
+    let accountId: String
+    let revision: UInt64
+    let mergedFromCloud: Int
+    let totalMemories: Int
+    let encryptedBytes: Int
+    let syncedAt: String
 }

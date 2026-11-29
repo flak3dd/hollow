@@ -332,7 +332,13 @@ const SNAPSHOT_SCRIPT: &str = r#"
     }
     const title = n.getAttribute && n.getAttribute('title');
     if (title && title.trim()) return title.trim();
-    return (n.innerText || n.value || n.textContent || '').trim();
+    const isSecretField = tag === 'input' && (() => {
+      const t = ((n.getAttribute && n.getAttribute('type')) || n.type || '').toLowerCase();
+      if (t === 'password') return true;
+      const ac = ((n.getAttribute && n.getAttribute('autocomplete')) || '').toLowerCase();
+      return ac.includes('password') || ac.includes('one-time-code') || ac.includes('cc-number') || ac.includes('cc-csc');
+    })();
+    return (n.innerText || (isSecretField ? '' : n.value) || n.textContent || '').trim();
   };
 
   const roleOf = (n) => {
@@ -422,11 +428,25 @@ const SNAPSHOT_SCRIPT: &str = r#"
       if (name && seen.has(key)) continue;
       seen.add(key);
 
+      const tagLower = (n.tagName || '').toLowerCase();
+      const isSensitiveValue = tagLower === 'input' && (() => {
+        const t = ((n.getAttribute && n.getAttribute('type')) || n.type || '').toLowerCase();
+        if (t === 'password') return true;
+        const ac = ((n.getAttribute && n.getAttribute('autocomplete')) || '').toLowerCase();
+        return ac.includes('current-password')
+          || ac.includes('new-password')
+          || ac.includes('one-time-code')
+          || ac.includes('cc-number')
+          || ac.includes('cc-csc');
+      })();
+
       elements.push({
         role,
         name,
-        tag: (n.tagName || '').toLowerCase(),
-        value: (typeof n.value === 'string' && n.value) ? cut(n.value, NAME_LIMIT) : null,
+        tag: tagLower,
+        value: (typeof n.value === 'string' && n.value)
+          ? (isSensitiveValue ? '[REDACTED]' : cut(n.value, NAME_LIMIT))
+          : null,
         checked: (typeof n.checked === 'boolean') ? n.checked : null,
         disabled: n.disabled === true ? true : null,
         expanded: n.getAttribute && n.getAttribute('aria-expanded') !== null
@@ -1342,6 +1362,112 @@ impl CdpClient {
             frame_origin: out["frameOrigin"].as_str().unwrap_or_default().to_string(),
         })
     }
+
+    /// Resolves a CSS selector, human-readable label, and current non-sensitive value
+    /// for a [`Ref`] so `Decision::StageFills` can project non-mutating ghost diffs.
+    pub async fn ref_stage_target(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+    ) -> std::result::Result<(String, String, String), RefError> {
+        let out = self
+            .call_on_ref(
+                table,
+                ref_id,
+                r#"function(){
+                     if (!this || this.nodeType !== 1) return null;
+                     const cssEsc = (s) => (window.CSS && CSS.escape) ? CSS.escape(s) : String(s).replace(/["\\#.:]/g, '\\$&');
+                     let selector = '';
+                     if (this.id) {
+                       selector = '#' + cssEsc(this.id);
+                     } else if (this.getAttribute('data-testid')) {
+                       selector = '[data-testid="' + String(this.getAttribute('data-testid')).replace(/"/g, '\\"') + '"]';
+                     } else if (this.getAttribute('name')) {
+                       selector = this.tagName.toLowerCase() + '[name="' + String(this.getAttribute('name')).replace(/"/g, '\\"') + '"]';
+                     } else {
+                       const parts = [];
+                       let cur = this;
+                       for (let d = 0; cur && cur.nodeType === 1 && d < 5; d++) {
+                         let seg = cur.tagName.toLowerCase();
+                         if (cur.id) { seg = '#' + cssEsc(cur.id); parts.unshift(seg); break; }
+                         const parent = cur.parentElement;
+                         if (parent) {
+                           const same = Array.from(parent.children).filter(c => c.tagName === cur.tagName);
+                           if (same.length > 1) seg += ':nth-of-type(' + (same.indexOf(cur) + 1) + ')';
+                         }
+                         parts.unshift(seg);
+                         cur = parent;
+                       }
+                       selector = parts.join(' > ');
+                     }
+                     const tag = (this.tagName || '').toLowerCase();
+                     const inputType = tag === 'input' ? String(this.type || 'text').toLowerCase() : tag;
+                     const sensitive = inputType === 'password';
+                     const rawVal = typeof this.value === 'string' ? this.value : (this.textContent || '');
+                     const label = String(
+                       this.getAttribute('aria-label') ||
+                       (this.labels && this.labels[0] && this.labels[0].textContent) ||
+                       this.getAttribute('placeholder') ||
+                       this.getAttribute('name') ||
+                       this.id ||
+                       tag
+                     ).trim().slice(0, 80);
+                     return {
+                       selector,
+                       label,
+                       before: sensitive ? '' : String(rawVal || '').slice(0, 240)
+                     };
+                   }"#,
+                &[],
+            )
+            .await?;
+        let selector = out["selector"].as_str().unwrap_or_default().to_string();
+        if selector.is_empty() {
+            return Err(RefError::Failed {
+                ref_id: ref_id.to_string(),
+            });
+        }
+        Ok((
+            selector,
+            out["label"].as_str().unwrap_or_default().to_string(),
+            out["before"].as_str().unwrap_or_default().to_string(),
+        ))
+    }
+
+    /// Reads the viewport bounding rectangle `(x, y, width, height)` of a [`Ref`]
+    /// so the isolated-world Co-Pilot halo can highlight the element before an action.
+    pub async fn ref_bounding_box(
+        &self,
+        table: &RefTable,
+        ref_id: &str,
+    ) -> std::result::Result<(f64, f64, f64, f64), RefError> {
+        let out = self
+            .call_on_ref(
+                table,
+                ref_id,
+                r#"function(){
+                     if (!this) return null;
+                     this.scrollIntoView({block:'nearest', inline:'nearest'});
+                     const r = this.getBoundingClientRect();
+                     return { x: r.left, y: r.top, w: r.width, h: r.height };
+                   }"#,
+                &[],
+            )
+            .await?;
+        let w = out["w"].as_f64().unwrap_or(0.0);
+        let h = out["h"].as_f64().unwrap_or(0.0);
+        if w <= 0.0 || h <= 0.0 {
+            return Err(RefError::Failed {
+                ref_id: ref_id.to_string(),
+            });
+        }
+        Ok((
+            out["x"].as_f64().unwrap_or(0.0),
+            out["y"].as_f64().unwrap_or(0.0),
+            w,
+            h,
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -1595,5 +1721,15 @@ mod tests {
         assert!(!j.contains("\"checked\""), "{j}");
         assert!(!j.contains("\"expanded\""), "{j}");
         assert_eq!(serde_json::from_str::<Ref>(&j).unwrap(), r);
+    }
+
+    #[test]
+    fn snapshot_script_redacts_sensitive_password_otp_and_card_fields() {
+        let script = build_script(&opts());
+        assert!(script.contains("[REDACTED]"));
+        assert!(script.contains("one-time-code"));
+        assert!(script.contains("cc-number"));
+        assert!(script.contains("cc-csc"));
+        assert!(script.contains("current-password"));
     }
 }

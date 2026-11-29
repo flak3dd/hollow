@@ -72,6 +72,15 @@ pub struct ElementBox {
     pub summary: String,
 }
 
+/// Rectangular region in CSS viewport coordinates for cropped screenshots (`⌘⇧E` Snip).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ScreenshotClip {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
 impl CdpClient {
     /// Enables the domains Hollow's verbs depend on.
     ///
@@ -425,6 +434,35 @@ impl CdpClient {
         Ok(Screenshot {
             data: decode_base64(b64)?,
             format,
+        })
+    }
+
+    /// Captures a PNG screenshot cropped to a specific CSS viewport rectangle.
+    pub async fn screenshot_clip(&self, clip: ScreenshotClip) -> Result<Screenshot> {
+        let params = json!({
+            "format": "png",
+            "captureBeyondViewport": false,
+            "clip": {
+                "x": clip.x.max(0.0),
+                "y": clip.y.max(0.0),
+                "width": clip.width.max(1.0),
+                "height": clip.height.max(1.0),
+                "scale": 1.0,
+            }
+        });
+        let out = self.send("Page.captureScreenshot", params).await?;
+        let b64 = out
+            .get("data")
+            .and_then(|d| d.as_str())
+            .ok_or_else(|| CdpError::Protocol {
+                method: "Page.captureScreenshot".into(),
+                message: "response had no data field".into(),
+                code: crate::error::Code(None),
+                data: None,
+            })?;
+        Ok(Screenshot {
+            data: decode_base64(b64)?,
+            format: ScreenshotFormat::Png,
         })
     }
 }

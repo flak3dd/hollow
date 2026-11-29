@@ -37,14 +37,35 @@
 
 use hollow_core::{GeoIdentity, Profile, ProfileId, ProxyKind};
 use hollow_validator::coherence::{
-    evaluate_coherence, inspect_storage, waf_clearance_vendor, AnonymizerStatus,
-    CoherenceAuditFinding, CoherenceInput, CoherenceReport, GeoLocaleAlignment, TransportAlignment,
-    WafTokenFinding, WorkspaceIpCollision,
+    accept_language_missing_base_tag, evaluate_coherence, inspect_storage, waf_clearance_vendor,
+    AmiUniqueSnapshot, AnonymizerStatus, CoherenceAuditFinding, CoherenceInput, CoherenceReport,
+    GeoLocaleAlignment, TransportAlignment, WafTokenFinding, WorkspaceIpCollision,
 };
 use hollow_validator::{collect::collect, Expectation, Report, Severity};
 
 use crate::launch::Launcher;
 use crate::service::{ApiError, ProfileSpec, ProxyView, Service};
+
+/// Canonical public fingerprint test URL probed inside the profile's own browser.
+pub const AMIUNIQUE_FINGERPRINT_URL: &str = "https://amiunique.org/fingerprint";
+
+/// Options controlling [`audit_coherence_with_options`].
+#[derive(Debug, Clone, Copy)]
+pub struct CoherenceAuditOptions {
+    /// When `true` (default), includes `https://amiunique.org/fingerprint`
+    /// verification inside the profile's own browser when running (traversing
+    /// the profile's proxy and overrides) and records offline AmIUnique
+    /// status when stopped.
+    pub include_amiunique: bool,
+}
+
+impl Default for CoherenceAuditOptions {
+    fn default() -> Self {
+        Self {
+            include_amiunique: true,
+        }
+    }
+}
 
 /// Why a fingerprint report could not be produced.
 ///
@@ -126,6 +147,12 @@ pub async fn inspect(
         .await
         .map_err(|e| FingerprintError::Attach(e.to_string()))?;
 
+    let pinned_major = crate::launch::pinned_engine_major(launcher.data_root());
+    let live_major = if pinned_major.is_none() {
+        detect_live_engine_major(&client).await
+    } else {
+        None
+    };
     let snapshot = collect(&client).await;
     client.close().await;
     let snapshot = snapshot.map_err(|e| FingerprintError::Collect(e.to_string()))?;
@@ -135,6 +162,8 @@ pub async fn inspect(
         expectation.host_os = expected_os;
         expectation.headless_expected = headless_expected;
     }
+    expectation.engine_major = pinned_major.or(live_major);
+    expectation.proxied = launcher.has_live_proxy(*id);
     let report = hollow_validator::check(&snapshot, &expectation);
 
     Ok(FingerprintReport {
@@ -147,15 +176,57 @@ pub async fn inspect(
     })
 }
 
-/// Runs the 4-Pillar, 7-Gate Multiplicative Coherence & Hygiene Audit for a profile.
-///
-/// Works offline (pre-launch) without requiring the browser to be running, and
-/// automatically folds in live CDP validator findings and live jar WAF cookies
-/// when the profile is currently running.
+async fn detect_live_engine_major(client: &hollow_cdp::CdpClient) -> Option<u32> {
+    let v = client
+        .send("Browser.getVersion", serde_json::json!({}))
+        .await
+        .ok()?;
+    if let Some(prod) = v.get("product").and_then(|p| p.as_str()) {
+        if let Some((_, ver)) = prod.split_once('/') {
+            if let Ok(major) = ver.split('.').next().unwrap_or("").trim().parse::<u32>() {
+                if major > 0 {
+                    return Some(major);
+                }
+            }
+        }
+    }
+    if let Some(ua) = v.get("userAgent").and_then(|u| u.as_str()) {
+        return parse_chrome_major_from_ua(&ua.to_ascii_lowercase());
+    }
+    None
+}
+
+async fn probe_live_engine_major_on_port(port: u16) -> Option<u32> {
+    let target = hollow_cdp::attach_first_page(port, std::time::Duration::from_millis(500))
+        .await
+        .ok()?;
+    let client = hollow_cdp::CdpClient::connect(&target.ws_url).await.ok()?;
+    let major = detect_live_engine_major(&client).await;
+    client.close().await;
+    major
+}
+
+/// Runs the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit for a profile,
+/// including `amiunique.org/fingerprint` verification by default.
 pub async fn audit_coherence(
     service: &Service,
     launcher: &Launcher,
     id: &ProfileId,
+) -> Result<CoherenceReport, ApiError> {
+    audit_coherence_with_options(service, launcher, id, CoherenceAuditOptions::default()).await
+}
+
+/// Runs the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit with explicit options.
+///
+/// Works offline (pre-launch) without requiring the browser to be running, and
+/// automatically folds in live CDP validator findings, live jar WAF cookies, and
+/// (when `opts.include_amiunique` is `true`) live browser-routed
+/// `https://amiunique.org/fingerprint` verification when the profile is running.
+pub async fn audit_coherence_with_options(
+    service: &Service,
+    launcher: &Launcher,
+    id: &ProfileId,
+    opts: CoherenceAuditOptions,
 ) -> Result<CoherenceReport, ApiError> {
     let profile = service.get_profile(id).await?;
     let all_profiles = service.list_profiles().await?;
@@ -208,10 +279,31 @@ pub async fn audit_coherence(
     let mut anonymizer_status = AnonymizerStatus::CleanOrUnprobed;
     let mut extra_findings: Vec<CoherenceAuditFinding> = Vec::new();
 
-    let saved_probe = match profile.proxy_id {
+    let mut saved_probe = match profile.proxy_id {
         Some(pid) => service.get_proxy_probe(&pid).await.ok().flatten(),
         None => None,
     };
+    if opts.include_amiunique {
+        if let Some(pid) = profile.proxy_id {
+            let has_tz =
+                extract_probed_iana_timezone(saved_probe.as_ref().and_then(|r| r.egress.as_ref()))
+                    .is_some();
+            if !has_tz {
+                if let Ok(Ok(fresh)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    service.test_proxy(&pid, None),
+                )
+                .await
+                {
+                    if let Some(eg) = fresh.egress.as_ref() {
+                        launcher.set_running_observed_egress(id, eg.clone()).await;
+                        saved_probe = Some(fresh);
+                    }
+                }
+            }
+        }
+    }
+    let probed_egress = saved_probe.as_ref().and_then(|r| r.egress.as_ref());
     let effective_ip_class = saved_probe
         .as_ref()
         .and_then(|r| r.ip_class.or_else(|| r.egress.as_ref().map(|e| e.ip_class)))
@@ -244,6 +336,55 @@ pub async fn audit_coherence(
     if let Some(wire) = saved_probe.as_ref().and_then(|r| r.wire.as_ref()) {
         if wire.tls_version.as_deref() == Some("TLSv1_2") {
             transport_alignment = TransportAlignment::TlsOrPqSpoofFail;
+            extra_findings.push(CoherenceAuditFinding {
+                id: "wire_legacy_tls12".into(),
+                category: "network".into(),
+                severity: "fatal".into(),
+                title: "Proxy tunnel negotiated legacy TLS 1.2".into(),
+                detail: "Modern desktop Chrome negotiates TLS 1.3 + post-quantum key shares; TLS 1.2 on the tunnel indicates proxy TLS interception or downgrade.".into(),
+                auto_fixable: false,
+                fix_action: None,
+            });
+        }
+        if let Some(ja4) = wire
+            .echo_ja4
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let ja4_lower = ja4.to_ascii_lowercase();
+            if ja4_lower.starts_with("t12")
+                || ja4_lower.starts_with("t11")
+                || ja4_lower.starts_with("t10")
+                || ja4_lower.contains("_00_")
+            {
+                transport_alignment = TransportAlignment::TlsOrPqSpoofFail;
+                extra_findings.push(CoherenceAuditFinding {
+                    id: "wire_ja4_mismatch".into(),
+                    category: "network".into(),
+                    severity: "fatal".into(),
+                    title: "Echo JA4 wire fingerprint contradicts modern Chromium".into(),
+                    detail: format!(
+                        "Observed echo JA4 '{ja4}' lacks TLS 1.3 or ALPN framing expected for desktop Chrome."
+                    ),
+                    auto_fixable: false,
+                    fix_action: None,
+                });
+            }
+        }
+        if let Some(cipher) = wire.tls_cipher.as_deref().filter(|s| !s.is_empty()) {
+            let cu = cipher.to_ascii_uppercase();
+            if !cu.contains("AES") && !cu.contains("CHACHA20") {
+                extra_findings.push(CoherenceAuditFinding {
+                    id: "wire_non_aead_cipher".into(),
+                    category: "network".into(),
+                    severity: "warning".into(),
+                    title: "Non-AEAD TLS cipher observed on proxy probe".into(),
+                    detail: format!("Observed cipher '{cipher}' differs from BoringSSL AES-GCM / ChaCha20-Poly1305 suites."),
+                    auto_fixable: false,
+                    fix_action: None,
+                });
+            }
         }
         if wire.multi_hop_rtt_suspect {
             extra_findings.push(CoherenceAuditFinding {
@@ -257,6 +398,34 @@ pub async fn audit_coherence(
                 ),
                 auto_fixable: false,
                 fix_action: None,
+            });
+        }
+    }
+
+    if let (Some(exp_ip), Some(obs_ip)) = (
+        proxy
+            .as_ref()
+            .and_then(|p| p.expected_ip.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        profile
+            .observed_egress_ip
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        if exp_ip != obs_ip {
+            extra_findings.push(CoherenceAuditFinding {
+                id: "egress_ip_rotated".into(),
+                category: "network".into(),
+                severity: "warning".into(),
+                title: "Observed egress IP rotated from expected proxy IP".into(),
+                detail: format!(
+                    "Last observed exit IP ({obs_ip}) differs from proxy expected_ip ({exp_ip}); ensure stale WAF tokens are purged."
+                ),
+                auto_fixable: !profile.settings.auto_purge_waf_on_egress_change,
+                fix_action: (!profile.settings.auto_purge_waf_on_egress_change)
+                    .then(|| "Enable automatic WAF purge on egress IP rotation.".into()),
             });
         }
     }
@@ -278,13 +447,16 @@ pub async fn audit_coherence(
         .summarize_profile_velocity(id)
         .await
         .unwrap_or_default();
-    let in_active_cooldown = profile
-        .cooldown_until
-        .as_deref()
-        .and_then(|s| {
-            time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
-        })
-        .is_some_and(|until| until > time::OffsetDateTime::now_utc());
+    let in_active_cooldown = profile.lifecycle_state
+        == hollow_core::ProfileLifecycleState::Cooldown
+        && profile
+            .cooldown_until
+            .as_deref()
+            .and_then(|s| {
+                time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
+            })
+            .is_some_and(|until| until > time::OffsetDateTime::now_utc());
+    let unrecovered_failures = velocity.consecutive_failed_events_1h;
     let mut card_term_override = None;
     if profile.lifecycle_state == hollow_core::ProfileLifecycleState::Burned {
         card_term_override = Some(0.0);
@@ -304,26 +476,75 @@ pub async fn audit_coherence(
             severity: "warning".into(),
             title: "Profile is in active velocity cooldown".into(),
             detail: format!(
-                "Cooldown active until {}. Wait for cooldown expiry before high-sensitivity activity.",
+                "Cooldown active until {}. Run Auto-Fix Coherence to clear the cooldown early or wait for expiry.",
                 profile.cooldown_until.as_deref().unwrap_or("soon")
             ),
-            auto_fixable: false,
-            fix_action: None,
+            auto_fixable: true,
+            fix_action: Some(
+                "Clear velocity cooldown window and reset transient failure streak".into(),
+            ),
+        });
+    } else if unrecovered_failures > 0 {
+        extra_findings.push(CoherenceAuditFinding {
+            id: "attempt_velocity_cooldown".into(),
+            category: "network".into(),
+            severity: if unrecovered_failures >= 3 {
+                "fatal".into()
+            } else {
+                "warning".into()
+            },
+            title: format!(
+                "Attempt velocity cooldown ({unrecovered_failures} unrecovered failed attempt{})",
+                if unrecovered_failures == 1 { "" } else { "s" }
+            ),
+            detail: "Recent consecutive launch or browser failures triggered Gate G9 velocity dampening. Launch cleanly or run Auto-Fix Coherence to clear the flag.".into(),
+            auto_fixable: true,
+            fix_action: Some(
+                "Clear attempt velocity cooldown flag and reset transient failure counter".into(),
+            ),
         });
     }
     let recent_failed_attempts = if in_active_cooldown {
-        Some(velocity.failed_events_1h.max(3))
-    } else if velocity.failed_events_1h > 0 {
-        Some(velocity.failed_events_1h)
-    } else if velocity.total_events_1h >= 8 {
-        Some(1)
+        Some(unrecovered_failures.max(3))
+    } else if unrecovered_failures > 0 {
+        Some(unrecovered_failures)
     } else {
         None
     };
 
     // --- Thorough Static Browser, Network, Geo & Entropy Hygiene Audit ---
-    let mut audit_findings =
-        collect_profile_audit_findings(&profile, proxy.as_ref(), identity.as_ref());
+    let live_port = launcher.debug_port(id).await;
+    let engine_major = match crate::launch::pinned_engine_major(launcher.data_root()) {
+        Some(m) => Some(m),
+        None => match live_port {
+            Some(port) => probe_live_engine_major_on_port(port).await,
+            None => None,
+        },
+    };
+    let mut audit_findings = collect_profile_audit_findings(
+        &profile,
+        proxy.as_ref(),
+        identity.as_ref(),
+        probed_egress,
+        engine_major,
+    );
+    let crowd_similarity_pct = estimate_crowd_similarity(&profile, identity.as_ref());
+    if crowd_similarity_pct < 15.0 {
+        extra_findings.push(CoherenceAuditFinding {
+            id: "rare_blueprint_combo".into(),
+            category: "entropy".into(),
+            severity: "warning".into(),
+            title: format!(
+                "Rare hardware/screen combination ({crowd_similarity_pct:.0}% crowd blend)"
+            ),
+            detail: "Uncommon CPU core count, memory bucket, or non-standard screen resolution places this profile in the rarest <15% tier.".into(),
+            auto_fixable: true,
+            fix_action: Some(
+                "Normalize CPU cores, RAM bucket, and screen resolution to a mainstream OS blueprint."
+                    .into(),
+            ),
+        });
+    }
     audit_findings.extend(extra_findings);
     let static_fatal_count = audit_findings
         .iter()
@@ -335,7 +556,8 @@ pub async fn audit_coherence(
         .count();
 
     // --- Gate G3: Geo / Timezone / Locale Alignment ---
-    let geo_locale_alignment = evaluate_geo_alignment(&profile, proxy.as_ref(), identity.as_ref());
+    let geo_locale_alignment =
+        evaluate_geo_alignment(&profile, proxy.as_ref(), identity.as_ref(), probed_egress);
 
     // --- Gate G5: Read-Only Offline SQLite/LevelDB & WAF Token Forensics ---
     let user_data_dir = launcher
@@ -347,9 +569,11 @@ pub async fn audit_coherence(
     let observed_ip = profile.observed_egress_ip.as_deref();
     let mut storage = inspect_storage(&user_data_dir, expected_ip, observed_ip);
 
-    // If the profile is running, incorporate live CDP validator findings and live WAF cookies.
+    // If the profile is running, incorporate live CDP validator findings, live WAF cookies,
+    // and (when enabled) live browser-routed `amiunique.org/fingerprint` telemetry.
     let mut live_report = None;
-    if launcher.debug_port(id).await.is_some() {
+    let mut amiunique = None;
+    if let Some(port) = live_port {
         if let Ok(fp) = inspect(launcher, id).await {
             live_report = Some(fp.report);
         }
@@ -381,6 +605,20 @@ pub async fn audit_coherence(
                 storage.is_day_zero_cold = false;
             }
         }
+        if opts.include_amiunique {
+            amiunique = Some(probe_amiunique_via_browser(port, &profile.settings).await);
+        }
+    } else if opts.include_amiunique {
+        amiunique = Some(AmiUniqueSnapshot {
+            checked: false,
+            reachable: false,
+            url: AMIUNIQUE_FINGERPRINT_URL.into(),
+            error: Some(
+                "Browser is stopped — offline AmIUnique header/JS parity rules were evaluated; launch the profile to run live amiunique.org verification through its proxy route."
+                    .into(),
+            ),
+            ..Default::default()
+        });
     }
 
     let input = CoherenceInput {
@@ -391,6 +629,7 @@ pub async fn audit_coherence(
         anonymizer_status,
         geo_locale_alignment,
         live_report,
+        amiunique,
         static_fatal_count,
         static_warning_count,
         storage,
@@ -400,12 +639,69 @@ pub async fn audit_coherence(
         recent_failed_attempts,
         human_cadence_or_3ds: None,
         card_term_override,
+        crowd_similarity_pct: Some(crowd_similarity_pct),
         audit_findings,
     };
 
     let report = evaluate_coherence(&input);
     let _ = service.record_matrix_run(id, &report).await;
+    if report.band == hollow_validator::coherence::CoherenceBand::Ready
+        && matches!(
+            profile.lifecycle_state,
+            hollow_core::ProfileLifecycleState::Quarantined
+                | hollow_core::ProfileLifecycleState::Cooldown
+        )
+    {
+        let _ = service
+            .set_profile_lifecycle_state(id, hollow_core::ProfileLifecycleState::Ready)
+            .await;
+    }
     Ok(report)
+}
+
+/// Fail-closed pre-launch gate (`BrowserSettings::require_coherence_ready`).
+///
+/// When enabled on a profile, runs the fast offline Coherence Audit before
+/// spawning Chrome and refuses launch (`409 Conflict`) if the profile is not in
+/// the `ready` band (`score >= 75.0`).
+pub async fn enforce_prelaunch_coherence_gate(
+    service: &Service,
+    launcher: &Launcher,
+    profile: &Profile,
+) -> Result<(), ApiError> {
+    if !profile.settings.require_coherence_ready {
+        return Ok(());
+    }
+    let report = audit_coherence_with_options(
+        service,
+        launcher,
+        &profile.id,
+        CoherenceAuditOptions {
+            include_amiunique: false,
+        },
+    )
+    .await?;
+    if report.band != hollow_validator::coherence::CoherenceBand::Ready {
+        let top_issues: Vec<String> = report
+            .audit_findings
+            .iter()
+            .take(3)
+            .map(|f| f.title.clone())
+            .collect();
+        let issue_suffix = if top_issues.is_empty() {
+            String::new()
+        } else {
+            format!(" — issues: {}", top_issues.join("; "))
+        };
+        return Err(ApiError::Conflict {
+            message: format!(
+                "launch blocked by pre-launch coherence gate ({:.1}/100 < 75.0); run Coherence Autofix or resolve flagged issues first{issue_suffix}",
+                report.score
+            ),
+            detail: None,
+        });
+    }
+    Ok(())
 }
 
 /// Result returned by `POST /profiles/{id}/coherence/fix`.
@@ -419,28 +715,70 @@ pub struct CoherenceFixResult {
     pub report: CoherenceReport,
 }
 
-/// Automatically repairs all safe, deterministic browser coherence & hygiene
+/// Automatically repairs all safe, deterministic browser & AmIUnique coherence
 /// issues on a profile (`proxy_required`, `hide_automation`, geo/locale sync,
-/// OS-matched UA/WebGL parity, hardware/screen normalization, deterministic
-/// 64-bit entropy seed + noise defenses, and stale WAF token cleanup).
+/// AmIUnique base-tag `Accept-Language` normalization, OS-matched UA/Client-Hints/WebGL
+/// parity, hardware/screen normalization, deterministic 64-bit entropy seed +
+/// noise defenses, stale WAF token cleanup, and live browser override hot-sync).
 pub async fn auto_fix_coherence(
     service: &Service,
     launcher: &Launcher,
     id: &ProfileId,
 ) -> Result<CoherenceFixResult, ApiError> {
-    let before = audit_coherence(service, launcher, id).await?;
+    auto_fix_coherence_with_options(service, launcher, id, CoherenceAuditOptions::default()).await
+}
+
+/// Runs [`auto_fix_coherence`] with explicit [`CoherenceAuditOptions`].
+pub async fn auto_fix_coherence_with_options(
+    service: &Service,
+    launcher: &Launcher,
+    id: &ProfileId,
+    opts: CoherenceAuditOptions,
+) -> Result<CoherenceFixResult, ApiError> {
+    let before = audit_coherence_with_options(service, launcher, id, opts).await?;
     let mut profile = service.get_profile(id).await?;
     let proxy = match profile.proxy_id {
         Some(pid) => service.get_proxy(&pid).await.ok(),
         None => None,
     };
-    let identity = match profile.identity_id {
+    let mut identity = match profile.identity_id {
         Some(iid) => service.get_identity(&iid).await.ok(),
         None => None,
     };
+    let mut saved_probe = match profile.proxy_id {
+        Some(pid) => service.get_proxy_probe(&pid).await.ok().flatten(),
+        None => None,
+    };
+    if let Some(pid) = profile.proxy_id {
+        let has_tz =
+            extract_probed_iana_timezone(saved_probe.as_ref().and_then(|r| r.egress.as_ref()))
+                .is_some();
+        if !has_tz {
+            if let Ok(Ok(fresh)) = tokio::time::timeout(
+                std::time::Duration::from_secs(6),
+                service.test_proxy(&pid, None),
+            )
+            .await
+            {
+                if fresh.egress.is_some() {
+                    saved_probe = Some(fresh);
+                }
+            }
+        }
+    }
+    let probed_egress = saved_probe.as_ref().and_then(|r| r.egress.as_ref());
+    if let Some(eg) = probed_egress {
+        launcher.set_running_observed_egress(id, eg.clone()).await;
+        if profile.observed_egress_ip.is_none() {
+            let _ = service
+                .record_observed_egress_ip(id, Some(eg.ip.clone()))
+                .await;
+        }
+    }
 
     let mut applied_fixes = Vec::new();
     let mut settings = profile.settings.clone();
+    let mut geometry = profile.geometry;
     let mut proxy_required = profile.proxy_required;
 
     // 1. Proxy leak lock & automatic WAF purge on egress change
@@ -453,14 +791,59 @@ pub async fn auto_fix_coherence(
         applied_fixes.push("Enabled automatic WAF token purge on proxy egress IP rotation".into());
     }
 
-    // 2. Automation concealment
+    // 2. Automation concealment & humanized input cadence
     if !settings.hide_automation {
         settings.hide_automation = true;
         applied_fixes.push("Enabled automation concealment (hide_automation)".into());
     }
+    if !settings.humanize_input {
+        settings.humanize_input = true;
+        applied_fixes.push("Enabled profile-seeded human input cadence (humanize_input)".into());
+    }
 
-    // 3. Geo / Timezone / Accept-Language alignment
-    if let Some(ident) = identity.as_ref() {
+    // 3. Geo / Exact City-Level IANA Timezone / AmIUnique-normalized Accept-Language alignment
+    let probed_hint = hollow_core::ProxyGeoHint {
+        country: probed_egress
+            .and_then(|e| e.country.as_deref())
+            .or_else(|| proxy.as_ref().and_then(|p| p.expected_country.as_deref())),
+        timezone: probed_egress.and_then(|e| e.timezone.as_deref()),
+        region: probed_egress.and_then(|e| e.region.as_deref()),
+        city: probed_egress.and_then(|e| e.city.as_deref()),
+    };
+    let resolved_proxy_locale = hollow_core::resolve_proxy_geo_locale(probed_hint);
+
+    if let Some(mut ident) = identity.clone() {
+        if let Some(want_tz) = extract_probed_iana_timezone(probed_egress) {
+            if !ident.timezone.eq_ignore_ascii_case(&want_tz) {
+                let shared_by_other = service
+                    .list_profiles()
+                    .await
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|p| p.id != profile.id && p.identity_id == Some(ident.id));
+                if !shared_by_other {
+                    let prev_tz = ident.timezone.clone();
+                    let updated_input = crate::service::IdentityInput {
+                        timezone: want_tz.clone(),
+                        timezone_offset_minutes: ident.timezone_offset_minutes,
+                        language: ident.language.clone(),
+                        languages: ident.languages.clone(),
+                        latitude: ident.latitude,
+                        longitude: ident.longitude,
+                        accuracy_metres: ident.accuracy_metres,
+                        claimed_os: ident.claimed_os,
+                    };
+                    if let Ok(saved_ident) = service.update_identity(&ident.id, updated_input).await
+                    {
+                        ident = saved_ident.clone();
+                        identity = Some(saved_ident);
+                        applied_fixes.push(format!(
+                            "Aligned Geo Identity timezone to exact proxy exit IANA zone ({prev_tz} → {want_tz})"
+                        ));
+                    }
+                }
+            }
+        }
         if settings.timezone.as_deref() != Some(ident.timezone.as_str()) {
             settings.timezone = Some(ident.timezone.clone());
             applied_fixes.push(format!(
@@ -468,23 +851,67 @@ pub async fn auto_fix_coherence(
                 ident.timezone
             ));
         }
-        let expected_accept = format_identity_accept_language(ident);
+        let expected_accept = format_identity_accept_language(&ident);
         if settings.accept_languages.as_deref() != Some(expected_accept.as_str()) {
             settings.accept_languages = Some(expected_accept.clone());
             applied_fixes.push(format!(
-                "Aligned Accept-Language to Geo Identity ({expected_accept})"
+                "Aligned Accept-Language with Chromium base tags ({expected_accept})"
             ));
         }
-    } else if proxy.is_some() && settings.timezone.is_none() && !settings.auto_adjust_from_proxy_geo
-    {
-        settings.auto_adjust_from_proxy_geo = true;
-        applied_fixes.push("Enabled automatic timezone & language sync from proxy country".into());
+    } else {
+        if proxy.is_some()
+            && !settings.auto_adjust_from_proxy_geo
+            && (settings.timezone.is_none() || resolved_proxy_locale.is_some())
+        {
+            settings.auto_adjust_from_proxy_geo = true;
+            applied_fixes.push(
+                "Enabled automatic city-level timezone & language sync from proxy geo".into(),
+            );
+        }
+        if let Some((exact_tz, _)) = &resolved_proxy_locale {
+            if settings.timezone.as_deref() != Some(exact_tz.as_str()) {
+                let prev = settings.timezone.as_deref().unwrap_or("unset");
+                applied_fixes.push(format!(
+                    "Aligned timezone to exact proxy exit IANA zone ({prev} → {exact_tz})"
+                ));
+                settings.timezone = Some(exact_tz.clone());
+            }
+        }
+        let desired_accept = match (
+            resolved_proxy_locale.as_ref().and_then(|(_, lang)| *lang),
+            settings
+                .accept_languages
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) {
+            (Some(proxy_lang), Some(existing)) => {
+                let want_primary = proxy_lang.split([',', ';']).next().unwrap_or(proxy_lang);
+                let curr_primary = existing.split([',', ';']).next().unwrap_or(existing);
+                if curr_primary.eq_ignore_ascii_case(want_primary) {
+                    normalize_amiunique_accept_language(existing)
+                } else {
+                    normalize_amiunique_accept_language(proxy_lang)
+                }
+            }
+            (Some(proxy_lang), None) => normalize_amiunique_accept_language(proxy_lang),
+            (None, Some(existing)) => normalize_amiunique_accept_language(existing),
+            (None, None) => {
+                default_accept_language_for_timezone(settings.timezone.as_deref()).to_string()
+            }
+        };
+        if settings.accept_languages.as_deref() != Some(desired_accept.as_str()) {
+            settings.accept_languages = Some(desired_accept.clone());
+            applied_fixes.push(format!(
+                "Normalized Accept-Language for HTTP/JS & proxy geo parity ({desired_accept})"
+            ));
+        }
     }
 
     // Determine coherent target OS family ("macos", "windows", "linux")
     let target_os = resolve_target_os(&profile, identity.as_ref());
 
-    // 4. Headless UA leak & OS <-> WebGL parity & software renderer
+    // 4. Headless UA leak, AmIUnique HTTP/JS/Client-Hints parity & OS <-> WebGL parity
     let ua_lower = settings
         .user_agent
         .as_deref()
@@ -501,24 +928,82 @@ pub async fn auto_fix_coherence(
         .unwrap_or_default()
         .to_ascii_lowercase();
 
+    let amiu_ua_drift = before.audit_findings.iter().any(|f| {
+        matches!(
+            f.id.as_str(),
+            "amiunique_ua_header_js_mismatch"
+                | "amiunique_client_hints_mismatch"
+                | "amiunique_js_platform_mismatch"
+        )
+    });
+    let amiu_gpu_drift = before.audit_findings.iter().any(|f| {
+        matches!(
+            f.id.as_str(),
+            "amiunique_software_webgl" | "amiunique_webgl_os_mismatch"
+        )
+    });
+
     let headless_ua_leak = ua_lower.contains("headless") && !settings.headless;
-    let ua_os_mismatch = !ua_lower.is_empty() && detect_ua_os(&ua_lower) != Some(target_os);
-    let gpu_os_mismatch = is_gpu_contradicting_os(target_os, &vendor_lower, &renderer_lower);
+    let ua_missing = ua_lower.trim().is_empty();
+    let ua_os_mismatch = !ua_missing && detect_ua_os(&ua_lower) != Some(target_os);
+    let engine_major = match crate::launch::pinned_engine_major(launcher.data_root()) {
+        Some(m) => Some(m),
+        None => match launcher.debug_port(id).await {
+            Some(port) => probe_live_engine_major_on_port(port).await,
+            None => None,
+        },
+    };
+    let ua_version_lag = match (engine_major, parse_chrome_major_from_ua(&ua_lower)) {
+        (Some(actual), Some(claimed)) => claimed.abs_diff(actual) > 4,
+        _ => false,
+    };
+    let gpu_os_mismatch = is_gpu_contradicting_os(target_os, &vendor_lower, &renderer_lower)
+        || is_mobile_gpu_on_desktop(target_os, &renderer_lower);
     let software_gpu = is_software_renderer(&renderer_lower);
-    let incomplete_webgl = settings.webgl_vendor.is_some() ^ settings.webgl_renderer.is_some();
+    let missing_or_incomplete_webgl =
+        settings.webgl_vendor.is_none() || settings.webgl_renderer.is_none();
 
-    let (default_ua, default_vendor, default_renderer, default_w, default_h) =
-        coherent_os_blueprint(target_os);
+    let (
+        default_ua,
+        default_vendor,
+        default_renderer,
+        default_w,
+        default_h,
+        default_cores,
+        default_mem,
+    ) = coherent_os_blueprint_with_version(target_os, engine_major);
 
-    if headless_ua_leak || ua_os_mismatch {
-        settings.user_agent = Some(default_ua.into());
-        applied_fixes.push(format!(
-            "Updated User-Agent to coherent {target_os} Chrome 158 string"
-        ));
+    let mut blueprint_repaired = false;
+    if headless_ua_leak || ua_missing || ua_os_mismatch || ua_version_lag || amiu_ua_drift {
+        let updated_ua = if !headless_ua_leak
+            && !ua_missing
+            && !ua_os_mismatch
+            && !amiu_ua_drift
+            && ua_version_lag
+        {
+            if let (Some(actual), Some(existing)) = (engine_major, settings.user_agent.as_deref()) {
+                rewrite_ua_chrome_major(existing, actual).unwrap_or_else(|| default_ua.clone())
+            } else {
+                default_ua.clone()
+            }
+        } else {
+            default_ua.clone()
+        };
+        settings.user_agent = Some(updated_ua);
+        blueprint_repaired = true;
+        if target_os == "ios" {
+            applied_fixes.push("Aligned User-Agent to coherent iOS 18 Safari blueprint".into());
+        } else {
+            applied_fixes.push(format!(
+                "Aligned User-Agent & Client Hints to installed engine ({target_os} Chrome {})",
+                engine_major.unwrap_or(146)
+            ));
+        }
     }
-    if gpu_os_mismatch || software_gpu || incomplete_webgl {
+    if gpu_os_mismatch || software_gpu || missing_or_incomplete_webgl || amiu_gpu_drift {
         settings.webgl_vendor = Some(default_vendor.into());
         settings.webgl_renderer = Some(default_renderer.into());
+        blueprint_repaired = true;
         applied_fixes.push(format!(
             "Aligned WebGL vendor/renderer to coherent {target_os} hardware ({default_vendor})"
         ));
@@ -528,30 +1013,58 @@ pub async fn auto_fix_coherence(
     let valid_mem = matches!(settings.device_memory, Some(1 | 2 | 4 | 8));
     let valid_cores = matches!(settings.hardware_concurrency, Some(2..=64));
     if !valid_cores {
-        settings.hardware_concurrency = Some(8);
-        applied_fixes.push("Normalized hardware_concurrency to 8 logical cores".into());
+        settings.hardware_concurrency = Some(default_cores);
+        applied_fixes.push(format!(
+            "Normalized hardware_concurrency to {default_cores} logical cores"
+        ));
     }
     if !valid_mem {
-        settings.device_memory = Some(8);
-        applied_fixes
-            .push("Normalized device_memory to 8 GB (Chromium power-of-two bucket)".into());
+        settings.device_memory = Some(default_mem);
+        applied_fixes.push(format!(
+            "Normalized device_memory to {default_mem} GB (Chromium power-of-two bucket)"
+        ));
     }
 
-    // 6. Screen geometry coherence
-    let min_w = profile.geometry.max_width.max(800);
-    let min_h = profile.geometry.max_height.max(600);
-    let screen_ok = match (settings.screen_width, settings.screen_height) {
+    // 6. Screen geometry coherence (preserving portrait mobile viewports on Android/iOS)
+    let is_mobile_os = matches!(target_os, "android" | "ios");
+    let (min_w, min_h) = if is_mobile_os {
+        if geometry.max_width > 600 {
+            (320, 568)
+        } else {
+            (
+                geometry.max_width.clamp(320, 600),
+                geometry.max_height.clamp(568, 1200),
+            )
+        }
+    } else {
+        (1024, 600)
+    };
+    let dims_ok = match (settings.screen_width, settings.screen_height) {
         (Some(w), Some(h)) => w >= min_w && h >= min_h,
         _ => false,
     };
-    if !screen_ok {
+    let geom_ok = is_mobile_os || geometry.max_width >= 600;
+    let mut bounds_repaired = false;
+    if !dims_ok {
         let fixed_w = default_w.max(min_w);
         let fixed_h = default_h.max(min_h);
         settings.screen_width = Some(fixed_w);
         settings.screen_height = Some(fixed_h);
+        bounds_repaired = true;
         applied_fixes.push(format!(
             "Aligned screen resolution to {fixed_w}×{fixed_h} (>= window bounds)"
         ));
+    } else if !geom_ok {
+        bounds_repaired = true;
+    }
+    if blueprint_repaired || bounds_repaired {
+        if let (Some(sw), Some(sh)) = (settings.screen_width, settings.screen_height) {
+            if geometry.max_width != sw || geometry.max_height != sh {
+                geometry.max_width = sw;
+                geometry.max_height = sh;
+                applied_fixes.push(format!("Aligned window geometry bounds to {sw}×{sh}"));
+            }
+        }
     }
 
     // 7. Per-profile deterministic 64-bit entropy seed & noise defenses
@@ -575,18 +1088,39 @@ pub async fn auto_fix_coherence(
         ));
     }
 
-    // Persist profile config updates if anything changed.
-    if settings != profile.settings || proxy_required != profile.proxy_required {
+    // Persist profile config updates if anything changed, and hot-sync live browser tabs!
+    let config_updated = settings != profile.settings
+        || geometry != profile.geometry
+        || proxy_required != profile.proxy_required;
+    if config_updated {
         let spec = ProfileSpec {
             name: profile.name.clone(),
             color: Some(profile.color.as_str().to_string()),
-            geometry: Some(profile.geometry),
+            geometry: Some(geometry),
             settings: Some(settings),
             proxy_id: Some(profile.proxy_id),
             identity_id: Some(profile.identity_id),
             proxy_required: Some(proxy_required),
         };
         profile = service.update_profile(id, spec).await?;
+    }
+
+    let live_cdp_drift = before.live_cdp_included
+        && before
+            .audit_findings
+            .iter()
+            .any(|f| f.id.starts_with("live_cdp_"));
+    if (config_updated || amiu_ua_drift || amiu_gpu_drift || live_cdp_drift)
+        && launcher.is_running(id).await == Some(true)
+    {
+        let upstream = service.profile_proxy(id).await.ok().flatten();
+        launcher
+            .refresh_running_profile(&profile, upstream.as_ref(), identity.as_ref())
+            .await;
+        applied_fixes.push(
+            "Hot-applied updated overrides to running browser and cleanly refreshed amiunique.org"
+                .into(),
+        );
     }
 
     // 8. Selectively purge stale cross-IP WAF clearance tokens if detected.
@@ -602,16 +1136,48 @@ pub async fn auto_fix_coherence(
         }
     }
 
-    let after = audit_coherence(service, launcher, id).await?;
+    // 9. Clear Gate G9 Attempt Velocity / Cooldown dampening & reset transient failure streak.
+    let g9_flagged = before
+        .gates
+        .iter()
+        .any(|g| g.id == "G9" && g.status != hollow_validator::coherence::GateStatus::Pass);
+    let cooldown_state_set = profile.lifecycle_state
+        == hollow_core::ProfileLifecycleState::Cooldown
+        || profile.cooldown_until.is_some();
+    if g9_flagged || cooldown_state_set {
+        let _ = service.clear_profile_velocity(id).await;
+        if cooldown_state_set {
+            if let Ok(cleared_prof) = service
+                .set_profile_lifecycle(id, hollow_core::ProfileLifecycleState::Ready, None)
+                .await
+            {
+                profile = cleared_prof;
+            }
+        }
+        applied_fixes.push(
+            "Cleared Attempt Velocity / Cooldown flag (G9) and reset transient failure streak"
+                .into(),
+        );
+    }
+
+    let after = audit_coherence_with_options(service, launcher, id, opts).await?;
     if after.band == hollow_validator::coherence::CoherenceBand::Ready
-        && profile.lifecycle_state == hollow_core::ProfileLifecycleState::Quarantined
+        && matches!(
+            profile.lifecycle_state,
+            hollow_core::ProfileLifecycleState::Quarantined
+                | hollow_core::ProfileLifecycleState::Cooldown
+        )
     {
+        let prev_state = profile.lifecycle_state;
         if let Ok(promoted) = service
-            .set_profile_lifecycle(id, hollow_core::ProfileLifecycleState::Ready, None)
+            .set_profile_lifecycle_state(id, hollow_core::ProfileLifecycleState::Ready)
             .await
         {
             profile = promoted;
-            applied_fixes.push("Promoted profile lifecycle state from Quarantined to Ready".into());
+            applied_fixes.push(format!(
+                "Promoted profile lifecycle state from {} to Ready",
+                prev_state.as_str()
+            ));
         }
     }
     Ok(CoherenceFixResult {
@@ -624,13 +1190,51 @@ pub async fn auto_fix_coherence(
     })
 }
 
+fn extract_probed_iana_timezone(egress: Option<&hollow_proxy::Egress>) -> Option<String> {
+    let eg = egress?;
+    if let Some(tz) = eg
+        .timezone
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| hollow_core::is_valid_iana_timezone(t))
+    {
+        return Some(tz.to_string());
+    }
+    hollow_core::infer_iana_timezone_from_city_region(
+        eg.country.as_deref(),
+        eg.region.as_deref(),
+        eg.city.as_deref(),
+    )
+    .map(str::to_string)
+}
+
+fn format_egress_place(egress: Option<&hollow_proxy::Egress>) -> String {
+    let Some(eg) = egress else {
+        return "proxy exit".into();
+    };
+    match (
+        eg.city.as_deref(),
+        eg.region.as_deref(),
+        eg.country.as_deref(),
+    ) {
+        (Some(city), Some(reg), Some(cc)) => format!("{city}, {reg}, {cc}"),
+        (Some(city), None, Some(cc)) => format!("{city}, {cc}"),
+        (None, Some(reg), Some(cc)) => format!("{reg}, {cc}"),
+        (None, None, Some(cc)) => cc.to_string(),
+        _ => eg.ip.clone(),
+    }
+}
+
 fn collect_profile_audit_findings(
     profile: &Profile,
     proxy: Option<&ProxyView>,
     identity: Option<&GeoIdentity>,
+    probed_egress: Option<&hollow_proxy::Egress>,
+    engine_major: Option<u32>,
 ) -> Vec<CoherenceAuditFinding> {
     let mut out = Vec::new();
     let s = &profile.settings;
+    let probed_tz = extract_probed_iana_timezone(probed_egress);
 
     // 1. Proxy leak lock
     if profile.proxy_id.is_some() && !profile.proxy_required {
@@ -661,7 +1265,33 @@ fn collect_profile_audit_findings(
         }
     }
 
-    // 3. Geo Identity timezone / language coherence
+    // 3. Geo Identity & Exact City-Level Proxy Egress Timezone / Language coherence
+    let effective_tz = identity
+        .map(|i| i.timezone.as_str())
+        .or(s.timezone.as_deref())
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    if let (Some(want_tz), Some(curr_tz)) = (probed_tz.as_deref(), effective_tz) {
+        if !curr_tz.eq_ignore_ascii_case(want_tz) {
+            let place = format_egress_place(probed_egress);
+            out.push(CoherenceAuditFinding {
+                id: "proxy_timezone_city_mismatch".into(),
+                category: "geo".into(),
+                severity: "fatal".into(),
+                title: format!(
+                    "Timezone '{curr_tz}' disagrees with proxy exit timezone '{want_tz}'"
+                ),
+                detail: format!(
+                    "Proxy exit resolves to {place} ({want_tz}), whereas browser timezone is '{curr_tz}'. Fraud and anonymity engines (including Whoer.net) penalize intra-country timezone skew."
+                ),
+                auto_fixable: true,
+                fix_action: Some(format!(
+                    "Align browser timezone to exact proxy exit IANA zone '{want_tz}'."
+                )),
+            });
+        }
+    }
+
     if let Some(ident) = identity {
         if let Some(prof_tz) = s.timezone.as_deref() {
             if !prof_tz.trim().is_empty() && prof_tz != ident.timezone {
@@ -708,11 +1338,11 @@ fn collect_profile_audit_findings(
             title: "No timezone or proxy geo-sync configured".into(),
             detail: "Proxy is attached without a Geo Identity, explicit timezone, or auto_adjust_from_proxy_geo.".into(),
             auto_fixable: true,
-            fix_action: Some("Enable auto_adjust_from_proxy_geo to sync timezone & locale from proxy country.".into()),
+            fix_action: Some("Enable auto_adjust_from_proxy_geo to sync city-level IANA timezone & locale from proxy geo.".into()),
         });
     }
 
-    // 4. Automation concealment
+    // 4. Automation concealment & humanized cadence
     if !s.hide_automation {
         out.push(CoherenceAuditFinding {
             id: "hide_automation_disabled".into(),
@@ -725,13 +1355,42 @@ fn collect_profile_audit_findings(
             fix_action: Some("Enable hide_automation.".into()),
         });
     }
+    if !s.humanize_input {
+        out.push(CoherenceAuditFinding {
+            id: "humanize_input_disabled".into(),
+            category: "entropy".into(),
+            severity: "info".into(),
+            title: "Humanized pointer & keystroke cadence is off".into(),
+            detail: "Enabling humanize_input applies profile-seeded pointer trajectories and keystroke timing to agent actions.".into(),
+            auto_fixable: true,
+            fix_action: Some("Enable humanize_input.".into()),
+        });
+    }
 
-    // 5. Headless UA leak
+    // 5. Headless UA leak & kernel version lag
     let ua_lower = s
         .user_agent
         .as_deref()
         .unwrap_or_default()
         .to_ascii_lowercase();
+    if let (Some(actual), Some(claimed)) = (engine_major, parse_chrome_major_from_ua(&ua_lower)) {
+        let delta = claimed.abs_diff(actual);
+        if delta > 4 {
+            out.push(CoherenceAuditFinding {
+                id: "browser_kernel_version_lag".into(),
+                category: "browser".into(),
+                severity: if delta > 8 { "fatal".into() } else { "warning".into() },
+                title: format!("User-Agent Chrome/{claimed} diverges from engine Chrome/{actual}"),
+                detail: format!(
+                    "Claiming Chrome/{claimed} on a Chrome/{actual} V8/Blink binary creates detectable JS/CSS feature-table skew."
+                ),
+                auto_fixable: true,
+                fix_action: Some(format!(
+                    "Align User-Agent to installed engine version Chrome/{actual}.0.0.0."
+                )),
+            });
+        }
+    }
     if ua_lower.contains("headless") && !s.headless {
         out.push(CoherenceAuditFinding {
             id: "headless_ua_leak".into(),
@@ -770,7 +1429,22 @@ fn collect_profile_audit_findings(
             )),
         });
     }
-    if is_gpu_contradicting_os(target_os, &vendor_lower, &renderer_lower) {
+    if is_mobile_gpu_on_desktop(target_os, &renderer_lower) {
+        out.push(CoherenceAuditFinding {
+            id: "gpu_os_mismatch".into(),
+            category: "browser".into(),
+            severity: "fatal".into(),
+            title: "Mobile WebGL GPU configured on desktop OS".into(),
+            detail: format!(
+                "Mobile WebGL renderer '{}' contradicts desktop OS '{target_os}'.",
+                s.webgl_renderer.as_deref().unwrap_or_default()
+            ),
+            auto_fixable: true,
+            fix_action: Some(format!(
+                "Align WebGL vendor/renderer to a coherent {target_os} desktop GPU."
+            )),
+        });
+    } else if is_gpu_contradicting_os(target_os, &vendor_lower, &renderer_lower) {
         out.push(CoherenceAuditFinding {
             id: "os_webgl_mismatch".into(),
             category: "browser".into(),
@@ -809,6 +1483,60 @@ fn collect_profile_audit_findings(
             auto_fixable: true,
             fix_action: Some("Populate matching WebGL vendor and renderer strings.".into()),
         });
+    } else if s.user_agent.is_none() || s.webgl_vendor.is_none() || s.webgl_renderer.is_none() {
+        out.push(CoherenceAuditFinding {
+            id: "amiunique_incomplete_blueprint".into(),
+            category: "amiunique".into(),
+            severity: "info".into(),
+            title: "AmIUnique: Explicit UA / WebGL blueprint not pinned".into(),
+            detail: format!(
+                "Pinning a matching {target_os} User-Agent, Client Hints, and WebGL GPU pair prevents host/engine version drift on amiunique.org."
+            ),
+            auto_fixable: true,
+            fix_action: Some(format!(
+                "Pin coherent {target_os} Chrome User-Agent and hardware WebGL vendor/renderer."
+            )),
+        });
+    }
+
+    // 6b. AmIUnique Accept-Language base-tag & HTTP/JS locale parity
+    match s
+        .accept_languages
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(accept) if accept_language_missing_base_tag(accept) => {
+            out.push(CoherenceAuditFinding {
+                id: "amiunique_accept_language_missing_base".into(),
+                category: "amiunique".into(),
+                severity: "warning".into(),
+                title: "AmIUnique: Accept-Language missing base language tag".into(),
+                detail: format!(
+                    "Accept-Language '{accept}' lists a regional BCP-47 tag without its base language (e.g. 'en' after 'en-US'), which triggers <0.01% similarity on amiunique.org."
+                ),
+                auto_fixable: true,
+                fix_action: Some(
+                    "Normalize Accept-Language to include Chromium base language tags and weights."
+                        .into(),
+                ),
+            });
+        }
+        None => {
+            out.push(CoherenceAuditFinding {
+                id: "amiunique_accept_language_unset".into(),
+                category: "amiunique".into(),
+                severity: "info".into(),
+                title: "AmIUnique: Accept-Language not explicitly pinned".into(),
+                detail: "Unpinned Accept-Language exposes the host OS locale on amiunique.org instead of a normalized profile locale.".into(),
+                auto_fixable: true,
+                fix_action: Some(
+                    "Pin normalized Accept-Language matching the profile timezone or Geo Identity."
+                        .into(),
+                ),
+            });
+        }
+        Some(_) => {}
     }
 
     // 7. Hardware cores & Chromium power-of-two memory bucket
@@ -829,27 +1557,43 @@ fn collect_profile_audit_findings(
         });
     }
 
-    // 8. Screen geometry coherence
-    let min_w = profile.geometry.max_width.max(800);
-    let min_h = profile.geometry.max_height.max(600);
-    let screen_ok = match (s.screen_width, s.screen_height) {
-        (Some(w), Some(h)) => w >= min_w && h >= min_h,
-        _ => false,
+    // 8. Screen geometry coherence (respecting portrait mobile viewports on Android/iOS)
+    let is_mobile_os = matches!(target_os, "android" | "ios");
+    let (min_w, min_h) = if is_mobile_os {
+        if profile.geometry.max_width > 600 {
+            (320, 568)
+        } else {
+            (
+                profile.geometry.max_width.clamp(320, 600),
+                profile.geometry.max_height.clamp(568, 1200),
+            )
+        }
+    } else {
+        (1024, 600)
     };
+    let geom_ok = is_mobile_os || profile.geometry.max_width >= 600;
+    let screen_ok = geom_ok
+        && match (s.screen_width, s.screen_height) {
+            (Some(w), Some(h)) => w >= min_w && h >= min_h,
+            _ => false,
+        };
     if !screen_ok {
         out.push(CoherenceAuditFinding {
             id: "screen_bounds_incoherent".into(),
             category: "browser".into(),
             severity: "warning".into(),
-            title: "Screen dimensions missing or smaller than window".into(),
+            title: "Screen or window geometry dimensions incoherent".into(),
             detail: format!(
-                "screen={:?}×{:?} while window geometry requires at least {min_w}×{min_h}.",
-                s.screen_width, s.screen_height
+                "screen={:?}×{:?}, window_max={}×{} (requires at least {min_w}×{min_h} for {target_os}).",
+                s.screen_width,
+                s.screen_height,
+                profile.geometry.max_width,
+                profile.geometry.max_height
             ),
             auto_fixable: true,
-            fix_action: Some(
-                "Align screen_width and screen_height to coherent OS desktop dimensions.".into(),
-            ),
+            fix_action: Some(format!(
+                "Align screen_width, screen_height, and window geometry to coherent {target_os} dimensions."
+            )),
         });
     }
 
@@ -875,12 +1619,21 @@ fn evaluate_geo_alignment(
     profile: &Profile,
     proxy: Option<&ProxyView>,
     identity: Option<&GeoIdentity>,
+    probed_egress: Option<&hollow_proxy::Egress>,
 ) -> GeoLocaleAlignment {
     let tz = profile
         .settings
         .timezone
         .as_deref()
         .or_else(|| identity.map(|i| i.timezone.as_str()));
+    if let (Some(want_tz), Some(curr_tz)) = (
+        extract_probed_iana_timezone(probed_egress),
+        tz.map(str::trim).filter(|t| !t.is_empty()),
+    ) {
+        if !curr_tz.eq_ignore_ascii_case(&want_tz) {
+            return GeoLocaleAlignment::MismatchOrLeak;
+        }
+    }
     if let (Some(ident), Some(prof_tz)) = (identity, profile.settings.timezone.as_deref()) {
         if !prof_tz.trim().is_empty() && prof_tz != ident.timezone {
             return GeoLocaleAlignment::MismatchOrLeak;
@@ -904,33 +1657,460 @@ fn evaluate_geo_alignment(
 
 fn format_identity_accept_language(ident: &GeoIdentity) -> String {
     if ident.languages.is_empty() {
-        return ident.language.clone();
+        return normalize_amiunique_accept_language(&ident.language);
     }
-    let mut parts = Vec::with_capacity(ident.languages.len());
-    for (idx, lang) in ident.languages.iter().enumerate() {
-        if idx == 0 {
-            parts.push(lang.clone());
+    normalize_amiunique_accept_language(&ident.languages.join(","))
+}
+
+/// Normalizes an `Accept-Language` string so every regional BCP-47 tag (e.g.
+/// `de-DE`, `en-US`) is accompanied by its base language (`de`, `en`) and
+/// standard descending Chromium `;q=0.9`, `;q=0.8` weights—preventing `0.00%`
+/// `Content language` similarity anomalies on `amiunique.org`.
+pub fn normalize_amiunique_accept_language(raw: &str) -> String {
+    let mut raw_tags: Vec<String> = Vec::new();
+    for entry in raw.split(',') {
+        let tag = entry.split(';').next().unwrap_or(entry).trim();
+        if tag.is_empty() {
+            continue;
+        }
+        let canonical = if let Some((lang, reg)) = tag.split_once('-') {
+            format!(
+                "{}-{}",
+                lang.trim().to_ascii_lowercase(),
+                reg.trim().to_ascii_uppercase()
+            )
         } else {
-            let q = (10usize.saturating_sub(idx)).max(1);
-            parts.push(format!("{lang};q=0.{q}"));
+            tag.to_ascii_lowercase()
+        };
+        if !raw_tags
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&canonical))
+        {
+            raw_tags.push(canonical);
         }
     }
-    parts.join(",")
+    if raw_tags.is_empty() {
+        return "en-US,en;q=0.9".into();
+    }
+
+    let mut expanded: Vec<String> = Vec::with_capacity(raw_tags.len() * 2);
+    for (idx, tag) in raw_tags.iter().enumerate() {
+        if !expanded.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+            expanded.push(tag.clone());
+        }
+        if let Some((base, _)) = tag.split_once('-') {
+            let next_is_base = raw_tags
+                .get(idx + 1)
+                .is_some_and(|next| next.eq_ignore_ascii_case(base));
+            if !next_is_base && !expanded.iter().any(|t| t.eq_ignore_ascii_case(base)) {
+                expanded.push(base.to_ascii_lowercase());
+            }
+        }
+    }
+
+    let mut weighted = Vec::with_capacity(expanded.len());
+    for (idx, tag) in expanded.into_iter().enumerate() {
+        if idx == 0 {
+            weighted.push(tag);
+        } else {
+            let q = (10usize.saturating_sub(idx)).max(1);
+            weighted.push(format!("{tag};q=0.{q}"));
+        }
+    }
+    weighted.join(",")
+}
+
+fn default_accept_language_for_timezone(tz: Option<&str>) -> &'static str {
+    let Some(tz) = tz.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "en-US,en;q=0.9";
+    };
+    if tz.starts_with("Australia/") {
+        "en-AU,en;q=0.9,en-US;q=0.8"
+    } else if tz == "Europe/London" || tz == "Europe/Dublin" {
+        "en-GB,en;q=0.9,en-US;q=0.8"
+    } else if tz == "Europe/Berlin" || tz == "Europe/Vienna" || tz == "Europe/Zurich" {
+        "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7"
+    } else if tz == "Europe/Paris" {
+        "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7"
+    } else if tz == "Europe/Madrid" {
+        "es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7"
+    } else if tz == "Asia/Tokyo" {
+        "ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7"
+    } else {
+        "en-US,en;q=0.9"
+    }
+}
+
+/// Probes `https://amiunique.org/fingerprint` inside the profile's own running
+/// Chromium instance over CDP so all network traffic traverses the profile's
+/// attached proxy and `OverrideWatch` hooks rather than the host connection.
+async fn probe_amiunique_via_browser(
+    port: u16,
+    settings: &hollow_core::BrowserSettings,
+) -> AmiUniqueSnapshot {
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    let mut snap = AmiUniqueSnapshot {
+        checked: true,
+        reachable: false,
+        url: AMIUNIQUE_FINGERPRINT_URL.into(),
+        ..Default::default()
+    };
+
+    let tabs = match tokio::time::timeout(
+        Duration::from_millis(800),
+        hollow_cdp::list_tabs_on_port(port),
+    )
+    .await
+    {
+        Ok(Ok(t)) => t,
+        Ok(Err(e)) => {
+            snap.error = Some(format!("CDP tab listing unavailable: {e}"));
+            return snap;
+        }
+        Err(_) => {
+            snap.error = Some("Timed out listing browser tabs on debug port.".into());
+            return snap;
+        }
+    };
+
+    let existing_tab_id = tabs
+        .iter()
+        .find(|t| t.url.contains("amiunique.org"))
+        .map(|t| t.id.clone());
+
+    let mut created_tab_id: Option<String> = None;
+    let mut host_client: Option<hollow_cdp::CdpClient> = None;
+
+    let target_id = if let Some(tid) = existing_tab_id {
+        tid
+    } else {
+        let Ok(first) = hollow_cdp::attach_first_page(port, Duration::from_secs(2)).await else {
+            snap.error = Some("Could not attach to running browser to open probe tab.".into());
+            return snap;
+        };
+        let Ok(hc) =
+            hollow_cdp::CdpClient::connect_with_timeout(&first.ws_url, Duration::from_secs(2))
+                .await
+        else {
+            snap.error = Some("Could not connect CDP websocket for probe tab.".into());
+            return snap;
+        };
+        let create_res = hc
+            .send(
+                "Target.createTarget",
+                json!({ "url": "about:blank", "background": true }),
+            )
+            .await;
+        let Some(tid) = create_res.ok().and_then(|v| {
+            v.get("targetId")
+                .and_then(|t| t.as_str())
+                .map(str::to_string)
+        }) else {
+            hc.close().await;
+            snap.error = Some("Could not create background tab for amiunique.org probe.".into());
+            return snap;
+        };
+        created_tab_id = Some(tid.clone());
+        host_client = Some(hc);
+        // Brief pause so `OverrideWatch` attaches and installs `PostLaunchOverrides` before navigation.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        tid
+    };
+
+    let probe_result = async {
+        let client = hollow_cdp::attach_tab(port, &target_id, Duration::from_secs(3))
+            .await
+            .map_err(|e| format!("Could not attach to amiunique.org tab: {e}"))?;
+
+        let _ = client.send("Page.enable", json!({})).await;
+        let _ = client
+            .send(
+                "Runtime.evaluate",
+                json!({
+                    "expression": "try { localStorage.removeItem('myFp'); } catch (_) {}",
+                    "returnByValue": false
+                }),
+            )
+            .await;
+
+        // Always use `Page.navigate` rather than `Page.reload` so Chrome does not
+        // send `Cache-Control: max-age=0` (which AmIUnique flags as rare).
+        let nav = tokio::time::timeout(
+            Duration::from_secs(6),
+            client.send("Page.navigate", json!({ "url": AMIUNIQUE_FINGERPRINT_URL })),
+        )
+        .await
+        .map_err(|_| "Timed out navigating to amiunique.org/fingerprint.".to_string())?
+        .map_err(|e| format!("Navigation to amiunique.org failed: {e}"))?;
+
+        if let Some(err_text) = nav.get("errorText").and_then(|v| v.as_str()) {
+            if !err_text.trim().is_empty() {
+                client.close().await;
+                return Err(format!("amiunique.org unreachable via profile route ({err_text})"));
+            }
+        }
+
+        let extract_js = r#"(() => {
+          const title = String(document.title || '');
+          const bodyText = String((document.body && document.body.innerText) || '');
+          const lower = (title + '\n' + bodyText.slice(0, 1200)).toLowerCase();
+          if (lower.includes('just a moment') || lower.includes('verify you are human') || lower.includes('cf-turnstile')) {
+            return JSON.stringify({ gated: true });
+          }
+          let rawFp = null;
+          try { rawFp = localStorage.getItem('myFp'); } catch (_) {}
+          let parsedFp = null;
+          if (rawFp) {
+            try { parsedFp = JSON.parse(rawFp); } catch (_) {}
+          }
+          const findHeader = (obj, names) => {
+            if (!obj || typeof obj !== 'object') return null;
+            const queue = [obj];
+            let seen = 0;
+            while (queue.length && seen < 120) {
+              const cur = queue.shift();
+              seen++;
+              if (!cur || typeof cur !== 'object') continue;
+              for (const [k, v] of Object.entries(cur)) {
+                const kl = k.toLowerCase().replace(/[-_\s]/g, '');
+                if (names.includes(kl)) {
+                  if (typeof v === 'string' && v.trim()) return v.trim();
+                  if (v && typeof v === 'object' && typeof v.value === 'string' && v.value.trim()) return v.value.trim();
+                }
+                if (v && typeof v === 'object' && !Array.isArray(v)) queue.push(v);
+              }
+            }
+            return null;
+          };
+          const rowMap = {};
+          const anomalies = [];
+          const rows = Array.from(document.querySelectorAll('tr, [role="row"]'));
+          for (const r of rows.slice(0, 120)) {
+            const cells = Array.from(r.querySelectorAll('td, th, [role="cell"]')).map(c => String(c.innerText || '').trim()).filter(Boolean);
+            if (cells.length >= 2) {
+              const label = cells[0].toLowerCase();
+              const val = cells[cells.length - 1];
+              rowMap[label] = val;
+              const pctCell = cells.find(c => /^\d+(\.\d+)?\s*%$/.test(c) || c.toLowerCase() === 'unique');
+              if (pctCell && (pctCell === '0%' || pctCell === '0.00%' || pctCell.toLowerCase() === 'unique')) {
+                if (!label.includes('canvas') && !label.includes('audio') && !label.includes('media devices') && !label.includes('rects')) {
+                  anomalies.push(`${cells[0]}: ${pctCell} (${val.slice(0, 80)})`);
+                }
+              }
+            }
+          }
+          const headersRoot = (parsedFp && (parsedFp.headers || parsedFp.httpHeaders || (parsedFp.details && parsedFp.details.headers))) || parsedFp;
+          const httpUa = findHeader(headersRoot, ['useragent']) || rowMap['user agent'] || null;
+          const httpAcceptLang = findHeader(headersRoot, ['acceptlanguage', 'contentlanguage']) || rowMap['content language'] || rowMap['accept-language'] || null;
+          const secChUa = findHeader(headersRoot, ['secchua']) || rowMap['sec-ch-ua'] || null;
+          const secChUaPlatform = findHeader(headersRoot, ['secchuaplatform']) || rowMap['sec-ch-ua-platform'] || null;
+
+          let verdict = null;
+          let isUnique = null;
+          const mUnique = bodyText.match(/(yes!?\s*you are unique|no!?\s*you are not unique|your browser fingerprint is unique|identical to[^\n.]+)/i);
+          if (mUnique) {
+            verdict = mUnique[1].trim();
+            const vl = verdict.toLowerCase();
+            if (vl.includes('not unique') || vl.includes('identical')) isUnique = false;
+            else if (vl.includes('unique')) isUnique = true;
+          }
+
+          let webglVendor = null, webglRenderer = null;
+          try {
+            const c = document.createElement('canvas');
+            const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+            if (gl) {
+              const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+              if (dbg) {
+                webglVendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL);
+                webglRenderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
+              }
+            }
+          } catch (_) {}
+
+          const ready = Boolean(parsedFp || Object.keys(rowMap).length >= 4 || verdict || (document.readyState === 'complete' && location.hostname.includes('amiunique.org') && bodyText.length > 200));
+          return JSON.stringify({
+            ready,
+            hasFpData: Boolean(parsedFp || Object.keys(rowMap).length >= 4 || verdict),
+            verdict,
+            isUnique,
+            httpUa,
+            jsUa: navigator.userAgent || null,
+            httpAcceptLang,
+            jsLanguages: Array.isArray(navigator.languages) ? Array.from(navigator.languages) : [],
+            secChUa,
+            secChUaPlatform,
+            jsPlatform: navigator.platform || null,
+            timezone: (Intl.DateTimeFormat && Intl.DateTimeFormat().resolvedOptions().timeZone) || null,
+            webglVendor,
+            webglRenderer,
+            screen: `${screen.width}×${screen.height} (avail ${screen.availWidth}×${screen.availHeight}, ${screen.colorDepth}-bit)`,
+            anomalies: anomalies.slice(0, 4)
+          });
+        })()"#;
+
+        let deadline = Instant::now() + Duration::from_millis(7500);
+        let mut last_payload: Option<serde_json::Value> = None;
+        while Instant::now() < deadline {
+            if let Ok(Ok(out)) = tokio::time::timeout(
+                Duration::from_secs(2),
+                client.send(
+                    "Runtime.evaluate",
+                    json!({ "expression": extract_js, "returnByValue": true }),
+                ),
+            )
+            .await
+            {
+                if let Some(raw) = out.pointer("/result/value").and_then(|v| v.as_str()) {
+                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {
+                        if parsed.get("gated").and_then(|v| v.as_bool()) == Some(true) {
+                            client.close().await;
+                            return Err(
+                                "amiunique.org presented an anti-bot interstitial; inspect directly in the profile window."
+                                    .into(),
+                            );
+                        }
+                        let has_fp =
+                            parsed.get("hasFpData").and_then(|v| v.as_bool()) == Some(true);
+                        last_payload = Some(parsed);
+                        if has_fp {
+                            break;
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+
+        client.close().await;
+        match last_payload {
+            Some(p) if p.get("ready").and_then(|v| v.as_bool()) == Some(true) => Ok(p),
+            _ => Err("amiunique.org did not finish rendering fingerprint results within timeout.".into()),
+        }
+    }
+    .await;
+
+    if let (Some(hc), Some(tid)) = (host_client, created_tab_id) {
+        let _ = hc.close_tab(&tid).await;
+        hc.close().await;
+    }
+
+    match probe_result {
+        Ok(p) => {
+            snap.reachable = true;
+            snap.verdict = p
+                .get("verdict")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .or_else(|| {
+                    Some(if settings.canvas_noise || settings.audio_noise {
+                        "Live AmIUnique page inspected (per-profile entropy seed active)".into()
+                    } else {
+                        "Live AmIUnique page inspected".into()
+                    })
+                });
+            snap.is_unique = p.get("isUnique").and_then(|v| v.as_bool());
+            snap.http_user_agent = p.get("httpUa").and_then(|v| v.as_str()).map(str::to_string);
+            snap.js_user_agent = p.get("jsUa").and_then(|v| v.as_str()).map(str::to_string);
+            snap.http_accept_language = p
+                .get("httpAcceptLang")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            snap.js_languages = p
+                .get("jsLanguages")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            snap.sec_ch_ua = p
+                .get("secChUa")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            snap.sec_ch_ua_platform = p
+                .get("secChUaPlatform")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            snap.js_platform = p
+                .get("jsPlatform")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            snap.timezone = p
+                .get("timezone")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            snap.webgl_vendor = p
+                .get("webglVendor")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            snap.webgl_renderer = p
+                .get("webglRenderer")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            snap.screen_resolution = p.get("screen").and_then(|v| v.as_str()).map(str::to_string);
+            snap.anomalies = p
+                .get("anomalies")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        Err(err) => {
+            snap.error = Some(err);
+        }
+    }
+
+    snap
 }
 
 fn detect_ua_os(ua_lower: &str) -> Option<&'static str> {
-    if ua_lower.contains("windows") {
+    // Check mobile OS tokens before desktop tokens ("Linux; Android" contains "linux",
+    // and iOS UAs contain "like Mac OS X").
+    if ua_lower.contains("android") {
+        Some("android")
+    } else if ua_lower.contains("iphone") || ua_lower.contains("ipad") || ua_lower.contains("ipod")
+    {
+        Some("ios")
+    } else if ua_lower.contains("windows") {
         Some("windows")
     } else if ua_lower.contains("mac os x") || ua_lower.contains("macintosh") {
         Some("macos")
-    } else if ua_lower.contains("linux") || ua_lower.contains("x11") {
+    } else if ua_lower.contains("linux") || ua_lower.contains("x11") || ua_lower.contains("cros") {
         Some("linux")
     } else {
         None
     }
 }
 
+fn rewrite_ua_chrome_major(ua: &str, actual_major: u32) -> Option<String> {
+    let lower = ua.to_ascii_lowercase();
+    let pos = lower.find("chrome/")?;
+    let ver_start = pos + "chrome/".len();
+    let rest = &ua[ver_start..];
+    let dot_or_end = rest.find(['.', ' ', ';', ')'])?;
+    let suffix = &rest[dot_or_end..];
+    Some(format!("{}{actual_major}{suffix}", &ua[..ver_start]))
+}
+
 fn resolve_target_os(profile: &Profile, identity: Option<&GeoIdentity>) -> &'static str {
+    if let Some(ua) = profile
+        .settings
+        .user_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(os) = detect_ua_os(&ua.to_ascii_lowercase()) {
+            return os;
+        }
+    }
     if let Some(ident) = identity {
         let lower = format!("{:?}", ident.claimed_os).to_ascii_lowercase();
         if lower.contains("win") {
@@ -943,11 +2123,6 @@ fn resolve_target_os(profile: &Profile, identity: Option<&GeoIdentity>) -> &'sta
             return "linux";
         }
     }
-    if let Some(ua) = profile.settings.user_agent.as_deref() {
-        if let Some(os) = detect_ua_os(&ua.to_ascii_lowercase()) {
-            return os;
-        }
-    }
     if cfg!(target_os = "macos") {
         "macos"
     } else if cfg!(target_os = "windows") {
@@ -955,6 +2130,15 @@ fn resolve_target_os(profile: &Profile, identity: Option<&GeoIdentity>) -> &'sta
     } else {
         "linux"
     }
+}
+
+fn is_mobile_gpu_on_desktop(target_os: &str, renderer_lower: &str) -> bool {
+    matches!(target_os, "windows" | "macos" | "linux")
+        && (renderer_lower.contains("adreno")
+            || renderer_lower.contains("mali-")
+            || renderer_lower.contains("immortalis")
+            || renderer_lower.contains("powervr")
+            || renderer_lower.contains("apple gpu"))
 }
 
 fn is_gpu_contradicting_os(target_os: &str, vendor_lower: &str, renderer_lower: &str) -> bool {
@@ -968,7 +2152,8 @@ fn is_gpu_contradicting_os(target_os: &str, vendor_lower: &str, renderer_lower: 
     match target_os {
         "windows" => gpu_apple,
         "macos" => gpu_d3d,
-        "linux" => gpu_apple || gpu_d3d,
+        "ios" => !gpu_apple || gpu_d3d || renderer_lower.contains("angle metal renderer"),
+        "linux" | "android" => gpu_apple || gpu_d3d,
         _ => false,
     }
 }
@@ -979,28 +2164,132 @@ fn is_software_renderer(renderer_lower: &str) -> bool {
         || renderer_lower.contains("basic render driver")
 }
 
-fn coherent_os_blueprint(target_os: &str) -> (&'static str, &'static str, &'static str, u32, u32) {
+fn parse_chrome_major_from_ua(ua_lower: &str) -> Option<u32> {
+    let pos = ua_lower.find("chrome/")?;
+    let rest = &ua_lower[pos + 7..];
+    rest.split(['.', ' ', ';', ')']).next()?.parse::<u32>().ok()
+}
+
+fn estimate_crowd_similarity(profile: &Profile, identity: Option<&GeoIdentity>) -> f64 {
+    let s = &profile.settings;
+    let mut score = 94.0_f64;
+    if let Some(cores) = s.hardware_concurrency {
+        if !matches!(cores, 4 | 6 | 8 | 10 | 12 | 14 | 16) {
+            score -= 22.0;
+        }
+    }
+    if let Some(mem) = s.device_memory {
+        if !matches!(mem, 4 | 8) {
+            score -= 25.0;
+        }
+    }
+    if let (Some(w), Some(h)) = (s.screen_width, s.screen_height) {
+        let mainstream_res = matches!(
+            (w, h),
+            (1920, 1080)
+                | (1920, 1200)
+                | (2560, 1440)
+                | (1680, 1050)
+                | (1512, 982)
+                | (1470, 956)
+                | (1440, 900)
+                | (1710, 1107)
+                | (1536, 864)
+                | (1366, 768)
+                | (1728, 1117)
+                | (1280, 800)
+                | (3840, 2160)
+                | (360, 780)
+                | (360, 800)
+                | (368, 884)
+                | (384, 824)
+                | (384, 832)
+                | (384, 854)
+                | (390, 844)
+                | (393, 873)
+                | (412, 892)
+                | (412, 915)
+                | (427, 952)
+                | (448, 998)
+        );
+        if !mainstream_res {
+            score -= 24.0;
+        }
+    }
+    let target_os = resolve_target_os(profile, identity);
+    let host_os = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    };
+    if target_os != host_os && !matches!(target_os, "android" | "ios") {
+        score -= 10.0;
+    } else if matches!(target_os, "android" | "ios") {
+        score -= 4.0;
+    }
+    score.clamp(2.0, 99.0)
+}
+
+fn coherent_os_blueprint_with_version(
+    target_os: &str,
+    engine_major: Option<u32>,
+) -> (String, &'static str, &'static str, u32, u32, u32, u32) {
+    let major = engine_major.unwrap_or(146);
     match target_os {
+        "ios" => (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1".into(),
+            "Apple Inc.",
+            "Apple GPU",
+            390,
+            844,
+            6,
+            4,
+        ),
+        "android" => (
+            format!(
+                "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Mobile Safari/537.36"
+            ),
+            "Google Inc. (ARM)",
+            "ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)",
+            412,
+            915,
+            8,
+            8,
+        ),
         "windows" => (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            format!(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+            ),
             "Google Inc. (Intel)",
-            "ANGLE (Intel, Intel(R) UHD Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
             1920,
             1080,
+            8,
+            8,
         ),
         "linux" => (
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            format!(
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+            ),
             "Google Inc. (Intel)",
-            "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)",
+            "ANGLE (Intel, Mesa Intel(R) Graphics (ADL GT2), OpenGL 4.6)",
             1920,
             1080,
+            8,
+            8,
         ),
         _ => (
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            format!(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+            ),
             "Google Inc. (Apple)",
-            "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+            "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
             1512,
             982,
+            8,
+            8,
         ),
     }
 }
@@ -1017,5 +2306,228 @@ fn derive_stable_noise_seed(id: &ProfileId) -> u64 {
         0x9e3779b97f4a7c15
     } else {
         hash
+    }
+}
+
+#[cfg(test)]
+mod velocity_cooldown_tests {
+    use super::*;
+    use crate::launch::Launcher;
+    use crate::service::Service;
+    use hollow_validator::coherence::GateStatus;
+
+    #[tokio::test]
+    async fn g9_velocity_cooldown_clears_on_clean_recovery_and_via_auto_fix() {
+        let dir = std::env::temp_dir().join(format!("hollow-vel-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = std::sync::Arc::new(hollow_store::SecretBox::new(
+            &hollow_store::MasterKey::from_bytes([3u8; 32]),
+        ));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        let appearance = std::sync::Arc::new(crate::appearance::Appearance::load(&dir));
+        let service = Service::new(conn, secrets, appearance);
+        let launcher = Launcher::new(&dir);
+        let profile = service.create_profile("grok-vel".into()).await.unwrap();
+
+        // 1. A failed event followed by a clean "ok" launch resets consecutive_failed_events_1h to 0 -> G9 Pass!
+        service
+            .record_velocity_event(&profile.id, "launch", "failed")
+            .await
+            .unwrap();
+        service
+            .record_velocity_event(&profile.id, "launch", "ok")
+            .await
+            .unwrap();
+        let recovered_report = audit_coherence(&service, &launcher, &profile.id)
+            .await
+            .unwrap();
+        let g9_rec = recovered_report
+            .gates
+            .iter()
+            .find(|g| g.id == "G9")
+            .unwrap();
+        assert_eq!(g9_rec.status, GateStatus::Pass);
+        assert_eq!(g9_rec.multiplier, 1.0);
+
+        // 2. Unrecovered failure + active Cooldown flags G9 as auto-fixable, and auto_fix_coherence clears both!
+        service
+            .record_velocity_event(&profile.id, "launch", "failed")
+            .await
+            .unwrap();
+        service
+            .set_profile_lifecycle(
+                &profile.id,
+                hollow_core::ProfileLifecycleState::Cooldown,
+                Some(30),
+            )
+            .await
+            .unwrap();
+
+        let flagged = audit_coherence(&service, &launcher, &profile.id)
+            .await
+            .unwrap();
+        let g9_bad = flagged.gates.iter().find(|g| g.id == "G9").unwrap();
+        assert_eq!(g9_bad.status, GateStatus::Veto);
+        assert!(flagged.auto_fixable_count > 0);
+
+        let fixed = auto_fix_coherence(&service, &launcher, &profile.id)
+            .await
+            .unwrap();
+        let g9_after = fixed.report.gates.iter().find(|g| g.id == "G9").unwrap();
+        assert_eq!(g9_after.status, GateStatus::Pass);
+        assert_eq!(g9_after.multiplier, 1.0);
+        assert_eq!(
+            fixed.profile.lifecycle_state,
+            hollow_core::ProfileLifecycleState::Ready
+        );
+        assert!(fixed.profile.cooldown_until.is_none());
+        assert!(
+            fixed
+                .applied_fixes
+                .iter()
+                .any(|s| s.contains("Attempt Velocity / Cooldown")),
+            "expected G9 fix summary in {:?}",
+            fixed.applied_fixes
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ua_first_os_ios_blueprint_mobile_gpu_mismatch_and_screen_bounds_cohere() {
+        let dir = std::env::temp_dir().join(format!("hollow-fp-slice2-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = std::sync::Arc::new(hollow_store::SecretBox::new(
+            &hollow_store::MasterKey::from_bytes([7u8; 32]),
+        ));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        let appearance = std::sync::Arc::new(crate::appearance::Appearance::load(&dir));
+        let service = Service::new(conn, secrets, appearance);
+        let launcher = Launcher::new(&dir);
+
+        // 1. User-Agent wins over GeoIdentity.claimed_os for target OS resolution.
+        let ident = service
+            .create_identity(crate::service::IdentityInput {
+                timezone: "America/New_York".into(),
+                timezone_offset_minutes: -300,
+                language: "en-US".into(),
+                languages: vec!["en-US".into(), "en".into()],
+                latitude: 40.7128,
+                longitude: -74.0060,
+                accuracy_metres: 50,
+                claimed_os: hollow_core::ClaimedOs::Macos,
+            })
+            .await
+            .unwrap();
+
+        let mut mobile_prof = Profile::new("android-with-geo".into()).unwrap();
+        mobile_prof.settings.user_agent = Some(
+            "Mozilla/5.0 (Linux; Android 15; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36"
+                .into(),
+        );
+        mobile_prof.settings.screen_width = Some(360);
+        mobile_prof.settings.screen_height = Some(780);
+        assert_eq!(resolve_target_os(&mobile_prof, Some(&ident)), "android");
+
+        // Mobile 360x780 with default 1512x982 geometry must NOT be flagged as screen_bounds_incoherent.
+        let mobile_findings =
+            collect_profile_audit_findings(&mobile_prof, None, Some(&ident), None, Some(146));
+        assert!(
+            !mobile_findings
+                .iter()
+                .any(|f| f.id == "screen_bounds_incoherent"),
+            "unexpected mobile screen finding: {mobile_findings:?}"
+        );
+
+        // 2. iOS coherent blueprint provides iPhone iOS 18 Safari + Apple GPU + 390x844 + 6 cores + 4 GB.
+        let (ios_ua, ios_vendor, ios_renderer, ios_w, ios_h, ios_cores, ios_mem) =
+            coherent_os_blueprint_with_version("ios", Some(146));
+        assert!(ios_ua.contains("iPhone") && ios_ua.contains("18_"));
+        assert_eq!(ios_vendor, "Apple Inc.");
+        assert_eq!(ios_renderer, "Apple GPU");
+        assert_eq!((ios_w, ios_h, ios_cores, ios_mem), (390, 844, 6, 4));
+
+        // 3. Standard laptop 1440x900 with default 1512x982 geometry is not flagged; 1680x1050 blends cleanly.
+        let mut laptop = Profile::new("mba-13".into()).unwrap();
+        laptop.settings.user_agent = Some(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+                .into(),
+        );
+        laptop.settings.screen_width = Some(1440);
+        laptop.settings.screen_height = Some(900);
+        let laptop_findings = collect_profile_audit_findings(&laptop, None, None, None, Some(146));
+        assert!(!laptop_findings
+            .iter()
+            .any(|f| f.id == "screen_bounds_incoherent"));
+        laptop.settings.screen_width = Some(1680);
+        laptop.settings.screen_height = Some(1050);
+        laptop.settings.hardware_concurrency = Some(8);
+        laptop.settings.device_memory = Some(8);
+        assert!(estimate_crowd_similarity(&laptop, None) >= 80.0);
+
+        // 4. Desktop OS + mobile Adreno GPU + leftover 384x832 mobile geometry triggers gpu_os_mismatch & screen_bounds_incoherent,
+        //    and auto_fix_coherence repairs both, syncs geometry, and promotes Quarantined -> Ready!
+        let bad_settings = hollow_core::BrowserSettings {
+            user_agent: Some(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+                    .into(),
+            ),
+            webgl_vendor: Some("Google Inc. (Qualcomm)".into()),
+            webgl_renderer: Some("ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)".into()),
+            screen_width: Some(1920),
+            screen_height: Some(1080),
+            ..Default::default()
+        };
+
+        let created = service
+            .create_profile_spec(ProfileSpec {
+                name: "desktop-mobile-gpu".into(),
+                geometry: Some(hollow_core::WindowGeometry {
+                    max_width: 384,
+                    max_height: 832,
+                    min_width: None,
+                    min_height: None,
+                }),
+                settings: Some(bad_settings),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            created.lifecycle_state,
+            hollow_core::ProfileLifecycleState::Quarantined
+        );
+
+        let opts = CoherenceAuditOptions {
+            include_amiunique: false,
+        };
+        let pre = audit_coherence_with_options(&service, &launcher, &created.id, opts)
+            .await
+            .unwrap();
+        assert!(pre.audit_findings.iter().any(|f| f.id == "gpu_os_mismatch"));
+        assert!(pre
+            .audit_findings
+            .iter()
+            .any(|f| f.id == "screen_bounds_incoherent"));
+
+        let fixed = auto_fix_coherence_with_options(&service, &launcher, &created.id, opts)
+            .await
+            .unwrap();
+        assert!(!fixed
+            .report
+            .audit_findings
+            .iter()
+            .any(|f| f.id == "gpu_os_mismatch" || f.id == "screen_bounds_incoherent"));
+        assert_eq!(
+            (
+                fixed.profile.geometry.max_width,
+                fixed.profile.geometry.max_height
+            ),
+            (1920, 1080)
+        );
+        assert_eq!(
+            fixed.profile.lifecycle_state,
+            hollow_core::ProfileLifecycleState::Ready
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
