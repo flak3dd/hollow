@@ -5,6 +5,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { defineConfig, type Plugin, type ViteDevServer } from "vite";
 import { publicPlatformScript } from "./server/_core/publicConfig";
+import {
+  PRERENDER_PATHS,
+  applyRouteHtml,
+  robotsTxt,
+  routeSeo,
+  sitemapXml,
+} from "./shared/seo";
 
 // =============================================================================
 // Manus Debug Collector - Vite Plugin
@@ -56,7 +63,7 @@ function writeToLogFile(source: LogSource, entries: unknown[]) {
   const logPath = path.join(LOG_DIR, `${source}.log`);
 
   // Format entries with timestamps
-  const lines = entries.map((entry) => {
+  const lines = entries.map(entry => {
     const ts = new Date().toISOString();
     return `[${ts}] ${JSON.stringify(entry)}`;
   });
@@ -131,7 +138,7 @@ function vitePluginManusDebugCollector(): Plugin {
         }
 
         let body = "";
-        req.on("data", (chunk) => {
+        req.on("data", chunk => {
           body += chunk.toString();
         });
 
@@ -163,7 +170,11 @@ function vitePluginPublicPlatformConfig(): Plugin {
       });
     },
     generateBundle() {
-      this.emitFile({ type: "asset", fileName: "api/platform/config.js", source: publicPlatformScript() });
+      this.emitFile({
+        type: "asset",
+        fileName: "api/platform/config.js",
+        source: publicPlatformScript(),
+      });
     },
   };
 }
@@ -172,7 +183,74 @@ function vitePluginPublicPlatformConfig(): Plugin {
 // apply it only to the dev server: production builds shouldn't expose file paths.
 const devOnlyJsxLoc: Plugin = { ...jsxLocPlugin(), apply: "serve" };
 
-const plugins = [vitePluginPublicPlatformConfig(), react(), tailwindcss(), devOnlyJsxLoc, vitePluginManusDebugCollector()];
+function vitePluginSeo(): Plugin {
+  return {
+    name: "hollow-seo",
+    transformIndexHtml(html, ctx) {
+      const raw = ctx.originalUrl ?? "/";
+      let pathname = "/";
+      try {
+        pathname = new URL(raw, "https://hollowbrowser.com").pathname;
+      } catch {
+        pathname = raw.split("?")[0] || "/";
+      }
+      return applyRouteHtml(html, routeSeo(pathname));
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const url = (req.url ?? "/").split("?")[0];
+        if (url === "/robots.txt") {
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.end(robotsTxt());
+          return;
+        }
+        if (url === "/sitemap.xml") {
+          res.setHeader("Content-Type", "application/xml; charset=utf-8");
+          res.end(sitemapXml());
+          return;
+        }
+        next();
+      });
+    },
+    closeBundle() {
+      // scripts/prerender.ts starts a Vite server that would otherwise re-run
+      // this hook on close and overwrite SSR'd route HTML with the homepage.
+      if (process.env.HOLLOW_PRERENDER === "1") return;
+      const outDir = path.resolve(PROJECT_ROOT, "dist/public");
+      const indexPath = path.join(outDir, "index.html");
+      if (!fs.existsSync(indexPath)) return;
+      const shell = fs.readFileSync(indexPath, "utf8");
+      // Keep a copy outside public/ so scripts/prerender.ts never uses an
+      // already-SSR'd index.html as the document shell.
+      fs.mkdirSync(path.resolve(PROJECT_ROOT, "dist"), { recursive: true });
+      fs.writeFileSync(
+        path.resolve(PROJECT_ROOT, "dist/document-shell.html"),
+        shell
+      );
+      for (const route of PRERENDER_PATHS) {
+        const html = applyRouteHtml(shell, routeSeo(route));
+        if (route === "/") {
+          fs.writeFileSync(indexPath, html);
+          continue;
+        }
+        const destDir = path.join(outDir, route.slice(1));
+        fs.mkdirSync(destDir, { recursive: true });
+        fs.writeFileSync(path.join(destDir, "index.html"), html);
+      }
+      fs.writeFileSync(path.join(outDir, "robots.txt"), robotsTxt());
+      fs.writeFileSync(path.join(outDir, "sitemap.xml"), sitemapXml());
+    },
+  };
+}
+
+const plugins = [
+  vitePluginPublicPlatformConfig(),
+  react(),
+  tailwindcss(),
+  ...(process.env.HOLLOW_PRERENDER === "1" ? [] : [devOnlyJsxLoc]),
+  vitePluginManusDebugCollector(),
+  vitePluginSeo(),
+];
 
 export default defineConfig({
   plugins,
@@ -205,7 +283,14 @@ export default defineConfig({
       strict: true,
       // Setting deny replaces Vite's defaults, so they are repeated here first. Then dotfiles, and the
       // browser debug logs: they can hold request data of the people testing the Preview.
-      deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/.*", "**/.manus-logs/**"],
+      deny: [
+        ".env",
+        ".env.*",
+        "*.{crt,pem}",
+        "**/.git/**",
+        "**/.*",
+        "**/.manus-logs/**",
+      ],
     },
   },
 });

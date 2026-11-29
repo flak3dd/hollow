@@ -1,0 +1,10 @@
+WEBVTT
+
+00:00.000 --> 00:05.000
+Bring your own local or hosted vision models.
+
+00:05.000 --> 00:10.000
+Configure an OpenAI-compatible endpoint — local Ollama, LM Studio, or vLLM, or hosted OpenRouter or OpenAI — with write-only stored API keys.
+
+00:10.000 --> 00:14.000
+A one-click Endpoint Health Probe checks reachability, latency, and JSON compliance before tasks start.
