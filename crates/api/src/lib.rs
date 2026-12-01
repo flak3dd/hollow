@@ -4,6 +4,7 @@
 //! module only assembles the two front ends onto that shared layer.
 
 pub mod agent;
+pub mod api_port;
 pub mod appearance;
 pub mod archives;
 pub mod auth;
@@ -13,14 +14,17 @@ pub mod fingerprint;
 pub mod http;
 pub mod launch;
 pub mod mcp;
+pub mod mcp_forward;
 pub mod panel;
 pub mod playbooks;
 pub mod proofs;
+pub mod redact;
 pub mod schedule;
 pub mod service;
 pub mod sessions;
 pub mod theme_extension;
 pub mod vault;
+pub mod workflow;
 
 pub use agent::{
     AgentConfig, AgentConfigHealth, AgentConfigInput, AgentConfigView, AgentError, AgentRunner,

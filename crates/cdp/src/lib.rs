@@ -45,7 +45,7 @@ pub use locate::{Locator, LocatorError, Resolution, Strategy};
 pub use network::{NetworkCapturedEntry, NetworkTap, NetworkWatchSpec};
 pub use page::{
     InputRealism, ObserveOptions, PageSnapshot, Ref, RefError, RefInputMeta, RefTable,
-    DEFAULT_ELEMENT_LIMIT, DEFAULT_TEXT_LIMIT,
+    DEFAULT_ELEMENT_LIMIT, DEFAULT_TEXT_LIMIT, MIN_SCRUB_LEN,
 };
 pub use tabs::{attach_tab, Tab};
 pub use target::{attach_first_page, browser_endpoint, BrowserInfo, PageTarget};

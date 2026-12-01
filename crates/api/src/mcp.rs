@@ -36,6 +36,13 @@ pub struct Toolset {
     launcher: Arc<crate::launch::Launcher>,
     agents: Arc<crate::agent::AgentRunner>,
     tool_router: ToolRouter<Self>,
+    /// Cached client for a live `hollow-api` in the same data directory.
+    forward: Arc<tokio::sync::Mutex<ForwardCache>>,
+}
+
+struct ForwardCache {
+    client: Option<crate::mcp_forward::ApiForward>,
+    checked_at: Option<std::time::Instant>,
 }
 
 impl Toolset {
@@ -49,7 +56,26 @@ impl Toolset {
             launcher,
             agents,
             tool_router: Self::tool_router(),
+            forward: Arc::new(tokio::sync::Mutex::new(ForwardCache {
+                client: None,
+                checked_at: None,
+            })),
         }
+    }
+
+    /// A live `hollow-api` in this data directory, if one is healthy.
+    /// Cached for a few seconds so list/get polling does not hammer `/healthz`.
+    async fn api(&self) -> Option<crate::mcp_forward::ApiForward> {
+        let mut cache = self.forward.lock().await;
+        if let Some(at) = cache.checked_at {
+            if at.elapsed() < std::time::Duration::from_secs(5) {
+                return cache.client.clone();
+            }
+        }
+        let client = crate::mcp_forward::ApiForward::discover(self.agents.data_root()).await;
+        cache.client = client.clone();
+        cache.checked_at = Some(std::time::Instant::now());
+        client
     }
 }
 
@@ -58,6 +84,10 @@ impl ServerHandler for Toolset {
     fn get_info(&self) -> ServerInfo {
         let mut info = ServerInfo::default();
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
+        info.instructions = Some(
+            "Hollow drives a real browser under a named profile. Use list_profiles, then run_task with a clear goal in words. Pass wait: false and poll get_task if you want to return immediately. If a task is awaiting_human, tell the user what is needed and call resume_task after they finish; include an operator_note when they left instructions. Use cancel_task to stop work (idempotent). Never ask Hollow to auto-submit a payment, purchase, or public post — those wait for the operator. No tool ever returns a credential, cookie value intended for reuse as a secret, or vault secret value."
+                .into(),
+        );
         info
     }
 }
@@ -70,7 +100,7 @@ impl Toolset {
     /// the username and password are simply not in the response. They are not
     /// withheld by a filter that could be forgotten - the return type has no
     /// field to put them in.
-    #[tool]
+    #[tool(annotations(read_only_hint = true))]
     pub async fn list_proxies(&self) -> Result<CallToolResult, McpError> {
         let proxies = self.service.list_proxies().await.map_err(internal)?;
         ok(serde_json::to_value(proxies).map_err(internal)?)
@@ -230,7 +260,7 @@ impl Toolset {
     }
 
     /// Lists browser profiles.
-    #[tool]
+    #[tool(annotations(read_only_hint = true))]
     pub async fn list_profiles(&self) -> Result<CallToolResult, McpError> {
         let profiles = self.service.list_profiles().await.map_err(internal)?;
         ok(serde_json::to_value(profiles).map_err(internal)?)
@@ -653,6 +683,15 @@ impl Toolset {
         Parameters(args): Parameters<RunTask>,
     ) -> Result<CallToolResult, McpError> {
         let id = profile_id(&args.id)?;
+        if let Some(api) = self.api().await {
+            let view: crate::agent::TaskView = api
+                .post(&format!("/profiles/{id}/tasks"), Some(&args.spec))
+                .await?;
+            if args.wait.unwrap_or(true) {
+                return ok(json!(wait_for_forwarded_task(&api, view).await));
+            }
+            return ok(json!(view));
+        }
         let view = self
             .agents
             .start(id, args.spec)
@@ -666,38 +705,52 @@ impl Toolset {
     }
 
     /// Lists every agent task, newest first.
-    #[tool]
+    #[tool(annotations(read_only_hint = true))]
     pub async fn list_tasks(&self) -> Result<CallToolResult, McpError> {
+        if let Some(api) = self.api().await {
+            let tasks: serde_json::Value = api.get("/tasks").await?;
+            return ok(tasks);
+        }
         let tasks = self.agents.list().await;
         ok(serde_json::to_value(tasks).map_err(internal)?)
     }
 
     /// Reads a task's current state, step list and result.
-    #[tool]
+    #[tool(annotations(read_only_hint = true))]
     pub async fn get_task(
         &self,
         Parameters(args): Parameters<ByTaskId>,
     ) -> Result<CallToolResult, McpError> {
         let id = task_id(&args.id)?;
+        if let Some(api) = self.api().await {
+            let view: serde_json::Value = api.get(&format!("/tasks/{id}")).await?;
+            return ok(view);
+        }
         let view = self.agents.get(&id).await.map_err(agent_error)?;
         ok(json!(view))
     }
 
     /// Cancels a task. Idempotent: a task already finished is returned with
     /// its final state rather than an error.
-    #[tool]
+    #[tool(annotations(destructive_hint = true, idempotent_hint = true))]
     pub async fn cancel_task(
         &self,
         Parameters(args): Parameters<ByTaskId>,
     ) -> Result<CallToolResult, McpError> {
         let id = task_id(&args.id)?;
+        if let Some(api) = self.api().await {
+            let view: serde_json::Value = api
+                .post(&format!("/tasks/{id}/cancel"), None::<&()>)
+                .await?;
+            return ok(view);
+        }
         let view = self.agents.cancel(&id).await.map_err(agent_error)?;
         ok(json!(view))
     }
 
     /// Reads the agent's model configuration. The API key is reported as
     /// present-or-absent; its value never leaves the server.
-    #[tool]
+    #[tool(annotations(read_only_hint = true))]
     pub async fn get_agent_config(&self) -> Result<CallToolResult, McpError> {
         ok(json!(self.agents.config()))
     }
@@ -723,16 +776,16 @@ impl Toolset {
         Parameters(args): Parameters<ResumeTaskArgs>,
     ) -> Result<CallToolResult, McpError> {
         let id = task_id(&args.id)?;
-        let view = self
-            .agents
-            .resume(
-                &id,
-                crate::agent::ResumeTaskRequest {
-                    operator_note: args.operator_note,
-                },
-            )
-            .await
-            .map_err(agent_error)?;
+        let req = crate::agent::ResumeTaskRequest {
+            operator_note: args.operator_note,
+        };
+        if let Some(api) = self.api().await {
+            let view: serde_json::Value = api
+                .post(&format!("/tasks/{id}/resume"), Some(&req))
+                .await?;
+            return ok(view);
+        }
+        let view = self.agents.resume(&id, req).await.map_err(agent_error)?;
         ok(json!(view))
     }
 
@@ -1058,6 +1111,10 @@ impl Toolset {
         &self,
         Parameters(spec): Parameters<crate::batches::BatchSpec>,
     ) -> Result<CallToolResult, McpError> {
+        if let Some(api) = self.api().await {
+            let view: serde_json::Value = api.post("/batches", Some(&spec)).await?;
+            return ok(view);
+        }
         let view = self
             .agents
             .batches()
@@ -1068,28 +1125,42 @@ impl Toolset {
     }
 
     /// Lists multi-profile fleet batches, newest first.
-    #[tool]
+    #[tool(annotations(read_only_hint = true))]
     pub async fn list_batches(&self) -> Result<CallToolResult, McpError> {
+        if let Some(api) = self.api().await {
+            let list: serde_json::Value = api.get("/batches").await?;
+            return ok(list);
+        }
         let list = self.agents.batches().list().await.map_err(internal)?;
         ok(json!(list))
     }
 
     /// Reads one fleet batch's partition states and outputs.
-    #[tool]
+    #[tool(annotations(read_only_hint = true))]
     pub async fn get_batch(
         &self,
         Parameters(args): Parameters<ByStringId>,
     ) -> Result<CallToolResult, McpError> {
+        if let Some(api) = self.api().await {
+            let view: serde_json::Value = api.get(&format!("/batches/{}", args.id)).await?;
+            return ok(view);
+        }
         let view = self.agents.batches().get(&args.id).await.map_err(lookup)?;
         ok(json!(view))
     }
 
     /// Cancels a running fleet batch and any live partitions.
-    #[tool]
+    #[tool(annotations(destructive_hint = true, idempotent_hint = true))]
     pub async fn cancel_batch(
         &self,
         Parameters(args): Parameters<ByStringId>,
     ) -> Result<CallToolResult, McpError> {
+        if let Some(api) = self.api().await {
+            let view: serde_json::Value = api
+                .post(&format!("/batches/{}/cancel", args.id), None::<&()>)
+                .await?;
+            return ok(view);
+        }
         let view = self
             .agents
             .batches()
@@ -1122,6 +1193,27 @@ async fn wait_for_task(
             view = next;
         } else {
             break;
+        }
+    }
+    view
+}
+
+async fn wait_for_forwarded_task(
+    api: &crate::mcp_forward::ApiForward,
+    mut view: crate::agent::TaskView,
+) -> crate::agent::TaskView {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60 * 30);
+    while view.state.is_live() && std::time::Instant::now() < deadline {
+        if view.state == crate::agent::TaskState::AwaitingHuman {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        match api
+            .get::<crate::agent::TaskView>(&format!("/tasks/{}", view.id))
+            .await
+        {
+            Ok(next) => view = next,
+            Err(_) => break,
         }
     }
     view
@@ -1420,6 +1512,7 @@ fn agent_error(e: crate::agent::AgentError) -> McpError {
         | E::NoSuchTask
         | E::TaskAlreadyRunning(_)
         | E::NotAwaitingHuman(_)
+        | E::NotPaused(_)
         | E::Busy(_)
         | E::ModelNotConfigured => ErrorData::invalid_params(e.to_string(), None),
         E::ConfigStore(_) => internal(e),

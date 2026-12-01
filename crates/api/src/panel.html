@@ -1124,6 +1124,22 @@ async function watchTaskSse(taskId) {
   }
 }
 
+let autoWatchId = null;
+
+function maybeAutoWatch(tasks) {
+  const list = tasks || [];
+  const liveStates = ["queued", "launching", "running", "awaiting_human", "verifying"];
+  if (autoWatchId) {
+    const still = list.find((t) => t.id === autoWatchId && liveStates.includes(t.state));
+    if (still) return;
+  }
+  const next = list.find((t) => t.state === "awaiting_human")
+    || list.find((t) => liveStates.includes(t.state));
+  if (!next) return;
+  autoWatchId = next.id;
+  watchTaskSse(next.id);
+}
+
 function renderTasks(tasks) {
   document.getElementById("tasks-count").textContent = String(tasks.length);
   const host = document.getElementById("tasks-list");
@@ -1156,11 +1172,21 @@ function renderTasks(tasks) {
     buttons.push(watchBtn);
 
     if (t.state === "awaiting_human") {
+      const note = el("input", {
+        class: "mono",
+        type: "text",
+        placeholder: "Note for the agent (optional)",
+        autocomplete: "off",
+        "aria-label": "Note for the agent on resume",
+      });
       const resumeBtn = el("button", { class: "sm", type: "button" }, ["Resume"]);
       resumeBtn.addEventListener("click", async () => {
         resumeBtn.disabled = true;
+        const operator_note = (note.value || "").trim();
         try {
-          await api("POST", "/tasks/" + encodeURIComponent(t.id) + "/resume", {});
+          await api("POST", "/tasks/" + encodeURIComponent(t.id) + "/resume", {
+            ...(operator_note ? { operator_note } : {}),
+          });
           await refreshTasksOnly();
           watchTaskSse(t.id);
         } catch (e) {
@@ -1168,7 +1194,7 @@ function renderTasks(tasks) {
           resumeBtn.disabled = false;
         }
       });
-      buttons.push(resumeBtn);
+      buttons.push(note, resumeBtn);
     }
 
     if (isLive) {
@@ -1289,6 +1315,7 @@ async function refreshTasksOnly() {
   try {
     const tasks = await api("GET", "/tasks");
     renderTasks(tasks || []);
+    maybeAutoWatch(tasks || []);
   } catch (_) { /* ignore transient poll errors */ }
 }
 
@@ -1331,6 +1358,7 @@ async function refresh() {
   else renderLoadError("profiles", "profiles", profilesRes.e, "profile-status");
   if (agentCfg) renderAgentConfig(agentCfg);
   renderTasks(tasks || []);
+  maybeAutoWatch(tasks || []);
   if (!profilesRes.ok && !proxiesRes.ok && profilesRes.e && profilesRes.e.message === "Authentication failed.") {
     throw profilesRes.e;
   }

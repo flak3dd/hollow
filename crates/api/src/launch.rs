@@ -24,6 +24,7 @@ use hollow_core::{BrowserSettings, GeoIdentity, PostLaunchOverrides, Profile, Pr
 use hollow_profile::{Engine, EngineError};
 use hollow_proxy::{ProxyHandle, ProxyManager, StartOptions};
 use hollow_supervisor::{LaunchRequest, RunningInstance, Supervisor};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -138,6 +139,31 @@ struct Tracked {
     /// CDP attach budget for this instance (freshly branded copies need extra
     /// time for first-launch macOS code-signature verification).
     attach_timeout: Duration,
+}
+
+/// Result of [`Launcher::open_window`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenWindowView {
+    pub mode: String,
+    pub headless: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+}
+
+fn activate_pid(pid: u32) {
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "tell application \"System Events\" to set frontmost of the first process whose unix id is {pid} to true"
+        );
+        let _ = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .status();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+    }
 }
 
 /// RAII guard serializing per-profile `Starting` / `Stopping` transitions
@@ -1187,6 +1213,52 @@ impl Launcher {
     ///
     /// Reaps first so a browser that exited on its own is not reported as
     /// running, and merges active cross-process leases under `data_root`.
+    /// Bring a headed browser to the front, or relaunch a headless profile
+    /// headed for this session without changing the saved setting.
+    pub async fn open_window(
+        &self,
+        profile: &hollow_core::Profile,
+        upstream: Option<&hollow_core::ProxyConfig>,
+        identity: Option<&hollow_core::GeoIdentity>,
+    ) -> Result<OpenWindowView, LaunchError> {
+        let id = profile.id;
+        let (pid, headless) = {
+            let running = self.running.lock().await;
+            match running.get(&id) {
+                Some(t) => (t.instance.pid, t.headless_expected),
+                None => {
+                    return Ok(OpenWindowView {
+                        mode: "not_running".into(),
+                        headless: profile.settings.headless,
+                        pid: None,
+                    });
+                }
+            }
+        };
+        if !headless {
+            if let Some(pid) = pid {
+                activate_pid(pid);
+            }
+            return Ok(OpenWindowView {
+                mode: "activated".into(),
+                headless: false,
+                pid,
+            });
+        }
+        // Headless: stop and relaunch headed on the same profile data, without
+        // writing the saved headless setting.
+        self.stop(&id).await?;
+        let mut headed = profile.clone();
+        headed.settings.headless = false;
+        self.launch(&headed, upstream, identity, false).await?;
+        let pid = self.running.lock().await.get(&id).and_then(|t| t.instance.pid);
+        Ok(OpenWindowView {
+            mode: "relaunched_headed".into(),
+            headless: false,
+            pid,
+        })
+    }
+
     pub async fn running_ports(&self) -> std::collections::HashMap<ProfileId, u16> {
         self.reap().await;
         let mut ports: std::collections::HashMap<ProfileId, u16> = {

@@ -1019,6 +1019,29 @@ impl Service {
         Ok(crate::vault::VaultSecretView::from(rec))
     }
 
+    pub(crate) async fn vault_secret_values(&self) -> Result<Vec<String>, ApiError> {
+        let conn = self.conn.lock().await;
+        let store = hollow_store::VaultStore::new(&conn, &self.secrets);
+        let mut out = Vec::new();
+        for rec in store.list().map_err(ApiError::from)? {
+            // A row sealed under another key is skipped rather than failing
+            // every task read.
+            if let Ok((_, mat)) = store.get_by_id(&rec.id) {
+                out.extend(
+                    [
+                        mat.password.clone(),
+                        mat.api_token.clone(),
+                        mat.totp_secret.clone(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .filter(|v| !v.is_empty()),
+                );
+            }
+        }
+        Ok(out)
+    }
+
     pub(crate) async fn open_vault_secret_by_alias(
         &self,
         alias: &str,
@@ -1269,6 +1292,98 @@ impl Service {
         let conn = self.conn.lock().await;
         hollow_store::TaskJournalStore::new(&conn)
             .reconcile_cold_wake()
+            .map_err(ApiError::from)
+    }
+
+    pub async fn complete_task_step_meta(
+        &self,
+        task_id: &str,
+        step_index: u32,
+        label: Option<&str>,
+        screenshot: Option<&str>,
+        elapsed_ms: Option<i64>,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .complete_step_meta(task_id, step_index, label, screenshot, elapsed_ms)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_recipes(&self) -> Result<Vec<hollow_store::StoredRecipe>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::RecipeStore::new(&conn)
+            .list()
+            .map_err(ApiError::from)
+    }
+
+    pub async fn upsert_recipe(
+        &self,
+        row: &hollow_store::StoredRecipe,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::RecipeStore::new(&conn)
+            .upsert(row)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn get_recipe(
+        &self,
+        id: &str,
+    ) -> Result<Option<hollow_store::StoredRecipe>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::RecipeStore::new(&conn)
+            .get(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn delete_recipe(&self, id: &str) -> Result<bool, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::RecipeStore::new(&conn)
+            .delete(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn log_activity(
+        &self,
+        row: &hollow_store::StoredActivity,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ActivityStore::new(&conn)
+            .insert(row)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_activity(
+        &self,
+        limit: usize,
+        source: Option<&str>,
+        profile_id: Option<&str>,
+    ) -> Result<Vec<hollow_store::StoredActivity>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ActivityStore::new(&conn)
+            .list(limit, source, profile_id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn enqueue_task_command(
+        &self,
+        task_id: &str,
+        command: &str,
+        payload_json: Option<&str>,
+    ) -> Result<hollow_store::StoredTaskCommand, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskCommandStore::new(&conn)
+            .enqueue(task_id, command, payload_json)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn take_task_commands(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<hollow_store::StoredTaskCommand>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskCommandStore::new(&conn)
+            .take_pending(task_id)
             .map_err(ApiError::from)
     }
 
