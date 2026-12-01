@@ -304,6 +304,12 @@ struct APIClient: Sendable {
         try await send(path: "/mcp/tools", method: "GET", body: Optional<Data>.none)
     }
 
+    /// AI apps hollow-mcp has seen, with last-seen times (`GET /mcp/clients`).
+    /// Older servers don't have this route; callers show nothing.
+    func mcpClients() async throws -> MCPClientList {
+        try await send(path: "/mcp/clients", method: "GET", body: Optional<Data>.none)
+    }
+
     /// Maps every live profile ID to its CDP debug port (`GET /running`).
     func listRunning() async throws -> [String: Int] {
         try await send(path: "/running", method: "GET", body: Optional<Data>.none)

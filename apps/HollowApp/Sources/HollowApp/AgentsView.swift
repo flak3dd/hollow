@@ -63,10 +63,14 @@ struct AgentsView: View {
     /// Home folder whose Claude Desktop / Cursor configs the install buttons
     /// read and write. nil means the user's home; tests pass a temp folder.
     var installerHome: URL? = nil
+    /// Shown until the server answers; render tests use it for demo rows.
+    var seededClients: [MCPClientSeen] = []
 
     @State private var presets: [AgentPreset] = []
     /// The tool list from the running server; nil until loaded or on an older server.
     @State private var liveTools: [(String, String)]?
+    /// AI apps hollow-mcp has recorded; refreshed while this screen is open.
+    @State private var mcpSeen: [MCPClientSeen] = []
     @State private var installPlan: MCPClientInstaller.Plan?
     @State private var installMessage: String?
     @State private var installRefresh = 0
@@ -149,6 +153,15 @@ struct AgentsView: View {
                 if let catalog = try? await model.server.api?.mcpTools(), !catalog.tools.isEmpty {
                     liveTools = catalog.tools.map { ($0.name, $0.description) }
                 }
+            }
+        }
+        .task {
+            // Poll gently so "Connected" follows the AI app opening and closing.
+            while !Task.isCancelled {
+                if let list = try? await model.server.api?.mcpClients() {
+                    mcpSeen = list.clients
+                }
+                try? await Task.sleep(for: .seconds(30))
             }
         }
         .sheet(item: Binding(
@@ -1587,6 +1600,7 @@ struct AgentsView: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     installButtons
+                    connectionRows
 
                     if let installMessage {
                         Text(installMessage)
@@ -1662,6 +1676,37 @@ struct AgentsView: View {
                 .help(installer == nil
                       ? "hollow-mcp wasn't found next to the app, so there's nothing to point \(client.rawValue) at."
                       : "Shows the exact change before anything is written")
+            }
+        }
+    }
+
+    /// One line per AI app that has used hollow-mcp: "Connected · last seen …".
+    @ViewBuilder
+    private var connectionRows: some View {
+        let now = MCPConnectionStatus.nowSeconds()
+        let mcpSeen = self.mcpSeen.isEmpty ? seededClients : self.mcpSeen
+        let rows: [(String, MCPClientSeen)] =
+            MCPClientInstaller.Client.allCases.compactMap { client in
+                MCPConnectionStatus.latest(for: client, in: mcpSeen).map { (client.rawValue, $0) }
+            } + MCPConnectionStatus.others(in: mcpSeen).map { ($0.name, $0) }
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(rows, id: \.1.id) { title, seen in
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(seen.connected ? Palette.live : Palette.textFaint)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                        Text(title)
+                            .font(Typo.small.weight(.medium))
+                            .foregroundStyle(Palette.text)
+                        Text(MCPConnectionStatus.label(seen, now: now))
+                            .font(Typo.small)
+                            .foregroundStyle(seen.connected ? Palette.live : Palette.textDim)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .help(seen.version.map { "\(seen.name) \($0)" } ?? seen.name)
+                }
             }
         }
     }

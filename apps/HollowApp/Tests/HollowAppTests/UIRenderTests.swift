@@ -246,7 +246,14 @@ struct UIRenderTests {
             // Claude Desktop / Cursor configs.
             ("screen-agents-hub.png", AnyView(AgentsView(
                 model: model,
-                installerHome: FileManager.default.temporaryDirectory.appending(path: "hollow-render-home-\(UUID().uuidString)")
+                installerHome: FileManager.default.temporaryDirectory.appending(path: "hollow-render-home-\(UUID().uuidString)"),
+                seededClients: {
+                    let now = MCPConnectionStatus.nowSeconds()
+                    return [
+                        MCPClientSeen(name: "claude-ai", version: "0.14.0", firstSeen: now - 86_400, lastSeen: now - 20, connected: true),
+                        MCPClientSeen(name: "cursor-vscode", version: "1.0.0", firstSeen: now - 172_800, lastSeen: now - 3 * 3600, connected: false),
+                    ]
+                }()
             )), 1080, 760),
         ]
         for (name, view, w, h) in shots {
