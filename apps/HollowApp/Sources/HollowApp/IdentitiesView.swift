@@ -170,7 +170,7 @@ struct IdentitiesView: View {
                     Spacer(minLength: 0)
                 }
                 .padding(10)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Palette.accent.opacity(0.12)))
+                .background(RoundedRectangle(cornerRadius: 7).fill(Palette.accent.opacity(DesignTokens.Opacity.tint)))
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isSelected)
             }
@@ -232,7 +232,7 @@ struct IdentitiesView: View {
             .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(isSelected ? Palette.accent.opacity(0.12) : Color.clear)
+                    .fill(isSelected ? Palette.accent.opacity(DesignTokens.Opacity.tint) : Color.clear)
             )
             .contentShape(Rectangle())
         }

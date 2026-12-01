@@ -121,7 +121,7 @@ struct WorkspaceOverview: View {
                     }
                 }
                     .frame(width: 34, height: 34)
-                    .background(model.serverState.tint.opacity(0.12))
+                    .background(model.serverState.tint.opacity(DesignTokens.Opacity.tint))
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(serverNoticeTitle)
@@ -288,7 +288,7 @@ struct WorkspaceOverview: View {
                 .font(Typo.monoSmall.weight(.semibold))
                 .foregroundStyle(Palette.accent)
                 .frame(width: 22, height: 22)
-                .background(Palette.accent.opacity(0.12))
+                .background(Palette.accent.opacity(DesignTokens.Opacity.tint))
                 .clipShape(Circle())
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {

@@ -341,7 +341,7 @@ private struct StatusBand: View {
                         .font(.system(.body, weight: .semibold))
                         .foregroundStyle(Palette.accent)
                         .frame(width: 30, height: 30)
-                        .background(Palette.accent.opacity(0.12))
+                        .background(Palette.accent.opacity(DesignTokens.Opacity.tint))
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Hollow")
@@ -1167,7 +1167,7 @@ private struct SidebarRow: View {
                             .foregroundStyle(subtitleTint)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(subtitleTint.opacity(0.12))
+                            .background(subtitleTint.opacity(DesignTokens.Opacity.tint))
                             .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                     }
                     if isBatchSelected {
@@ -1193,7 +1193,7 @@ private struct SidebarRow: View {
                         .font(.system(.caption2, weight: .bold))
                         .foregroundStyle(quickActionTint)
                         .frame(width: 18, height: 18)
-                        .background(quickActionTint.opacity(0.16))
+                        .background(quickActionTint.opacity(DesignTokens.Opacity.tintStrong))
                         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
                 .buttonStyle(.plain)

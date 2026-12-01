@@ -263,7 +263,7 @@ struct FingerprintView: View {
                                         .font(.system(.footnote, design: .monospaced, weight: .bold))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
-                                        .background(bandColor.opacity(0.16), in: Capsule())
+                                        .background(bandColor.opacity(DesignTokens.Opacity.tintStrong), in: Capsule())
                                         .foregroundStyle(bandColor)
                                 }
                             }
@@ -467,7 +467,7 @@ struct FingerprintView: View {
                                 .font(.system(.caption2, design: .monospaced, weight: .bold))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
-                                .background(sc.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                                .background(sc.opacity(DesignTokens.Opacity.tintStrong), in: RoundedRectangle(cornerRadius: 4))
                                 .foregroundStyle(sc)
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
@@ -479,7 +479,7 @@ struct FingerprintView: View {
                                             .font(.system(.caption2, design: .monospaced, weight: .bold))
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
-                                            .background(Palette.live.opacity(0.16), in: Capsule())
+                                            .background(Palette.live.opacity(DesignTokens.Opacity.tintStrong), in: Capsule())
                                             .foregroundStyle(Palette.live)
                                     }
                                 }

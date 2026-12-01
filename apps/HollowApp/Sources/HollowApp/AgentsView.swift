@@ -264,7 +264,7 @@ struct AgentsView: View {
                             .font(.system(.title3, weight: .medium))
                             .foregroundStyle(Palette.accent)
                             .frame(width: 34, height: 34)
-                            .background(Palette.accent.opacity(0.12))
+                            .background(Palette.accent.opacity(DesignTokens.Opacity.tint))
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .accessibilityHidden(true)
 
@@ -412,7 +412,7 @@ struct AgentsView: View {
                                 Text("Name")
                                     .font(Typo.small)
                                     .foregroundStyle(Palette.textDim)
-                                MonoField(placeholder: "e.g. GX10 Venus", text: $agentEndpointNameInput)
+                                MonoField(placeholder: "e.g. GX10 Venus", text: $agentEndpointNameInput, mono: false)
                                     .accessibilityLabel("Endpoint name")
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -553,10 +553,10 @@ struct AgentsView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Palette.failed.opacity(0.08))
+                        .background(Palette.failed.opacity(DesignTokens.Opacity.wash))
                         .overlay(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(Palette.failed.opacity(0.32), lineWidth: 1)
+                                .strokeBorder(Palette.failed.opacity(DesignTokens.Opacity.outline), lineWidth: 1)
                         )
                         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
@@ -849,7 +849,7 @@ struct AgentsView: View {
                             .font(.system(.title3, weight: .medium))
                             .foregroundStyle(Palette.accent)
                             .frame(width: 34, height: 34)
-                            .background(Palette.accent.opacity(0.12))
+                            .background(Palette.accent.opacity(DesignTokens.Opacity.tint))
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .accessibilityHidden(true)
 
@@ -1131,10 +1131,10 @@ struct AgentsView: View {
                                         .foregroundStyle(Palette.failed)
                                         .padding(10)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(Palette.failed.opacity(0.08))
+                                        .background(Palette.failed.opacity(DesignTokens.Opacity.wash))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .strokeBorder(Palette.failed.opacity(0.32), lineWidth: 1)
+                                                .strokeBorder(Palette.failed.opacity(DesignTokens.Opacity.outline), lineWidth: 1)
                                         )
                                         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 }
@@ -1997,7 +1997,7 @@ struct AgentsView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(isSelected ? Palette.accent.opacity(0.12) : .clear)
+        .background(isSelected ? Palette.accent.opacity(DesignTokens.Opacity.tint) : .clear)
         .overlay(alignment: .bottom) {
             if !isLast {
                 Rectangle().fill(Palette.stroke).frame(height: 0.5)
@@ -2017,7 +2017,7 @@ struct AgentsView: View {
                                 .font(Typo.monoSmall)
                                 .tracking(0.6)
                                 .foregroundStyle(Palette.textFaint)
-                            MonoField(placeholder: "Agent name", text: preset.name)
+                            MonoField(placeholder: "Agent name", text: preset.name, mono: false)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
 

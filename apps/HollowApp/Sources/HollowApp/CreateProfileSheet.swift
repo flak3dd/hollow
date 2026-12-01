@@ -111,7 +111,7 @@ struct CreateProfileSheet: View {
                                     .foregroundStyle(Palette.textDim)
 
                                 FieldRow(label: "Homepage") {
-                                    MonoField(placeholder: "about:blank", text: $homepage)
+                                    MonoField(placeholder: "about:blank", text: $homepage, mono: false)
                                         .accessibilityLabel("Homepage")
                                         .accessibilityHint("Leave blank for no custom homepage.")
                                 }

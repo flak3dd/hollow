@@ -750,7 +750,7 @@ struct ProfileDetailView: View {
             Card {
                 VStack(alignment: .leading, spacing: 11) {
                     FieldRow(label: "Name") {
-                        MonoField(placeholder: "Profile name", text: draft.name)
+                        MonoField(placeholder: "Profile name", text: draft.name, mono: false)
                             .frame(maxWidth: 280)
                             .accessibilityLabel("Profile name")
                     }
@@ -794,7 +794,7 @@ struct ProfileDetailView: View {
                         }
                     }
                     FieldRow(label: "Homepage") {
-                        MonoField(placeholder: "about:blank", text: optionalBinding(draft, \.homepage))
+                        MonoField(placeholder: "about:blank", text: optionalBinding(draft, \.homepage), mono: false)
                             .frame(maxWidth: 320)
                             .accessibilityLabel("Homepage")
                     }

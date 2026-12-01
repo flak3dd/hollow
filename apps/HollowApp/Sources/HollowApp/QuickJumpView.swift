@@ -93,7 +93,7 @@ struct QuickJumpView: View {
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
-                                .background(index == highlighted ? Palette.accent.opacity(0.16) : Color.clear)
+                                .background(index == highlighted ? Palette.accent.opacity(DesignTokens.Opacity.tintStrong) : Color.clear)
                                 .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous))
                                 .contentShape(Rectangle())
                             }

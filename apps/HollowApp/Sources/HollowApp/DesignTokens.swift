@@ -55,4 +55,11 @@ enum DesignTokens {
         static let md: CGFloat = 8
         static let lg: CGFloat = 12
     }
+
+    enum Opacity {
+        static let wash: CGFloat = 0.08
+        static let tint: CGFloat = 0.12
+        static let tintStrong: CGFloat = 0.16
+        static let outline: CGFloat = 0.32
+    }
 }
