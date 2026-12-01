@@ -3883,7 +3883,7 @@ impl AgentRunner {
                 .map_err(|e| AgentError::BadRequest(e.to_string()))?;
             return self.get(id).await;
         };
-        {
+        let row = {
             let mut inner = task.inner.lock().await;
             if inner.state != TaskState::AwaitingHuman && !inner.paused {
                 return Err(AgentError::NotAwaitingHuman(id.to_string()));
@@ -3910,6 +3910,12 @@ impl AgentRunner {
                 detail: inner.operator_note.clone(),
                 timestamp: hollow_store::now_rfc3339(),
             });
+            task.to_stored_row(&inner)
+        };
+        // Persist the hand-back, so the journal does not keep saying
+        // awaiting_human (with a stale gate) until the loop's next step lands.
+        if let Some(ref svc) = task.service {
+            let _ = svc.upsert_task_journal(&row).await;
         }
         task.resume_notify.notify_waiters();
         Ok(task.view().await)
@@ -5871,6 +5877,61 @@ mod tests {
         let launcher = Arc::new(Launcher::new(&dir));
         let profile = service.create_profile("registry".into()).await.unwrap();
         (AgentRunner::new(launcher, service, dir), profile.id)
+    }
+
+    /// Regression (stress G06): resume only changed in-memory state, so the
+    /// journal kept `awaiting_human` and the old gate after an operator (or
+    /// MCP `resume_task`) handed the task back.
+    #[tokio::test]
+    async fn resume_is_written_to_the_task_journal() {
+        let (runner, profile_id) = runner().await;
+        let spec = TaskSpec {
+            task: "needs a human".into(),
+            ..Default::default()
+        };
+        let task = Arc::new(TaskShared::with_metadata(
+            profile_id,
+            None,
+            &spec,
+            Some(runner.service.clone()),
+        ));
+        task.set_state(TaskState::Running, "task_started", None).await;
+        task.enter_human_gate(crate::proofs::HumanGateView {
+            kind: "challenge".into(),
+            reason: "verify".into(),
+            observed_url: "http://127.0.0.1/challenge".into(),
+            triggered_at: hollow_store::now_rfc3339(),
+            lease_expires_at: hollow_store::now_rfc3339(),
+            timeout_policy: crate::proofs::HumanTimeoutPolicy::DetachKeepBrowser,
+        })
+        .await;
+        runner.tasks.lock().await.insert(task.id, task.clone());
+        let before = runner
+            .service
+            .get_task_journal(&task.id.to_string())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.state, "awaiting_human");
+
+        let view = runner
+            .resume(
+                &task.id,
+                ResumeTaskRequest {
+                    operator_note: Some("reviewed".into()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(view.state, TaskState::Running);
+
+        let after = runner
+            .service
+            .get_task_journal(&task.id.to_string())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.state, "running", "resume was not journaled");
     }
 
     #[tokio::test]
