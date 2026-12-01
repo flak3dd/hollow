@@ -559,6 +559,8 @@ private struct Sidebar: View {
     var onRequestBatchDelete: () -> Void = {}
     var onRequestStopAll: () -> Void = {}
     @State private var profileQuery = ""
+    @State private var renameId: String?
+    @State private var renameText = ""
     @FocusState private var sidebarFocused: Bool
 
     private var filteredProfiles: [Profile] {
@@ -648,6 +650,20 @@ private struct Sidebar: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Sidebar")
+        .alert("Rename profile", isPresented: Binding(
+            get: { renameId != nil },
+            set: { if !$0 { renameId = nil } }
+        )) {
+            TextField("Name", text: $renameText)
+            Button("Rename") {
+                if let id = renameId {
+                    let name = renameText
+                    Task { await model.renameProfile(id: id, to: name) }
+                }
+                renameId = nil
+            }
+            Button("Cancel", role: .cancel) { renameId = nil }
+        }
     }
 
     private var profileEmptyMessage: String {
@@ -767,7 +783,8 @@ private struct Sidebar: View {
         let launching = model.launchProgress[profile.id] != nil
         let a11y = "\(profile.name), \(launching ? "launching" : (isBusy ? "busy" : (isRunning ? "running" : "stopped"))), \(hasProxy ? "proxy configured" : "no proxy configured")\(route.map { ", exit IP \($0.label)" } ?? "")"
         let liveText = route?.country.map { "LIVE · \($0)" } ?? "LIVE"
-        let badgeText = launching ? "STARTING" : (isBusy ? "BUSY" : (isRunning ? liveText : (hasProxy ? "Proxy set" : osTag)))
+        let checking = model.checkingCoherence.contains(profile.id) || model.fixingCoherence.contains(profile.id)
+        let badgeText = launching ? "STARTING" : (checking ? "CHECKING" : (isBusy ? "BUSY" : (isRunning ? liveText : (hasProxy ? "Proxy set" : osTag))))
         return SidebarRow(
             title: profile.name,
             subtitle: badgeText,
@@ -800,8 +817,36 @@ private struct Sidebar: View {
                     Task { await model.launch(profileId: profile.id, themed: themed) }
                 }
             }
+            Button("Rename…") {
+                renameText = profile.name
+                renameId = profile.id
+            }
             Button("Duplicate") {
                 Task { await model.duplicateProfile(id: profile.id) }
+            }
+            Menu("Assign Proxy") {
+                Button("None (direct)") { Task { await model.assignProxy(nil, to: [profile.id]) } }
+                if !model.proxies.isEmpty { Divider() }
+                ForEach(model.proxies) { proxy in
+                    Button(proxy.name) { Task { await model.assignProxy(proxy.id, to: [profile.id]) } }
+                }
+            }
+            .disabled(isRunning)
+            Button("Run Setup Check") {
+                nav = .profile(profile.id)
+                model.profileTabRequest = .fingerprint
+                Task { await model.auditCoherence(profileId: profile.id) }
+            }
+            Divider()
+            if let port = model.running[profile.id] {
+                Button("Copy Debug Address (127.0.0.1:\(port))") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString("127.0.0.1:\(port)", forType: .string)
+                }
+            }
+            Button("Copy Profile ID") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(profile.id, forType: .string)
             }
             Button("Export archive") {
                 Task { _ = await model.exportArchive(profileId: profile.id) }
@@ -810,6 +855,11 @@ private struct Sidebar: View {
             Divider()
             Button(inBatch ? "Deselect" : "Add to selection") {
                 model.toggleBatchSelection(id: profile.id)
+            }
+            Divider()
+            Button("Delete…", role: .destructive) {
+                model.setBatchSelection([profile.id], anchor: profile.id)
+                onRequestBatchDelete()
             }
         }
     }
@@ -852,6 +902,17 @@ private struct Sidebar: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 6) {
                 Button {
+                    let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
+                    Task { await model.launchProfiles(ids: ids, themed: themed) }
+                } label: {
+                    Label("Launch", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                .disabled(live == ids.count || !model.serverState.isRunning)
+                .accessibilityLabel("Launch selected profiles")
+
+                Button {
                     Task { await model.stopProfiles(ids: ids) }
                 } label: {
                     Label("Stop", systemImage: "stop.fill")
@@ -860,6 +921,28 @@ private struct Sidebar: View {
                 .buttonStyle(SlabButtonStyle(tint: Palette.starting))
                 .disabled(live == 0)
                 .accessibilityLabel("Stop selected browsers")
+            }
+            HStack(spacing: 6) {
+                Menu {
+                    Menu("Assign Proxy") {
+                        Button("None (direct)") { Task { await model.assignProxy(nil, to: ids) } }
+                        if !model.proxies.isEmpty { Divider() }
+                        ForEach(model.proxies) { proxy in
+                            Button(proxy.name) { Task { await model.assignProxy(proxy.id, to: ids) } }
+                        }
+                    }
+                    Button("Run Setup Check") { Task { await model.auditProfiles(ids: ids) } }
+                    Button("Apply All Fixes") { Task { await model.fixProfiles(ids: ids) } }
+                    Button("Export Archives") { Task { await model.exportArchives(ids: ids) } }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                        .frame(maxWidth: .infinity)
+                        .slabMenuLabel()
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .disabled(!model.serverState.isRunning)
+                .accessibilityLabel("More actions for selected profiles")
 
                 Button {
                     onRequestBatchDelete()

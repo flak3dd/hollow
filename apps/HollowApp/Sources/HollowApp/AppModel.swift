@@ -438,6 +438,85 @@ final class AppModel {
     }
 
     /// Stops only the given profile ids that are currently live.
+    // MARK: Batch actions
+
+    /// Profile ids in the order the sidebar lists them, so batch work and its
+    /// progress run top to bottom.
+    func orderedProfileIds(_ ids: Set<String>) -> [String] {
+        profiles.map(\.id).filter { ids.contains($0) }
+    }
+
+    /// Launches each selected profile that isn't running, one at a time.
+    func launchProfiles(ids: Set<String>, themed: Bool = false) async {
+        let todo = orderedProfileIds(ids).filter { running[$0] == nil }
+        guard !todo.isEmpty else {
+            banner = Banner(level: .info, text: "All the selected profiles are already running.")
+            return
+        }
+        var launched = 0
+        for id in todo {
+            await launch(profileId: id, themed: themed)
+            if running[id] != nil { launched += 1 }
+        }
+        if todo.count > 1 {
+            banner = Banner(
+                level: launched == todo.count ? .success : .failure,
+                text: "Launched \(launched) of \(todo.count) profiles."
+            )
+        }
+    }
+
+    /// Runs the setup check on each selected profile.
+    func auditProfiles(ids: Set<String>) async {
+        for id in orderedProfileIds(ids) { await auditCoherence(profileId: id) }
+        let n = ids.count
+        banner = Banner(level: .info, text: "Ran the setup check on \(n) profile\(n == 1 ? "" : "s").")
+    }
+
+    /// Applies every automatic fix on each selected profile that isn't running.
+    func fixProfiles(ids: Set<String>) async {
+        var fixed = 0
+        for id in orderedProfileIds(ids) where running[id] == nil {
+            if let r = await fixCoherence(profileId: id), !r.appliedFixes.isEmpty { fixed += 1 }
+        }
+        banner = Banner(level: .success, text: "Applied fixes to \(fixed) profile\(fixed == 1 ? "" : "s"). Running profiles were skipped.")
+    }
+
+    /// Exports an archive for each selected profile that isn't running.
+    func exportArchives(ids: Set<String>) async {
+        var done = 0
+        for id in orderedProfileIds(ids) where running[id] == nil {
+            if await exportArchive(profileId: id) != nil { done += 1 }
+        }
+        banner = Banner(level: .success, text: "Exported \(done) archive\(done == 1 ? "" : "s"). Running profiles were skipped.")
+    }
+
+    /// Attaches a proxy (or none) to each selected profile. A running
+    /// profile's route is locked, so those are skipped and counted.
+    func assignProxy(_ proxyId: String?, to ids: Set<String>) async {
+        var changed = 0, skipped = 0
+        for id in orderedProfileIds(ids) {
+            guard let profile = profiles.first(where: { $0.id == id }) else { continue }
+            if running[id] != nil { skipped += 1; continue }
+            if profile.proxyId == proxyId { continue }
+            var draft = ProfileDraft(profile: profile)
+            draft.proxyId = proxyId
+            if await save(profileId: id, spec: draft.spec) { changed += 1 }
+        }
+        let name = proxyId.flatMap { pid in proxies.first(where: { $0.id == pid })?.name } ?? "no proxy"
+        let skippedNote = skipped > 0 ? " \(skipped) running profile\(skipped == 1 ? " was" : "s were") skipped; stop them to change their route." : ""
+        banner = Banner(level: .success, text: "Set \(name) on \(changed) profile\(changed == 1 ? "" : "s").\(skippedNote)")
+    }
+
+    /// Renames one profile.
+    func renameProfile(id: String, to name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let profile = profiles.first(where: { $0.id == id }) else { return }
+        var draft = ProfileDraft(profile: profile)
+        draft.name = trimmed
+        _ = await save(profileId: id, spec: draft.spec)
+    }
+
     func stopProfiles(ids: Set<String>) async {
         guard let api = server.api else { return }
         let live = ids.filter { running[$0] != nil }
