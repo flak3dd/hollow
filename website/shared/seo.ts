@@ -7,6 +7,11 @@ export const FACEBOOK_DOMAIN_VERIFICATION = "jwm1nnehlo3f94e3zsneq61mj2d8bg";
 export const GTM_CONTAINER_ID = "GTM-KDWF33G2";
 /** dataLayer event fired when a Hollow-macOS.zip download link is clicked. */
 export const MAC_DOWNLOAD_EVENT = "hollow_download";
+/** Google Ads account loaded directly via gtag.js, alongside the GTM container. */
+export const GOOGLE_ADS_ID = "AW-18594227848";
+/** Download conversion sent on the same click as MAC_DOWNLOAD_EVENT. */
+export const GOOGLE_ADS_CONVERSION_SEND_TO =
+  "AW-18594227848/ZfaOCN-o-cIdEIjNtaJF";
 
 export const CANONICAL_ORIGIN = SITE_ORIGIN;
 export const CANONICAL_HOST = "hollowbrowser.com";
@@ -563,16 +568,19 @@ export function ensureFacebookTags(html: string): string {
 }
 
 /**
- * gtag stub first, then the official GTM bootstrap (gtm.start + gtm.js).
- * The click listener queues the macOS download conversion before hydration,
- * including clicks on the prerendered Hollow-macOS.zip links.
+ * One gtag stub, then gtag.js for the Google Ads ID, then the GTM container.
+ * The click listener records hollow_download and sends the Ads conversion
+ * with a beacon. It does not call preventDefault, so the zip download starts
+ * even if the conversion request is slow or blocked.
  * Installed by ensureGoogleTag from the Vite HTML transform, prerender, and worker.
  */
 export const GTM_HEAD_SNIPPET = `<!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=${GOOGLE_ADS_ID}"></script>
 <script>
 window.dataLayer = window.dataLayer || [];
 function gtag(){dataLayer.push(arguments);}
 gtag('js', new Date());
+gtag('config', '${GOOGLE_ADS_ID}');
 </script>
 <!-- Google Tag Manager -->
 <script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
@@ -594,6 +602,12 @@ document.addEventListener("click", function (event) {
       ) {
         window.dataLayer = window.dataLayer || [];
         window.dataLayer.push({ event: "${MAC_DOWNLOAD_EVENT}", platform: "macos" });
+        if (typeof window.gtag === "function") {
+          window.gtag("event", "conversion", {
+            send_to: "${GOOGLE_ADS_CONVERSION_SEND_TO}",
+            transport_type: "beacon"
+          });
+        }
       }
       break;
     }

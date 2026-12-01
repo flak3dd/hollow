@@ -114,8 +114,9 @@ export const CSP_POLICY = [
   // Keep 'unsafe-inline': adding a script hash would make supporting
   // browsers ignore 'unsafe-inline' (CSP3), which would break other
   // inline scripts already allowed by this policy. Do not add 'unsafe-eval'.
-  // Google hosts are for container GTM-KDWF33G2 plus the Google Ads and
-  // Analytics tags that container loads (conversion beacons included).
+  // Google hosts cover container GTM-KDWF33G2, gtag.js for AW-18594227848,
+  // and the download conversion beacon (googleadservices, google.com/pagead,
+  // googleads.g.doubleclick.net).
   "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://connect.facebook.net https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://pagead2.googlesyndication.com https://www.google.com",
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self' data:",
