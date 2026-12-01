@@ -127,3 +127,13 @@ struct FirstRunSetupTests {
         #expect(FirstRunSetup(hasProfile: true, hasProxy: true, launchedOrChecked: true).requiredDone == 2)
     }
 }
+
+@Suite("Create profile defaults")
+struct CreateProfileDefaultsTests {
+    @Test("Suggested name is visible and never collides")
+    func suggested() {
+        #expect(CreateProfileSheet.suggestedName(existing: []) == "Profile 1")
+        #expect(CreateProfileSheet.suggestedName(existing: ["Work", "Shop"]) == "Profile 3")
+        #expect(CreateProfileSheet.suggestedName(existing: ["profile 2", "x"]) == "Profile 3")
+    }
+}

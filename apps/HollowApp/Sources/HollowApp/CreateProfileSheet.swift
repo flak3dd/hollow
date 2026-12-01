@@ -22,7 +22,17 @@ struct CreateProfileSheet: View {
     @State private var creating = false
     @State private var launchingAfterCreate = false
     @State private var creationError: String?
+    @State private var showFootprint = false
     @FocusState private var nameFocused: Bool
+
+    /// A visible, editable default name: "Profile N" for the first N not
+    /// already taken (case-insensitive).
+    nonisolated static func suggestedName(existing: [String]) -> String {
+        let taken = Set(existing.map { $0.lowercased() })
+        var n = existing.count + 1
+        while taken.contains("profile \(n)") { n += 1 }
+        return "Profile \(n)"
+    }
 
     private static let colorPresets = [
         "#4f8ef7", "#38e09b", "#ffc43d", "#ff6b6b", "#a78bfa", "#f472b6",
@@ -63,13 +73,10 @@ struct CreateProfileSheet: View {
                         Card {
                             VStack(alignment: .leading, spacing: 12) {
                                 FieldRow(label: "Name") {
-                                    MonoField(placeholder: "New profile", text: $name)
+                                    MonoField(placeholder: "Profile name", text: $name, mono: false)
                                         .focused($nameFocused)
                                         .accessibilityLabel("Profile name")
                                 }
-                                Text("Leave the name blank to generate a unique name.")
-                                    .font(Typo.small)
-                                    .foregroundStyle(Palette.textDim)
 
                                 FieldRow(label: "Colour") {
                                     HStack(spacing: 8) {
@@ -106,10 +113,6 @@ struct CreateProfileSheet: View {
                                         }
                                     }
                                 }
-                                Text("Selected colour: \(color.uppercased())")
-                                    .font(Typo.monoSmall)
-                                    .foregroundStyle(Palette.textDim)
-
                                 FieldRow(label: "Homepage") {
                                     MonoField(placeholder: "about:blank", text: $homepage, mono: false)
                                         .accessibilityLabel("Homepage")
@@ -151,8 +154,7 @@ struct CreateProfileSheet: View {
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 9) {
-                        SectionLabel(text: "Browser footprint")
+                    DisclosureGroup(isExpanded: $showFootprint) {
                         Card {
                             VStack(alignment: .leading, spacing: 10) {
                                 FieldRow(label: "Footprint") {
@@ -172,7 +174,18 @@ struct CreateProfileSheet: View {
                                     .foregroundStyle(Palette.textDim)
                             }
                         }
+                        .padding(.top, DesignTokens.Space.sm)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("Browser footprint")
+                                .font(Typo.value)
+                                .foregroundStyle(Palette.text)
+                            Text(footprintSummary)
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                        }
                     }
+                    .tint(Palette.textDim)
                 }
                 .padding(18)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -221,7 +234,20 @@ struct CreateProfileSheet: View {
         }
         .frame(minWidth: 460, idealWidth: 520, maxWidth: 560, minHeight: 440, idealHeight: 600, maxHeight: 650)
         .background(Palette.panel)
-        .onAppear { nameFocused = true }
+        .onAppear {
+            if name.isEmpty { name = Self.suggestedName(existing: model.profiles.map(\.name)) }
+            nameFocused = true
+        }
+    }
+
+    private var footprintSummary: String {
+        switch blueprintSelection {
+        case "random": return "Common crowd (recommended)"
+        case "host": return "Host hardware"
+        default:
+            return HardwareFootprintPreset.all.first { $0.id == blueprintSelection }
+                .map { "\($0.platform) · \($0.name)" } ?? "Custom"
+        }
     }
 
     private func create(launchImmediately: Bool) async {
