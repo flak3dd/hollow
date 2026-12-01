@@ -60,6 +60,8 @@ struct HollowApp: App {
                 Divider()
                 Button("Overview") { delegate.model.navRequest = .overview }
                     .keyboardShortcut("0", modifiers: [.command, .option])
+                Button("All Profiles") { delegate.model.navRequest = .allProfiles }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
                 Button("Agents") { delegate.model.navRequest = .agents }
                 Button("Proxies") { delegate.model.navRequest = .proxies }
                 Button("Identities") { delegate.model.navRequest = .identities }

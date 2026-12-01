@@ -17,6 +17,7 @@ enum NavItem: Hashable {
     case overview
     case server
     case profile(String)
+    case allProfiles
     case proxies
     case identities
     case archives
@@ -271,7 +272,7 @@ struct ContentView: View {
         case "nav":
             let map: [String: NavItem] = [
                 "overview": .overview, "agents": .agents, "proxies": .proxies,
-                "identities": .identities, "archives": .archives, "server": .server,
+                "identities": .identities, "archives": .archives, "server": .server, "profiles": .allProfiles,
                 "log": .log, "help": .help,
             ]
             if let target = map[parts[1]] { requestNav(target) }
@@ -296,6 +297,8 @@ struct ContentView: View {
             ServerView(model: model)
         case let .profile(id):
             ProfileDetailView(model: model, profileId: id)
+        case .allProfiles:
+            AllProfilesView(model: model) { id in requestNav(.profile(id)) }
         case .proxies:
             ProxiesView(model: model)
         case .identities:
@@ -580,6 +583,7 @@ private struct Sidebar: View {
                 VStack(alignment: .leading, spacing: 16) {
                     group("Workspace") {
                         row(.overview, "Overview", "square.grid.2x2")
+                        row(.allProfiles, "All profiles", "tablecells", badge: model.profiles.isEmpty ? nil : "\(model.profiles.count)")
                         agentRow
                     }
 

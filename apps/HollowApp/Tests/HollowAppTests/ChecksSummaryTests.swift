@@ -97,3 +97,20 @@ struct QuickJumpTests {
         #expect(QuickJump.filter(items, query: "  ").count == 3)
     }
 }
+
+@Suite("Fleet table")
+struct FleetRowTests {
+    private func row(_ id: String, live: Bool, proxy: String) -> FleetRow {
+        FleetRow(id: id, name: id, status: live ? "Running" : "Stopped", statusRank: live ? 0 : 1, proxy: proxy, exit: "—", score: -1, scoreText: "Not run", updated: "")
+    }
+
+    @Test("Filters pick the right rows")
+    func filters() {
+        let rows = [row("a", live: true, proxy: "Berlin"), row("b", live: false, proxy: "Direct"), row("c", live: false, proxy: "Paris")]
+        #expect(FleetRow.apply(.running, to: rows, needsFixes: []).map(\.id) == ["a"])
+        #expect(FleetRow.apply(.stopped, to: rows, needsFixes: []).map(\.id) == ["b", "c"])
+        #expect(FleetRow.apply(.noProxy, to: rows, needsFixes: []).map(\.id) == ["b"])
+        #expect(FleetRow.apply(.needsFixes, to: rows, needsFixes: ["c"]).map(\.id) == ["c"])
+        #expect(FleetRow.apply(.all, to: rows, needsFixes: []).count == 3)
+    }
+}

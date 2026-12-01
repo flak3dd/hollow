@@ -187,12 +187,18 @@ struct WorkspaceOverview: View {
                             }
                         }
                         if model.profiles.count > 6 {
-                            Text("Showing 6 of \(model.profiles.count) profiles. Find the rest in the sidebar.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textDim)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 12)
+                            Button {
+                                onNavigate(.allProfiles)
+                            } label: {
+                                Text("Showing 6 of \(model.profiles.count). See all profiles in a sortable table →")
+                                    .font(Typo.small.weight(.medium))
+                                    .foregroundStyle(Palette.accent)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }

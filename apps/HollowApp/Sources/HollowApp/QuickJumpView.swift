@@ -49,6 +49,7 @@ struct QuickJumpView: View {
         }
         items += [
             QuickJumpItem(id: "nav:overview", title: "Overview", subtitle: "Screen", icon: "square.grid.2x2", kind: .screen),
+            QuickJumpItem(id: "nav:profiles", title: "All profiles", subtitle: "Screen · table", icon: "tablecells", kind: .screen),
             QuickJumpItem(id: "nav:agents", title: "Agents", subtitle: "Screen · AI and MCP", icon: "brain.head.profile", kind: .screen),
             QuickJumpItem(id: "nav:proxies", title: "Proxies", subtitle: "Screen", icon: "network", kind: .screen),
             QuickJumpItem(id: "nav:identities", title: "Identities", subtitle: "Screen", icon: "globe", kind: .screen),
