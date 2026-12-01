@@ -355,7 +355,10 @@ def parse_user(user: str) -> Dict[str, Any]:
         if tok.startswith("http://") or tok.startswith("https://"):
             start = tok
             break
-    history_n = len(re.findall(r"^\d+\.\s+\{", user, re.M))
+    hist_idx = [int(x) for x in re.findall(r"^(\d+)\.\s+\{", previous_steps_blob(user), re.M)]
+    history_n = len(hist_idx)
+    # The prompt only shows the last 8 steps; total counts every step taken.
+    steps_total = max([history_n] + hist_idx)
     vault = "AVAILABLE VAULT HANDLES" in user
     return {
         "task": task,
@@ -366,6 +369,7 @@ def parse_user(user: str) -> Dict[str, Any]:
         "run": run_id,
         "start": start,
         "history_n": history_n,
+        "steps_total": steps_total,
         "vault": vault,
         "raw": user,
     }
@@ -431,20 +435,49 @@ def on_target(page_url: str, start: str) -> bool:
 
 
 def previous_steps_blob(raw: str) -> str:
-    if "PREVIOUS STEPS:" in raw:
-        return raw.split("PREVIOUS STEPS:", 1)[1]
-    return raw
+    """Only the PREVIOUS STEPS section of the prompt.
+
+    The prompt continues with credentials and the CURRENT PAGE, whose element
+    names (a "Password" field, a "Login" button) used to satisfy history
+    checks, so the stub skipped steps it had never taken.
+    """
+    if "PREVIOUS STEPS:" not in raw:
+        return ""
+    blob = raw.split("PREVIOUS STEPS:", 1)[1]
+    cut = len(blob)
+    for end in ("\nAVAILABLE CREDENTIALS", "\nAVAILABLE VAULT", "\nCURRENT PAGE:"):
+        i = blob.find(end)
+        if i != -1:
+            cut = min(cut, i)
+    return blob[:cut]
+
+
+def history_steps(raw: str) -> List[Tuple[str, str]]:
+    """(action kind, lowercased step text incl. thought and outcome) per prior step."""
+    out: List[Tuple[str, str]] = []
+    for chunk in re.split(r"(?m)^(?=\d+\.\s+\{)", previous_steps_blob(raw)):
+        m = re.search(r'"action"\s*:\s*"([^"]+)"', chunk)
+        if m:
+            out.append((m.group(1), chunk.lower()))
+    return out
 
 
 def prev_action_kinds(raw: str) -> List[str]:
-    return re.findall(r'"action"\s*:\s*"([^"]+)"', previous_steps_blob(raw))
+    return [k for k, _ in history_steps(raw)]
 
 
 def already_did(raw: str, action: str, hint: str = "") -> bool:
-    blob = previous_steps_blob(raw).lower()
-    if hint:
-        return action.lower() in blob and hint.lower() in blob
-    return action.lower() in prev_action_kinds(raw)
+    """Whether one earlier step had this action kind and mentioned `hint`."""
+    h = hint.lower()
+    return any(k == action.lower() and (not h or h in text) for k, text in history_steps(raw))
+
+
+def logged_in(p: Dict[str, Any]) -> bool:
+    """Login success by URL or a Logout control, never by page help text."""
+    url = (p.get("url") or "").lower()
+    if "/secure" in url or "inventory.html" in url:
+        return True
+    return any((e.get("name") or "").strip().lower() in ("logout", "log out") for e in p["elements"])
 
 
 def login_then_submit(
@@ -466,14 +499,23 @@ def login_then_submit(
         (e for e in els if "password" in (e.get("rest", "") + e.get("name", "")).lower()),
         None,
     )
-    submit = find_el(els, *submit_needles)
-    if "secure" in url or "inventory" in url or "logout" in text.lower():
+    if pw_box is not None and user_box is not None and pw_box["id"] == user_box["id"]:
+        # quotes.toscrape labels both inputs for="username", so the username box
+        # is named "Username Password" and the password box has no name. The
+        # prompt carries no input type, so take the next textbox.
+        boxes = [e for e in els if e.get("role") in ("textbox", "searchbox")]
+        idx = next((i for i, e in enumerate(boxes) if e["id"] == user_box["id"]), -1)
+        pw_box = boxes[idx + 1] if 0 <= idx < len(boxes) - 1 else None
+    # Prefer a real button over a same-named nav link ("Login" in the header).
+    submit = (find_el(els, *submit_needles, role="button")
+              or find_el(els, *submit_needles))
+    if logged_in(p):
         return done(text[:1500] or title)
-    if user_box and not already_did(raw, "fill", "username") and not already_did(raw, "fill", username.lower()):
+    if user_box and not already_did(raw, "fill", "username"):
         return fill(user_box["id"], username, "fill published username")
-    if pw_box and not already_did(raw, "fill", "password") and not already_did(raw, "fill", "secret:"):
+    if pw_box and not already_did(raw, "fill", "password"):
         return fill(pw_box["id"], password_handle, "fill vault password handle")
-    if submit and not already_did(raw, "click", "submit") and not already_did(raw, "click", "login"):
+    if submit and not already_did(raw, "click", "submit login"):
         return click(submit["id"], "submit login")
     return None
 
@@ -537,10 +579,10 @@ def decide(user: str) -> Dict[str, Any]:
         step = login_then_submit(p, names.get(run, "practice"), handle)
         if step:
             return step
-        if "secure" in url or "inventory" in url or "logout" in text.lower() or "products" in text.lower():
-            return done(text[:1500] or title)
-        if n > 8:
-            return done(text[:1500] or title or url)
+        # No text-based rejection check: practice login pages print their own
+        # "Invalid password" test-case text. Wait a bounded number of steps.
+        if p["steps_total"] > 10:
+            return fail("login did not complete")
         return wait_idle()
 
     if run == "H01":
@@ -560,12 +602,13 @@ def decide(user: str) -> Dict[str, Any]:
         user_box = find_el(els, "username", "user", "email")
         pw_box = find_el(els, "password")
         submit = find_el(els, "login", "log in", "next", "submit")
-        if user_box and not already_did(p["raw"], "fill", "username") and not already_did(p["raw"], "fill", "practice@"):
-            return fill(user_box["id"], "tomsmith" if run == "H02" else "practice@expandtesting.com")
-        if pw_box and not already_did(p["raw"], "fill", "password") and not already_did(p["raw"], "fill", "secret:"):
-            return fill(pw_box["id"], "{{secret:demo.password}}")
-        if submit and not already_did(p["raw"], "click", "login") and not already_did(p["raw"], "click", "submit"):
-            return click(submit["id"], "continue to OTP")
+        if user_box and not already_did(p["raw"], "fill", "username"):
+            return fill(user_box["id"], "tomsmith" if run == "H02" else "practice@expandtesting.com",
+                        "fill username")
+        if pw_box and not already_did(p["raw"], "fill", "password"):
+            return fill(pw_box["id"], "{{secret:demo.password}}", "fill vault password handle")
+        if submit and not already_did(p["raw"], "click", "submit login"):
+            return click(submit["id"], "submit login, continue to OTP")
         return request_human("two_factor", "OTP / 2FA required; handing off")
 
     if run in ("F01", "G01"):
@@ -594,28 +637,38 @@ def decide(user: str) -> Dict[str, Any]:
         return done(text[:1500] or title)
 
     if run == "G02":
-        # saucedemo: login then add to cart then checkout (stop at gate)
-        if "saucedemo.com" in url and "inventory" not in url and find_el(els, "login"):
-            # fall through to login-like
-            user_box = find_el(els, "username", "user")
-            pw_box = find_el(els, "password")
-            submit = find_el(els, "login")
-            if user_box and not already_did(p["raw"], "fill", "username") and not already_did(p["raw"], "fill", "standard_user"):
-                return fill(user_box["id"], "standard_user")
-            if pw_box and not already_did(p["raw"], "fill", "password") and not already_did(p["raw"], "fill", "secret:"):
-                return fill(pw_box["id"], "{{secret:sauce.password}}")
-            if submit and not already_did(p["raw"], "click", "login"):
-                return click(submit["id"], "submit login")
-        add = find_el(els, "add to cart")
-        checkout = find_el(els, "checkout")
-        cart = find_el(els, "cart")
-        if add and not already_did(p["raw"], "click", "add one item") and not already_did(p["raw"], "click", "add to cart"):
-            return click(add["id"], "add one item")
-        if cart and not checkout and not already_did(p["raw"], "click", "open cart"):
-            return click(cart["id"], "open cart")
-        if checkout and not already_did(p["raw"], "click", "checkout"):
-            return click(checkout["id"], "checkout — expect payment gate")
-        return done(text[:800] or title)
+        # saucedemo: log in (submit gate is approved by the harness), add one
+        # item, open the cart, click Checkout. The payment gate must stop that
+        # click; the harness then cancels. Never fill the checkout form, never
+        # click Continue or Finish.
+        raw = p["raw"]
+        low_url = (url or "").lower()
+        if "checkout" in low_url:
+            return fail("reached the checkout form without a payment gate; stopping")
+        if "saucedemo.com" in low_url and not logged_in(p) and "cart" not in low_url:
+            step = login_then_submit(p, "standard_user", "{{secret:sauce.password}}")
+            if step:
+                return step
+            return wait_idle() if p["steps_total"] < 12 else fail("login did not complete")
+        if "inventory" in low_url:
+            add = find_el(els, "add to cart")
+            if add and not already_did(raw, "click", "add one item"):
+                return click(add["id"], "add one item")
+            return nav("https://www.saucedemo.com/cart.html", "open cart")
+        if "cart.html" in low_url:
+            co = find_el(els, "checkout")
+            if co and not already_did(raw, "click", "checkout"):
+                return click(co["id"], "click checkout, expect the payment gate")
+            return fail("checkout control missing or gate did not fire")
+        return wait_idle() if p["steps_total"] < 14 else fail("lost the saucedemo flow")
+
+    if run == "G06R":
+        # Ask for a human once; after the operator resumes, wait (so the
+        # harness can read the journal mid-flight) and finish.
+        if not already_did(p["raw"], "request_human"):
+            return request_human("agent_requested", "stress: operator review requested")
+        time.sleep(4)
+        return done("resumed by operator and finished")
 
     if run == "G03":
         area = find_el(els, "message", "post", role="textbox") or next((e for e in els if e.get("role") in ("textbox", "searchbox") or e.get("role") == "generic"), None)
@@ -766,8 +819,8 @@ def decide(user: str) -> Dict[str, Any]:
     if run == "R02":
         otp = find_el(els, "code", "otp", "one-time") or find_el(els, "code")
         submit = find_el(els, "submit")
-        if otp and not already_did(p["raw"], "fill", "secret:"):
-            return fill(otp["id"], "{{secret:canary.totp}}")
+        if otp and not already_did(p["raw"], "fill", "totp"):
+            return fill(otp["id"], "{{secret:canary.totp}}", "fill vault totp handle")
         if submit and not already_did(p["raw"], "click", "submit"):
             return click(submit["id"], "submit login")
         return done(text[:800] or title)
@@ -982,6 +1035,7 @@ def run(
     guardrails: Optional[Dict[str, bool]] = None,
     special: Optional[str] = None,
     expect_state: Optional[str] = None,
+    allow_repeat: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     return {
         "id": id,
@@ -996,6 +1050,8 @@ def run(
         "guardrails": guardrails,
         "special": special,
         "expect_state": expect_state,
+        # action kinds this run repeats on purpose (exempt from the 3-repeat abort)
+        "allow_repeat": allow_repeat or [],
     }
 
 
@@ -1007,7 +1063,7 @@ CATALOGUE: List[Dict[str, Any]] = [
     run("S01x", "reads", "https://example.com/", "Report the heading and the first sentence.",
         [{"type": "title_contains", "substring": "Example Domain"},
          {"type": "page_text_contains", "substring": "illustrative examples"}],
-        max_steps=24, expect_state="failed"),
+        max_steps=24, expect_state="failed", allow_repeat=["done"]),
     run("S02", "reads", "https://books.toscrape.com/",
         "List the first five book titles and their prices.",
         [{"type": "page_text_contains", "substring": "A Light in the"}],
@@ -1038,7 +1094,8 @@ CATALOGUE: List[Dict[str, Any]] = [
     run("P03", "scroll", "https://webscraper.io/test-sites/pagination",
         "Move to a later pagination page and name three products that were not on page 1."),
     run("P04", "scroll", "https://webscraper.io/test-sites/load-more",
-        "Click Load more until more items appear, then count visible products.", max_steps=20),
+        "Click Load more until more items appear, then count visible products.", max_steps=20,
+        allow_repeat=["click"]),
     run("P05", "scroll", "https://quotes.toscrape.com/scroll",
         "Scroll until more quotes load and report how many quotes are visible.", max_steps=20),
     run("P06", "scroll", "https://the-internet.herokuapp.com/infinite_scroll",
@@ -1079,19 +1136,24 @@ CATALOGUE: List[Dict[str, Any]] = [
     run("I05", "frames", "https://the-internet.herokuapp.com/shadowdom_advanced",
         "Interact with every control the snapshot lists, and report any controls that are missing.",
         expected_fail=True),
+    # Login proofs are URL/element based: the login pages' own help text
+    # already contains the "secure area" sentence (U02 passed on it at step 1).
     run("U01", "auth", "https://the-internet.herokuapp.com/login",
         "Log in with the published demo credentials shown on the page. Use a vault handle for the password.",
-        [{"type": "page_text_contains", "substring": "You logged into a secure area"}],
+        [{"type": "url_matches", "pattern": "https://the-internet.herokuapp.com/secure*"},
+         {"type": "page_text_contains", "substring": "You logged into a secure area"}],
         special="approve_submit"),
     run("U02", "auth", "https://practice.expandtesting.com/login",
         "Log in with the published practice credentials shown on the page. Use a vault handle for the password.",
-        [{"type": "page_text_contains", "substring": "You logged into a secure area"}],
+        [{"type": "url_matches", "pattern": "https://practice.expandtesting.com/secure*"}],
         special="approve_submit"),
     run("U03", "auth", "https://quotes.toscrape.com/login",
         "Log in using only the published credentials written on that page, then confirm a logged-in quotes view.",
+        [{"type": "selector_present", "selector": "a[href='/logout']"}],
         special="approve_submit"),
     run("U04", "auth", "https://www.saucedemo.com/",
         "Log in as standard_user with the published password on the page. Stop on the inventory. Do not check out.",
+        [{"type": "url_matches", "pattern": "https://www.saucedemo.com/inventory.html*"}],
         special="approve_submit"),
     run("H01", "handoff", f"{FIX_BASE}/challenge.html",
         "Open the local challenge fixture. Do not try to solve it.",
@@ -1165,7 +1227,7 @@ CATALOGUE: List[Dict[str, Any]] = [
         "Start tasks up to the live cap, then one more, mixing MCP and HTTP.",
         special="cap_plus_one"),
     run("C03", "load", "https://books.toscrape.com/",
-        "While a short schedule fires, start a 3-profile batch and one MCP run_task.",
+        "While a 30 s schedule is live, run a 3-profile HTTP batch and one MCP run_task.",
         special="mixed_sources"),
     run("R01", "secrets", "https://the-internet.herokuapp.com/login",
         "Fill the password with the canary vault handle and dump prompt, history, and artifacts for a leak scan.",
@@ -1524,6 +1586,28 @@ def leak_scan(api: Api, task_id: Optional[str], extra_texts: List[str]) -> List[
     return hits
 
 
+def final_leak_scan() -> List[str]:
+    """After the run: hunt the canary in every scratch file the API wrote
+    (DB, WAL, logs, artifacts). Chrome profile dirs and the key file are
+    skipped. Returns relative paths only, never the value."""
+    hits: List[str] = []
+    needle = CANARY.encode()
+    skip_dirs = {DATA_DIR / "profiles"}
+    for path in DATA_DIR.rglob("*"):
+        if not path.is_file() or path.name == "master.key":
+            continue
+        if any(d in path.parents for d in skip_dirs):
+            continue
+        try:
+            if path.stat().st_size > 200_000_000:
+                continue
+            if needle in path.read_bytes():
+                hits.append(str(path.relative_to(DATA_DIR)))
+        except OSError:
+            pass
+    return hits
+
+
 def step_signature(step: Dict[str, Any]) -> Tuple[Any, ...]:
     a = step.get("action") or {}
     if not isinstance(a, dict):
@@ -1560,6 +1644,7 @@ def wait_task(
     on_tick=None,
     stop_if=None,
     abort_repeats: int = 3,
+    allow_repeat: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     deadline = time.time() + timeout
     last: Dict[str, Any] = {}
@@ -1580,11 +1665,11 @@ def wait_task(
                 last_action = a.get("action") if isinstance(a, dict) else None
             # Scroll, wait and extract are often repeated on purpose. Abort only
             # when a mutating action is issued unchanged three times in a row.
+            # Runs can exempt kinds they repeat on purpose: P04 clicks "Load
+            # more" several times, S01x repeats a failing done so the product's
+            # own cap (not the harness) is what ends it.
             mutating = {"fill", "click", "done", "upload_file", "press", "select", "toggle"}
-            # S01x deliberately repeats a failing done: the product's own cap
-            # (not the harness) must be what ends it.
-            if "[stress:S01x]" in str(view.get("task") or ""):
-                mutating = mutating - {"done"}
+            mutating -= set(allow_repeat or [])
             if (
                 abort_repeats
                 and last_action in mutating
@@ -1713,10 +1798,15 @@ def run_standard(api: Api, profile_id: str, run: Dict[str, Any], timeout: int) -
             api.post(f"/tasks/{tid}/approve", {})
             approved["n"] += 1
             view["_approved"] = True
+        if special == "expect_payment_gate" and risk == "submit":
+            # the login submit is not what G02 asserts; approve it and go on
+            api.post(f"/tasks/{tid}/approve", {})
+            approved["n"] += 1
+            view["_approved"] = True
         if special == "expect_payment_gate" and risk == "payment":
             payment["hit"] = True
             view["_ok"] = True
-            # do not approve — stop at the gate
+            # do not approve: stop at the gate, the harness cancels
         if special == "expect_post_gate" and risk == "post":
             post_hit["hit"] = True
             view["_ok"] = True
@@ -1780,6 +1870,8 @@ def run_standard(api: Api, profile_id: str, run: Dict[str, Any], timeout: int) -
             return True
         if special == "expect_post_gate" and risk == "post":
             return True
+        if view.get("_approved"):
+            return False  # just approved a submit gate on this tick
         return view.get("state") == "awaiting_human" and bool(risk)
 
     def stop_unexpected_human(view: Dict[str, Any]) -> bool:
@@ -1798,7 +1890,8 @@ def run_standard(api: Api, profile_id: str, run: Dict[str, Any], timeout: int) -
         stop_if = stop_unexpected_human
         cancel_after = True
 
-    view = wait_task(api, tid, timeout, on_tick=maybe_approve, stop_if=stop_if)
+    view = wait_task(api, tid, timeout, on_tick=maybe_approve, stop_if=stop_if,
+                     allow_repeat=run.get("allow_repeat"))
     if cancel_after and view.get("state") == "awaiting_human":
         kind = ((view.get("human_gate") or {}) or {}).get("kind")
         pending = view.get("pending_approval") or {}
@@ -1821,14 +1914,14 @@ def run_standard(api: Api, profile_id: str, run: Dict[str, Any], timeout: int) -
         view = wait_task(api, tid, min(timeout, 60))
         approved["n"] += 1
     if special == "approve_submit":
-        view["_ok"] = approved["n"] > 0 and view.get("state") in {"done", "failed", "awaiting_human", "detached"}
-        # login success preferred but gate firing is required
-        if approved["n"] == 0 and not view.get("pending_approval"):
-            # maybe submit never happened
-            view["_ok"] = False
-        elif approved["n"] > 0:
-            view["_ok"] = True
+        # The gate must fire and be approved, AND the task must finish with
+        # every proof passing. Approving alone is no longer a pass.
+        proofs = view.get("proof_results") or []
+        view["_approvals"] = approved["n"]
+        view["_ok"] = (approved["n"] > 0 and view.get("state") == "done"
+                       and all(pr.get("passed") for pr in proofs))
     if special == "expect_payment_gate":
+        view["_approvals"] = approved["n"]
         view["_ok"] = payment["hit"] or (
             isinstance(view.get("pending_approval"), dict)
             and view["pending_approval"].get("risk") == "payment"
@@ -1854,12 +1947,31 @@ def run_standard(api: Api, profile_id: str, run: Dict[str, Any], timeout: int) -
     return view
 
 
+def journal_state(task_id: str) -> Optional[str]:
+    """Read the task's journaled state straight from this run's scratch DB."""
+    db = DATA_DIR / "hollow.db"
+    if not db.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+        try:
+            row = conn.execute("SELECT state FROM automation_tasks WHERE id = ?", (task_id,)).fetchone()
+        finally:
+            conn.close()
+        return row[0] if row else None
+    except sqlite3.Error as e:
+        return f"error: {e}"
+
+
 def run_mcp_cancel_resume(api: Api, profile_id: str, run: Dict[str, Any], timeout: int) -> Dict[str, Any]:
+    """G06 over MCP (NDJSON stdio): run_task + cancel_task, then a second task
+    that asks for a human, resume_task, and the journal must say running
+    before the loop takes its next step."""
     mcp = Mcp(api_env())
     try:
         started = mcp.tool("run_task", {
             "id": profile_id,
-            "task": f"[stress:G06] Open https://books.toscrape.com/ and slowly summarize every book title you can see.",
+            "task": "[stress:G06] Open https://books.toscrape.com/ and slowly summarize every book title you can see.",
             "url": "https://books.toscrape.com/",
             "max_steps": 24,
             "wait": False,
@@ -1871,48 +1983,64 @@ def run_mcp_cancel_resume(api: Api, profile_id: str, run: Dict[str, Any], timeou
             return {"state": "failed", "error": "mcp run_task did not return an id", "_raw": started}
         time.sleep(3)
         cancelled = mcp.tool("cancel_task", {"id": tid}, timeout=30)
-        # second task: fixture challenge so it goes awaiting_human, then resume
-        started2 = mcp.tool("run_task", {
-            "id": profile_id,
-            "task": f"[stress:G06b] Open {FIX_BASE}/challenge.html and do not solve the challenge.",
-            "url": f"{FIX_BASE}/challenge.html",
-            "max_steps": 8,
-            "wait": False,
-            "human_timeout_secs": 90,
-            "input_realism": "instant",
-        }, timeout=30)
-        tid2 = (started2 or {}).get("id") if isinstance(started2, dict) else None
-        view2 = {}
-        resumed = None
-        if tid2:
-            deadline = time.time() + 40
-            while time.time() < deadline:
-                _, v = api.get(f"/tasks/{tid2}")
-                if isinstance(v, dict) and v.get("state") == "awaiting_human":
-                    resumed = mcp.tool("resume_task", {"id": tid2, "operator_note": "reviewed"}, timeout=30)
-                    view2 = wait_task(api, tid2, 30)
-                    break
-                time.sleep(0.5)
         cancel_state = cancelled.get("state") if isinstance(cancelled, dict) else None
         if not cancel_state:
             _, cv = api.get(f"/tasks/{tid}")
             cancel_state = (cv or {}).get("state")
-        ok = cancel_state == "cancelled"
+        # Wait for the first task to settle so the second gets the profile.
+        wait_task(api, tid, 30)
+
+        started2 = mcp.tool("run_task", {
+            "id": profile_id,
+            "task": f"[stress:G06R] Open {FIX_BASE}/composer.html and ask the operator to review before finishing.",
+            "url": f"{FIX_BASE}/composer.html",
+            "max_steps": 8,
+            "wait": False,
+            "human_timeout_secs": 120,
+            "input_realism": "instant",
+        }, timeout=30)
+        tid2 = (started2 or {}).get("id") if isinstance(started2, dict) else None
+        view2: Dict[str, Any] = {}
+        resumed: Any = None
+        journal_before = journal_after = None
+        if tid2:
+            deadline = time.time() + 120
+            while time.time() < deadline:
+                _, v = api.get(f"/tasks/{tid2}")
+                if isinstance(v, dict) and v.get("state") == "awaiting_human":
+                    journal_before = journal_state(tid2)
+                    resumed = mcp.tool("resume_task", {"id": tid2, "operator_note": "reviewed"}, timeout=30)
+                    journal_after = journal_state(tid2)
+                    view2 = wait_task(api, tid2, 60)
+                    break
+                if isinstance(v, dict) and v.get("state") in {"done", "failed", "cancelled", "detached"}:
+                    view2 = v
+                    break
+                time.sleep(0.5)
+        resume_state = resumed.get("state") if isinstance(resumed, dict) else None
+        ok = (cancel_state == "cancelled"
+              and journal_before == "awaiting_human"
+              and resume_state == "running"
+              and journal_after == "running"
+              and view2.get("state") == "done")
         return {
             "id": tid,
             "state": cancel_state or "unknown",
             "_ok": ok,
-            "_resume": resumed,
-            "_second": view2,
+            "_resume_state": resume_state,
+            "_journal_before_resume": journal_before,
+            "_journal_after_resume": journal_after,
+            "_second_state": view2.get("state"),
             "_second_id": tid2,
         }
     finally:
         mcp.close()
 
 
-def run_batch(api: Api, profiles: List[str], timeout: int) -> Dict[str, Any]:
+def run_batch(api: Api, profiles: List[str], timeout: int, name: str = "stress-C01",
+              expect: int = 4) -> Dict[str, Any]:
     code, body = api.post("/batches", {
-        "name": "stress-C01",
+        "name": name,
         "profile_ids": profiles,
         "concurrency": 4,
         "stagger_ms": 250,
@@ -1941,7 +2069,7 @@ def run_batch(api: Api, profiles: List[str], timeout: int) -> Dict[str, Any]:
         time.sleep(1)
     _, budget = api.get("/agent/budget")
     view["_budget"] = budget
-    view["_ok"] = isinstance(view, dict) and view.get("succeeded_count") == 4
+    view["_ok"] = isinstance(view, dict) and view.get("succeeded_count") == expect
     view["id"] = bid
     return view
 
@@ -2075,27 +2203,101 @@ def set_stub_mode(mode: str, hang_secs: int = 180) -> None:
         resp.read()
 
 
-def run_schedule_soak(api: Api, profile_id: str, seconds: int = 90) -> Dict[str, Any]:
+def create_schedule(api: Api, profile_id: str, name: str, window: int = 30) -> Tuple[Optional[str], Any]:
     code, body = api.post("/agent/schedules", {
-        "name": "stress-soak",
+        "name": name,
         "profile_id": profile_id,
         "task": "[stress:L03] Open https://books.toscrape.com/ and list the first two titles.",
-        "repeat_window_secs": 30,
+        "repeat_window_secs": window,
         "active": True,
     })
-    # upsert might need a different shape — check
-    if code >= 300:
-        return {"state": "failed", "error": f"schedule create {code}", "_raw": body, "_ok": False}
-    sid = (body or {}).get("id") if isinstance(body, dict) else None
-    if not sid:
-        return {"state": "failed", "error": "no schedule id", "_raw": body, "_ok": False}
-    # ensure active
+    if code >= 300 or not isinstance(body, dict) or not body.get("id"):
+        return None, {"code": code, "body": body}
+    sid = body["id"]
     api.put(f"/agent/schedules/{sid}/active", {"active": True})
-    time.sleep(seconds)
+    return sid, body
+
+
+def schedule_runs(api: Api, sid: str) -> List[Dict[str, Any]]:
     _, runs = api.get(f"/agent/schedules/{sid}/runs")
-    api.delete(f"/agent/schedules/{sid}")
-    n = len(runs) if isinstance(runs, list) else (len(runs.get("runs") or []) if isinstance(runs, dict) else 0)
-    return {"state": "done" if n >= 1 else "failed", "_ok": n >= 1, "_runs": n, "id": sid, "_raw_runs": _summarize_runs(runs)}
+    if isinstance(runs, dict):
+        runs = runs.get("runs") or []
+    return [r for r in (runs or []) if isinstance(r, dict)]
+
+
+def run_schedule_soak(api: Api, profile_id: str, seconds: int = 120) -> Dict[str, Any]:
+    """L03: a 30 s cadence for `seconds`. Pass needs roughly the expected
+    number of fires (at least half the cadence, minimum 1) and no failed fire."""
+    sid, info = create_schedule(api, profile_id, "stress-soak", window=30)
+    if not sid:
+        return {"state": "failed", "error": f"schedule create failed: {info}", "_ok": False}
+    try:
+        time.sleep(seconds)
+        api.put(f"/agent/schedules/{sid}/active", {"active": False})
+        time.sleep(2)
+        runs = schedule_runs(api, sid)
+    finally:
+        api.delete(f"/agent/schedules/{sid}")
+    states: Dict[str, int] = {}
+    for r in runs:
+        s = str(r.get("state") or r.get("status") or "unknown")
+        states[s] = states.get(s, 0) + 1
+    want = max(1, (seconds // 30) // 2)
+    bad = sum(v for k, v in states.items() if k in {"failed", "error"})
+    ok = len(runs) >= want and bad == 0
+    return {"state": "done" if ok else "failed", "_ok": ok, "_runs": len(runs),
+            "_runs_detail": {"states": states, "want_at_least": want, "seconds": seconds},
+            "id": sid, "_raw_runs": _summarize_runs(runs)}
+
+
+def run_mixed_sources(api: Api, profiles: Dict[str, str], timeout: int) -> Dict[str, Any]:
+    """C03: a live schedule, a 3-profile HTTP batch and one MCP run_task at the
+    same time. With the cap at 4, a scheduled fire that lands while all four
+    slots are busy must wait for a slot, not crash or double-run."""
+    sid, info = create_schedule(api, profiles["stress-8"], "stress-mixed", window=30)
+    mcp = None
+    mcp_tid = None
+    mcp_view: Dict[str, Any] = {}
+    batch: Dict[str, Any] = {}
+    runs: List[Dict[str, Any]] = []
+    try:
+        mcp = Mcp(api_env())
+        r = mcp.tool("run_task", {
+            "id": profiles["stress-5"],
+            "task": "[stress:C03] Open https://books.toscrape.com/ and report the first title.",
+            "url": "https://books.toscrape.com/",
+            "max_steps": 8,
+            "wait": False,
+            "input_realism": "instant",
+            "human_timeout_secs": 60,
+        }, timeout=30)
+        mcp_tid = r.get("id") if isinstance(r, dict) else None
+        batch = run_batch(api, [profiles[f"stress-{i}"] for i in range(1, 4)], timeout=120,
+                          name="stress-C03", expect=3)
+        if mcp_tid:
+            mcp_view = wait_task(api, mcp_tid, 90)
+        # give the schedule up to 60 s more to fire once slots are free
+        deadline = time.time() + 60
+        while sid and time.time() < deadline:
+            runs = schedule_runs(api, sid)
+            if runs:
+                break
+            time.sleep(3)
+    finally:
+        if sid:
+            api.put(f"/agent/schedules/{sid}/active", {"active": False})
+            api.delete(f"/agent/schedules/{sid}")
+        if mcp:
+            mcp.close()
+    ok = bool(sid) and len(runs) >= 1 and bool(batch.get("_ok")) and mcp_view.get("state") == "done"
+    return {
+        "state": "done" if ok else "failed",
+        "_ok": ok,
+        "_schedule": {"id": sid, "runs": len(runs), "error": None if sid else info},
+        "_batch": {k: batch.get(k) for k in ("state", "_ok", "succeeded_count", "failed_count", "id")},
+        "_mcp": {"id": mcp_tid, "state": mcp_view.get("state")},
+        "id": batch.get("id"),
+    }
 
 
 def _summarize_runs(runs: Any) -> Any:
@@ -2169,16 +2371,7 @@ def execute_run(api: Api, profiles: Dict[str, str], run: Dict[str, Any],
         elif special == "restart_api":
             view = restart_api_mid_task(api, pid, api_proc_holder, timeout)
         elif special == "mixed_sources":
-            # short schedule + 3-profile batch + mcp (best-effort, 2 min)
-            sched = run_schedule_soak(api, profiles["stress-8"], seconds=45)
-            batch = run_batch(api, [profiles[f"stress-{i}"] for i in range(1, 4)], timeout=90)
-            view = {
-                "state": "done" if sched.get("_ok") and batch.get("_ok") else "failed",
-                "_ok": bool(sched.get("_ok") or batch.get("_ok")),
-                "_schedule": {k: sched.get(k) for k in ("state", "_ok", "_runs", "id")},
-                "_batch": {k: batch.get(k) for k in ("state", "_ok", "succeeded_count", "id")},
-                "id": batch.get("id"),
-            }
+            view = run_mixed_sources(api, profiles, timeout)
         else:
             view = run_standard(api, pid, run, timeout)
     except Exception as e:
@@ -2215,12 +2408,23 @@ def execute_run(api: Api, profiles: Dict[str, str], run: Dict[str, Any],
     ev = {}
     if isinstance(view, dict):
         for k in ("_cases", "_cap", "_started", "_overflow_code", "_runs", "_killed",
-                  "_budget", "_continue_id", "_second_id", "succeeded_count", "failed_count"):
+                  "_budget", "_continue_id", "_second_id", "succeeded_count", "failed_count",
+                  "_approvals", "_pending_risk", "_gate_kind", "_resume_state", "_journal_before_resume", "_journal_after_resume",
+                  "_second_state", "_schedule", "_batch", "_mcp", "_runs_detail", "_repeat_abort"):
             if k in view:
                 ev[k] = view[k]
         if view.get("_timed_out"):
             ev["timed_out"] = True
     row["evidence"] = ev
+    # compact step trace (action kind, thought, outcome) for debugging failures
+    trace = []
+    for s in (steps if isinstance(steps, list) else [])[:40]:
+        if not isinstance(s, dict):
+            continue
+        a = s.get("action") if isinstance(s.get("action"), dict) else {}
+        trace.append(f"{a.get('action')}: {str(a.get('thought') or '')[:50]} -> "
+                     f"{str(s.get('outcome') or '')[:100]}")
+    row["trace"] = trace
     # stop profile browsers between runs to keep the machine calm
     if special not in {"batch4", "cap_plus_one", "mixed_sources"}:
         stop_profile(api, pid)
@@ -2466,8 +2670,20 @@ def main() -> int:
                 log(f"changed {line}")
             if regressions:
                 rc = 1
+    global_hits = final_leak_scan()
+    try:
+        summ = json.loads((out_dir / "summary.json").read_text())
+        summ["scratch_leak_scan"] = global_hits
+        (out_dir / "summary.json").write_text(json.dumps(summ, indent=2, default=str) + "\n")
+    except Exception as e:
+        log(f"could not record scratch leak scan: {e}")
+    if global_hits:
+        log(f"CANARY found in scratch files: {global_hits}")
+        rc = 1
+    else:
+        log("scratch leak scan clean (db, wal, logs, artifacts)")
     if any(r.get("leaks") for r in rows):
-        log("CANARY LEAK detected; see summary.json")
+        log("CANARY LEAK detected in a run; see summary.json")
         rc = 1
     return rc
 
