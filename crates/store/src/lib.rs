@@ -11,6 +11,7 @@ use std::path::Path;
 use time::OffsetDateTime;
 
 mod automation;
+mod workflow;
 mod cookies;
 mod crypto;
 mod identity;
@@ -23,6 +24,9 @@ pub use automation::{
     PlaybookStore, ScheduleStore, ScopedTokenRecord, ScopedTokenStore, SealedVaultMaterial,
     StoredBatchRow, StoredPlaybookRow, StoredScheduleRow, StoredStepRow, StoredTaskRow,
     TaskJournalStore, TokenCapabilities, VaultSecretRecord, VaultStore,
+};
+pub use workflow::{
+    ActivityStore, RecipeStore, StoredActivity, StoredRecipe, StoredTaskCommand, TaskCommandStore,
 };
 pub use cookies::{CookieStagingStore, StagedCookieImport};
 pub use crypto::{CryptoError, MasterKey, SecretBox};
@@ -682,6 +686,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::sql_only(7, "proxy_required", V7_PROXY_REQUIRED),
     Migration::sql_only(8, "automation_expansion", V8_AUTOMATION_EXPANSION),
     Migration::sql_only(9, "automation_schedules", V9_AUTOMATION_SCHEDULES),
+    Migration::sql_only(10, "agent_workflow", V10_AGENT_WORKFLOW),
 ];
 
 /// Recurring schedule rows. The full [`crate::automation::ScheduleSpec`] is
@@ -706,6 +711,52 @@ CREATE INDEX IF NOT EXISTS idx_automation_schedules_profile
     ON automation_schedules(profile_id);
 CREATE INDEX IF NOT EXISTS idx_automation_schedules_active
     ON automation_schedules(active);
+"#;
+
+/// Recipes, the operator activity log, a cross-process task command channel,
+/// and optional step presentation columns (plain-language label, screenshot
+/// file, elapsed time).
+const V10_AGENT_WORKFLOW: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_recipes (
+    id               TEXT PRIMARY KEY NOT NULL,
+    name             TEXT NOT NULL,
+    prompt           TEXT NOT NULL,
+    variables_json   TEXT NOT NULL DEFAULT '[]',
+    guardrails_json  TEXT,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_activity (
+    id          TEXT PRIMARY KEY NOT NULL,
+    source      TEXT NOT NULL,
+    profile_id  TEXT,
+    task_id     TEXT,
+    action      TEXT NOT NULL,
+    page        TEXT,
+    detail      TEXT,
+    created_at  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_activity_created ON agent_activity(created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_activity_profile ON agent_activity(profile_id);
+CREATE INDEX IF NOT EXISTS idx_agent_activity_source ON agent_activity(source);
+
+CREATE TABLE IF NOT EXISTS task_commands (
+    id           TEXT PRIMARY KEY NOT NULL,
+    task_id      TEXT NOT NULL,
+    command      TEXT NOT NULL,
+    payload_json TEXT,
+    created_at   TEXT NOT NULL,
+    consumed_at  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_commands_pending
+    ON task_commands(task_id, consumed_at);
+
+ALTER TABLE automation_steps ADD COLUMN label TEXT;
+ALTER TABLE automation_steps ADD COLUMN screenshot TEXT;
+ALTER TABLE automation_steps ADD COLUMN elapsed_ms INTEGER;
 "#;
 
 /// Adds a JSON column rather than a column per setting: the set of knobs a
