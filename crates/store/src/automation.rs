@@ -1033,6 +1033,7 @@ impl<'a> TaskJournalStore<'a> {
         {
             let mut stmt =
                 tx.prepare("SELECT id, task, spec_json, result, error FROM automation_tasks")?;
+            #[allow(clippy::type_complexity)]
             let rows: Vec<(String, String, String, Option<String>, Option<String>)> = stmt
                 .query_map([], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
@@ -1041,8 +1042,8 @@ impl<'a> TaskJournalStore<'a> {
             report.task_rows_scanned = rows.len();
             for (id, task, spec, result, error) in rows {
                 let (t2, s2) = (scrub(&task), scrub(&spec));
-                let r2 = result.as_deref().map(|x| scrub(x));
-                let e2 = error.as_deref().map(|x| scrub(x));
+                let r2 = result.as_deref().map(&scrub);
+                let e2 = error.as_deref().map(&scrub);
                 if t2 != task || s2 != spec || r2 != result || e2 != error {
                     report.task_rows_changed += 1;
                     if !dry_run {
@@ -1081,8 +1082,8 @@ impl<'a> TaskJournalStore<'a> {
             report.step_rows_scanned = rows.len();
             for (tid, idx, action, outcome, ub, ua) in rows {
                 let (a2, o2) = (scrub(&action), scrub(&outcome));
-                let ub2 = ub.as_deref().map(|x| scrub(x));
-                let ua2 = ua.as_deref().map(|x| scrub(x));
+                let ub2 = ub.as_deref().map(&scrub);
+                let ua2 = ua.as_deref().map(&scrub);
                 if a2 != action || o2 != outcome || ub2 != ub || ua2 != ua {
                     report.step_rows_changed += 1;
                     if !dry_run {
@@ -1245,16 +1246,10 @@ impl<'a> TaskJournalStore<'a> {
         Ok(out)
     }
 
-    /// Cold-Wake reconciliation (`reliable-autonomy` invariant + Decision A3):
-    /// - Tasks in `queued` / `launching` / `running` / `verifying` from a dead
-    ///   daemon process are never blindly replayed over mutating `intent_logged`
-    ///   steps; they transition to `failed` with an explicit crash-recovery diagnostic.
-    /// - Tasks in `awaiting_human` whose lease expired transition to `detached`
-    ///   (`detach_keep_browser`) so live user sessions are never killed.
-    /// Bumps `updated_at` on the named tasks that are still live: the
-    /// heartbeat a running process writes so another process starting up
-    /// (the app's `hollow-api` and an agent's `hollow-mcp` share this
-    /// database) can tell its tasks are not orphans.
+    /// Bumps `updated_at` on the named tasks that are still live. This is
+    /// the heartbeat a running process writes so that another process
+    /// starting up on the same database (the app's `hollow-api`, an agent's
+    /// `hollow-mcp`) can tell those tasks are not orphans.
     pub fn heartbeat_tasks(&self, ids: &[String]) -> Result<usize, StoreError> {
         let now = now_rfc3339();
         let mut n = 0;
@@ -1268,6 +1263,13 @@ impl<'a> TaskJournalStore<'a> {
         Ok(n)
     }
 
+    /// Cold-Wake reconciliation (`reliable-autonomy` invariant + Decision A3):
+    /// - Tasks in `queued` / `launching` / `running` / `verifying` from a dead
+    ///   daemon process are never blindly replayed over mutating `intent_logged`
+    ///   steps; they transition to `failed` with an explicit crash-recovery diagnostic.
+    /// - Tasks in `awaiting_human` whose lease expired transition to `detached`
+    ///   (`detach_keep_browser`) so live user sessions are never killed.
+    ///
     /// Marks orphaned in-flight tasks failed. A task counts as orphaned only
     /// when its row has not been touched for `stale_after`: the process
     /// driving a task heartbeats it (see [`Self::heartbeat_tasks`]), so a
