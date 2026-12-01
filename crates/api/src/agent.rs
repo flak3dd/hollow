@@ -4594,6 +4594,69 @@ async fn wait_at_human_gate(
 /// before the task is ended for review. The first failure is not a retry.
 const MAX_DONE_PROOF_RETRIES: u32 = 2;
 
+/// Identical unproductive steps (same action and arguments, same empty or
+/// error outcome) before the loop tells the model to change approach.
+const REPEAT_WARN_AFTER: u32 = 3;
+/// Identical unproductive steps after which the task fails instead of burning
+/// the rest of the budget: one more try after the warning.
+const REPEAT_FAIL_AFTER: u32 = REPEAT_WARN_AFTER + 1;
+
+/// The action and its arguments, without the free-text thought, so two steps
+/// that differ only in their reasoning count as the same step.
+fn repeat_signature(decision: &Decision) -> String {
+    match serde_json::to_value(decision) {
+        Ok(serde_json::Value::Object(mut m)) => {
+            m.remove("thought");
+            serde_json::Value::Object(m).to_string()
+        }
+        Ok(v) => v.to_string(),
+        Err(_) => decision.kind().to_string(),
+    }
+}
+
+/// An outcome that gave the model nothing: an empty or null value, or an error.
+fn unproductive_outcome(outcome: &str) -> bool {
+    let o = outcome.trim();
+    let lower = o.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "" | "null" | "undefined" | "[]" | "{}" | "\"\""
+    ) || lower.starts_with("err:")
+        || lower.starts_with("the expression failed")
+        || lower.starts_with("could not")
+        || lower.contains(" refused")
+        || lower.contains("is not a valid ref")
+        || lower.contains("stale")
+}
+
+/// Tracks consecutive identical unproductive steps.
+#[derive(Default)]
+struct RepeatGuard {
+    signature: String,
+    outcome: String,
+    count: u32,
+}
+
+impl RepeatGuard {
+    /// Records one executed step and returns how many identical unproductive
+    /// steps in a row it ends (0 when the streak is broken).
+    fn observe(&mut self, decision: &Decision, outcome: &str) -> u32 {
+        if !unproductive_outcome(outcome) {
+            *self = Self::default();
+            return 0;
+        }
+        let sig = repeat_signature(decision);
+        if self.count > 0 && sig == self.signature && outcome.trim() == self.outcome {
+            self.count += 1;
+        } else {
+            self.signature = sig;
+            self.outcome = outcome.trim().to_string();
+            self.count = 1;
+        }
+        self.count
+    }
+}
+
 /// Reads per step before an observation error ends the task.
 ///
 /// A click that navigates can tear down the document mid-read, and the browser
@@ -4658,6 +4721,7 @@ async fn drive_to_completion<D: Decider>(
     // repeating the same `done` is not going to satisfy the proof, so the
     // task ends instead of burning the rest of the step budget.
     let mut failed_done_attempts: u32 = 0;
+    let mut repeats = RepeatGuard::default();
     loop {
         if shared.is_cancelled() {
             shared
@@ -4923,9 +4987,41 @@ async fn drive_to_completion<D: Decider>(
                 return Terminal::Failed(String::new());
             }
             _ => {
+                let streak = repeats.observe(&decision, &outcome);
+                let kind = decision.kind();
+                let shown = if streak >= REPEAT_FAIL_AFTER {
+                    format!("{outcome} [repeat guard: stopped after {streak} identical attempts]")
+                } else if streak >= REPEAT_WARN_AFTER {
+                    format!(
+                        "{outcome} [repeat guard: this exact {kind} has returned the same empty or \
+                         error result {streak} times in a row, so it will not work. Do something \
+                         different: use another action or arguments, answer from the page text and \
+                         elements you can see, or finish with done or fail. Repeating it once more \
+                         ends the task.]"
+                    )
+                } else {
+                    outcome
+                };
                 shared
-                    .record(StepRecord::new(index, recorded_action, outcome).with_page(Some(&page)).with_shot(step_shot.clone()).with_elapsed(elapsed_ms))
+                    .record(
+                        StepRecord::new(index, recorded_action, shown)
+                            .with_page(Some(&page))
+                            .with_shot(step_shot.clone())
+                            .with_elapsed(elapsed_ms),
+                    )
                     .await;
+                if streak >= REPEAT_FAIL_AFTER {
+                    shared
+                        .finish(
+                            TaskState::Failed,
+                            Some(format!(
+                                "stopped by the repeat guard: the same {kind} returned the same empty \
+                                 or error result {streak} times in a row; needs review"
+                            )),
+                        )
+                        .await;
+                    return Terminal::Failed(String::new());
+                }
             }
         }
         index += 1;
@@ -5669,6 +5765,12 @@ mod tests {
             let actions = self.actions.clone();
             async move {
                 actions.lock().unwrap().push(format!("extract:{e}"));
+                if e.starts_with("empty:") {
+                    return Ok(String::new());
+                }
+                if let Some(msg) = e.strip_prefix("err:") {
+                    return Ok(format!("ERR: {msg}"));
+                }
                 Ok(format!("value-of-{e}"))
             }
         }
@@ -5704,6 +5806,96 @@ mod tests {
         let view = shared.view().await;
         let actions = page.actions.lock().unwrap().clone();
         (view, actions)
+    }
+
+    fn extract_step(expression: &str, thought: &str) -> Decision {
+        serde_json::from_value(serde_json::json!({
+            "action": "extract", "expression": expression, "thought": thought
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_repeated_failing_action_is_warned_then_stopped() {
+        let spec = TaskSpec {
+            task: "t".into(),
+            url: Some("https://start.test".into()),
+            max_steps: Some(16),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+        // Different thoughts, same action and arguments, same error.
+        let script: Vec<Decision> = (0..16)
+            .map(|i| extract_step("err:null h1", &format!("try {i}")))
+            .collect();
+        let (view, actions) = run(script, spec).await;
+
+        assert_eq!(view.state, TaskState::Failed);
+        let err = view.error.clone().unwrap_or_default();
+        assert!(err.contains("repeat guard"), "error: {err}");
+        let extracts = actions.iter().filter(|a| a.starts_with("extract:")).count();
+        assert_eq!(
+            extracts as u32, REPEAT_FAIL_AFTER,
+            "stopped well before the budget"
+        );
+        // The model was told before the task ended.
+        let warned = &view.steps[REPEAT_WARN_AFTER as usize].outcome;
+        assert!(warned.contains("Do something different"), "{warned}");
+    }
+
+    #[tokio::test]
+    async fn a_changed_action_or_a_useful_result_resets_the_repeat_guard() {
+        let spec = TaskSpec {
+            task: "t".into(),
+            url: Some("https://start.test".into()),
+            max_steps: Some(12),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+        let mut script = vec![
+            extract_step("empty:a", "1"),
+            extract_step("empty:a", "2"),
+            extract_step("empty:b", "3"), // new arguments: streak restarts
+            extract_step("empty:b", "4"),
+            extract_step("document.title", "5"), // useful result: streak cleared
+            extract_step("empty:b", "6"),
+            extract_step("empty:b", "7"),
+        ];
+        script.push(Decision::Done {
+            result: "ok".into(),
+        });
+        let (view, _) = run(script, spec).await;
+        assert_eq!(view.state, TaskState::Done, "error: {:?}", view.error);
+        assert!(view
+            .steps
+            .iter()
+            .all(|s| !s.outcome.contains("repeat guard")));
+    }
+
+    #[test]
+    fn unproductive_outcomes_are_empty_null_or_errors_but_not_counts() {
+        for o in [
+            "",
+            "  ",
+            "null",
+            "undefined",
+            "[]",
+            "ERR: x",
+            "the expression failed: y",
+        ] {
+            assert!(unproductive_outcome(o), "{o:?}");
+        }
+        for o in [
+            "0",
+            "30",
+            "clicked e3",
+            "In Her Wake",
+            "scrolled by (0, 480)",
+        ] {
+            assert!(!unproductive_outcome(o), "{o:?}");
+        }
     }
 
     #[tokio::test]
