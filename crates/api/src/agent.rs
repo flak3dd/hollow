@@ -5345,9 +5345,60 @@ mod tests {
 
         s.url = "https://sub.app.example.com/auth".into();
         let on_target = build_user_message("log in", &[], &s, &creds);
-        assert!(on_target.contains("alice"));
+        // Blind fill: the model gets handles, never the username or password.
+        assert!(!on_target.contains("alice"));
         assert!(!on_target.contains("super-secret-password"));
-        assert!(on_target.contains("[REDACTED]"));
+        assert!(
+            on_target.contains("{{credential:1.username}}"),
+            "{on_target}"
+        );
+        assert!(
+            on_target.contains("{{credential:1.password}}"),
+            "{on_target}"
+        );
+
+        // The handle resolves only on the credential's own site...
+        let (v, used) = resolve_credential_handles(
+            "{{credential:1.username}}",
+            &creds,
+            "https://sub.app.example.com",
+            "text",
+        )
+        .unwrap();
+        assert_eq!((v.as_str(), used), ("alice", true));
+        let (v, _) = resolve_credential_handles(
+            "{{credential:1.password}}",
+            &creds,
+            "https://app.example.com",
+            "password",
+        )
+        .unwrap();
+        assert_eq!(v, "super-secret-password");
+        assert!(resolve_credential_handles(
+            "{{credential:1.password}}",
+            &creds,
+            "https://evil.attacker.com",
+            "password"
+        )
+        .is_err());
+        // ...and a password only ever goes into a password input.
+        assert!(resolve_credential_handles(
+            "{{credential:1.password}}",
+            &creds,
+            "https://app.example.com",
+            "text"
+        )
+        .is_err());
+        assert!(resolve_credential_handles(
+            "{{credential:2.username}}",
+            &creds,
+            "https://app.example.com",
+            "text"
+        )
+        .is_err());
+        let (plain, used) =
+            resolve_credential_handles("hello", &creds, "https://app.example.com", "text").unwrap();
+        assert_eq!((plain.as_str(), used), ("hello", false));
     }
 
     #[test]
