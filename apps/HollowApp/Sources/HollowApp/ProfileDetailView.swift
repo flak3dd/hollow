@@ -537,6 +537,12 @@ struct ProfileDetailView: View {
                                             .font(Typo.small)
                                             .foregroundStyle(Palette.textDim)
                                             .lineLimit(2)
+                                        if !finding.autoFixable {
+                                            Text("How to fix: \(CheckWording.manualFix(id: finding.id, category: finding.category))")
+                                                .font(Typo.small)
+                                                .foregroundStyle(Palette.text)
+                                                .lineLimit(2)
+                                        }
                                     }
                                 }
                                 .accessibilityElement(children: .combine)

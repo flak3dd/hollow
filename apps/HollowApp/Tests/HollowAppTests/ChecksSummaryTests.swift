@@ -55,3 +55,25 @@ struct LaunchProgressTests {
         #expect(ExitRoute.resolve(ip: nil, lastTest: report) == nil)
     }
 }
+
+@Suite("Check wording")
+struct CheckWordingTests {
+    @Test("Severities read as what they mean for the user")
+    func severities() {
+        #expect(CheckWording.severityLabel("fatal") == "Blocks launch")
+        #expect(CheckWording.severityLabel("Warning") == "Worth fixing")
+        #expect(CheckWording.severityLabel("info") == "Note")
+    }
+
+    @Test("Scores are whole numbers")
+    func scores() {
+        #expect(CheckWording.score(62.0) == "62")
+        #expect(CheckWording.score(87.6) == "88")
+    }
+
+    @Test("Every finding the app can't fix gets a next step")
+    func manualFixes() {
+        #expect(CheckWording.manualFix(id: "socks_remote_dns_disabled", category: "network").contains("remote DNS"))
+        #expect(!CheckWording.manualFix(id: "something_new", category: "geo").isEmpty)
+    }
+}

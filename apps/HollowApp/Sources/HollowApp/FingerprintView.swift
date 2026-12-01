@@ -248,14 +248,14 @@ struct FingerprintView: View {
         return VStack(alignment: .leading, spacing: 10) {
             SectionLabel(
                 text: "Coherence & hygiene audit",
-                trailing: coherence.map { String(format: "%.1f / 100 · %@", $0.score, $0.band.label) } ?? "Pre-launch ready"
+                trailing: coherence.map { "\(CheckWording.score($0.score)) / 100 · \($0.band.label)" } ?? "Not run yet"
             )
             Card {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .center, spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 8) {
-                                Text(coherence.map { String(format: "%.1f", $0.score) } ?? "—")
+                                Text(coherence.map { CheckWording.score($0.score) } ?? "—")
                                     .font(.system(.largeTitle, design: .rounded, weight: .bold))
                                     .foregroundStyle(bandColor)
                                 if let band = coherence?.band {
@@ -268,8 +268,8 @@ struct FingerprintView: View {
                                 }
                             }
                             Text(
-                                coherence?.disclaimer
-                                    ?? "Checks workspace IP collisions (G6), offline cookie/WAF forensics (G5), geo/locale alignment (G3), and hardware parity (G4)—works even while stopped."
+                                (coherence?.disclaimer).flatMap { $0.count > 24 ? $0 : nil }
+                                    ?? "Estimates how ordinary this profile's saved settings look, out of 100. It checks the network, locale, hardware and stored cookies, and works while the browser is stopped."
                             )
                             .font(Typo.small)
                             .foregroundStyle(Palette.textDim)
@@ -296,7 +296,7 @@ struct FingerprintView: View {
                                 Button {
                                     onAuditCoherence()
                                 } label: {
-                                    Label(isCheckingCoherence ? "Auditing…" : "Run coherence audit", systemImage: "shield.lefthalf.filled")
+                                    Label(isCheckingCoherence ? "Checking…" : (coherence == nil ? "Run setup check" : "Check again"), systemImage: "shield.lefthalf.filled")
                                 }
                                 .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: false))
                                 .disabled(isCheckingCoherence || isFixingCoherence)
@@ -310,12 +310,7 @@ struct FingerprintView: View {
                                 Image(systemName: "checkmark.seal.fill")
                                     .foregroundStyle(Palette.live)
                                 Text(
-                                    String(
-                                        format: "Quick Fix applied %d update(s) · %.1f → %.1f / 100",
-                                        fix.appliedFixes.count,
-                                        fix.beforeScore,
-                                        fix.afterScore
-                                    )
+                                    "Fixed \(fix.appliedFixes.count) setting\(fix.appliedFixes.count == 1 ? "" : "s") · score \(CheckWording.score(fix.beforeScore)) → \(CheckWording.score(fix.afterScore))"
                                 )
                                 .font(.system(.callout, weight: .semibold))
                                 .foregroundStyle(Palette.live)
@@ -341,22 +336,23 @@ struct FingerprintView: View {
                         }
 
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 8) {
-                            pillarTile("L1 · IP & Network", score: c.pillars.ipNetwork)
-                            pillarTile("L2 · Transport", score: c.pillars.transportWire)
-                            pillarTile("L3 · Browser & GPU", score: c.pillars.browserHardware)
-                            pillarTile("L4 · Storage", score: c.pillars.storageMaturity)
+                            pillarTile("IP & network", score: c.pillars.ipNetwork)
+                            pillarTile("Connection", score: c.pillars.transportWire)
+                            pillarTile("Browser & GPU", score: c.pillars.browserHardware)
+                            pillarTile("Cookies & storage", score: c.pillars.storageMaturity)
                         }
 
                         let visibleGates = showAllGates
                             ? c.gates
                             : c.gates.filter { $0.status != .pass }
+                        if !c.gates.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(showAllGates ? "All coherence gates (\(c.gates.count))" : "Flagged gates (\(visibleGates.count) of \(c.gates.count))")
+                                Text(showAllGates ? "All gates (\(c.gates.count))" : (visibleGates.isEmpty ? "All \(c.gates.count) gates pass" : "Gates to review (\(visibleGates.count) of \(c.gates.count))"))
                                     .font(.system(.subheadline, design: .monospaced, weight: .semibold))
                                     .foregroundStyle(Palette.textDim)
                                 Spacer()
-                                Button(showAllGates ? "Hide passing gates" : "Show all \(c.gates.count) gates") {
+                                Button(showAllGates ? "Hide passing gates" : "Show all") {
                                     showAllGates.toggle()
                                 }
                                 .buttonStyle(.plain)
@@ -397,6 +393,7 @@ struct FingerprintView: View {
                                 .padding(.vertical, 4)
                             }
                         }
+                        }
 
                         if !c.storage.wafTokens.isEmpty, let onPurgeWafTokens {
                             HStack {
@@ -426,13 +423,13 @@ struct FingerprintView: View {
     private func shortAuditReportBox(_ c: CoherenceReport) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
-                Label("Short Audit Report", systemImage: "doc.text.magnifyingglass")
+                Label("Findings", systemImage: "doc.text.magnifyingglass")
                     .font(.system(.subheadline, design: .monospaced, weight: .semibold))
                     .foregroundStyle(Palette.text)
                 Spacer()
                 Button {
                     let lines = [c.shortReport] + c.auditFindings.map { f in
-                        "[\(f.severity.uppercased())] \(f.title): \(f.detail)"
+                        "[\(CheckWording.severityLabel(f.severity))] \(f.title): \(f.detail)"
                     }
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
@@ -466,7 +463,7 @@ struct FingerprintView: View {
                         default: Palette.accent
                         }
                         HStack(alignment: .top, spacing: 8) {
-                            Text(finding.severity.uppercased())
+                            Text(CheckWording.severityLabel(finding.severity))
                                 .font(.system(.caption2, design: .monospaced, weight: .bold))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
@@ -478,7 +475,7 @@ struct FingerprintView: View {
                                         .font(.system(.callout, weight: .semibold))
                                         .foregroundStyle(Palette.text)
                                     if finding.autoFixable {
-                                        Text("AUTO-FIX")
+                                        Text("Can fix")
                                             .font(.system(.caption2, design: .monospaced, weight: .bold))
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
@@ -490,6 +487,12 @@ struct FingerprintView: View {
                                     .font(Typo.small)
                                     .foregroundStyle(Palette.textDim)
                                     .fixedSize(horizontal: false, vertical: true)
+                                if !finding.autoFixable {
+                                    Text("How to fix: \(CheckWording.manualFix(id: finding.id, category: finding.category))")
+                                        .font(Typo.small)
+                                        .foregroundStyle(Palette.text)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                             Spacer(minLength: 4)
                             if finding.autoFixable, let onFixFinding {
@@ -928,8 +931,8 @@ struct FingerprintView: View {
     }
 
     private func badge(_ severity: Severity) -> some View {
-        Text(severity.label.uppercased())
-            .font(Typo.monoSmall)
+        Text(CheckWording.severityLabel(severity.label))
+            .font(Typo.small.weight(.semibold))
             .tracking(0.6)
             .foregroundStyle(tint(for: severity))
             .padding(.horizontal, 5)
