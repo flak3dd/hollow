@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod panel;
 pub mod playbooks;
 pub mod proofs;
+pub mod redact;
 pub mod schedule;
 pub mod service;
 pub mod sessions;

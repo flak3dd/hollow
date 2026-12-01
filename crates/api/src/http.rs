@@ -1706,7 +1706,9 @@ fn agent_error_response(e: &AgentError) -> Response {
     let status = match e {
         AgentError::BadRequest(_) => StatusCode::BAD_REQUEST,
         AgentError::NoSuchProfile | AgentError::NoSuchTask => StatusCode::NOT_FOUND,
-        AgentError::TaskAlreadyRunning(_) | AgentError::NotAwaitingHuman(_) => StatusCode::CONFLICT,
+        AgentError::TaskAlreadyRunning { .. } | AgentError::NotAwaitingHuman(_) => {
+            StatusCode::CONFLICT
+        }
         AgentError::Busy(_) => StatusCode::TOO_MANY_REQUESTS,
         AgentError::ModelNotConfigured => StatusCode::CONFLICT,
         AgentError::ConfigStore(_) => StatusCode::INTERNAL_SERVER_ERROR,

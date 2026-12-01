@@ -975,6 +975,17 @@ pub struct StoredStepRow {
     pub updated_at: String,
 }
 
+/// What [`TaskJournalStore::scrub_history`] found (and, unless a dry run, fixed).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryScrubReport {
+    pub dry_run: bool,
+    pub secrets_checked: usize,
+    pub task_rows_scanned: usize,
+    pub task_rows_changed: usize,
+    pub step_rows_scanned: usize,
+    pub step_rows_changed: usize,
+}
+
 pub struct TaskJournalStore<'a> {
     conn: &'a Connection,
 }
@@ -982,6 +993,113 @@ pub struct TaskJournalStore<'a> {
 impl<'a> TaskJournalStore<'a> {
     pub fn new(conn: &'a Connection) -> Self {
         Self { conn }
+    }
+
+    /// Replaces every occurrence of each of `values` with `marker` in stored
+    /// task history: `automation_tasks` (task, spec_json, result, error) and
+    /// `automation_steps` (action_json, outcome, url_before, url_after).
+    ///
+    /// A one-off cleanup for history written before outputs were scrubbed at
+    /// the source. Values shorter than `min_len` are ignored. With `dry_run`
+    /// the rows are only counted. Runs in one transaction.
+    pub fn scrub_history(
+        &self,
+        values: &[String],
+        marker: &str,
+        min_len: usize,
+        dry_run: bool,
+    ) -> Result<HistoryScrubReport, StoreError> {
+        let mut vals: Vec<&String> = values
+            .iter()
+            .filter(|v| v.chars().count() >= min_len)
+            .collect();
+        vals.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        vals.dedup();
+        let scrub = |t: &str| -> String {
+            let mut out = t.to_string();
+            for v in &vals {
+                if out.contains(v.as_str()) {
+                    out = out.replace(v.as_str(), marker);
+                }
+            }
+            out
+        };
+        let mut report = HistoryScrubReport {
+            dry_run,
+            secrets_checked: vals.len(),
+            ..Default::default()
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt =
+                tx.prepare("SELECT id, task, spec_json, result, error FROM automation_tasks")?;
+            let rows: Vec<(String, String, String, Option<String>, Option<String>)> = stmt
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            report.task_rows_scanned = rows.len();
+            for (id, task, spec, result, error) in rows {
+                let (t2, s2) = (scrub(&task), scrub(&spec));
+                let r2 = result.as_deref().map(|x| scrub(x));
+                let e2 = error.as_deref().map(|x| scrub(x));
+                if t2 != task || s2 != spec || r2 != result || e2 != error {
+                    report.task_rows_changed += 1;
+                    if !dry_run {
+                        tx.execute(
+                            "UPDATE automation_tasks SET task = ?1, spec_json = ?2, result = ?3, error = ?4 WHERE id = ?5",
+                            params![t2, s2, r2, e2, id],
+                        )?;
+                    }
+                }
+            }
+        }
+        {
+            let mut stmt = tx.prepare(
+                "SELECT task_id, step_index, action_json, outcome, url_before, url_after FROM automation_steps",
+            )?;
+            #[allow(clippy::type_complexity)]
+            let rows: Vec<(
+                String,
+                i64,
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+            )> = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                })?
+                .collect::<Result<_, _>>()?;
+            report.step_rows_scanned = rows.len();
+            for (tid, idx, action, outcome, ub, ua) in rows {
+                let (a2, o2) = (scrub(&action), scrub(&outcome));
+                let ub2 = ub.as_deref().map(|x| scrub(x));
+                let ua2 = ua.as_deref().map(|x| scrub(x));
+                if a2 != action || o2 != outcome || ub2 != ub || ua2 != ua {
+                    report.step_rows_changed += 1;
+                    if !dry_run {
+                        tx.execute(
+                            "UPDATE automation_steps SET action_json = ?1, outcome = ?2, url_before = ?3, url_after = ?4 WHERE task_id = ?5 AND step_index = ?6",
+                            params![a2, o2, ub2, ua2, tid, idx],
+                        )?;
+                    }
+                }
+            }
+        }
+        if dry_run {
+            tx.rollback()?;
+        } else {
+            tx.commit()?;
+        }
+        Ok(report)
     }
 
     pub fn get_by_idempotency_key(&self, key: &str) -> Result<Option<StoredTaskRow>, StoreError> {

@@ -1418,7 +1418,7 @@ fn agent_error(e: crate::agent::AgentError) -> McpError {
         E::BadRequest(_)
         | E::NoSuchProfile
         | E::NoSuchTask
-        | E::TaskAlreadyRunning(_)
+        | E::TaskAlreadyRunning { .. }
         | E::NotAwaitingHuman(_)
         | E::Busy(_)
         | E::ModelNotConfigured => ErrorData::invalid_params(e.to_string(), None),

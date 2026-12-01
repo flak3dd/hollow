@@ -296,6 +296,20 @@ const SNAPSHOT_SCRIPT: &str = r#"
         && r.left < (window.innerWidth || 0);
   };
 
+  // A field whose value is a credential. Its value is never read into a
+  // snapshot - not as `value`, and not as a fallback accessible name - so a
+  // password the agent (or the user) typed cannot ride the next observation
+  // back to the model. `isSensitive` in `SENSITIVE_VALUES_SCRIPT` is the same
+  // rule; keep the two identical.
+  const SENSITIVE_AUTOCOMPLETE = ['current-password', 'new-password', 'one-time-code'];
+  const isSensitive = (n) => {
+    if (!n || (n.tagName || '').toLowerCase() !== 'input') return false;
+    const type = ((n.getAttribute && n.getAttribute('type')) || '').toLowerCase();
+    if (type === 'password') return true;
+    const ac = ((n.getAttribute && n.getAttribute('autocomplete')) || '').toLowerCase();
+    return ac.split(/\s+/).some((t) => SENSITIVE_AUTOCOMPLETE.includes(t));
+  };
+
   // The accessible name, simplified to the sources that carry almost all of
   // it. A full ARIA name computation is a large piece of code to get subtly
   // wrong; this covers label, aria-label, aria-labelledby, alt, title,
@@ -332,6 +346,7 @@ const SNAPSHOT_SCRIPT: &str = r#"
     }
     const title = n.getAttribute && n.getAttribute('title');
     if (title && title.trim()) return title.trim();
+    if (isSensitive(n)) return (n.getAttribute && n.getAttribute('name')) || '';
     return (n.innerText || n.value || n.textContent || '').trim();
   };
 
@@ -426,7 +441,7 @@ const SNAPSHOT_SCRIPT: &str = r#"
         role,
         name,
         tag: (n.tagName || '').toLowerCase(),
-        value: (typeof n.value === 'string' && n.value) ? cut(n.value, NAME_LIMIT) : null,
+        value: (!isSensitive(n) && typeof n.value === 'string' && n.value) ? cut(n.value, NAME_LIMIT) : null,
         checked: (typeof n.checked === 'boolean') ? n.checked : null,
         disabled: n.disabled === true ? true : null,
         expanded: n.getAttribute && n.getAttribute('aria-expanded') !== null
@@ -467,6 +482,37 @@ const SNAPSHOT_SCRIPT: &str = r#"
     omittedElements: omitted,
     omittedText,
   });
+})()
+"#;
+
+/// Shortest credential value worth scrubbing from outputs.
+pub const MIN_SCRUB_LEN: usize = 4;
+
+/// Collects credential-field values for redaction. Same `isSensitive` rule as
+/// the snapshot script.
+const SENSITIVE_VALUES_SCRIPT: &str = r#"
+(() => {
+  const SENSITIVE_AUTOCOMPLETE = ['current-password', 'new-password', 'one-time-code'];
+  const isSensitive = (n) => {
+    if (!n || (n.tagName || '').toLowerCase() !== 'input') return false;
+    const type = ((n.getAttribute && n.getAttribute('type')) || '').toLowerCase();
+    if (type === 'password') return true;
+    const ac = ((n.getAttribute && n.getAttribute('autocomplete')) || '').toLowerCase();
+    return ac.split(/\s+/).some((t) => SENSITIVE_AUTOCOMPLETE.includes(t));
+  };
+  const out = [];
+  const walk = (doc) => {
+    try {
+      for (const n of doc.querySelectorAll('input')) {
+        if (isSensitive(n) && typeof n.value === 'string' && n.value) out.push(n.value);
+      }
+      for (const f of doc.querySelectorAll('iframe')) {
+        try { if (f.contentDocument) walk(f.contentDocument); } catch (e) {}
+      }
+    } catch (e) {}
+  };
+  walk(document);
+  return JSON.stringify(out);
 })()
 "#;
 
@@ -560,6 +606,28 @@ impl CdpClient {
             data: None,
         })?;
         Ok(serde_json::from_value(result.clone())?)
+    }
+
+    /// The current values of every credential field on the page (password
+    /// inputs and `autocomplete` current-password / new-password /
+    /// one-time-code), including same-origin iframes.
+    ///
+    /// These values are *never* returned to a caller that forwards them to a
+    /// model: they exist so redaction can scrub them out of anything that is
+    /// (an `extract` result, an error, a step outcome). Values shorter than
+    /// [`MIN_SCRUB_LEN`] are skipped, because replacing every "ab" in a page
+    /// would destroy the output without protecting anything real.
+    pub async fn sensitive_field_values(&self) -> Vec<String> {
+        let out = match self.evaluate_isolated(SENSITIVE_VALUES_SCRIPT).await {
+            Ok(v) => v,
+            Err(_) => return Vec::new(),
+        };
+        let raw = out.value.as_ref().and_then(Value::as_str).unwrap_or("[]");
+        let mut vals: Vec<String> = serde_json::from_str(raw).unwrap_or_default();
+        vals.retain(|v| v.chars().count() >= MIN_SCRUB_LEN);
+        vals.sort();
+        vals.dedup();
+        vals
     }
 
     /// Reads the page and returns a snapshot plus the refs that go with it.

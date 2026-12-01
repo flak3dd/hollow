@@ -334,6 +334,8 @@ struct SessionState {
     _dialogs: DialogWatcher,
     network_tap: Option<NetworkTap>,
     taint: SecretTaint,
+    /// Plaintext secrets this session filled; scrubbed from everything it returns.
+    scrubber: crate::redact::SecretScrubber,
     recording: bool,
     recorded_steps: Vec<PlaybookStep>,
     recorded_params: Vec<PlaybookParameter>,
@@ -480,6 +482,7 @@ impl SessionHub {
                 _dialogs: dialogs,
                 network_tap: None,
                 taint: SecretTaint::default(),
+                scrubber: crate::redact::SecretScrubber::new(),
                 recording: false,
                 recorded_steps: Vec::new(),
                 recorded_params: Vec::new(),
@@ -565,11 +568,13 @@ impl SessionHub {
         // Release previous V8 remote object handles before building the next table.
         inner.refs.release(&inner.client).await;
 
-        let (snapshot, table) = inner
+        let (mut snapshot, table) = inner
             .client
             .observe(&opts)
             .await
             .map_err(|e| SessionError::Browser(e.to_string()))?;
+        let on_page = inner.client.sensitive_field_values().await;
+        crate::redact::scrub_snapshot(&mut snapshot, &inner.scrubber, &on_page);
 
         let delta = if let Some(ref prev_id) = req.diff_from {
             if inner.snapshot_id.as_deref() == Some(prev_id.as_str()) {
@@ -715,6 +720,7 @@ impl SessionHub {
                 if resolved.used_secrets {
                     inner.taint.record_secret_use(resolved.permitted_origins);
                 }
+                inner.scrubber.add(resolved.secret_values.iter().cloned());
                 inner
                     .client
                     .fill_ref_with_realism(&inner.refs, reference, &resolved.plaintext, realism)
@@ -1110,6 +1116,15 @@ impl SessionHub {
             }
         };
 
+        // Nothing a session returns may carry a credential: neither a secret it
+        // filled nor the current value of a credential field (an `extract` in
+        // either world can reach those).
+        let on_page = inner.client.sensitive_field_values().await;
+        let outcome = inner.scrubber.scrub_with(&outcome, &on_page);
+        let data = data.map(|mut d| {
+            inner.scrubber.scrub_json_with(&mut d, &on_page);
+            d
+        });
         Ok(SessionActResult {
             session_id: session.id.clone(),
             action: kind.to_string(),
@@ -1181,6 +1196,10 @@ impl SessionHub {
         if clear {
             tap.clear();
         }
+        let entries = entries
+            .into_iter()
+            .map(|e| inner.scrubber.scrub_serde(&e))
+            .collect();
         Ok(entries)
     }
 

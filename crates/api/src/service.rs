@@ -1019,6 +1019,81 @@ impl Service {
         Ok(crate::vault::VaultSecretView::from(rec))
     }
 
+    /// Every secret value held in the vault (passwords, API tokens and TOTP
+    /// seeds; usernames are identifiers, not secrets). Only ever used to scrub
+    /// outputs and history - never returned to a caller.
+    /// The one-time startup cleanup of history written before outputs were
+    /// scrubbed at the source. Guarded by a `store_meta` flag so it runs once
+    /// per database; returns `None` when it already ran.
+    pub async fn scrub_task_history_once(
+        &self,
+    ) -> Result<Option<hollow_store::HistoryScrubReport>, ApiError> {
+        const FLAG: &str = "task_history_scrubbed_v1";
+        {
+            let conn = self.conn.lock().await;
+            let done: Option<String> = rusqlite::OptionalExtension::optional(conn.query_row(
+                "SELECT value FROM store_meta WHERE key = ?1",
+                [FLAG],
+                |r| r.get(0),
+            ))
+            .map_err(|e| ApiError::from(hollow_store::StoreError::from(e)))?;
+            if done.is_some() {
+                return Ok(None);
+            }
+        }
+        let report = self.scrub_task_history(false).await?;
+        let conn = self.conn.lock().await;
+        conn.execute(
+            "INSERT INTO store_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![FLAG, hollow_store::now_rfc3339()],
+        )
+        .map_err(|e| ApiError::from(hollow_store::StoreError::from(e)))?;
+        Ok(Some(report))
+    }
+
+    pub(crate) async fn vault_secret_values(&self) -> Result<Vec<String>, ApiError> {
+        let conn = self.conn.lock().await;
+        let store = hollow_store::VaultStore::new(&conn, &self.secrets);
+        let mut out = Vec::new();
+        for rec in store.list().map_err(ApiError::from)? {
+            // A row sealed under another key is skipped rather than failing
+            // every task read.
+            if let Ok((_, mat)) = store.get_by_id(&rec.id) {
+                out.extend(
+                    [
+                        mat.password.clone(),
+                        mat.api_token.clone(),
+                        mat.totp_secret.clone(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .filter(|v| !v.is_empty()),
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    /// Scrubs every vault secret value from stored task history (task text,
+    /// spec, result, error, step actions, outcomes and URLs). With `dry_run`
+    /// nothing is written; the counts say what would change.
+    pub async fn scrub_task_history(
+        &self,
+        dry_run: bool,
+    ) -> Result<hollow_store::HistoryScrubReport, ApiError> {
+        let values = self.vault_secret_values().await?;
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .scrub_history(
+                &values,
+                crate::redact::REDACTED,
+                hollow_cdp::MIN_SCRUB_LEN,
+                dry_run,
+            )
+            .map_err(ApiError::from)
+    }
+
     pub(crate) async fn open_vault_secret_by_alias(
         &self,
         alias: &str,

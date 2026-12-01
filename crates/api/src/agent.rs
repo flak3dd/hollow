@@ -679,6 +679,7 @@ Rules:
 - After every action you will see the next snapshot. Refs change with it; never reuse a ref from an earlier snapshot.
 - Act on elements through their refs. Only navigate when the page offers no link to what you need.
 - When AVAILABLE VAULT HANDLES are listed for the current origin, pass the literal handle string (e.g. `{{secret:github.password}}` or `{{secret:github.totp}}`) as the `value` of `fill`. Never invent or guess credentials.
+- When AVAILABLE CREDENTIALS are listed, fill the literal `{{credential:N.username}}` / `{{credential:N.password}}` handle shown; you never see the values, and `[redacted]` in a page means a secret was hidden from you.
 - Never attempt to solve or bypass a CAPTCHA or human-verification challenge; emit `request_human` immediately so the operator can handle it directly.
 - `extract` runs one JavaScript expression in an isolated context and shows you its value in the next step's history.
 - Choose `done` as soon as the task is complete, with a concise result answering the task. Choose `fail` only when it genuinely cannot be done.
@@ -762,18 +763,115 @@ pub fn build_user_message(
         .collect();
     if !matching_credentials.is_empty() {
         out.push_str(
-            "AVAILABLE CREDENTIALS (passwords are redacted from prompts; use Vault handles):\n",
+            "AVAILABLE CREDENTIALS (fill these handles verbatim; the values are never shown):\n",
         );
-        for c in matching_credentials {
+        for (i, c) in credentials.iter().enumerate() {
+            if !credential_matches_page(&page.url, &c.site) {
+                continue;
+            }
+            let n = i + 1;
             out.push_str(&format!("  site: {}\n", c.site));
-            out.push_str(&format!("  username: {}\n", c.username));
-            out.push_str("  password: [REDACTED]\n\n");
+            out.push_str(&format!(
+                "  username: {{{{credential:{n}.username}}}}\n  password: {{{{credential:{n}.password}}}}\n\n"
+            ));
         }
     }
 
     out.push_str("CURRENT PAGE:\n");
     out.push_str(&describe_page(page));
     out
+}
+
+/// Prefix of a per-task site-credential handle, `{{credential:N.field}}`.
+pub const CREDENTIAL_HANDLE_PREFIX: &str = "{{credential:";
+
+/// Resolves `{{credential:N.username|password}}` handles against the task's
+/// legacy site credentials, with the same rules the vault applies: the
+/// credential's site must match the field's frame origin, and a password only
+/// goes into `<input type="password">`. Returns the filled text and whether a
+/// handle was used.
+pub fn resolve_credential_handles(
+    raw: &str,
+    creds: &[SiteCredential],
+    frame_origin: &str,
+    input_type: &str,
+) -> Result<(String, bool), String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut cursor = raw;
+    let mut used = false;
+    while let Some(start) = cursor.find(CREDENTIAL_HANDLE_PREFIX) {
+        out.push_str(&cursor[..start]);
+        let rest = &cursor[start + CREDENTIAL_HANDLE_PREFIX.len()..];
+        let Some(end) = rest.find("}}") else {
+            return Err("unclosed {{credential:...}} handle".into());
+        };
+        let spec = rest[..end].trim();
+        let (idx, field) = spec
+            .split_once('.')
+            .ok_or_else(|| format!("invalid credential handle {{{{credential:{spec}}}}}"))?;
+        let n: usize = idx
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid credential number {idx:?}"))?;
+        let cred = n
+            .checked_sub(1)
+            .and_then(|i| creds.get(i))
+            .ok_or_else(|| format!("no site credential number {n}"))?;
+        if !credential_matches_page(frame_origin, &cred.site) {
+            return Err(format!(
+                "site credential {n} is for {} and was refused on {frame_origin:?}",
+                cred.site
+            ));
+        }
+        let piece = match field.trim() {
+            "username" | "user" => cred.username.clone(),
+            "password" | "pass" => {
+                if !input_type.eq_ignore_ascii_case("password") {
+                    return Err(format!(
+                        "site credential {n} password refused: target is <input type={input_type:?}>, not type=\"password\""
+                    ));
+                }
+                cred.password.clone()
+            }
+            other => {
+                return Err(format!(
+                    "unknown credential field {other:?}; expected username or password"
+                ))
+            }
+        };
+        out.push_str(&piece);
+        used = true;
+        cursor = &rest[end + 2..];
+    }
+    out.push_str(cursor);
+    Ok((out, used))
+}
+
+/// How long the agent keeps trying to attach to a just-launched browser. A
+/// freshly branded engine copy can take well over 20 s to open its DevTools
+/// port on first run.
+pub const ATTACH_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Attaches to the profile's first page, retrying with backoff until
+/// [`ATTACH_DEADLINE`] instead of giving up after one fixed wait.
+async fn attach_with_backoff(port: u16) -> Result<hollow_cdp::PageTarget, hollow_cdp::CdpError> {
+    let started = std::time::Instant::now();
+    let mut delay = Duration::from_millis(250);
+    loop {
+        let remaining = ATTACH_DEADLINE.saturating_sub(started.elapsed());
+        let attempt = remaining
+            .min(Duration::from_secs(10))
+            .max(Duration::from_secs(1));
+        match hollow_cdp::attach_first_page(port, attempt).await {
+            Ok(t) => return Ok(t),
+            Err(e) if started.elapsed() + delay < ATTACH_DEADLINE => {
+                tracing::info!(port, error = %e, "browser not ready for DevTools yet; retrying");
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(4));
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// The page, compacted for a context window.
@@ -896,6 +994,12 @@ fn describe_history(history: &[StepRecord], limit: usize) -> String {
 /// task, and a driver whose verbs were not sendable would only be discovered
 /// at the spawn, far from the impl that broke it.
 pub trait PageDriver: Sync {
+    /// Removes any secret this driver has handled from `text`. Every string
+    /// the loop records, prompts or streams passes through here.
+    fn scrub(&self, text: &str) -> String {
+        text.to_string()
+    }
+
     fn observe(
         &self,
     ) -> impl std::future::Future<Output = Result<(PageSnapshot, RefTable), String>> + Send;
@@ -1055,6 +1159,13 @@ pub struct CdpTaskDriver {
     realism: hollow_cdp::InputRealism,
     navigation_policy: Option<crate::vault::NavigationPolicy>,
     inner: Mutex<CdpTaskConn>,
+    /// Every plaintext a fill resolved during this task. Scrubbed from every
+    /// snapshot, extract result and step outcome before it is prompted,
+    /// recorded or streamed (see [`crate::redact`]).
+    scrubber: crate::redact::SecretScrubber,
+    /// Legacy per-task site credentials, filled only through
+    /// `{{credential:N.field}}` handles; the model never sees the values.
+    site_credentials: Vec<SiteCredential>,
 }
 
 struct CdpTaskConn {
@@ -1073,7 +1184,7 @@ impl CdpTaskDriver {
         realism: hollow_cdp::InputRealism,
         navigation_policy: Option<crate::vault::NavigationPolicy>,
     ) -> Result<Self, hollow_cdp::CdpError> {
-        let target = hollow_cdp::attach_first_page(port, Duration::from_secs(20)).await?;
+        let target = attach_with_backoff(port).await?;
         let client = CdpClient::connect(&target.ws_url).await?;
         if let Err(e) = client.setup().await {
             client.close().await;
@@ -1099,7 +1210,23 @@ impl CdpTaskDriver {
                 _dialogs: dialogs,
                 taint: crate::vault::SecretTaint::default(),
             }),
+            scrubber: crate::redact::SecretScrubber::new(),
+            site_credentials: Vec::new(),
         })
+    }
+
+    /// Makes the task's legacy site credentials fillable by handle.
+    pub fn with_site_credentials(mut self, creds: Vec<SiteCredential>) -> Self {
+        // Registered up front: a password the caller supplied is a secret from
+        // the first step, whether or not the model ever fills it.
+        self.scrubber.add(
+            creds
+                .iter()
+                .map(|c| c.password.clone())
+                .filter(|p| !p.is_empty()),
+        );
+        self.site_credentials = creds;
+        self
     }
 
     pub async fn close(&self) {
@@ -1140,8 +1267,14 @@ impl PageDriver for CdpTaskDriver {
                 }
             }
             guard.prev_refs = table.clone();
+            let on_page = guard.client.sensitive_field_values().await;
+            crate::redact::scrub_snapshot(&mut snap, &self.scrubber, &on_page);
             Ok((snap, table))
         }
+    }
+
+    fn scrub(&self, text: &str) -> String {
+        self.scrubber.scrub(text)
     }
 
     fn navigate(
@@ -1185,6 +1318,31 @@ impl PageDriver for CdpTaskDriver {
         let value = value.to_string();
         async move {
             let mut guard = self.inner.lock().await;
+            let value = if value.contains(CREDENTIAL_HANDLE_PREFIX) {
+                let meta = guard
+                    .client
+                    .ref_input_metadata(table, &reference)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let resolved = resolve_credential_handles(
+                    &value,
+                    &self.site_credentials,
+                    &meta.frame_origin,
+                    &meta.input_type,
+                )?;
+                if resolved.1 {
+                    let origins: Vec<String> = self
+                        .site_credentials
+                        .iter()
+                        .filter(|c| credential_matches_page(&meta.frame_origin, &c.site))
+                        .map(|c| c.site.clone())
+                        .collect();
+                    guard.taint.record_secret_use(origins);
+                }
+                resolved.0
+            } else {
+                value
+            };
             let final_text = if crate::vault::contains_secret_handle(&value) {
                 let meta = guard
                     .client
@@ -1202,6 +1360,7 @@ impl PageDriver for CdpTaskDriver {
                 if resolved.used_secrets {
                     guard.taint.record_secret_use(resolved.permitted_origins);
                 }
+                self.scrubber.add(resolved.secret_values.iter().cloned());
                 resolved.plaintext
             } else {
                 value
@@ -1227,7 +1386,7 @@ impl PageDriver for CdpTaskDriver {
             let wrapped = format!(
                 "(() => {{ try {{ return String({expression}); }} catch (e) {{ return 'ERR: ' + e.message; }} }})()"
             );
-            guard
+            let out = guard
                 .client
                 .evaluate_isolated(&wrapped)
                 .await
@@ -1237,7 +1396,15 @@ impl PageDriver for CdpTaskDriver {
                         .and_then(|v| v.as_str().map(str::to_string))
                         .unwrap_or_else(|| e.value.unwrap_or_default().to_string())
                 })
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string());
+            // Credential fields are never readable through `extract`: whatever
+            // the expression did to reach them, their current values (and every
+            // secret this task filled) are scrubbed from the result.
+            let on_page = guard.client.sensitive_field_values().await;
+            match out {
+                Ok(v) => Ok(self.scrubber.scrub_with(&v, &on_page)),
+                Err(e) => Err(self.scrubber.scrub_with(&e, &on_page)),
+            }
         }
     }
 
@@ -2987,8 +3154,8 @@ pub enum AgentError {
     #[error("no such profile")]
     NoSuchProfile,
 
-    #[error("profile {0} already has a live task; cancel it first")]
-    TaskAlreadyRunning(String),
+    #[error("profile {profile} already has a live task ({task}); cancel it first")]
+    TaskAlreadyRunning { profile: String, task: String },
 
     #[error("no such task")]
     NoSuchTask,
@@ -3019,7 +3186,7 @@ impl AgentError {
         match self {
             AgentError::BadRequest(_) => "bad_request",
             AgentError::NoSuchProfile => "no_such_profile",
-            AgentError::TaskAlreadyRunning(_) => "task_already_running",
+            AgentError::TaskAlreadyRunning { .. } => "task_already_running",
             AgentError::NoSuchTask => "no_such_task",
             AgentError::NotAwaitingHuman(_) => "not_awaiting_human",
             AgentError::Busy(_) => "busy",
@@ -3031,7 +3198,7 @@ impl AgentError {
 
 fn overlay_refusal(e: AgentError) -> String {
     match e {
-        AgentError::TaskAlreadyRunning(_) => {
+        AgentError::TaskAlreadyRunning { .. } => {
             "A task is already running on this profile. Cancel it first.".to_string()
         }
         AgentError::Busy(cap) => {
@@ -3446,7 +3613,10 @@ impl AgentRunner {
         let mut tasks = self.tasks.lock().await;
         for t in tasks.values() {
             if t.profile_id == profile_id && t.inner.lock().await.state.is_live() {
-                return Err(AgentError::TaskAlreadyRunning(t.id.to_string()));
+                return Err(AgentError::TaskAlreadyRunning {
+                    profile: profile_id.to_string(),
+                    task: t.id.to_string(),
+                });
             }
         }
 
@@ -3499,6 +3669,22 @@ impl AgentRunner {
 
     /// One task's current view (live memory first, then SQLite durable journal).
     pub async fn get(&self, id: &TaskId) -> Result<TaskView, AgentError> {
+        let view = self.get_unscrubbed(id).await?;
+        let scrubber = self.history_scrubber().await;
+        Ok(scrubber.scrub_serde(&view))
+    }
+
+    /// Defence in depth for every task read (HTTP, MCP, panel, app): every
+    /// vault secret value, scrubbed from the view whatever token asked. The
+    /// task loop already scrubs at the source; this catches history written
+    /// before that existed and anything a future code path forgets.
+    async fn history_scrubber(&self) -> crate::redact::SecretScrubber {
+        let scrubber = crate::redact::SecretScrubber::new();
+        scrubber.add(self.service.vault_secret_values().await.unwrap_or_default());
+        scrubber
+    }
+
+    async fn get_unscrubbed(&self, id: &TaskId) -> Result<TaskView, AgentError> {
         if let Some(task) = self.tasks.lock().await.get(id).cloned() {
             return Ok(task.view().await);
         }
@@ -3541,7 +3727,8 @@ impl AgentRunner {
             }
         }
         views.sort_by_key(|v| std::cmp::Reverse(v.created_at));
-        views
+        let scrubber = self.history_scrubber().await;
+        views.iter().map(|v| scrubber.scrub_serde(v)).collect()
     }
 
     /// Resumes a task paused in `awaiting_human` (`POST /tasks/{id}/resume`).
@@ -3760,12 +3947,15 @@ async fn run_task<D: Decider + Send>(
     )
     .await
     {
-        Ok(d) => d,
+        Ok(d) => d.with_site_credentials(spec.credentials.clone()),
         Err(e) => {
             shared
                 .finish(
                     TaskState::Failed,
-                    Some(format!("could not attach to the browser: {e}")),
+                    Some(format!(
+                        "the browser on port {port} did not accept a DevTools connection within {} s (last error: {e}). It may still be starting; run the task again, or stop and relaunch the profile.",
+                        ATTACH_DEADLINE.as_secs()
+                    )),
                 )
                 .await;
             return;
@@ -3921,6 +4111,7 @@ async fn drive_to_completion<D: Decider>(
         let decision = match decider.next_action(&page, &history).await {
             Ok(d) => d,
             Err(e) => {
+                let e = driver.scrub(&e);
                 shared.finish(TaskState::Failed, Some(e.clone())).await;
                 return Terminal::Failed(e);
             }
@@ -3954,7 +4145,10 @@ async fn drive_to_completion<D: Decider>(
             continue;
         }
 
-        let recorded_action = redact_legacy_credentials(&decision, &spec.credentials);
+        let recorded_action = scrub_decision(
+            driver,
+            &redact_legacy_credentials(&decision, &spec.credentials),
+        );
         shared
             .emit_step_started(index, recorded_action.brief_label())
             .await;
@@ -3964,7 +4158,8 @@ async fn drive_to_completion<D: Decider>(
                 .await;
         }
 
-        let outcome = execute(driver, &refs, &decision).await;
+        let outcome = driver.scrub(&execute(driver, &refs, &decision).await);
+        let decision = scrub_decision(driver, &decision);
 
         match decision {
             Decision::Done { result } => {
@@ -4049,6 +4244,24 @@ async fn drive_to_completion<D: Decider>(
         }
         index += 1;
     }
+}
+
+/// Runs every string inside a decision through the driver's scrubber, so a
+/// model that somehow echoes a secret cannot get it into the step history.
+fn scrub_decision(driver: &impl PageDriver, decision: &Decision) -> Decision {
+    let Ok(mut v) = serde_json::to_value(decision) else {
+        return decision.clone();
+    };
+    fn walk(v: &mut serde_json::Value, d: &impl PageDriver) {
+        match v {
+            serde_json::Value::String(s) => *s = d.scrub(s),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| walk(x, d)),
+            serde_json::Value::Object(m) => m.values_mut().for_each(|x| walk(x, d)),
+            _ => {}
+        }
+    }
+    walk(&mut v, driver);
+    serde_json::from_value(v).unwrap_or_else(|_| decision.clone())
 }
 
 fn redact_legacy_credentials(decision: &Decision, creds: &[SiteCredential]) -> Decision {
@@ -4988,7 +5201,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(err, AgentError::TaskAlreadyRunning(_)));
+        assert!(matches!(err, AgentError::TaskAlreadyRunning { .. }));
 
         // Finish the live one, and a second start is fine again.
         live.finish(TaskState::Failed, Some("done for".into()))
@@ -5039,7 +5252,10 @@ mod tests {
     /// must therefore read as instructions rather than as debug output.
     #[test]
     fn a_refusal_is_a_sentence_for_the_bar() {
-        let busy = overlay_refusal(AgentError::TaskAlreadyRunning(TaskId::new().to_string()));
+        let busy = overlay_refusal(AgentError::TaskAlreadyRunning {
+            profile: ProfileId::new().to_string(),
+            task: TaskId::new().to_string(),
+        });
         assert!(busy.contains("already running"), "{busy}");
         assert!(
             !busy.contains(&TaskId::new().to_string()),
@@ -5445,5 +5661,242 @@ mod tests {
         assert!(err.contains("text/html"), "{err}");
         assert!(err.contains("Login Required"), "{err}");
         html_srv.abort();
+    }
+
+    // ---- P0: vault secrets never reach the model, history or task views ----
+
+    const DUMMY_SECRET: &str = "dummy-Pa55w0rd-xyzzy";
+
+    /// A page that leaks the secret everywhere it can: the snapshot text, an
+    /// element value, the extract result and the url. The driver's scrubber
+    /// holds the secret, as it does after a vault fill.
+    struct LeakyPage {
+        scrubber: crate::redact::SecretScrubber,
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    impl PageDriver for LeakyPage {
+        fn scrub(&self, text: &str) -> String {
+            self.scrubber.scrub(text)
+        }
+        fn observe(
+            &self,
+        ) -> impl std::future::Future<Output = Result<(PageSnapshot, RefTable), String>> + Send
+        {
+            async {
+                let mut s = snap();
+                s.text = format!("your password is {DUMMY_SECRET}");
+                s.elements[0].value = Some(DUMMY_SECRET.into());
+                crate::redact::scrub_snapshot(&mut s, &self.scrubber, &[]);
+                Ok((s, RefTable::default()))
+            }
+        }
+        fn navigate(
+            &self,
+            url: &str,
+        ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+            let url = url.to_string();
+            async move { Ok(url) }
+        }
+        fn click(
+            &self,
+            _t: &RefTable,
+            _r: &str,
+        ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+            async { Err(format!("click failed near {DUMMY_SECRET}")) }
+        }
+        fn fill(
+            &self,
+            _t: &RefTable,
+            _r: &str,
+            _v: &str,
+        ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+            async { Ok(()) }
+        }
+        fn extract(
+            &self,
+            _e: &str,
+        ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+            async { Ok(format!("\"{DUMMY_SECRET}\"")) }
+        }
+    }
+
+    /// Records every snapshot it was shown, standing in for the model.
+    struct Watching {
+        script: std::collections::VecDeque<Decision>,
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    impl Decider for Watching {
+        fn next_action(
+            &mut self,
+            page: &PageSnapshot,
+            history: &[StepRecord],
+        ) -> impl std::future::Future<Output = Result<Decision, String>> + Send {
+            self.seen.lock().unwrap().push(format!(
+                "{}{}",
+                serde_json::to_string(page).unwrap(),
+                serde_json::to_string(history).unwrap()
+            ));
+            let next = self.script.pop_front();
+            async move { next.ok_or_else(|| "script exhausted".to_string()) }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_filled_secret_never_reaches_the_model_or_the_task_history() {
+        let page = LeakyPage {
+            scrubber: crate::redact::SecretScrubber::new(),
+        };
+        page.scrubber.add([DUMMY_SECRET.to_string()]);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut decider = Watching {
+            script: vec![
+                Decision::Fill {
+                    reference: "e1".into(),
+                    value: DUMMY_SECRET.into(),
+                    thought: Some(format!("typing {DUMMY_SECRET}")),
+                },
+                Decision::Extract {
+                    expression: "document.querySelector('input').value".into(),
+                    thought: None,
+                },
+                Decision::Click {
+                    reference: "e1".into(),
+                    thought: None,
+                },
+                Decision::Done {
+                    result: format!("logged in with {DUMMY_SECRET}"),
+                },
+            ]
+            .into(),
+            seen: seen.clone(),
+        };
+        let spec = TaskSpec {
+            task: "t".into(),
+            url: None,
+            max_steps: Some(10),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+        let shared = Arc::new(TaskShared::new(ProfileId::new(), "t".into()));
+        drive_to_completion(&page, &mut decider, &spec, &shared).await;
+        let view = shared.view().await;
+
+        let everything = serde_json::to_string(&view).unwrap();
+        assert!(
+            !everything.contains(DUMMY_SECRET),
+            "task view leaked: {everything}"
+        );
+        assert!(everything.contains(crate::redact::REDACTED), "{everything}");
+        for prompt in seen.lock().unwrap().iter() {
+            assert!(!prompt.contains(DUMMY_SECRET), "model saw: {prompt}");
+        }
+        assert_eq!(view.state, TaskState::Done);
+    }
+
+    #[tokio::test]
+    async fn task_reads_scrub_vault_secrets_and_the_migration_cleans_old_rows() {
+        let (runner, profile_id) = runner().await;
+        runner
+            .service
+            .create_vault_secret(crate::vault::VaultSecretInput {
+                alias: "site".into(),
+                primary_origin: "https://login.test".into(),
+                allowed_origins: vec![],
+                profile_id: None,
+                allow_non_password_input: false,
+                username: Some("alice".into()),
+                password: Some(DUMMY_SECRET.into()),
+                totp_secret: None,
+                api_token: None,
+            })
+            .await
+            .unwrap();
+
+        // History written by an older build, before outputs were scrubbed.
+        let id = TaskId::new().to_string();
+        let now = hollow_store::now_rfc3339();
+        runner
+            .service
+            .upsert_task_journal(&hollow_store::StoredTaskRow {
+                id: id.clone(),
+                profile_id,
+                batch_id: None,
+                playbook_id: None,
+                idempotency_key: None,
+                state: "done".into(),
+                task: "log in".into(),
+                spec_json: "{}".into(),
+                closure_tier: "none".into(),
+                human_gate_json: None,
+                proof_results_json: "[]".into(),
+                result: Some(format!("the password is {DUMMY_SECRET}")),
+                error: None,
+                created_at: now.clone(),
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+        let action = serde_json::to_string(&Decision::Fill {
+            reference: "e1".into(),
+            value: DUMMY_SECRET.into(),
+            thought: None,
+        })
+        .unwrap();
+        runner
+            .service
+            .log_task_step_intent(&id, 1, &action, Some("https://login.test/"))
+            .await
+            .unwrap();
+        runner
+            .service
+            .complete_task_step(
+                &id,
+                1,
+                "completed",
+                &format!("extracted {DUMMY_SECRET}"),
+                None,
+            )
+            .await
+            .unwrap();
+
+        // Every read path is scrubbed whatever is stored.
+        let tid = TaskId::from(Uuid::parse_str(&id).unwrap());
+        let one = serde_json::to_string(&runner.get(&tid).await.unwrap()).unwrap();
+        assert!(
+            !one.contains(DUMMY_SECRET),
+            "GET /tasks/{{id}} leaked: {one}"
+        );
+        let all = serde_json::to_string(&runner.list().await).unwrap();
+        assert!(!all.contains(DUMMY_SECRET), "GET /tasks leaked: {all}");
+
+        // The dry run counts but writes nothing.
+        let dry = runner.service.scrub_task_history(true).await.unwrap();
+        assert_eq!((dry.task_rows_changed, dry.step_rows_changed), (1, 1));
+        let raw = runner.service.get_task_journal(&id).await.unwrap().unwrap();
+        assert!(raw.result.unwrap().contains(DUMMY_SECRET));
+
+        // The one-time startup cleanup fixes the rows, then never runs again.
+        let wet = runner
+            .service
+            .scrub_task_history_once()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((wet.task_rows_changed, wet.step_rows_changed), (1, 1));
+        let raw = runner.service.get_task_journal(&id).await.unwrap().unwrap();
+        assert!(!raw.result.unwrap().contains(DUMMY_SECRET));
+        let steps = runner.service.list_task_steps(&id).await.unwrap();
+        let steps = serde_json::to_string(&steps).unwrap();
+        assert!(!steps.contains(DUMMY_SECRET), "{steps}");
+        assert!(runner
+            .service
+            .scrub_task_history_once()
+            .await
+            .unwrap()
+            .is_none());
     }
 }

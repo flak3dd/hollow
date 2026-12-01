@@ -356,6 +356,10 @@ pub struct ResolvedFill {
     pub plaintext: String,
     pub used_secrets: bool,
     pub permitted_origins: Vec<String>,
+    /// Every plaintext piece the handles resolved to. The caller registers
+    /// these with its [`crate::redact::SecretScrubber`] so they are scrubbed
+    /// from everything the task or session emits afterwards.
+    pub secret_values: Vec<String>,
 }
 
 /// Checks whether `raw` contains any `{{secret:...}}` interpolation token.
@@ -380,6 +384,7 @@ pub async fn resolve_secret_handles(
             plaintext: raw.to_string(),
             used_secrets: false,
             permitted_origins: Vec::new(),
+            secret_values: Vec::new(),
         });
     }
 
@@ -387,6 +392,7 @@ pub async fn resolve_secret_handles(
     let mut cursor = raw;
     let mut used = false;
     let mut origins = Vec::new();
+    let mut pieces: Vec<String> = Vec::new();
     let now_unix = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
 
     while let Some(start) = cursor.find("{{secret:") {
@@ -480,6 +486,7 @@ pub async fn resolve_secret_handles(
         };
 
         out.push_str(&resolved_piece);
+        pieces.push(resolved_piece);
         used = true;
         origins.push(rec.primary_origin.clone());
         origins.extend(rec.allowed_origins.clone());
@@ -491,6 +498,7 @@ pub async fn resolve_secret_handles(
         plaintext: out,
         used_secrets: used,
         permitted_origins: origins,
+        secret_values: pieces,
     })
 }
 
