@@ -265,11 +265,15 @@ pub struct ScheduleRunRow {
     /// Task journal id when the start was accepted, `None` when refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
-    /// `started` | `refused`
+    /// `refused`, or the run's task: `started` → `running` → `done` |
+    /// `failed` | `cancelled` | `detached`.
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     pub fired_at: String,
+    /// When the run's task reached a final state, as first seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
 }
 
 /// The schedule as a client sees it: spec fields plus store-managed state.
@@ -472,12 +476,62 @@ impl ScheduleCoordinator {
 
     /// Recent fires for one schedule, newest first.
     pub async fn runs(&self, schedule_id: &str) -> Vec<ScheduleRunRow> {
+        self.settle_runs(schedule_id).await;
         let runs = self.runs.lock().await;
         runs.iter()
             .rev()
             .filter(|r| r.schedule_id == schedule_id)
             .cloned()
             .collect()
+    }
+
+    /// Brings every unfinished run of `schedule_id` up to date with its task:
+    /// `started` becomes `running` while the task is live and then the task's
+    /// final state (`done`, `failed`, `cancelled`, `detached`), with the
+    /// result or error as the detail.
+    async fn settle_runs(&self, schedule_id: &str) {
+        let pending: Vec<String> = {
+            let runs = self.runs.lock().await;
+            runs.iter()
+                .filter(|r| r.schedule_id == schedule_id)
+                .filter(|r| matches!(r.state.as_str(), "started" | "running"))
+                .filter_map(|r| r.task_id.clone())
+                .collect()
+        };
+        for task_id in pending {
+            let Ok(uuid) = uuid::Uuid::parse_str(&task_id) else {
+                continue;
+            };
+            let Ok(view) = self.agents.get(&crate::agent::TaskId::from(uuid)).await else {
+                continue;
+            };
+            let state = serde_json::to_value(view.state)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "unknown".into());
+            let (state, detail, finished) = if view.state.is_live() {
+                ("running".to_string(), None, None)
+            } else {
+                let detail = view
+                    .error
+                    .or(view.result)
+                    .map(|d| d.chars().take(240).collect::<String>());
+                (state, detail, Some(now_rfc3339()))
+            };
+            let mut runs = self.runs.lock().await;
+            for r in runs
+                .iter_mut()
+                .filter(|r| r.task_id.as_deref() == Some(&task_id))
+            {
+                r.state = state.clone();
+                if detail.is_some() {
+                    r.detail = detail.clone();
+                }
+                if finished.is_some() && r.finished_at.is_none() {
+                    r.finished_at = finished.clone();
+                }
+            }
+        }
     }
 
     async fn record_run(&self, row: ScheduleRunRow) {
@@ -574,6 +628,7 @@ impl ScheduleCoordinator {
                     state: "started".into(),
                     detail: None,
                     fired_at: now_rfc3339(),
+                    finished_at: None,
                 },
                 Err(e) => ScheduleRunRow {
                     schedule_id: schedule.id.clone(),
@@ -581,6 +636,7 @@ impl ScheduleCoordinator {
                     state: "refused".into(),
                     detail: Some(e.to_string()),
                     fired_at: now_rfc3339(),
+                    finished_at: None,
                 },
             };
             self.record_run(row).await;
@@ -1007,5 +1063,59 @@ mod tests {
             t0 + time::Duration::hours(24),
             Some(t0.unix_timestamp())
         ));
+    }
+
+    #[tokio::test]
+    async fn a_started_run_reports_its_tasks_final_state() {
+        let secrets = Arc::new(hollow_store::SecretBox::new(
+            &hollow_store::MasterKey::from_bytes([7u8; 32]),
+        ));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        let appearance = Arc::new(crate::appearance::Appearance::transient());
+        let service = Arc::new(Service::new(conn, secrets, appearance));
+        let dir = std::env::temp_dir().join(format!("hollow-sched-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let launcher = Arc::new(crate::launch::Launcher::new(&dir));
+        let profile = service.create_profile("sched".into()).await.unwrap();
+        let agents = Arc::new(AgentRunner::new(launcher, service.clone(), dir));
+        let coord = ScheduleCoordinator::new(service.clone(), agents);
+
+        let task_id = uuid::Uuid::new_v4().to_string();
+        let now = now_rfc3339();
+        service
+            .upsert_task_journal(&hollow_store::StoredTaskRow {
+                id: task_id.clone(),
+                profile_id: profile.id,
+                batch_id: None,
+                playbook_id: None,
+                idempotency_key: None,
+                state: "failed".into(),
+                task: "t".into(),
+                spec_json: "{}".into(),
+                closure_tier: "none".into(),
+                human_gate_json: None,
+                proof_results_json: "[]".into(),
+                result: None,
+                error: Some("the page never loaded".into()),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            })
+            .await
+            .unwrap();
+        coord
+            .record_run(ScheduleRunRow {
+                schedule_id: "s1".into(),
+                task_id: Some(task_id),
+                state: "started".into(),
+                detail: None,
+                fired_at: now,
+                finished_at: None,
+            })
+            .await;
+
+        let runs = coord.runs("s1").await;
+        assert_eq!(runs[0].state, "failed");
+        assert_eq!(runs[0].detail.as_deref(), Some("the page never loaded"));
+        assert!(runs[0].finished_at.is_some());
     }
 }
