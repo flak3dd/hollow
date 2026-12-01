@@ -269,7 +269,9 @@ struct ProfileDetailView: View {
                     Task { await model.inspectFingerprint(profileId: profileId) }
                 },
                 onDuplicate: { Task { await model.duplicateProfile(id: profileId) } },
-                onDelete: { showingDeleteConfirm = true }
+                onDelete: { showingDeleteConfirm = true },
+                launchProgress: model.launchProgress[profileId],
+                exitRoute: isRunning ? model.exitRoute(profileId: profileId) : nil
             )
 
             profileTabs(draft: draft.wrappedValue)
@@ -1694,6 +1696,8 @@ private struct ProfileHeader: View {
     let onVerify: () -> Void
     let onDuplicate: () -> Void
     let onDelete: () -> Void
+    var launchProgress: LaunchProgress? = nil
+    var exitRoute: ExitRoute? = nil
 
     @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
 
@@ -1712,8 +1716,8 @@ private struct ProfileHeader: View {
     private var networkLabel: String {
         guard proxyId != nil else { return "Network: direct (configured)" }
         guard let proxyName else { return "Configured proxy unavailable" }
-        if isRunning, let ip = profile.observedEgressIp, !ip.isEmpty {
-            return "Proxy: \(proxyName) · \(ip)"
+        if isRunning, let exitRoute {
+            return "Proxy: \(proxyName) · exit IP \(exitRoute.label)"
         }
         return "Proxy: \(proxyName) (configured)"
     }
@@ -1757,7 +1761,18 @@ private struct ProfileHeader: View {
                         Text(browserStatus)
                             .font(Typo.small.weight(.medium))
                             .foregroundStyle(Palette.textDim)
-                        if isBusy {
+                        if let launchProgress {
+                            TimelineView(.periodic(from: launchProgress.startedAt, by: 1)) { context in
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text(launchProgress.label(now: context.date))
+                                        .font(Typo.small)
+                                        .foregroundStyle(Palette.starting)
+                                        .monospacedDigit()
+                                }
+                            }
+                            .accessibilityElement(children: .combine)
+                        } else if isBusy {
                             Text("· Working…")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textDim)

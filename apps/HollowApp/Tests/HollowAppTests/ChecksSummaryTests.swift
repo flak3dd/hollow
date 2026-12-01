@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import HollowApp
 
@@ -32,5 +33,25 @@ struct ChecksSummaryTests {
     @Test("Scores read as whole numbers")
     func wholeScores() {
         #expect(ChecksSummary(setup: .caution(score: 62, findings: 1), live: .notRun).setupDetail == "Score 62 / 100 · 1 finding")
+    }
+}
+
+@Suite("Launch progress")
+struct LaunchProgressTests {
+    @Test("Stages name the route and the time spent")
+    func labels() {
+        let t0 = Date(timeIntervalSince1970: 0)
+        #expect(LaunchProgress(stage: .starting, startedAt: t0, via: "Berlin").label(now: t0.addingTimeInterval(3)) == "Starting browser through Berlin… · 3s")
+        #expect(LaunchProgress(stage: .starting, startedAt: t0, via: nil).label(now: t0) == "Starting browser…")
+        #expect(LaunchProgress(stage: .saving, startedAt: t0, via: nil).label(now: t0) == "Saving changes…")
+    }
+
+    @Test("Exit country only shows when the proxy test saw the same IP")
+    func exitRoute() {
+        let egress = ProxyEgress(ip: "1.2.3.4", country: "DE", city: nil, asn: nil)
+        let report = ProxyTestReport(ok: true, stage: "done", tcpMs: 1, totalMs: 2, tcpOk: true, tunnelOk: true, authUsed: false, egress: egress, expectationsMatched: nil, message: "")
+        #expect(ExitRoute.resolve(ip: "1.2.3.4", lastTest: report)?.label == "1.2.3.4 · DE")
+        #expect(ExitRoute.resolve(ip: "5.6.7.8", lastTest: report)?.label == "5.6.7.8")
+        #expect(ExitRoute.resolve(ip: nil, lastTest: report) == nil)
     }
 }

@@ -78,6 +78,8 @@ final class AppModel {
     private(set) var lastCoherenceFixes: [String: CoherenceFixResult] = [:]
     private(set) var purgingWafTokens: Set<String> = []
     private(set) var proxyTestReports: [String: ProxyTestReport] = [:]
+    /// Launches in flight, per profile, for staged progress in the UI.
+    private(set) var launchProgress: [String: LaunchProgress] = [:]
 
     /// Cookies loaded from a running profile, and which profiles have a load
     /// or import in flight.
@@ -820,13 +822,20 @@ final class AppModel {
         // Persist any pending unsaved edits (e.g. newly selected proxy) before
         // launching so sidebar / context-menu / cookies-tab launches always use
         // the proxy currently shown in the profile editor.
+        let startedAt = Date()
+        let viaName: (String?) -> String? = { [proxies] pid in
+            pid.flatMap { id in proxies.first(where: { $0.id == id })?.name }
+        }
+        defer { launchProgress.removeValue(forKey: profileId) }
         if dirtyProfileDraftId == profileId, let pendingSpec = dirtyProfileDraftSpec {
+            launchProgress[profileId] = LaunchProgress(stage: .saving, startedAt: startedAt, via: nil)
             guard await save(profileId: profileId, spec: pendingSpec) else { return }
         }
         guard let api = server.api,
               let profile = profiles.first(where: { $0.id == profileId }) else { return }
         busy.insert(profile.id)
         defer { busy.remove(profile.id) }
+        launchProgress[profile.id] = LaunchProgress(stage: .starting, startedAt: startedAt, via: viaName(profile.proxyId))
         do {
             let result = try await api.launch(profileId: profile.id, themed: themed)
             running[profile.id] = result.debugPort
@@ -835,7 +844,8 @@ final class AppModel {
                 profiles[idx].observedEgressIp = result.egressIp
             }
             let themeNote = result.themed ? " · themed" : ""
-            let egressNote = result.egressIp.map { " · egress \($0)" } ?? ""
+            let route = exitRoute(profileId: profile.id, ip: result.egressIp)
+            let egressNote = route.map { " · exit IP \($0.label)" } ?? ""
             banner = Banner(
                 level: .success,
                 text: "Launched \(profile.name) on \(result.engine) (port \(result.debugPort))\(egressNote)\(themeNote)."
@@ -860,6 +870,13 @@ final class AppModel {
             }
             report(error, doing: themed ? "launch that profile themed" : "launch that profile")
         }
+    }
+
+    /// The verified exit route for a running profile, if the launch saw one.
+    func exitRoute(profileId: String, ip: String? = nil) -> ExitRoute? {
+        guard let profile = profiles.first(where: { $0.id == profileId }) else { return nil }
+        let observed = ip ?? profile.observedEgressIp
+        return ExitRoute.resolve(ip: observed, lastTest: profile.proxyId.flatMap { proxyTestReports[$0] })
     }
 
     func stopSelected() async {

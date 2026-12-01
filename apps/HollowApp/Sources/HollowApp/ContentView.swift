@@ -741,8 +741,11 @@ private struct Sidebar: View {
         let inBatch = model.batchSelectedIds.contains(profile.id)
         let osTag = profileOsBadge(profile)
         let hasProxy = profile.proxyId != nil
-        let a11y = "\(profile.name), \(isBusy ? "busy" : (isRunning ? "running" : "stopped")), \(hasProxy ? "proxy configured" : "no proxy configured")"
-        let badgeText = isBusy ? "BUSY" : (isRunning ? "LIVE" : (hasProxy ? "Proxy set" : osTag))
+        let route = isRunning ? model.exitRoute(profileId: profile.id) : nil
+        let launching = model.launchProgress[profile.id] != nil
+        let a11y = "\(profile.name), \(launching ? "launching" : (isBusy ? "busy" : (isRunning ? "running" : "stopped"))), \(hasProxy ? "proxy configured" : "no proxy configured")\(route.map { ", exit IP \($0.label)" } ?? "")"
+        let liveText = route?.country.map { "LIVE · \($0)" } ?? "LIVE"
+        let badgeText = launching ? "STARTING" : (isBusy ? "BUSY" : (isRunning ? liveText : (hasProxy ? "Proxy set" : osTag)))
         return SidebarRow(
             title: profile.name,
             subtitle: badgeText,
