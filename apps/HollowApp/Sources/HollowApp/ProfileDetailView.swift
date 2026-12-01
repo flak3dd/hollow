@@ -1822,22 +1822,39 @@ private struct ProfileHeader: View {
                 }
 
                 Spacer(minLength: 8)
-                Button(action: onDuplicate) {
-                    Image(systemName: "plus.square.on.square")
+                // Duplicate and Delete live in an overflow menu so the
+                // destructive action is never one stray click away from
+                // Launch.
+                Menu {
+                    Button {
+                        onDuplicate()
+                    } label: {
+                        Label("Duplicate Profile", systemImage: "plus.square.on.square")
+                    }
+                    .disabled(isBusy || !serverUp)
+                    Divider()
+                    Button(role: .destructive) {
+                        onDelete()
+                    } label: {
+                        Label("Delete Profile…", systemImage: "trash")
+                    }
+                    .disabled(isBusy)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(.body, weight: .semibold))
+                        .foregroundStyle(Palette.textDim)
+                        .frame(width: 30, height: 28)
+                        .background(Palette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
+                                .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+                        )
                 }
-                .buttonStyle(SlabButtonStyle())
-                .help("Duplicate profile")
-                .disabled(isBusy || !serverUp)
-                .accessibilityLabel("Duplicate profile")
-
-                Button(action: onDelete) {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
-                .disabled(isBusy)
-                .help("Delete profile…")
-                .accessibilityLabel("Delete profile")
-                .accessibilityHint("Opens a confirmation before deleting this profile.")
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More actions")
+                .accessibilityLabel("More profile actions")
             }
 
             if isDirty {
