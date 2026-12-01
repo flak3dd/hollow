@@ -50,6 +50,10 @@ struct HollowApp: App {
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(!delegate.model.serverState.isRunning)
             }
+            CommandGroup(after: .toolbar) {
+                Button("Show/Hide Sidebar") { delegate.model.toggleSidebarRequest += 1 }
+                    .keyboardShortcut("s", modifiers: [.control, .command])
+            }
             CommandGroup(after: .textEditing) {
                 Button("Find Profiles") { delegate.model.focusProfileSearch += 1 }
                     .keyboardShortcut("f", modifiers: .command)

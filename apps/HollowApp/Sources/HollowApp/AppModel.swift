@@ -110,6 +110,8 @@ final class AppModel {
     var deleteRequestProfileId: String?
     /// Whether the ⌘K quick jump is showing.
     var showQuickJump = false
+    /// Bumped by View › Show/Hide Sidebar (⌃⌘S).
+    var toggleSidebarRequest = 0
     var selectedProfileId: String?
     /// Cmd/shift multi-select in the sidebar (batch stop/delete).
     var batchSelectedIds: Set<String> = []

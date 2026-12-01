@@ -50,6 +50,7 @@ struct ProfileDetailView: View {
     @State private var showingFixAllPreview = false
     @State private var showIdentifiers = false
     @State private var tab: ProfileDetailTab
+    @SceneStorage("hollow.profileTab") private var savedTab = ProfileDetailTab.overview.rawValue
 
     init(model: AppModel, profileId: String, initialTab: ProfileDetailTab = .overview) {
         self.model = model
@@ -92,6 +93,9 @@ struct ProfileDetailView: View {
             if model.pendingOpenProfileAgent == profileId {
                 tab = .agent
                 model.pendingOpenProfileAgent = nil
+            } else if initialTab == .overview, let restored = ProfileDetailTab(rawValue: savedTab) {
+                // Reopen on the tab you were last using.
+                tab = restored
             } else {
                 tab = initialTab
             }
@@ -106,6 +110,7 @@ struct ProfileDetailView: View {
             }
         }
         .onChange(of: tab) { _, newTab in
+            savedTab = newTab.rawValue
             if newTab == .cookies && CookiesBackend.ready {
                 Task { await model.loadCookies(profileId: profileId, silent: true) }
             }

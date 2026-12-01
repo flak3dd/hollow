@@ -137,3 +137,22 @@ struct CreateProfileDefaultsTests {
         #expect(CreateProfileSheet.suggestedName(existing: ["profile 2", "x"]) == "Profile 3")
     }
 }
+
+@Suite("Window state")
+struct WindowStateTests {
+    @Test("Every screen round-trips through its scene-storage key")
+    func navRoundTrip() {
+        let items: [NavItem] = [.overview, .server, .profile("abc-123"), .allProfiles, .proxies, .identities,
+                                .archives, .agents, .appearance, .preferences, .log, .help]
+        for item in items { #expect(NavItem(storageKey: item.storageKey) == item) }
+        #expect(NavItem(storageKey: "nonsense") == nil)
+        #expect(NavItem(storageKey: "profile:") == nil)
+    }
+
+    @Test("Sidebar width is clamped to a usable range")
+    func sidebarClamp() {
+        #expect(SidebarLayout.clamp(50) == 200)
+        #expect(SidebarLayout.clamp(999) == 380)
+        #expect(SidebarLayout.clamp(260) == 260)
+    }
+}

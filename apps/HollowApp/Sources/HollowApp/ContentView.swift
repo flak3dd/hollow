@@ -28,6 +28,45 @@ enum NavItem: Hashable {
     case help
 }
 
+extension NavItem {
+    /// A stable string for SceneStorage, so the window reopens where it was.
+    var storageKey: String {
+        switch self {
+        case .overview: "overview"
+        case .server: "server"
+        case let .profile(id): "profile:\(id)"
+        case .allProfiles: "allProfiles"
+        case .proxies: "proxies"
+        case .identities: "identities"
+        case .archives: "archives"
+        case .agents: "agents"
+        case .appearance: "appearance"
+        case .preferences: "preferences"
+        case .log: "log"
+        case .help: "help"
+        }
+    }
+
+    init?(storageKey: String) {
+        if storageKey.hasPrefix("profile:") {
+            let id = String(storageKey.dropFirst("profile:".count))
+            guard !id.isEmpty else { return nil }
+            self = .profile(id)
+            return
+        }
+        let all: [NavItem] = [.overview, .server, .allProfiles, .proxies, .identities, .archives, .agents, .appearance, .preferences, .log, .help]
+        guard let match = all.first(where: { $0.storageKey == storageKey }) else { return nil }
+        self = match
+    }
+}
+
+/// Sidebar width limits; the width itself is remembered across launches.
+enum SidebarLayout {
+    static let defaultWidth: Double = 244
+    static let range: ClosedRange<Double> = 200...380
+    static func clamp(_ width: Double) -> Double { min(max(width, range.lowerBound), range.upperBound) }
+}
+
 struct ContentView: View {
     @Bindable var model: AppModel
     @State private var nav: NavItem? = .overview
@@ -36,6 +75,13 @@ struct ContentView: View {
     @State private var showDiscardConfirm = false
     @State private var showBatchDeleteConfirm = false
     @State private var showStopAllConfirm = false
+    @SceneStorage("hollow.nav") private var savedNav = "overview"
+    @SceneStorage("hollow.sidebarCollapsed") private var sidebarCollapsed = false
+    @AppStorage("hollow.sidebarWidth") private var sidebarWidth = SidebarLayout.defaultWidth
+    @State private var dragStartWidth: Double?
+    /// True from restoring the saved screen until the model's first implicit
+    /// profile pick, which must not override the restored screen.
+    @State private var restoredFromScene = false
     @AppStorage(HollowPrefs.hasSeenFirstRunTour) private var hasSeenFirstRunTour = false
     @AppStorage(HollowPrefs.appearanceMode) private var appearanceModeRaw = AppearanceMode.storedDefault
     @Environment(\.colorScheme) private var colorScheme
@@ -62,15 +108,16 @@ struct ContentView: View {
                 }
             )
             HStack(spacing: 0) {
-                Sidebar(model: model, nav: navBinding, onRequestBatchDelete: {
-                    showBatchDeleteConfirm = true
-                }, onRequestStopAll: {
-                    showStopAllConfirm = true
-                })
-                    .frame(width: 244)
-                Rectangle()
-                    .fill(Palette.stroke)
-                    .frame(width: 1)
+                if !sidebarCollapsed {
+                    Sidebar(model: model, nav: navBinding, onRequestBatchDelete: {
+                        showBatchDeleteConfirm = true
+                    }, onRequestStopAll: {
+                        showStopAllConfirm = true
+                    })
+                        .frame(width: SidebarLayout.clamp(sidebarWidth))
+                        .transition(.move(edge: .leading))
+                    sidebarDivider
+                }
                 detail
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background {
@@ -107,10 +154,26 @@ struct ContentView: View {
             // Create / import / select from model should open the profile pane.
             // The model also picks the first profile during its initial refresh;
             // that implicit choice should not hide the new workspace overview.
-            if oldId == nil, nav == .overview, !model.presentCreateProfile { return }
+            if oldId == nil, nav == .overview || restoredFromScene, !model.presentCreateProfile {
+                restoredFromScene = false
+                return
+            }
+            restoredFromScene = false
             if let id, model.profiles.contains(where: { $0.id == id }) {
                 requestNav(.profile(id))
             }
+        }
+        .onAppear {
+            if let restored = NavItem(storageKey: savedNav), restored != nav {
+                nav = restored
+                restoredFromScene = true
+            }
+        }
+        .onChange(of: nav) { _, item in
+            savedNav = item?.storageKey ?? "overview"
+        }
+        .onChange(of: model.toggleSidebarRequest) { _, _ in
+            withAnimation(.easeInOut(duration: 0.18)) { sidebarCollapsed.toggle() }
         }
         .onChange(of: model.navRequest) { _, request in
             guard let request else { return }
@@ -225,6 +288,34 @@ struct ContentView: View {
         .onChange(of: model.banner?.id) { _, _ in
             showBanner = true
         }
+    }
+
+    /// A 1pt line with a wider invisible grab area; drag to resize the
+    /// sidebar, double-click to reset it.
+    private var sidebarDivider: some View {
+        Rectangle()
+            .fill(Palette.stroke)
+            .frame(width: 1)
+            .overlay {
+                Color.clear
+                    .frame(width: 7)
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { value in
+                                let start = dragStartWidth ?? SidebarLayout.clamp(sidebarWidth)
+                                if dragStartWidth == nil { dragStartWidth = start }
+                                sidebarWidth = SidebarLayout.clamp(start + value.translation.width)
+                            }
+                            .onEnded { _ in dragStartWidth = nil }
+                    )
+                    .onTapGesture(count: 2) { sidebarWidth = SidebarLayout.defaultWidth }
+                    .help("Drag to resize the sidebar; double-click to reset")
+            }
+            .accessibilityHidden(true)
     }
 
     private var navBinding: Binding<NavItem?> {
