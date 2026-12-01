@@ -13,6 +13,7 @@ pub mod fingerprint;
 pub mod http;
 pub mod launch;
 pub mod mcp;
+pub mod mcp_clients;
 pub mod panel;
 pub mod playbooks;
 pub mod proofs;

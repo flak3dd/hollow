@@ -140,6 +140,7 @@ fn router_with_schedules(
         .route("/appearance", get(get_appearance).put(put_appearance))
         .route("/running", get(list_running))
         .route("/mcp/tools", get(list_mcp_tools))
+        .route("/mcp/clients", get(list_mcp_clients))
         .route("/profiles/{id}/launch", post(launch_profile))
         .route("/profiles/{id}/stop", post(stop_profile))
         .route("/profiles/{id}/fingerprint", post(fingerprint_profile))
@@ -724,6 +725,14 @@ async fn list_mcp_tools() -> Response {
         .map(|(name, description)| serde_json::json!({ "name": name, "description": description }))
         .collect();
     Json(serde_json::json!({ "count": tools.len(), "tools": tools })).into_response()
+}
+
+/// AI apps that have connected to `hollow-mcp`:
+/// `{ "clients": [{ "name", "version"?, "first_seen", "last_seen", "connected" }] }`,
+/// times in Unix seconds, most recent first. Names and times only.
+async fn list_mcp_clients(State(s): State<AppState>) -> Response {
+    let clients = crate::mcp_clients::list(s.launcher.data_root(), crate::mcp_clients::now_secs());
+    Json(serde_json::json!({ "clients": clients })).into_response()
 }
 
 /// Every live browser profile and its CDP debug port (`{ "<profile_id>": port }`).
@@ -2853,6 +2862,29 @@ mod tests {
         assert_eq!(tools.len(), 68, "the app, site and docs all say 68 tools");
         assert!(tools.iter().any(|t| t["name"] == "list_profiles"));
         assert!(tools.iter().all(|t| !t["description"].as_str().unwrap().is_empty()));
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mcp_clients_are_listed_with_their_last_seen_time_and_need_a_token() {
+        let (handle, token, dir) = boot().await;
+        let addr = handle.local_addr();
+        assert_eq!(get(addr, &[], "/mcp/clients").await.0, 401);
+        let auth = format!("Bearer {token}");
+        let (status, body) = get(addr, &[("authorization", &auth)], "/mcp/clients").await;
+        assert_eq!(status, 200);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["clients"].as_array().unwrap().len(), 0);
+
+        let now = crate::mcp_clients::now_secs();
+        crate::mcp_clients::touch(&dir.0, "claude-ai", Some("0.14.0"), now).unwrap();
+        let (_, body) = get(addr, &[("authorization", &auth)], "/mcp/clients").await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let c = &v["clients"][0];
+        assert_eq!(c["name"], "claude-ai");
+        assert_eq!(c["version"], "0.14.0");
+        assert_eq!(c["connected"], true);
+        assert_eq!(c["last_seen"].as_u64().unwrap(), now);
         handle.shutdown().await;
     }
 

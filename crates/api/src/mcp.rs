@@ -1512,12 +1512,58 @@ pub async fn serve_stdio(
     launcher: Arc<crate::launch::Launcher>,
     agents: Arc<crate::agent::AgentRunner>,
 ) -> Result<(), McpError> {
-    Toolset::new(service, launcher, agents)
-        .serve(rmcp::transport::stdio())
+    serve_on(service, launcher, agents, rmcp::transport::stdio()).await
+}
+
+/// [`serve_stdio`] over any transport, so the connection record can be tested
+/// without a real client process.
+pub async fn serve_on<T, E, A>(
+    service: Arc<Service>,
+    launcher: Arc<crate::launch::Launcher>,
+    agents: Arc<crate::agent::AgentRunner>,
+    transport: T,
+) -> Result<(), McpError>
+where
+    T: rmcp::transport::IntoTransport<rmcp::RoleServer, E, A>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let data_root = launcher.data_root().to_path_buf();
+    let running = Toolset::new(service, launcher, agents)
+        .serve(transport)
         .await
-        .map_err(|e| ErrorData::internal_error(format!("handshake failed: {e}"), None))?
-        .waiting()
-        .await
+        .map_err(|e| ErrorData::internal_error(format!("handshake failed: {e}"), None))?;
+
+    // Record which app connected (name and version from the handshake only)
+    // and refresh it while connected, so the Mac app can show "Connected ·
+    // last seen". A failure to write is logged and never ends the session.
+    let client = running
+        .peer()
+        .peer_info()
+        .map(|info| (info.client_info.name.clone(), info.client_info.version.clone()));
+    let heartbeat = client.clone().map(|(name, version)| {
+        let root = data_root.clone();
+        tokio::spawn(async move {
+            loop {
+                let now = crate::mcp_clients::now_secs();
+                if let Err(e) = crate::mcp_clients::touch(&root, &name, Some(&version), now) {
+                    tracing::warn!(error = %e, "could not record the MCP client");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(
+                    crate::mcp_clients::HEARTBEAT_SECS,
+                ))
+                .await;
+            }
+        })
+    });
+
+    let ended = running.waiting().await;
+    if let Some(task) = heartbeat {
+        task.abort();
+    }
+    if let Some((name, _)) = &client {
+        let _ = crate::mcp_clients::end(&data_root, name, crate::mcp_clients::now_secs());
+    }
+    ended
         .map(|_quit| ())
         .map_err(|e| ErrorData::internal_error(format!("transport ended badly: {e}"), None))
 }
@@ -1589,6 +1635,59 @@ mod tests {
             secrets,
             Arc::new(crate::appearance::Appearance::transient()),
         ))
+    }
+
+    /// A client that says hello over an in-memory pipe gets recorded with its
+    /// name and version, and marked ended when it hangs up.
+    #[tokio::test]
+    async fn a_connecting_client_is_recorded_and_ended_on_disconnect() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let root = std::env::temp_dir().join(format!("hollow-mcp-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let launcher = Arc::new(crate::launch::Launcher::new(&root));
+        let svc = service();
+        let agents = test_runner(svc.clone(), launcher.clone());
+
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (server_r, server_w) = tokio::io::split(server_io);
+        let server = tokio::spawn(serve_on(svc, launcher, agents, (server_r, server_w)));
+
+        let (client_r, mut client_w) = tokio::io::split(client_io);
+        let init = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "claude-ai", "version": "0.14.0" }
+            }
+        });
+        client_w.write_all(format!("{init}\n").as_bytes()).await.unwrap();
+        let mut lines = BufReader::new(client_r).lines();
+        let reply = lines.next_line().await.unwrap().unwrap();
+        assert!(reply.contains("\"id\":1"), "{reply}");
+        let done = serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        client_w.write_all(format!("{done}\n").as_bytes()).await.unwrap();
+
+        let mut seen = Vec::new();
+        for _ in 0..50 {
+            seen = crate::mcp_clients::list(&root, crate::mcp_clients::now_secs());
+            if !seen.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].name, "claude-ai");
+        assert_eq!(seen[0].version.as_deref(), Some("0.14.0"));
+        assert!(seen[0].connected);
+
+        drop(client_w);
+        drop(lines);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+        let after = crate::mcp_clients::list(&root, crate::mcp_clients::now_secs());
+        assert!(!after[0].connected, "a clean disconnect ends the record");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn input() -> ProxyInput {
