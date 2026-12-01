@@ -209,7 +209,8 @@ struct ContentView: View {
             }
         )) {
             FirstRunTourView(
-                serverRunning: model.serverState.isRunning,
+                model: model,
+                onNavigate: { requestNav($0) },
                 onCreateProfile: { model.requestCreateProfile() }
             ) {
                 hasSeenFirstRunTour = true

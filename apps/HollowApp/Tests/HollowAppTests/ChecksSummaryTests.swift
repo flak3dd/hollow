@@ -114,3 +114,16 @@ struct FleetRowTests {
         #expect(FleetRow.apply(.all, to: rows, needsFixes: []).count == 3)
     }
 }
+
+@Suite("First-run setup")
+struct FirstRunSetupTests {
+    @Test("Steps tick off from real state; optional steps don't count")
+    func progress() {
+        let fresh = FirstRunSetup(hasProfile: false, hasProxy: false, launchedOrChecked: false)
+        #expect(fresh.requiredDone == 0 && fresh.requiredCount == 2)
+        let half = FirstRunSetup(hasProfile: true, hasProxy: false, launchedOrChecked: false)
+        #expect(half.requiredDone == 1)
+        #expect(half.steps[1].optional && !half.steps[1].done)
+        #expect(FirstRunSetup(hasProfile: true, hasProxy: true, launchedOrChecked: true).requiredDone == 2)
+    }
+}
