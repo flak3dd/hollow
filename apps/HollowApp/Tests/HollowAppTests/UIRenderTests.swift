@@ -803,6 +803,13 @@ struct UIRenderTests {
         let tableText = try recognizedText(table)
         #expect(tableText.contains("Folder") && tableText.contains("Tags"), "folder and tag columns should show; saw: \(tableText)")
         try saveIfRequested(table, name: "all-profiles-folders.png")
+
+        let jump = try capture(
+            QuickJumpView(model: model, onPick: { _ in }).background(Palette.void).environment(\.colorScheme, .dark),
+            width: 560, height: 420
+        )
+        #expect(try recognizedText(jump).contains("Berlin Research"), "Quick Jump should list profiles")
+        try saveIfRequested(jump, name: "quick-jump.png")
         await Task.yield()
     }
 
