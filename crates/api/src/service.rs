@@ -1340,10 +1340,20 @@ impl Service {
             .map_err(ApiError::from)
     }
 
-    pub async fn reconcile_tasks_cold_wake(&self) -> Result<usize, ApiError> {
+    pub async fn reconcile_tasks_cold_wake(
+        &self,
+        stale_after: std::time::Duration,
+    ) -> Result<usize, ApiError> {
         let conn = self.conn.lock().await;
         hollow_store::TaskJournalStore::new(&conn)
-            .reconcile_cold_wake()
+            .reconcile_cold_wake(stale_after)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn heartbeat_tasks(&self, ids: &[String]) -> Result<usize, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .heartbeat_tasks(ids)
             .map_err(ApiError::from)
     }
 

@@ -3234,7 +3234,7 @@ pub struct AgentRunner {
     launcher: Arc<Launcher>,
     service: Arc<Service>,
     data_root: PathBuf,
-    tasks: Mutex<HashMap<TaskId, Arc<TaskShared>>>,
+    tasks: Arc<Mutex<HashMap<TaskId, Arc<TaskShared>>>>,
     sessions: Arc<crate::sessions::SessionHub>,
     batches: Arc<crate::batches::BatchCoordinator>,
     /// Active-task concurrency gate. A profile's own concurrent cap is gated
@@ -3246,6 +3246,12 @@ pub struct AgentRunner {
     /// than silently queued, because a queue would hide a saturated machine.
     max_concurrent_tasks: AtomicUsize,
 }
+
+/// How long a live task's row may go untouched before another process may
+/// treat it as orphaned. The owning process heartbeats every
+/// [`TASK_HEARTBEAT`], so this is several missed beats.
+pub const TASK_LEASE: Duration = Duration::from_secs(45);
+pub const TASK_HEARTBEAT: Duration = Duration::from_secs(10);
 
 impl AgentRunner {
     pub fn new(
@@ -3261,19 +3267,44 @@ impl AgentRunner {
             service.clone(),
             launcher.clone(),
         ));
-        // Cold-wake reconciliation on startup: mark interrupted in-flight tasks
-        // honestly without double-executing mutating `intent_logged` steps.
-        let svc_wake = service.clone();
+        let tasks: Arc<Mutex<HashMap<TaskId, Arc<TaskShared>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        // Cold-wake reconciliation: mark interrupted in-flight tasks honestly
+        // without double-executing mutating `intent_logged` steps. Two
+        // processes share this database (the app's hollow-api and any agent's
+        // hollow-mcp), so only rows nobody has heartbeated for
+        // TASK_LEASE are orphans. A pass at startup reaps the long dead; a
+        // second, one lease later, reaps what died just before this start.
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let svc_wake = service.clone();
             handle.spawn(async move {
-                let _ = svc_wake.reconcile_tasks_cold_wake().await;
+                let _ = svc_wake.reconcile_tasks_cold_wake(TASK_LEASE).await;
+                tokio::time::sleep(TASK_LEASE + TASK_HEARTBEAT).await;
+                let _ = svc_wake.reconcile_tasks_cold_wake(TASK_LEASE).await;
+            });
+            let svc_beat = service.clone();
+            let beat_tasks = Arc::downgrade(&tasks);
+            handle.spawn(async move {
+                let mut tick = tokio::time::interval(TASK_HEARTBEAT);
+                loop {
+                    tick.tick().await;
+                    let Some(tasks) = beat_tasks.upgrade() else {
+                        break;
+                    };
+                    let ids: Vec<String> =
+                        tasks.lock().await.keys().map(|id| id.to_string()).collect();
+                    drop(tasks);
+                    if !ids.is_empty() {
+                        let _ = svc_beat.heartbeat_tasks(&ids).await;
+                    }
+                }
             });
         }
         Self {
             launcher,
             service,
             data_root: data_root.into(),
-            tasks: Mutex::new(HashMap::new()),
+            tasks,
             sessions,
             batches,
             active_tasks: Arc::new(AtomicUsize::new(0)),

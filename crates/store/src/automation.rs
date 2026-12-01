@@ -1251,15 +1251,47 @@ impl<'a> TaskJournalStore<'a> {
     ///   steps; they transition to `failed` with an explicit crash-recovery diagnostic.
     /// - Tasks in `awaiting_human` whose lease expired transition to `detached`
     ///   (`detach_keep_browser`) so live user sessions are never killed.
-    pub fn reconcile_cold_wake(&self) -> Result<usize, StoreError> {
+    /// Bumps `updated_at` on the named tasks that are still live: the
+    /// heartbeat a running process writes so another process starting up
+    /// (the app's `hollow-api` and an agent's `hollow-mcp` share this
+    /// database) can tell its tasks are not orphans.
+    pub fn heartbeat_tasks(&self, ids: &[String]) -> Result<usize, StoreError> {
+        let now = now_rfc3339();
+        let mut n = 0;
+        for id in ids {
+            n += self.conn.execute(
+                "UPDATE automation_tasks SET updated_at = ?1
+                 WHERE id = ?2 AND state IN ('queued', 'launching', 'running', 'verifying', 'awaiting_human')",
+                params![now, id],
+            )?;
+        }
+        Ok(n)
+    }
+
+    /// Marks orphaned in-flight tasks failed. A task counts as orphaned only
+    /// when its row has not been touched for `stale_after`: the process
+    /// driving a task heartbeats it (see [`Self::heartbeat_tasks`]), so a
+    /// second process opening the same database never fails another
+    /// process's live work. Pass `Duration::ZERO` to reap every live row.
+    pub fn reconcile_cold_wake(
+        &self,
+        stale_after: std::time::Duration,
+    ) -> Result<usize, StoreError> {
         let live = self.list_tasks(500)?;
         let now = OffsetDateTime::now_utc();
         let now_str = now_rfc3339();
         let mut updated = 0usize;
+        let cutoff = now - stale_after;
+        let is_stale = |updated_at: &str| {
+            stale_after.is_zero()
+                || OffsetDateTime::parse(updated_at, &time::format_description::well_known::Rfc3339)
+                    .map(|t| t <= cutoff)
+                    .unwrap_or(true)
+        };
 
         for t in live {
             match t.state.as_str() {
-                "queued" | "launching" | "running" | "verifying" => {
+                "queued" | "launching" | "running" | "verifying" if is_stale(&t.updated_at) => {
                     let steps = self.list_steps(&t.id)?;
                     let diag = if let Some(last) =
                         steps.last().filter(|s| s.phase == "intent_logged")
@@ -1894,5 +1926,99 @@ mod tests {
             .unwrap();
         assert!(!raw_cipher.contains("S3cret!Pass"));
         assert!(raw_cipher.starts_with("v1:"));
+    }
+
+    fn live_row(conn: &Connection, id: &str, updated_at: &str) -> StoredTaskRow {
+        let profile = hollow_core::Profile::new(format!("p-{id}")).unwrap();
+        crate::upsert_profile(conn, &profile).unwrap();
+        StoredTaskRow {
+            id: id.into(),
+            profile_id: profile.id,
+            batch_id: None,
+            playbook_id: None,
+            idempotency_key: None,
+            state: "running".into(),
+            task: "t".into(),
+            spec_json: "{}".into(),
+            closure_tier: "none".into(),
+            human_gate_json: None,
+            proof_results_json: "[]".into(),
+            result: None,
+            error: None,
+            created_at: updated_at.into(),
+            updated_at: updated_at.into(),
+        }
+    }
+
+    #[test]
+    fn cold_wake_only_reaps_tasks_nobody_has_heartbeated() {
+        let secrets = SecretBox::new(&MasterKey::from_bytes([7u8; 32]));
+        let conn = crate::open_in_memory(&secrets).unwrap();
+        let store = TaskJournalStore::new(&conn);
+        // One task another process is driving right now, one abandoned an hour ago.
+        store
+            .upsert_task(&live_row(&conn, "fresh", &now_rfc3339()))
+            .unwrap();
+        store
+            .upsert_task(&live_row(&conn, "orphan", "2020-01-01T00:00:00Z"))
+            .unwrap();
+
+        let reaped = store
+            .reconcile_cold_wake(std::time::Duration::from_secs(45))
+            .unwrap();
+        assert_eq!(reaped, 1);
+        assert_eq!(store.get_task("fresh").unwrap().unwrap().state, "running");
+        assert_eq!(store.get_task("orphan").unwrap().unwrap().state, "failed");
+
+        // A heartbeat keeps a live row fresh and never revives a finished one.
+        assert_eq!(
+            store
+                .heartbeat_tasks(&["fresh".into(), "orphan".into()])
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn history_scrub_dry_run_counts_and_the_real_run_rewrites() {
+        let secrets = SecretBox::new(&MasterKey::from_bytes([7u8; 32]));
+        let conn = crate::open_in_memory(&secrets).unwrap();
+        let store = TaskJournalStore::new(&conn);
+        let mut row = live_row(&conn, "t1", &now_rfc3339());
+        row.result = Some("pw dummy-secret-123 ok".into());
+        store.upsert_task(&row).unwrap();
+        store
+            .log_step_intent("t1", 0, r#"{"value":"dummy-secret-123"}"#, None)
+            .unwrap();
+        let vals = vec!["dummy-secret-123".to_string(), "abc".to_string()];
+
+        let dry = store.scrub_history(&vals, "[redacted]", 4, true).unwrap();
+        assert_eq!(
+            (
+                dry.secrets_checked,
+                dry.task_rows_changed,
+                dry.step_rows_changed
+            ),
+            (1, 1, 1)
+        );
+        assert!(store
+            .get_task("t1")
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap()
+            .contains("dummy-secret-123"));
+
+        let wet = store.scrub_history(&vals, "[redacted]", 4, false).unwrap();
+        assert_eq!((wet.task_rows_changed, wet.step_rows_changed), (1, 1));
+        assert_eq!(
+            store.get_task("t1").unwrap().unwrap().result.as_deref(),
+            Some("pw [redacted] ok")
+        );
+        assert!(store.list_steps("t1").unwrap()[0]
+            .action_json
+            .contains("[redacted]"));
+        let again = store.scrub_history(&vals, "[redacted]", 4, false).unwrap();
+        assert_eq!((again.task_rows_changed, again.step_rows_changed), (0, 0));
     }
 }
