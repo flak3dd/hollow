@@ -247,7 +247,7 @@ const automationScreens = [
     name: "Egress & Signal Audit",
     title: "Watch the Profile Agent verify a live route.",
     description:
-      "See a complete multi-step run inside Berlin Research · Win11: entering a plain-English task with Local Ollama Vision (qwen2.5-vl:32b), dispatching through hollow-api, navigating to ipinfo.io/json over Berlin Residential SOCKS5h, extracting egress metadata, and verifying WebGL signals with 0 discrepancies.",
+      "See a complete multi-step run inside Berlin Research · Win11: entering a plain-English task with a local Ollama model (qwen2.5-vl:32b), dispatching through hollow-api, navigating to ipinfo.io/json over Berlin Residential SOCKS5h, extracting egress metadata, and verifying WebGL signals with 0 discrepancies.",
     video: "/manus-storage/hollow-agent-demo.mp4",
     captions: "/captions/hollow-agent-demo.en.vtt",
     poster: "/manus-storage/hollow-agent-demo-poster.webp",
@@ -256,7 +256,7 @@ const automationScreens = [
     label: "PROFILE → AGENT · 18S SPLIT-SCREEN WALKTHROUGH",
     chips: [
       "18s Split-Screen Demo",
-      "Live Vision Extraction",
+      "Live page extraction",
       "4-Step Execution",
       "Completion Proof",
     ],
@@ -267,7 +267,7 @@ const automationScreens = [
     name: "Website Login & 2FA",
     title: "Vault-backed website login with human 2FA handoff.",
     description:
-      "Watch Tokyo Storefront · macOS sign into a portal using origin-pinned Vault placeholders ({{secret:portal_email}}, {{secret:portal_pass}}) injected locally by hollow-api so the vision model never sees plaintext passwords—then pause cleanly in awaiting_human for a 6-digit 2FA code before resuming and saving 14 isolated session cookies.",
+      "Watch Tokyo Storefront · macOS sign into a portal using origin-pinned Vault placeholders ({{secret:portal_email}}, {{secret:portal_pass}}) injected locally by hollow-api so the model never sees plaintext passwords—then pause cleanly in awaiting_human for a 6-digit 2FA code before resuming and saving 14 isolated session cookies.",
     video: "/manus-storage/hollow-login-demo.mp4",
     captions: "/captions/hollow-login-demo.en.vtt",
     poster: "/manus-storage/hollow-login-demo-poster.webp",
@@ -305,14 +305,14 @@ const automationScreens = [
     id: "agents-hub",
     number: "04",
     name: "Model & Provider Hub",
-    title: "Bring your own local or hosted vision models.",
+    title: "Bring your own local or hosted models.",
     description:
       "Configure any OpenAI-compatible endpoint—local Ollama, LM Studio, or vLLM alongside hosted OpenRouter or OpenAI—with write-only stored API keys. Run a one-click Endpoint Health Probe (/agent/config/health) to verify reachability, latency, and JSON compliance before starting tasks, switch active endpoints in one click, or dispatch hosted tasks via Browser Use Cloud V4.",
     video: "/manus-storage/hollow-model-hub-demo.mp4",
     captions: "/captions/hollow-model-hub-demo.en.vtt",
     poster: "/manus-storage/hollow-model-hub-demo-poster.webp",
     image: "/manus-storage/hollow-model-hub-demo-poster.webp",
-    alt: "Video walkthrough of Hollow's Model and Provider Hub adding an LM Studio local vision endpoint, switching to OpenRouter Sonnet, and showing Browser Use Cloud V4",
+    alt: "Video walkthrough of Hollow's Model and Provider Hub adding an LM Studio local endpoint, switching to OpenRouter Sonnet, and showing Browser Use Cloud V4",
     label: "AGENTS HUB · 14S PROVIDER WALKTHROUGH",
     chips: [
       "Endpoint Health Probe",
@@ -328,7 +328,7 @@ const automationLayers = [
     n: "01",
     icon: Bot,
     title: "Built-In Local Profile Agent & Live SSE",
-    text: "Run vision-guided browser tasks directly from Profile → Agent or the local web panel. hollow-api streams live step_started, step_recorded, gate_requested, and task_finished SSE events (GET /tasks/{id}/events), captures HTTP status and body previews on non-JSON model replies, redacts credentials, and pauses cleanly in awaiting_human when operator review is needed.",
+    text: "Run browser tasks from a text snapshot of the page, directly from Profile → Agent or the local web panel. hollow-api streams live step_started, step_recorded, gate_requested, and task_finished SSE events (GET /tasks/{id}/events), captures HTTP status and body previews on non-JSON model replies, redacts credentials, and pauses cleanly in awaiting_human when operator review is needed.",
     meta: "LIVE SSE · DIAGNOSTIC CAPTURE · RESUME",
   },
   {
@@ -511,7 +511,7 @@ const faqs = [
   },
   {
     q: "How do Portable Profile Archives and the Origin-Pinned Secret Vault work?",
-    a: "Stopped profiles can be exported to portable archives (preserving settings, fingerprint seeds, geo identities, staged cookies, and Require proxy locks) and inspected before import. The Secret Vault encrypts usernames, passwords, TOTP secrets, and tokens pinned to allowed origins so automation injects them locally without exposing plaintext to vision models.",
+    a: "Stopped profiles can be exported to portable archives (preserving settings, fingerprint seeds, geo identities, staged cookies, and Require proxy locks) and inspected before import. The Secret Vault encrypts usernames, passwords, TOTP secrets, and tokens pinned to allowed origins so automation injects them locally without exposing plaintext to the model.",
   },
   {
     q: "How does cookie management work?",
@@ -903,7 +903,7 @@ function AutomationShowcase() {
           </div>
           <p>
             Automate inside the same isolated browser profiles you inspect by
-            hand—from plain-English vision agents and 68 native MCP tools to
+            hand—from plain-English browser agents and 68 native MCP tools to
             Hybrid Playbooks and Fleet Batches.
           </p>
         </div>
