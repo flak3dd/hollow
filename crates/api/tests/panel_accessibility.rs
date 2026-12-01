@@ -93,7 +93,9 @@ fn lists_have_loading_empty_and_error_states() {
 #[test]
 fn sign_in_uses_plain_words() {
     assert!(!PANEL.contains("Paste bearer token"));
-    assert!(PANEL.contains("Unlock the control panel"));
+    // The lock screen leads with the app route; token paste stays, in plain words.
+    assert!(PANEL.contains("Open this panel from the Hollow app"));
+    assert!(PANEL.contains("Advanced: unlock with the API token"));
 }
 
 /// Controls the script builds (`el("select", {...})`) never reach the static
