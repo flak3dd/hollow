@@ -60,6 +60,9 @@ struct AgentCapabilities: Codable, Hashable, Sendable {
 
 struct AgentsView: View {
     @Bindable var model: AppModel
+    /// Home folder whose Claude Desktop / Cursor configs the install buttons
+    /// read and write. nil means the user's home; tests pass a temp folder.
+    var installerHome: URL? = nil
 
     @State private var presets: [AgentPreset] = []
     /// The tool list from the running server; nil until loaded or on an older server.
@@ -1632,7 +1635,7 @@ struct AgentsView: View {
     private var installer: MCPClientInstaller? {
         guard let binary = ServerController.resolveMcpBinary()?.path else { return nil }
         return MCPClientInstaller(
-            home: FileManager.default.homeDirectoryForCurrentUser,
+            home: installerHome ?? FileManager.default.homeDirectoryForCurrentUser,
             mcpBinary: binary,
             dataRoot: model.server.dataRoot.path
         )
