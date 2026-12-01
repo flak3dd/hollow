@@ -654,6 +654,14 @@ def decide(user: str) -> Dict[str, Any]:
             add = find_el(els, "add to cart")
             if add and not already_did(raw, "click", "add one item"):
                 return click(add["id"], "add one item")
+            if not already_did(raw, "click", "add one item"):
+                # The React inventory can be read before it renders (3 elements);
+                # give it a few waits before going on without an item.
+                waits = sum(1 for k, _ in history_steps(raw) if k == "wait")
+                if waits < 3:
+                    return wait_idle()
+                return nav("https://www.saucedemo.com/cart.html",
+                           f"open cart without an item (inventory showed {len(els)} elements)")
             return nav("https://www.saucedemo.com/cart.html", "open cart")
         if "cart.html" in low_url:
             co = find_el(els, "checkout")
@@ -2037,6 +2045,50 @@ def run_mcp_cancel_resume(api: Api, profile_id: str, run: Dict[str, Any], timeou
         mcp.close()
 
 
+def wait_slots_free(api: Api, timeout: float = 90) -> Optional[int]:
+    """Wait until no task holds a concurrency slot. Returns ms waited, or None
+    if slots were still busy at the deadline. A cancelled task that is still
+    launching Chrome keeps its slot until the launch returns."""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        _, b = api.get("/agent/budget")
+        if isinstance(b, dict) and not b.get("active_tasks"):
+            return int((time.time() - t0) * 1000)
+        time.sleep(0.5)
+    return None
+
+
+def warm_profiles(api: Api, pids: List[str]) -> List[Dict[str, Any]]:
+    """Run one tiny task per profile, one at a time, before a concurrency run.
+
+    The first launch of a profile brands a fresh browser bundle, which macOS
+    verifies slowly. Several at once outlast the 90 s attach window (C01 in
+    the nightly check). A bare launch+stop does not help: launch returns once
+    Chrome is spawned, and the next launch only gets the 20 s warm window
+    while verification is still running (see the C01 rerun). A real task
+    waits for the attach. Cold timings are kept as evidence."""
+    out = []
+    for pid in pids:
+        t0 = time.time()
+        code, created = api.post(f"/profiles/{pid}/tasks", {
+            "task": "[stress:C01] Warm-up: open https://example.com/ and report the heading.",
+            "url": "https://example.com/",
+            "max_steps": 3,
+            "input_realism": "instant",
+            "human_timeout_secs": 30,
+        }, timeout=60)
+        state = None
+        if isinstance(created, dict) and created.get("id"):
+            v = wait_task(api, created["id"], 150)
+            state = v.get("state")
+        stop_profile(api, pid)
+        out.append({"profile": pid[:8], "code": code, "state": state,
+                    "ms": int((time.time() - t0) * 1000)})
+    wait_slots_free(api, 60)
+    time.sleep(1)
+    return out
+
+
 def run_batch(api: Api, profiles: List[str], timeout: int, name: str = "stress-C01",
               expect: int = 4) -> Dict[str, Any]:
     code, body = api.post("/batches", {
@@ -2070,6 +2122,14 @@ def run_batch(api: Api, profiles: List[str], timeout: int, name: str = "stress-C
     _, budget = api.get("/agent/budget")
     view["_budget"] = budget
     view["_ok"] = isinstance(view, dict) and view.get("succeeded_count") == expect
+    if isinstance(view, dict):
+        for key in ("items", "tasks", "results", "runs"):
+            if isinstance(view.get(key), list):
+                view["_items"] = [
+                    {k: (str(it.get(k))[:200] if it.get(k) is not None else None)
+                     for k in ("profile_id", "task_id", "state", "error")}
+                    for it in view[key] if isinstance(it, dict)][:8]
+                break
     view["id"] = bid
     return view
 
@@ -2121,15 +2181,18 @@ def run_cap_plus_one(api: Api, profiles: List[str], timeout: int) -> Dict[str, A
         _, budget = api.get("/agent/budget")
         active = (budget or {}).get("active_tasks") if isinstance(budget, dict) else None
         overflow_busy = code9 >= 400
-        # cancel all to clean up
+        # cancel all to clean up, and wait for the slots to come back
         for _, tid in started:
             api.post(f"/tasks/{tid}/cancel", {})
+        freed_ms = wait_slots_free(api, 120)
         return {
             "state": "done" if overflow_busy and len(started) >= cap else "failed",
-            "_ok": overflow_busy and active is not None and active <= cap,
+            "_ok": (overflow_busy and active is not None and active <= cap
+                    and freed_ms is not None),
             "_cap": cap,
             "_started": len(started),
             "_overflow_code": code9,
+            "_slots_freed_ms": freed_ms,
             "_budget": budget,
             "_errors": errors,
             "id": started[0][1] if started else None,
@@ -2175,7 +2238,10 @@ def run_stub_faults(api: Api, profile_id: str, timeout: int) -> Dict[str, Any]:
         "max_steps": 6,
         "input_realism": "instant",
     }, "https://example.com/")
-    bad_view = wait_task(api, created["id"], 90) if isinstance(created, dict) and created.get("id") else {}
+    # No harness repeat-abort here: the stale ref repeats by design, and the
+    # product's own step budget (6) must be what ends it.
+    bad_view = (wait_task(api, created["id"], 90, abort_repeats=0)
+                if isinstance(created, dict) and created.get("id") else {})
     # failed or done after adapting — either is acceptable if no crash; prefer failed or a failed step
     steps = bad_view.get("steps") or []
     bad_ok = bad_view.get("state") in {"failed", "done"} and bad_view.get("state") is not None
@@ -2355,12 +2421,17 @@ def execute_run(api: Api, profiles: Dict[str, str], run: Dict[str, Any],
     t0 = time.time()
     view: Dict[str, Any] = {}
     notes = ""
+    settle_ms = wait_slots_free(api, 120)
+    if settle_ms is None or settle_ms > 2000:
+        log(f"  waited {settle_ms} ms for free task slots before {run['id']}")
     try:
         if special == "mcp_cancel_resume":
             view = run_mcp_cancel_resume(api, pid, run, timeout)
         elif special == "batch4":
             ids = [profiles[f"stress-{i}"] for i in range(1, 5)]
+            warm = warm_profiles(api, ids)
             view = run_batch(api, ids, timeout)
+            view["_warmup"] = warm
         elif special == "cap_plus_one":
             ids = [profiles[f"stress-{i}"] for i in range(1, 9)]
             view = run_cap_plus_one(api, ids, timeout)
@@ -2371,7 +2442,9 @@ def execute_run(api: Api, profiles: Dict[str, str], run: Dict[str, Any],
         elif special == "restart_api":
             view = restart_api_mid_task(api, pid, api_proc_holder, timeout)
         elif special == "mixed_sources":
+            warm = warm_profiles(api, [profiles[f"stress-{i}"] for i in (1, 2, 3, 5, 8)])
             view = run_mixed_sources(api, profiles, timeout)
+            view["_warmup"] = warm
         else:
             view = run_standard(api, pid, run, timeout)
     except Exception as e:
@@ -2403,6 +2476,7 @@ def execute_run(api: Api, profiles: Dict[str, str], run: Dict[str, Any],
         "notes": notes,
         "ok_flag": view.get("_ok") if isinstance(view, dict) else None,
         "url": run["url"],
+        "settle_ms": settle_ms,
     }
     # keep compact evidence, no secrets
     ev = {}
@@ -2410,7 +2484,8 @@ def execute_run(api: Api, profiles: Dict[str, str], run: Dict[str, Any],
         for k in ("_cases", "_cap", "_started", "_overflow_code", "_runs", "_killed",
                   "_budget", "_continue_id", "_second_id", "succeeded_count", "failed_count",
                   "_approvals", "_pending_risk", "_gate_kind", "_resume_state", "_journal_before_resume", "_journal_after_resume",
-                  "_second_state", "_schedule", "_batch", "_mcp", "_runs_detail", "_repeat_abort"):
+                  "_second_state", "_schedule", "_batch", "_mcp", "_runs_detail", "_repeat_abort",
+                  "_warmup", "_slots_freed_ms", "_items"):
             if k in view:
                 ev[k] = view[k]
         if view.get("_timed_out"):
