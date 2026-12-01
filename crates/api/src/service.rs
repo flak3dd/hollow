@@ -1212,6 +1212,13 @@ impl Service {
         &self,
         input: crate::vault::ScopedTokenInput,
     ) -> Result<crate::vault::MintedScopedToken, ApiError> {
+        // `0` used to mean "never expires", the opposite of what it says.
+        // Omit ttl_seconds for a token that does not expire.
+        if input.ttl_seconds == Some(0) {
+            return Err(ApiError::BadRequest(
+                "ttl_seconds must be at least 1; omit it for a token that never expires".into(),
+            ));
+        }
         for pid in &input.allowed_profiles {
             let _ = self.get_profile(pid).await?;
         }

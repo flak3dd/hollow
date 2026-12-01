@@ -4794,6 +4794,15 @@ mod delete_profile_tests {
         )
         .await;
         assert_eq!(unknown_cap.0, 400, "{}", unknown_cap.1);
+        let zero_ttl = send(
+            addr,
+            "POST",
+            "/auth/tokens",
+            &root_auth,
+            Some(&serde_json::json!({ "name": "zero", "ttl_seconds": 0 })),
+        )
+        .await;
+        assert_eq!(zero_ttl.0, 400, "{}", zero_ttl.1);
         assert!(unknown_cap.1.contains("read_profiles"), "{}", unknown_cap.1);
         let minted_json: serde_json::Value = serde_json::from_str(&minted_resp.1).unwrap();
         let scoped_raw = minted_json["token"].as_str().unwrap();
