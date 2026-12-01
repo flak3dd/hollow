@@ -443,7 +443,7 @@ impl SessionHub {
             }
         };
 
-        let target = attach_first_page(port, Duration::from_secs(20))
+        let target = crate::agent::attach_with_backoff(port)
             .await
             .map_err(|e| SessionError::Browser(e.to_string()))?;
         let client = CdpClient::connect(&target.ws_url)

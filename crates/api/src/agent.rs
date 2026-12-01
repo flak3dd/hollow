@@ -894,7 +894,9 @@ pub const ATTACH_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Attaches to the profile's first page, retrying with backoff until
 /// [`ATTACH_DEADLINE`] instead of giving up after one fixed wait.
-async fn attach_with_backoff(port: u16) -> Result<hollow_cdp::PageTarget, hollow_cdp::CdpError> {
+pub(crate) async fn attach_with_backoff(
+    port: u16,
+) -> Result<hollow_cdp::PageTarget, hollow_cdp::CdpError> {
     let started = std::time::Instant::now();
     let mut delay = Duration::from_millis(250);
     loop {

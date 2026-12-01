@@ -119,7 +119,7 @@ pub async fn inspect(
         .await
         .ok_or(FingerprintError::NotRunning)?;
 
-    let target = hollow_cdp::attach_first_page(port, std::time::Duration::from_secs(20))
+    let target = crate::agent::attach_with_backoff(port)
         .await
         .map_err(|e| FingerprintError::Attach(e.to_string()))?;
     let client = hollow_cdp::CdpClient::connect(&target.ws_url)
