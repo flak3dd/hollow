@@ -629,7 +629,7 @@ private struct Sidebar: View {
     }
 
     private var profileEmptyMessage: String {
-        guard model.serverState.isRunning else { return "Start server to load profiles" }
+        guard model.serverState.isRunning else { return model.serverState.isStarting ? "Starting Hollow…" : "Profiles load once Hollow is running" }
         switch model.workspaceDataState {
         case .notLoaded, .loading: return "Loading profiles…"
         case .failed: return "Could not load profiles"
@@ -865,20 +865,9 @@ private struct Sidebar: View {
                 batchBar
             }
 
-            if !model.serverState.isRunning {
-                Button {
-                    Task { await model.startServer() }
-                } label: {
-                    Label(
-                        model.serverState.isStarting ? "Starting…" : "Start server",
-                        systemImage: "play.fill"
-                    )
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
-                .disabled(model.serverState.isStarting)
-                .accessibilityLabel(model.serverState.isStarting ? "Starting server" : "Start server")
-            } else if !model.running.isEmpty {
+            // Starting the local service lives in one place (the Overview
+            // notice, or System › Server); the footer only stops browsers.
+            if model.serverState.isRunning && !model.running.isEmpty {
                 Button(action: onRequestStopAll) {
                     Label("Stop all browsers", systemImage: "stop.circle")
                         .frame(maxWidth: .infinity)

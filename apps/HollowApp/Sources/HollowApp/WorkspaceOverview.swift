@@ -22,6 +22,7 @@ struct WorkspaceOverview: View {
                     serverNotice
                 }
 
+                if model.hasCurrentWorkspaceData {
                 VStack(alignment: .leading, spacing: 10) {
                     SectionLabel(text: "Workspace at a glance")
                     LazyVGrid(columns: columns, spacing: 12) {
@@ -29,33 +30,29 @@ struct WorkspaceOverview: View {
                             icon: "square.stack.3d.up",
                             label: "Profiles",
                             value: availableCount(model.profiles.count),
-                            detail: "Saved workspaces"
+                            detail: "Browser profiles"
                         )
                         MetricTile(
                             icon: "play.circle",
                             label: "Running",
                             value: availableCount(model.running.count),
-                            detail: "Tracked browsers",
+                            detail: "Browsers open now",
                             tint: Palette.live
                         )
                         MetricTile(
                             icon: "network",
                             label: "Proxies",
                             value: availableCount(model.proxies.count),
-                            detail: "Saved configurations"
+                            detail: "Saved proxies"
                         )
                         MetricTile(
                             icon: "globe",
                             label: "Identities",
                             value: availableCount(model.identities.count),
-                            detail: "Saved geo settings"
+                            detail: "Saved identities"
                         )
                     }
-                    if model.hasCurrentWorkspaceData {
-                        Text("Counts reflect loaded data and may be incomplete or out of date.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textFaint)
-                    }
+                }
                 }
 
                 profilesSection
@@ -114,9 +111,15 @@ struct WorkspaceOverview: View {
     private var serverNotice: some View {
         Card {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: model.serverState.isStarting ? "hourglass" : "server.rack")
-                    .font(.system(.title3, weight: .medium))
-                    .foregroundStyle(model.serverState.tint)
+                Group {
+                    if model.serverState.isStarting {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "server.rack")
+                            .font(.system(.title3, weight: .medium))
+                            .foregroundStyle(model.serverState.tint)
+                    }
+                }
                     .frame(width: 34, height: 34)
                     .background(model.serverState.tint.opacity(0.12))
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -131,13 +134,15 @@ struct WorkspaceOverview: View {
                 }
                 Spacer(minLength: 8)
                 if !model.serverState.isStarting {
-                    Button("Start server") {
+                    Button(serverNoticeAction) {
                         Task { await model.startServer() }
                     }
                     .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
                 }
-                Button("Details") { onNavigate(.server) }
-                    .buttonStyle(SlabButtonStyle())
+                if case .failed = model.serverState {
+                    Button("Details") { onNavigate(.server) }
+                        .buttonStyle(SlabButtonStyle())
+                }
             }
         }
     }
@@ -152,14 +157,14 @@ struct WorkspaceOverview: View {
                 if !model.serverState.isRunning {
                     overviewMessage(
                         icon: "person.crop.rectangle.stack",
-                        title: "Profiles are unavailable while the server is offline",
-                        detail: "Start the local server to load your saved profiles."
+                        title: "Your profiles load once Hollow is running",
+                        detail: "They're saved on this Mac; nothing is lost while the local service is off."
                     )
                 } else if model.workspaceDataState == .failed {
                     overviewMessage(
                         icon: "exclamationmark.circle",
                         title: "Could not load workspace data",
-                        detail: "Check server status and try Refresh. Previously loaded data may be out of date."
+                        detail: "Try Refresh. If it keeps failing, open System › Server for the error."
                     )
                 } else if model.workspaceDataState != .loaded {
                     overviewMessage(
@@ -256,7 +261,7 @@ struct WorkspaceOverview: View {
             SectionLabel(text: "Get started")
             Card {
                 VStack(alignment: .leading, spacing: 13) {
-                    step("1", title: "Create a profile", detail: "Give each workspace a clear name and review its browser settings.")
+                    step("1", title: "Create a profile", detail: "Give each profile a clear name and review its browser settings.")
                     step("2", title: "Configure the network", detail: "Attach a proxy if needed, and verify the active route before relying on it.")
                     step("3", title: "Launch and check", detail: "Open the profile, then use its diagnostics to inspect the environment.")
                     HStack(spacing: 9) {
@@ -292,20 +297,25 @@ struct WorkspaceOverview: View {
         model.hasCurrentWorkspaceData ? String(count) : "—"
     }
 
+    private var serverNoticeAction: String {
+        if case .failed = model.serverState { return "Retry" }
+        return "Start"
+    }
+
     private var serverNoticeTitle: String {
         switch model.serverState {
-        case .starting: "Starting the local server"
-        case .failed: "The local server needs attention"
-        case .stopped: "The local server is offline"
-        case .running: "The local server is online"
+        case .starting: "Starting Hollow…"
+        case .failed: "Hollow couldn't start its local service"
+        case .stopped: "Hollow's local service is off"
+        case .running: "Hollow is running"
         }
     }
 
     private var serverNoticeDetail: String {
         switch model.serverState {
-        case .starting: "Your workspace will appear when the server is ready."
-        case .failed: "Open server details to review the error or try starting it again."
-        case .stopped: "Start it to load profiles and manage browser sessions."
+        case .starting: "Your profiles appear in a moment."
+        case .failed: "Retry, or open Details to see what went wrong."
+        case .stopped: "Start it to load your profiles and run browsers."
         case .running: "Your workspace is available."
         }
     }
