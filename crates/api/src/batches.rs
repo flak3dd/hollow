@@ -105,7 +105,10 @@ pub struct BatchView {
     pub concurrency: usize,
     pub partitions: Vec<BatchPartitionView>,
     pub succeeded_count: usize,
+    /// Partitions whose task failed. Cancelled ones are counted separately.
     pub failed_count: usize,
+    #[serde(default)]
+    pub cancelled_count: usize,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -616,7 +619,11 @@ impl BatchCoordinator {
             .count();
         let failed_count = partitions
             .iter()
-            .filter(|p| matches!(p.state, PartitionState::Failed | PartitionState::Cancelled))
+            .filter(|p| p.state == PartitionState::Failed)
+            .count();
+        let cancelled_count = partitions
+            .iter()
+            .filter(|p| p.state == PartitionState::Cancelled)
             .count();
         BatchView {
             id: row.id,
@@ -627,8 +634,51 @@ impl BatchCoordinator {
             partitions,
             succeeded_count,
             failed_count,
+            cancelled_count,
             created_at: row.created_at,
             updated_at: row.updated_at,
         }
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_partition_counts_as_cancelled_not_failed() {
+        let part = |state| BatchPartitionView {
+            profile_id: ProfileId::new(),
+            partition_idempotency_key: "k".into(),
+            state,
+            task_id: None,
+            expected_egress_ip: None,
+            output: None,
+            error: None,
+        };
+        let parts = vec![
+            part(PartitionState::Done),
+            part(PartitionState::Failed),
+            part(PartitionState::Cancelled),
+            part(PartitionState::Cancelled),
+        ];
+        let view = BatchCoordinator::row_to_view(StoredBatchRow {
+            id: "b".into(),
+            name: "b".into(),
+            idempotency_key: None,
+            state: "cancelled".into(),
+            spec_json: "{}".into(),
+            partitions_json: serde_json::to_string(&parts).unwrap(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        });
+        assert_eq!(
+            (
+                view.succeeded_count,
+                view.failed_count,
+                view.cancelled_count
+            ),
+            (1, 1, 2)
+        );
     }
 }

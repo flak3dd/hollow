@@ -1473,6 +1473,21 @@ impl Service {
             serde_json::from_str(&row.steps_json).unwrap_or_default();
         let heals: Vec<hollow_store::PendingSelectorHeal> =
             serde_json::from_str(&row.pending_heals_json).unwrap_or_default();
+        // An id that names no pending heal is a caller mistake (a typo, or a
+        // heal already promoted or discarded); refuse it rather than report
+        // success having changed nothing.
+        let unknown: Vec<&str> = heal_ids
+            .iter()
+            .filter(|h| !heals.iter().any(|p| &p.heal_id == *h))
+            .map(String::as_str)
+            .collect();
+        if heal_ids.is_empty() || !unknown.is_empty() {
+            return Err(ApiError::BadRequest(if heal_ids.is_empty() {
+                "name at least one heal id to promote".into()
+            } else {
+                format!("playbook {id} has no pending heal {}", unknown.join(", "))
+            }));
+        }
         let (next_steps, remaining_heals) =
             crate::playbooks::apply_promoted_heals(steps, heals, heal_ids);
         let next_steps_json =

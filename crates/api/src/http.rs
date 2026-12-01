@@ -5010,6 +5010,18 @@ mod delete_profile_tests {
         assert_eq!(fetched_json["steps"][1]["locator"], "button:Download CSV");
         assert_eq!(fetched_json["pending_heals"].as_array().unwrap().len(), 1);
 
+        // An unknown heal id is refused, and nothing changes.
+        let typo = send(
+            addr,
+            "POST",
+            &format!("/playbooks/{pb_id}/promote-heals"),
+            &auth,
+            Some(&serde_json::json!({ "heal_ids": ["heal_1", "heal_9"] })),
+        )
+        .await;
+        assert_eq!(typo.0, 400, "{}", typo.1);
+        assert!(typo.1.contains("heal_9"), "{}", typo.1);
+
         // Explicitly promote heal_1 -> step[1] updates and pending_heals empties!
         let promoted = send(
             addr,
