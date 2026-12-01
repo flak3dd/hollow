@@ -187,6 +187,23 @@ mod tests {
     }
 
     #[test]
+    fn the_lock_screen_leads_with_the_app_and_keeps_token_paste_as_advanced() {
+        let gate_start = TEMPLATE.find(r#"<section id="auth-gate">"#).expect("auth gate");
+        let gate_end = gate_start + TEMPLATE[gate_start..].find("</section>").expect("gate end");
+        let gate = &TEMPLATE[gate_start..gate_end];
+        let app_idx = gate.find("Open this panel from the Hollow app").expect("app-first heading");
+        let advanced_idx = gate.find(r#"<details class="advanced">"#).expect("advanced disclosure");
+        let form_idx = gate.find(r#"id="auth-form""#).expect("token form");
+        assert!(app_idx < advanced_idx && advanced_idx < form_idx, "token paste must sit inside Advanced, after the app route");
+        assert!(TEMPLATE.contains("Remote lite"), "the panel labels its reduced scope");
+    }
+
+    #[test]
+    fn destructive_confirmation_never_falls_back_to_window_confirm() {
+        assert!(!strip_comments(TEMPLATE).contains("window.confirm("));
+    }
+
+    #[test]
     fn profile_and_proxy_deletes_require_confirmation_dialog() {
         assert!(TEMPLATE.contains(r#"<dialog id="confirm-dialog""#));
         assert!(TEMPLATE.contains("function confirmDestructive("));

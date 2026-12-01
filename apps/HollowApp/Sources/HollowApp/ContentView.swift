@@ -17,6 +17,7 @@ enum NavItem: Hashable {
     case overview
     case server
     case profile(String)
+    case allProfiles
     case proxies
     case identities
     case archives
@@ -27,6 +28,45 @@ enum NavItem: Hashable {
     case help
 }
 
+extension NavItem {
+    /// A stable string for SceneStorage, so the window reopens where it was.
+    var storageKey: String {
+        switch self {
+        case .overview: "overview"
+        case .server: "server"
+        case let .profile(id): "profile:\(id)"
+        case .allProfiles: "allProfiles"
+        case .proxies: "proxies"
+        case .identities: "identities"
+        case .archives: "archives"
+        case .agents: "agents"
+        case .appearance: "appearance"
+        case .preferences: "preferences"
+        case .log: "log"
+        case .help: "help"
+        }
+    }
+
+    init?(storageKey: String) {
+        if storageKey.hasPrefix("profile:") {
+            let id = String(storageKey.dropFirst("profile:".count))
+            guard !id.isEmpty else { return nil }
+            self = .profile(id)
+            return
+        }
+        let all: [NavItem] = [.overview, .server, .allProfiles, .proxies, .identities, .archives, .agents, .appearance, .preferences, .log, .help]
+        guard let match = all.first(where: { $0.storageKey == storageKey }) else { return nil }
+        self = match
+    }
+}
+
+/// Sidebar width limits; the width itself is remembered across launches.
+enum SidebarLayout {
+    static let defaultWidth: Double = 244
+    static let range: ClosedRange<Double> = 200...380
+    static func clamp(_ width: Double) -> Double { min(max(width, range.lowerBound), range.upperBound) }
+}
+
 struct ContentView: View {
     @Bindable var model: AppModel
     @State private var nav: NavItem? = .overview
@@ -35,6 +75,13 @@ struct ContentView: View {
     @State private var showDiscardConfirm = false
     @State private var showBatchDeleteConfirm = false
     @State private var showStopAllConfirm = false
+    @SceneStorage("hollow.nav") private var savedNav = "overview"
+    @SceneStorage("hollow.sidebarCollapsed") private var sidebarCollapsed = false
+    @AppStorage("hollow.sidebarWidth") private var sidebarWidth = SidebarLayout.defaultWidth
+    @State private var dragStartWidth: Double?
+    /// True from restoring the saved screen until the model's first implicit
+    /// profile pick, which must not override the restored screen.
+    @State private var restoredFromScene = false
     @AppStorage(HollowPrefs.hasSeenFirstRunTour) private var hasSeenFirstRunTour = false
     @AppStorage(HollowPrefs.appearanceMode) private var appearanceModeRaw = AppearanceMode.storedDefault
     @Environment(\.colorScheme) private var colorScheme
@@ -61,15 +108,16 @@ struct ContentView: View {
                 }
             )
             HStack(spacing: 0) {
-                Sidebar(model: model, nav: navBinding, onRequestBatchDelete: {
-                    showBatchDeleteConfirm = true
-                }, onRequestStopAll: {
-                    showStopAllConfirm = true
-                })
-                    .frame(width: 244)
-                Rectangle()
-                    .fill(Palette.stroke)
-                    .frame(width: 1)
+                if !sidebarCollapsed {
+                    Sidebar(model: model, nav: navBinding, onRequestBatchDelete: {
+                        showBatchDeleteConfirm = true
+                    }, onRequestStopAll: {
+                        showStopAllConfirm = true
+                    })
+                        .frame(width: SidebarLayout.clamp(sidebarWidth))
+                        .transition(.move(edge: .leading))
+                    sidebarDivider
+                }
                 detail
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background {
@@ -106,9 +154,42 @@ struct ContentView: View {
             // Create / import / select from model should open the profile pane.
             // The model also picks the first profile during its initial refresh;
             // that implicit choice should not hide the new workspace overview.
-            if oldId == nil, nav == .overview, !model.presentCreateProfile { return }
+            if oldId == nil, nav == .overview || restoredFromScene, !model.presentCreateProfile {
+                restoredFromScene = false
+                return
+            }
+            restoredFromScene = false
             if let id, model.profiles.contains(where: { $0.id == id }) {
                 requestNav(.profile(id))
+            }
+        }
+        .onAppear {
+            if let restored = NavItem(storageKey: savedNav), restored != nav {
+                nav = restored
+                restoredFromScene = true
+            }
+        }
+        .onChange(of: nav) { _, item in
+            savedNav = item?.storageKey ?? "overview"
+        }
+        .onChange(of: model.toggleSidebarRequest) { _, _ in
+            withAnimation(.easeInOut(duration: 0.18)) { sidebarCollapsed.toggle() }
+        }
+        .onChange(of: model.navRequest) { _, request in
+            guard let request else { return }
+            model.navRequest = nil
+            requestNav(request)
+        }
+        // Drop a profile archive anywhere on the window to import it.
+        .dropDestination(for: URL.self) { urls, _ in
+            let archives = urls.filter(DropImport.isArchive)
+            guard let first = archives.first, model.serverState.isRunning else { return false }
+            Task { _ = await model.importArchive(path: first.path) }
+            return true
+        }
+        .sheet(isPresented: $model.showQuickJump) {
+            QuickJumpView(model: model) { item in
+                handleQuickJump(item)
             }
         }
         .onChange(of: model.pendingOpenAgentsHub) { _, pending in
@@ -198,7 +279,8 @@ struct ContentView: View {
             }
         )) {
             FirstRunTourView(
-                serverRunning: model.serverState.isRunning,
+                model: model,
+                onNavigate: { requestNav($0) },
                 onCreateProfile: { model.requestCreateProfile() }
             ) {
                 hasSeenFirstRunTour = true
@@ -213,6 +295,34 @@ struct ContentView: View {
         .onChange(of: model.banner?.id) { _, _ in
             showBanner = true
         }
+    }
+
+    /// A 1pt line with a wider invisible grab area; drag to resize the
+    /// sidebar, double-click to reset it.
+    private var sidebarDivider: some View {
+        Rectangle()
+            .fill(Palette.stroke)
+            .frame(width: 1)
+            .overlay {
+                Color.clear
+                    .frame(width: 7)
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { value in
+                                let start = dragStartWidth ?? SidebarLayout.clamp(sidebarWidth)
+                                if dragStartWidth == nil { dragStartWidth = start }
+                                sidebarWidth = SidebarLayout.clamp(start + value.translation.width)
+                            }
+                            .onEnded { _ in dragStartWidth = nil }
+                    )
+                    .onTapGesture(count: 2) { sidebarWidth = SidebarLayout.defaultWidth }
+                    .help("Drag to resize the sidebar; double-click to reset")
+            }
+            .accessibilityHidden(true)
     }
 
     private var navBinding: Binding<NavItem?> {
@@ -250,6 +360,25 @@ struct ContentView: View {
         return false
     }
 
+    private func handleQuickJump(_ item: QuickJumpItem) {
+        let parts = item.id.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return }
+        switch parts[0] {
+        case "profile": requestNav(.profile(parts[1]))
+        case "action":
+            if parts[1] == "new" { model.requestCreateProfile() }
+            if parts[1] == "refresh" { Task { await model.refresh() } }
+        case "nav":
+            let map: [String: NavItem] = [
+                "overview": .overview, "agents": .agents, "proxies": .proxies,
+                "identities": .identities, "archives": .archives, "server": .server, "profiles": .allProfiles,
+                "log": .log, "help": .help,
+            ]
+            if let target = map[parts[1]] { requestNav(target) }
+        default: break
+        }
+    }
+
     private func applyNav(_ new: NavItem) {
         nav = new
         if case let .profile(id) = new,
@@ -267,6 +396,8 @@ struct ContentView: View {
             ServerView(model: model)
         case let .profile(id):
             ProfileDetailView(model: model, profileId: id)
+        case .allProfiles:
+            AllProfilesView(model: model) { id in requestNav(.profile(id)) }
         case .proxies:
             ProxiesView(model: model)
         case .identities:
@@ -308,7 +439,7 @@ private struct StatusBand: View {
                         .font(.system(.body, weight: .semibold))
                         .foregroundStyle(Palette.accent)
                         .frame(width: 30, height: 30)
-                        .background(Palette.accent.opacity(0.12))
+                        .background(Palette.accent.opacity(DesignTokens.Opacity.tint))
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Hollow")
@@ -530,6 +661,8 @@ private struct Sidebar: View {
     var onRequestBatchDelete: () -> Void = {}
     var onRequestStopAll: () -> Void = {}
     @State private var profileQuery = ""
+    @State private var renameId: String?
+    @State private var renameText = ""
     @FocusState private var sidebarFocused: Bool
 
     private var filteredProfiles: [Profile] {
@@ -549,6 +682,7 @@ private struct Sidebar: View {
                 VStack(alignment: .leading, spacing: 16) {
                     group("Workspace") {
                         row(.overview, "Overview", "square.grid.2x2")
+                        row(.allProfiles, "All profiles", "tablecells", badge: model.profiles.isEmpty ? nil : "\(model.profiles.count)")
                         agentRow
                     }
 
@@ -560,7 +694,7 @@ private struct Sidebar: View {
                         headerActionTitle: "+ New",
                         headerAction: model.serverState.isRunning ? { model.requestCreateProfile() } : nil
                     ) {
-                        SearchField(placeholder: "Search profiles", text: $profileQuery)
+                        SearchField(placeholder: "Search profiles", text: $profileQuery, focusTrigger: model.focusProfileSearch)
                             .padding(.bottom, 4)
                             .accessibilityLabel("Filter profiles")
 
@@ -599,13 +733,6 @@ private struct Sidebar: View {
                         row(.archives, "Archives", "archivebox")
                     }
 
-                    group("System") {
-                        row(.server, "Server", "server.rack")
-                        row(.appearance, "Panel & browser skin", "paintpalette")
-                        row(.preferences, "Preferences", "gearshape")
-                        row(.log, "Server log", "text.alignleft")
-                        row(.help, "Help", "questionmark.circle")
-                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.top, 14)
@@ -626,10 +753,24 @@ private struct Sidebar: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Sidebar")
+        .alert("Rename profile", isPresented: Binding(
+            get: { renameId != nil },
+            set: { if !$0 { renameId = nil } }
+        )) {
+            TextField("Name", text: $renameText)
+            Button("Rename") {
+                if let id = renameId {
+                    let name = renameText
+                    Task { await model.renameProfile(id: id, to: name) }
+                }
+                renameId = nil
+            }
+            Button("Cancel", role: .cancel) { renameId = nil }
+        }
     }
 
     private var profileEmptyMessage: String {
-        guard model.serverState.isRunning else { return "Start server to load profiles" }
+        guard model.serverState.isRunning else { return model.serverState.isStarting ? "Starting Hollow…" : "Profiles load once Hollow is running" }
         switch model.workspaceDataState {
         case .notLoaded, .loading: return "Loading profiles…"
         case .failed: return "Could not load profiles"
@@ -741,8 +882,12 @@ private struct Sidebar: View {
         let inBatch = model.batchSelectedIds.contains(profile.id)
         let osTag = profileOsBadge(profile)
         let hasProxy = profile.proxyId != nil
-        let a11y = "\(profile.name), \(isBusy ? "busy" : (isRunning ? "running" : "stopped")), \(hasProxy ? "proxy configured" : "no proxy configured")"
-        let badgeText = isBusy ? "BUSY" : (isRunning ? "LIVE" : (hasProxy ? "Proxy set" : osTag))
+        let route = isRunning ? model.exitRoute(profileId: profile.id) : nil
+        let launching = model.launchProgress[profile.id] != nil
+        let a11y = "\(profile.name), \(launching ? "launching" : (isBusy ? "busy" : (isRunning ? "running" : "stopped"))), \(hasProxy ? "proxy configured" : "no proxy configured")\(route.map { ", exit IP \($0.label)" } ?? "")"
+        let liveText = route?.country.map { "LIVE · \($0)" } ?? "LIVE"
+        let checking = model.checkingCoherence.contains(profile.id) || model.fixingCoherence.contains(profile.id)
+        let badgeText = launching ? "STARTING" : (checking ? "CHECKING" : (isBusy ? "BUSY" : (isRunning ? liveText : (hasProxy ? "Proxy set" : osTag))))
         return SidebarRow(
             title: profile.name,
             subtitle: badgeText,
@@ -775,8 +920,36 @@ private struct Sidebar: View {
                     Task { await model.launch(profileId: profile.id, themed: themed) }
                 }
             }
+            Button("Rename…") {
+                renameText = profile.name
+                renameId = profile.id
+            }
             Button("Duplicate") {
                 Task { await model.duplicateProfile(id: profile.id) }
+            }
+            Menu("Assign Proxy") {
+                Button("None (direct)") { Task { await model.assignProxy(nil, to: [profile.id]) } }
+                if !model.proxies.isEmpty { Divider() }
+                ForEach(model.proxies) { proxy in
+                    Button(proxy.name) { Task { await model.assignProxy(proxy.id, to: [profile.id]) } }
+                }
+            }
+            .disabled(isRunning)
+            Button("Run Setup Check") {
+                nav = .profile(profile.id)
+                model.profileTabRequest = .fingerprint
+                Task { await model.auditCoherence(profileId: profile.id) }
+            }
+            Divider()
+            if let port = model.running[profile.id] {
+                Button("Copy Debug Address (127.0.0.1:\(port))") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString("127.0.0.1:\(port)", forType: .string)
+                }
+            }
+            Button("Copy Profile ID") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(profile.id, forType: .string)
             }
             Button("Export archive") {
                 Task { _ = await model.exportArchive(profileId: profile.id) }
@@ -785,6 +958,11 @@ private struct Sidebar: View {
             Divider()
             Button(inBatch ? "Deselect" : "Add to selection") {
                 model.toggleBatchSelection(id: profile.id)
+            }
+            Divider()
+            Button("Delete…", role: .destructive) {
+                model.setBatchSelection([profile.id], anchor: profile.id)
+                onRequestBatchDelete()
             }
         }
     }
@@ -827,6 +1005,17 @@ private struct Sidebar: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 6) {
                 Button {
+                    let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
+                    Task { await model.launchProfiles(ids: ids, themed: themed) }
+                } label: {
+                    Label("Launch", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                .disabled(live == ids.count || !model.serverState.isRunning)
+                .accessibilityLabel("Launch selected profiles")
+
+                Button {
                     Task { await model.stopProfiles(ids: ids) }
                 } label: {
                     Label("Stop", systemImage: "stop.fill")
@@ -835,6 +1024,28 @@ private struct Sidebar: View {
                 .buttonStyle(SlabButtonStyle(tint: Palette.starting))
                 .disabled(live == 0)
                 .accessibilityLabel("Stop selected browsers")
+            }
+            HStack(spacing: 6) {
+                Menu {
+                    Menu("Assign Proxy") {
+                        Button("None (direct)") { Task { await model.assignProxy(nil, to: ids) } }
+                        if !model.proxies.isEmpty { Divider() }
+                        ForEach(model.proxies) { proxy in
+                            Button(proxy.name) { Task { await model.assignProxy(proxy.id, to: ids) } }
+                        }
+                    }
+                    Button("Run Setup Check") { Task { await model.auditProfiles(ids: ids) } }
+                    Button("Apply All Fixes") { Task { await model.fixProfiles(ids: ids) } }
+                    Button("Export Archives") { Task { await model.exportArchives(ids: ids) } }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                        .frame(maxWidth: .infinity)
+                        .slabMenuLabel()
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .disabled(!model.serverState.isRunning)
+                .accessibilityLabel("More actions for selected profiles")
 
                 Button {
                     onRequestBatchDelete()
@@ -854,6 +1065,10 @@ private struct Sidebar: View {
         }
     }
 
+    private func requestNavFromFooter(_ item: NavItem) {
+        model.navRequest = item
+    }
+
     private var footer: some View {
         VStack(spacing: 7) {
             Rectangle().fill(Palette.stroke).frame(height: 1)
@@ -862,20 +1077,9 @@ private struct Sidebar: View {
                 batchBar
             }
 
-            if !model.serverState.isRunning {
-                Button {
-                    Task { await model.startServer() }
-                } label: {
-                    Label(
-                        model.serverState.isStarting ? "Starting…" : "Start server",
-                        systemImage: "play.fill"
-                    )
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
-                .disabled(model.serverState.isStarting)
-                .accessibilityLabel(model.serverState.isStarting ? "Starting server" : "Start server")
-            } else if !model.running.isEmpty {
+            // Starting the local service lives in one place (the Overview
+            // notice, or System › Server); the footer only stops browsers.
+            if model.serverState.isRunning && !model.running.isEmpty {
                 Button(action: onRequestStopAll) {
                     Label("Stop all browsers", systemImage: "stop.circle")
                         .frame(maxWidth: .infinity)
@@ -914,11 +1118,44 @@ private struct Sidebar: View {
                 .help("New profile (⌘N)")
                 .disabled(!model.serverState.isRunning)
                 .accessibilityLabel("New profile")
+
+                Spacer(minLength: 0)
+
+                Button {
+                    requestNavFromFooter(.help)
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                }
+                .buttonStyle(SlabButtonStyle())
+                .help("Hollow Help")
+                .accessibilityLabel("Help")
+
+                SettingsLink {
+                    Image(systemName: "gearshape")
+                }
+                .buttonStyle(SlabButtonStyle())
+                .help("Settings (⌘,)")
+                .accessibilityLabel("Settings")
             }
         }
         .padding(.horizontal, 10)
         .padding(.top, 9)
         .padding(.bottom, 10)
+    }
+}
+
+/// Exposes a row's hover-only quick action (Launch/Stop) to VoiceOver as a
+/// named action, so it's reachable without a pointer.
+private struct QuickAccessibilityAction: ViewModifier {
+    let name: String
+    let action: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let action, !name.isEmpty {
+            content.accessibilityAction(named: Text(name), action)
+        } else {
+            content
+        }
     }
 }
 
@@ -940,6 +1177,18 @@ private struct SidebarRow: View {
 
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var accessibilityStateValue: String {
+        var parts: [String] = []
+        if accessibilityHint != title {
+            let prefix = "\(title), "
+            parts.append(accessibilityHint.hasPrefix(prefix) ? String(accessibilityHint.dropFirst(prefix.count)) : accessibilityHint)
+        } else if let subtitle {
+            parts.append(subtitle)
+        }
+        if isBatchSelected { parts.append("in selection") }
+        return parts.joined(separator: ", ")
+    }
 
     init(
         title: String,
@@ -1016,7 +1265,7 @@ private struct SidebarRow: View {
                             .foregroundStyle(subtitleTint)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(subtitleTint.opacity(0.12))
+                            .background(subtitleTint.opacity(DesignTokens.Opacity.tint))
                             .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                     }
                     if isBatchSelected {
@@ -1028,8 +1277,13 @@ private struct SidebarRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(accessibilityHint)
+            // The name is the label; state (running, proxy, exit IP, in
+            // selection) is the value, so VoiceOver reads them in that order
+            // and rotor navigation by name stays clean.
+            .accessibilityLabel(title)
+            .accessibilityValue(accessibilityStateValue)
             .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+            .modifier(QuickAccessibilityAction(name: quickActionHelp, action: onQuickAction))
 
             if let quickActionIcon, let onQuickAction, (hovering || isSelected) {
                 Button(action: onQuickAction) {
@@ -1037,7 +1291,7 @@ private struct SidebarRow: View {
                         .font(.system(.caption2, weight: .bold))
                         .foregroundStyle(quickActionTint)
                         .frame(width: 18, height: 18)
-                        .background(quickActionTint.opacity(0.16))
+                        .background(quickActionTint.opacity(DesignTokens.Opacity.tintStrong))
                         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
                 .buttonStyle(.plain)

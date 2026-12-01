@@ -76,8 +76,13 @@ final class AppModel {
     /// The single finding being fixed, per profile, while `fixingCoherence` holds it.
     private(set) var fixingCoherenceFinding: [String: String] = [:]
     private(set) var lastCoherenceFixes: [String: CoherenceFixResult] = [:]
+    /// The saved settings from just before the last fix, per profile, so the
+    /// fix can be undone.
+    private(set) var fixUndo: [String: ProfileSpec] = [:]
     private(set) var purgingWafTokens: Set<String> = []
     private(set) var proxyTestReports: [String: ProxyTestReport] = [:]
+    /// Launches in flight, per profile, for staged progress in the UI.
+    private(set) var launchProgress: [String: LaunchProgress] = [:]
 
     /// Cookies loaded from a running profile, and which profiles have a load
     /// or import in flight.
@@ -88,6 +93,25 @@ final class AppModel {
     private(set) var lastImportResult: [String: CookieImportResult] = [:]
 
     var banner: Banner?
+
+    // MARK: Window-level requests from menus and shortcuts
+    //
+    // Menu commands live on the App, but navigation, focus and confirmation
+    // sheets live in views. These one-shot requests carry a command across
+    // that boundary; the view that acts on one clears it.
+
+    /// A screen the window should show next.
+    var navRequest: NavItem?
+    /// Bumped to move focus to the sidebar's profile search.
+    var focusProfileSearch = 0
+    /// A profile tab the open profile should switch to.
+    var profileTabRequest: ProfileDetailTab?
+    /// The profile whose delete confirmation should open.
+    var deleteRequestProfileId: String?
+    /// Whether the ⌘K quick jump is showing.
+    var showQuickJump = false
+    /// Bumped by View › Show/Hide Sidebar (⌃⌘S).
+    var toggleSidebarRequest = 0
     var selectedProfileId: String?
     /// Cmd/shift multi-select in the sidebar (batch stop/delete).
     var batchSelectedIds: Set<String> = []
@@ -416,6 +440,85 @@ final class AppModel {
     }
 
     /// Stops only the given profile ids that are currently live.
+    // MARK: Batch actions
+
+    /// Profile ids in the order the sidebar lists them, so batch work and its
+    /// progress run top to bottom.
+    func orderedProfileIds(_ ids: Set<String>) -> [String] {
+        profiles.map(\.id).filter { ids.contains($0) }
+    }
+
+    /// Launches each selected profile that isn't running, one at a time.
+    func launchProfiles(ids: Set<String>, themed: Bool = false) async {
+        let todo = orderedProfileIds(ids).filter { running[$0] == nil }
+        guard !todo.isEmpty else {
+            banner = Banner(level: .info, text: "All the selected profiles are already running.")
+            return
+        }
+        var launched = 0
+        for id in todo {
+            await launch(profileId: id, themed: themed)
+            if running[id] != nil { launched += 1 }
+        }
+        if todo.count > 1 {
+            banner = Banner(
+                level: launched == todo.count ? .success : .failure,
+                text: "Launched \(launched) of \(todo.count) profiles."
+            )
+        }
+    }
+
+    /// Runs the setup check on each selected profile.
+    func auditProfiles(ids: Set<String>) async {
+        for id in orderedProfileIds(ids) { await auditCoherence(profileId: id) }
+        let n = ids.count
+        banner = Banner(level: .info, text: "Ran the setup check on \(n) profile\(n == 1 ? "" : "s").")
+    }
+
+    /// Applies every automatic fix on each selected profile that isn't running.
+    func fixProfiles(ids: Set<String>) async {
+        var fixed = 0
+        for id in orderedProfileIds(ids) where running[id] == nil {
+            if let r = await fixCoherence(profileId: id), !r.appliedFixes.isEmpty { fixed += 1 }
+        }
+        banner = Banner(level: .success, text: "Applied fixes to \(fixed) profile\(fixed == 1 ? "" : "s"). Running profiles were skipped.")
+    }
+
+    /// Exports an archive for each selected profile that isn't running.
+    func exportArchives(ids: Set<String>) async {
+        var done = 0
+        for id in orderedProfileIds(ids) where running[id] == nil {
+            if await exportArchive(profileId: id) != nil { done += 1 }
+        }
+        banner = Banner(level: .success, text: "Exported \(done) archive\(done == 1 ? "" : "s"). Running profiles were skipped.")
+    }
+
+    /// Attaches a proxy (or none) to each selected profile. A running
+    /// profile's route is locked, so those are skipped and counted.
+    func assignProxy(_ proxyId: String?, to ids: Set<String>) async {
+        var changed = 0, skipped = 0
+        for id in orderedProfileIds(ids) {
+            guard let profile = profiles.first(where: { $0.id == id }) else { continue }
+            if running[id] != nil { skipped += 1; continue }
+            if profile.proxyId == proxyId { continue }
+            var draft = ProfileDraft(profile: profile)
+            draft.proxyId = proxyId
+            if await save(profileId: id, spec: draft.spec) { changed += 1 }
+        }
+        let name = proxyId.flatMap { pid in proxies.first(where: { $0.id == pid })?.name } ?? "no proxy"
+        let skippedNote = skipped > 0 ? " \(skipped) running profile\(skipped == 1 ? " was" : "s were") skipped; stop them to change their route." : ""
+        banner = Banner(level: .success, text: "Set \(name) on \(changed) profile\(changed == 1 ? "" : "s").\(skippedNote)")
+    }
+
+    /// Renames one profile.
+    func renameProfile(id: String, to name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let profile = profiles.first(where: { $0.id == id }) else { return }
+        var draft = ProfileDraft(profile: profile)
+        draft.name = trimmed
+        _ = await save(profileId: id, spec: draft.spec)
+    }
+
     func stopProfiles(ids: Set<String>) async {
         guard let api = server.api else { return }
         let live = ids.filter { running[$0] != nil }
@@ -792,6 +895,33 @@ final class AppModel {
         }
     }
 
+    /// Adds every proxy from a dropped list. Existing proxies are left alone.
+    func importProxyList(_ text: String) async {
+        guard let api = server.api else { return }
+        let parsed = ProxyListParser.parse(text)
+        guard !parsed.proxies.isEmpty else {
+            banner = Banner(level: .failure, text: "No proxies found in that file. Use one per line, like host:port or socks5://user:pass@host:port.")
+            return
+        }
+        busy.insert("proxy-import")
+        defer { busy.remove("proxy-import") }
+        var added = 0
+        var failed = 0
+        for entry in parsed.proxies {
+            do {
+                _ = try await api.createProxy(entry.input)
+                added += 1
+            } catch {
+                failed += 1
+            }
+        }
+        await refresh()
+        var text = "Added \(added) \(added == 1 ? "proxy" : "proxies")."
+        let skipped = parsed.skipped + failed
+        if skipped > 0 { text += " Skipped \(skipped) \(skipped == 1 ? "line" : "lines") that couldn't be added." }
+        banner = Banner(level: added > 0 ? .success : .failure, text: text)
+    }
+
     @discardableResult
     func importArchive(path: String) async -> Profile? {
         guard let api = server.api else { return nil }
@@ -820,13 +950,20 @@ final class AppModel {
         // Persist any pending unsaved edits (e.g. newly selected proxy) before
         // launching so sidebar / context-menu / cookies-tab launches always use
         // the proxy currently shown in the profile editor.
+        let startedAt = Date()
+        let viaName: (String?) -> String? = { [proxies] pid in
+            pid.flatMap { id in proxies.first(where: { $0.id == id })?.name }
+        }
+        defer { launchProgress.removeValue(forKey: profileId) }
         if dirtyProfileDraftId == profileId, let pendingSpec = dirtyProfileDraftSpec {
+            launchProgress[profileId] = LaunchProgress(stage: .saving, startedAt: startedAt, via: nil)
             guard await save(profileId: profileId, spec: pendingSpec) else { return }
         }
         guard let api = server.api,
               let profile = profiles.first(where: { $0.id == profileId }) else { return }
         busy.insert(profile.id)
         defer { busy.remove(profile.id) }
+        launchProgress[profile.id] = LaunchProgress(stage: .starting, startedAt: startedAt, via: viaName(profile.proxyId))
         do {
             let result = try await api.launch(profileId: profile.id, themed: themed)
             running[profile.id] = result.debugPort
@@ -835,7 +972,8 @@ final class AppModel {
                 profiles[idx].observedEgressIp = result.egressIp
             }
             let themeNote = result.themed ? " · themed" : ""
-            let egressNote = result.egressIp.map { " · egress \($0)" } ?? ""
+            let route = exitRoute(profileId: profile.id, ip: result.egressIp)
+            let egressNote = route.map { " · exit IP \($0.label)" } ?? ""
             banner = Banner(
                 level: .success,
                 text: "Launched \(profile.name) on \(result.engine) (port \(result.debugPort))\(egressNote)\(themeNote)."
@@ -860,6 +998,13 @@ final class AppModel {
             }
             report(error, doing: themed ? "launch that profile themed" : "launch that profile")
         }
+    }
+
+    /// The verified exit route for a running profile, if the launch saw one.
+    func exitRoute(profileId: String, ip: String? = nil) -> ExitRoute? {
+        guard let profile = profiles.first(where: { $0.id == profileId }) else { return nil }
+        let observed = ip ?? profile.observedEgressIp
+        return ExitRoute.resolve(ip: observed, lastTest: profile.proxyId.flatMap { proxyTestReports[$0] })
     }
 
     func stopSelected() async {
@@ -956,6 +1101,7 @@ final class AppModel {
     func fixCoherence(profileId: String, finding: CoherenceAuditFinding? = nil) async -> CoherenceFixResult? {
         guard let api = server.api else { return nil }
         guard !fixingCoherence.contains(profileId) else { return nil }
+        let before = profiles.first(where: { $0.id == profileId }).map { ProfileDraft(profile: $0).spec }
         fixingCoherence.insert(profileId)
         fixingCoherenceFinding[profileId] = finding?.id
         defer {
@@ -971,25 +1117,47 @@ final class AppModel {
             lastCoherenceFixes[profileId] = result
             let count = result.appliedFixes.count
             let restartHint = running[profileId] != nil ? " Restart the browser to apply launch settings." : ""
+            let scores = "score \(CheckWording.score(result.beforeScore)) → \(CheckWording.score(result.afterScore))"
+            let undo: Banner.Action?
+            if count > 0 || finding != nil, let before {
+                fixUndo[profileId] = before
+                undo = Banner.Action(title: "Undo", id: "undoFix:\(profileId)")
+            } else {
+                undo = nil
+            }
             if let finding {
                 banner = Banner(
                     level: .success,
-                    text: "Fixed “\(finding.title)”: score \(String(format: "%.1f", result.beforeScore)) → \(String(format: "%.1f", result.afterScore)).\(restartHint)"
+                    text: "Fixed “\(finding.title)”: \(scores).\(restartHint)",
+                    action: undo
                 )
                 return result
             }
             banner = Banner(
                 level: .success,
                 text: count == 0
-                    ? "No auto-fixable browser config changes needed (\(String(format: "%.1f", result.afterScore))/100)."
-                    : "Quick Fix applied \(count) update(s): score \(String(format: "%.1f", result.beforeScore)) → \(String(format: "%.1f", result.afterScore)).\(restartHint)"
+                    ? "Nothing needed fixing (score \(CheckWording.score(result.afterScore)))."
+                    : "Fixed \(count) setting\(count == 1 ? "" : "s"): \(scores).\(restartHint)",
+                action: undo
             )
             return result
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            banner = Banner(level: .failure, text: "Could not apply Quick Fix: \(message)")
+            banner = Banner(level: .failure, text: "Couldn't apply the fix: \(message)")
             return nil
         }
+    }
+
+    /// Restores the settings saved just before the last fix.
+    @discardableResult
+    func undoFix(profileId: String) async -> Bool {
+        guard let spec = fixUndo[profileId] else { return false }
+        guard await save(profileId: profileId, spec: spec) else { return false }
+        fixUndo.removeValue(forKey: profileId)
+        lastCoherenceFixes.removeValue(forKey: profileId)
+        banner = Banner(level: .info, text: "Undid the fix. Settings are back to how they were.")
+        await auditCoherence(profileId: profileId)
+        return true
     }
 
     /// Selectively purges stale WAF clearance tokens while preserving site login cookies.
@@ -1517,6 +1685,10 @@ final class AppModel {
             selectedProfileId = profileId
             let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
             Task { await launchSelected(themed: themed) }
+            return nil
+        case let id where id.hasPrefix("undoFix:"):
+            let profileId = String(id.dropFirst("undoFix:".count))
+            Task { await undoFix(profileId: profileId) }
             return nil
         case "openProxies":
             return .proxies

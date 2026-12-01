@@ -170,7 +170,7 @@ struct ProfileAgentPane: View {
                 .font(.system(.title3, weight: .medium))
                 .foregroundStyle(Palette.accent)
                 .frame(width: 34, height: 34)
-                .background(Palette.accent.opacity(0.12))
+                .background(Palette.accent.opacity(DesignTokens.Opacity.tint))
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .accessibilityHidden(true)
 
@@ -410,10 +410,10 @@ struct ProfileAgentPane: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Palette.failed.opacity(0.08))
+                    .background(Palette.failed.opacity(DesignTokens.Opacity.wash))
                     .overlay(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(Palette.failed.opacity(0.32), lineWidth: 1)
+                            .strokeBorder(Palette.failed.opacity(DesignTokens.Opacity.outline), lineWidth: 1)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
@@ -438,7 +438,7 @@ struct ProfileAgentPane: View {
             .padding(.horizontal, 11)
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.starting.opacity(0.08))
+            .background(Palette.starting.opacity(DesignTokens.Opacity.wash))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(Palette.starting.opacity(0.35), lineWidth: 1)
@@ -459,7 +459,7 @@ struct ProfileAgentPane: View {
                             .font(Typo.monoSmall)
                             .tracking(0.6)
                             .foregroundStyle(Palette.textFaint)
-                        MonoField(placeholder: "https://example.com (optional)", text: $targetUrl)
+                        MonoField(placeholder: "https://example.com (optional)", text: $targetUrl, mono: false)
                             .accessibilityLabel("Optional start URL")
                             .disabled(isRunning)
                     }
@@ -588,7 +588,7 @@ struct ProfileAgentPane: View {
                 Text("Site URL")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textDim)
-                MonoField(placeholder: "https://example.com", text: entry.site)
+                MonoField(placeholder: "https://example.com", text: entry.site, mono: false)
                     .disabled(isRunning)
             }
 
@@ -597,7 +597,7 @@ struct ProfileAgentPane: View {
                     Text("Username")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
-                    MonoField(placeholder: "Username or email", text: entry.username)
+                    MonoField(placeholder: "Username or email", text: entry.username, mono: false)
                         .disabled(isRunning)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -709,8 +709,8 @@ struct ProfileAgentPane: View {
                                 Image(systemName: "hand.raised.fill")
                                     .font(.system(.subheadline))
                                     .foregroundStyle(Palette.starting)
-                                Text("PAUSED FOR OPERATOR (\(task.humanGate?.kind.uppercased() ?? "REVIEW"))")
-                                    .font(Typo.monoSmall.weight(.semibold))
+                                Text("Paused for you (\(task.humanGate?.kind ?? "review"))")
+                                    .font(Typo.small.weight(.semibold))
                                     .foregroundStyle(Palette.starting)
                             }
                             Text(task.humanGate?.reason ?? "Complete the required verification in the profile browser window, then resume.")
@@ -742,7 +742,7 @@ struct ProfileAgentPane: View {
                             }
                         }
                         .padding(11)
-                        .background(Palette.starting.opacity(0.08))
+                        .background(Palette.starting.opacity(DesignTokens.Opacity.wash))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .strokeBorder(Palette.starting.opacity(0.35), lineWidth: 1)
@@ -847,11 +847,11 @@ struct ProfileAgentPane: View {
                                 .foregroundStyle(task.isDone ? Palette.text : Palette.failed)
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(task.error != nil ? Palette.failed.opacity(0.08) : Palette.inset)
+                                .background(task.error != nil ? Palette.failed.opacity(DesignTokens.Opacity.wash) : Palette.inset)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                                         .strokeBorder(
-                                            task.error != nil ? Palette.failed.opacity(0.32) : Palette.strokeStrong,
+                                            task.error != nil ? Palette.failed.opacity(DesignTokens.Opacity.outline) : Palette.strokeStrong,
                                             lineWidth: 1
                                         )
                                 )

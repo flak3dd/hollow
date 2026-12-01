@@ -224,10 +224,9 @@ struct MetricTile: View {
                 Image(systemName: icon)
                     .font(.system(.footnote, weight: .semibold))
                     .foregroundStyle(tint)
-                Text(label.uppercased())
-                    .font(Typo.monoSmall)
-                    .tracking(0.6)
-                    .foregroundStyle(Palette.textFaint)
+                Text(label)
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
                 Spacer(minLength: 0)
             }
             Text(value)
@@ -283,7 +282,7 @@ struct StatusDot: View {
     var glow: Bool = false
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.full.rawValue
+    @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.defaultValue.rawValue
 
     private var shouldAnimate: Bool {
         glow && !reduceMotion && visualEffectsRaw == VisualEffectsPref.full.rawValue
@@ -341,7 +340,7 @@ struct SlabButtonStyle: ButtonStyle {
                 shape.fill(filled ? tint : Palette.elevated.opacity(configuration.isPressed ? 0.95 : 0.65))
             )
             .overlay(
-                shape.strokeBorder(filled ? tint.opacity(0.4) : tint.opacity(0.32), lineWidth: 1)
+                shape.strokeBorder(filled ? tint.opacity(0.4) : tint.opacity(DesignTokens.Opacity.outline), lineWidth: 1)
             )
             .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.45)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1.0)
@@ -368,7 +367,7 @@ struct SlabMenuLabelStyle: ViewModifier {
             .padding(.horizontal, 13)
             .padding(.vertical, 7)
             .background(shape.fill(filled ? tint : Palette.elevated.opacity(0.65)))
-            .overlay(shape.strokeBorder(filled ? tint.opacity(0.4) : tint.opacity(0.32), lineWidth: 1))
+            .overlay(shape.strokeBorder(filled ? tint.opacity(0.4) : tint.opacity(DesignTokens.Opacity.outline), lineWidth: 1))
             .opacity(isEnabled ? 1 : 0.45)
             .contentShape(shape)
     }
@@ -417,16 +416,20 @@ struct TitlebarDragModifier: ViewModifier {
 }
 
 /// A single-line text field that matches the surfaces around it.
+/// A text field. Monospaced by default, for values people compare
+/// character by character (hosts, ports, ids, locales); pass `mono: false`
+/// for names, URLs and free text, which read better in the body font.
 struct MonoField: View {
     let placeholder: String
     @Binding var text: String
+    var mono: Bool = true
     @FocusState private var focused: Bool
 
     var body: some View {
         TextField(placeholder, text: $text)
             .textFieldStyle(.plain)
             .focused($focused)
-            .font(Typo.mono)
+            .font(mono ? Typo.mono : Typo.body)
             .foregroundStyle(Palette.text)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -484,7 +487,7 @@ struct EmptyState: View {
                 .font(.system(.title, weight: .medium))
                 .foregroundStyle(Palette.accent)
                 .frame(width: 50, height: 50)
-                .background(Palette.accent.opacity(0.12))
+                .background(Palette.accent.opacity(DesignTokens.Opacity.tint))
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .accessibilityHidden(true)
             Text(title)
@@ -514,6 +517,8 @@ struct EmptyState: View {
 struct SearchField: View {
     let placeholder: String
     @Binding var text: String
+    /// Change this value to move keyboard focus into the field (⌘F).
+    var focusTrigger: Int = 0
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -524,7 +529,7 @@ struct SearchField: View {
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
                 .focused($focused)
-                .font(Typo.mono)
+                .font(Typo.body)
                 .foregroundStyle(Palette.text)
             if !text.isEmpty {
                 Button {
@@ -540,6 +545,7 @@ struct SearchField: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
+        .onChange(of: focusTrigger) { _, _ in focused = true }
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -560,7 +566,7 @@ struct PillBadge: View {
             .font(Typo.monoSmall)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(tint.opacity(0.16))
+            .background(tint.opacity(DesignTokens.Opacity.tintStrong))
             .foregroundStyle(tint)
             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
@@ -787,7 +793,7 @@ struct InlineError: View {
             }
         }
         .padding(10)
-        .background(Palette.failed.opacity(0.08))
+        .background(Palette.failed.opacity(DesignTokens.Opacity.wash))
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(Palette.failed.opacity(0.28), lineWidth: 1)

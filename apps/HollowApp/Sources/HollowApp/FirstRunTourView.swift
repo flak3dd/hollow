@@ -2,172 +2,164 @@
 //  FirstRunTourView.swift
 //  Hollow
 //
-//  Dismissible, interactive first-run onboarding sheet.
+//  First-run setup. Each step does the thing rather than describing where it
+//  lives: create a profile, add a proxy (optional), launch and check, and
+//  optionally connect an AI app. Steps tick themselves off from real state.
 //
 
 import SwiftUI
 
+struct FirstRunSetup {
+    struct Step: Equatable {
+        let title: String
+        let detail: String
+        let done: Bool
+        let optional: Bool
+    }
+
+    let hasProfile: Bool
+    let hasProxy: Bool
+    let launchedOrChecked: Bool
+
+    var steps: [Step] {
+        [
+            Step(title: "Create your first profile",
+                 detail: "Each profile is its own browser, with its own cookies, settings and data.",
+                 done: hasProfile, optional: false),
+            Step(title: "Add a proxy",
+                 detail: "Optional. Give a profile its own route; without one it connects directly.",
+                 done: hasProxy, optional: true),
+            Step(title: "Launch and check",
+                 detail: "Open the profile, run its setup check, then launch the browser.",
+                 done: launchedOrChecked, optional: false),
+            Step(title: "Connect an AI app",
+                 detail: "Optional. Let Claude Desktop or Cursor drive your profiles through MCP.",
+                 done: false, optional: true),
+        ]
+    }
+
+    var requiredDone: Int { steps.filter { !$0.optional && $0.done }.count }
+    var requiredCount: Int { steps.filter { !$0.optional }.count }
+}
+
 struct FirstRunTourView: View {
-    var serverRunning: Bool = true
+    var model: AppModel? = nil
+    var onNavigate: ((NavItem) -> Void)? = nil
     var onCreateProfile: (() -> Void)? = nil
     var onDismiss: () -> Void
 
-    @State private var step = 0
+    private var setup: FirstRunSetup {
+        guard let model else { return FirstRunSetup(hasProfile: false, hasProxy: false, launchedOrChecked: false) }
+        return FirstRunSetup(
+            hasProfile: !model.profiles.isEmpty,
+            hasProxy: !model.proxies.isEmpty,
+            launchedOrChecked: !model.running.isEmpty || !model.coherenceReports.isEmpty
+        )
+    }
 
-    // Plain language, short, and only claims the app can back up: data lives
-    // in Hollow's data folder (proxy passwords encrypted), the server listens on loopback,
-    // and agent traffic goes to whichever model provider the user picks.
-    private let steps: [(icon: String, badge: String, title: String, body: String, whereToFind: String)] = [
-        (
-            "server.rack",
-            "Local server",
-            "Hollow runs a small server on your Mac",
-            "It starts when Hollow opens and only accepts connections from this Mac. Profiles and settings are stored in Hollow’s data folder on this Mac, with proxy passwords encrypted.",
-            "System › Server"
-        ),
-        (
-            "person.crop.rectangle.stack",
-            "Profiles",
-            "Each profile is its own browser",
-            "A profile keeps its own cookies, settings and browser data, and can use its own proxy. Press ⌘N to create one.",
-            "Profiles in the sidebar, or ⌘N"
-        ),
-        (
-            "checkmark.shield",
-            "Checks",
-            "Check a profile before you launch it",
-            "Checks look for setup problems, such as a time zone that doesn’t match the proxy, and can fix many of them for you. They work while the browser is stopped.",
-            "Open a profile › Checks tab"
-        ),
-        (
-            "brain.head.profile",
-            "Agents",
-            "Let an agent use a profile",
-            "Connect a local or hosted model to let an agent browse with a profile, or connect tools like Claude or Cursor through hollow-mcp. Agent requests go to the model provider you choose.",
-            "Workspace › Agents"
-        ),
-    ]
+    private var serverRunning: Bool { model?.serverState.isRunning ?? false }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Welcome to Hollow")
+                    Text("Set up Hollow")
                         .font(Typo.title)
                         .foregroundStyle(Palette.text)
-                    HStack(spacing: 8) {
-                        Text("Step \(step + 1) of \(steps.count)")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textDim)
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(serverRunning ? Palette.live : Palette.starting)
-                                .frame(width: 6, height: 6)
-                            Text(serverRunning ? "Local server online" : "Starting local server…")
-                                .font(Typo.small)
-                                .foregroundStyle(serverRunning ? Palette.live : Palette.starting)
-                        }
-                    }
+                    Text("\(setup.requiredDone) of \(setup.requiredCount) essentials done · everything stays on this Mac")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
                 }
                 Spacer(minLength: 12)
-                Button("Skip") { onDismiss() }
+                Button("Later") { onDismiss() }
                     .buttonStyle(SlabButtonStyle())
                     .keyboardShortcut(.cancelAction)
-                    .help("Close onboarding; you can reopen it anytime from Preferences")
+                    .help("Close setup; reopen it from Settings › General")
             }
-            .padding(20)
+            .padding(DesignTokens.Space.lg + 4)
 
             Rectangle().fill(Palette.stroke).frame(height: 1)
 
-            let current = steps[step]
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 12) {
-                        Image(systemName: current.icon)
-                            .font(.system(size: 22, weight: .medium))
-                            .foregroundStyle(Palette.accent)
-                            .frame(width: 44, height: 44)
-                            .background(Palette.inset)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: DesignTokens.Space.md) {
+                ForEach(Array(setup.steps.enumerated()), id: \.offset) { index, step in
+                    HStack(alignment: .top, spacing: DesignTokens.Space.md) {
+                        Image(systemName: step.done ? "checkmark.circle.fill" : "\(index + 1).circle")
+                            .font(.system(.title3))
+                            .foregroundStyle(step.done ? Palette.live : Palette.accent)
                             .accessibilityHidden(true)
-                        Text(current.badge)
-                            .font(Typo.small.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Palette.accent.opacity(0.14), in: Capsule())
-                            .foregroundStyle(Palette.accent)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(step.title)
+                                .font(Typo.value)
+                                .foregroundStyle(Palette.text)
+                            Text(step.detail)
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityValue(step.done ? "done" : (step.optional ? "optional" : "to do"))
+                        Spacer(minLength: 8)
+                        action(for: index, done: step.done)
                     }
-                    Text(current.title)
-                        .font(.system(.title2, weight: .semibold))
-                        .foregroundStyle(Palette.text)
-                    Text(current.body)
-                        .font(Typo.body)
-                        .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Label {
-                        Text("Where to find it: \(current.whereToFind)")
-                    } icon: {
-                        Image(systemName: "location")
-                    }
+                    .padding(DesignTokens.Space.md)
+                    .background(Palette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.lg, style: .continuous))
+                }
+
+                Text("Hollow's local service only accepts connections from this Mac. Profiles and settings are stored in its data folder, with proxy passwords encrypted.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textFaint)
-                    .padding(.top, 2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(24)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(DesignTokens.Space.lg + 4)
 
-            // Progress pills
-            HStack(spacing: 6) {
-                ForEach(0..<steps.count, id: \.self) { idx in
-                    Button {
-                        step = idx
-                    } label: {
-                        Capsule()
-                            .fill(idx == step ? Palette.accent : Palette.stroke)
-                            .frame(width: idx == step ? 24 : 8, height: 6)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Go to step \(idx + 1)")
+            Spacer(minLength: 0)
+            Rectangle().fill(Palette.stroke).frame(height: 1)
+            HStack {
+                if !serverRunning {
+                    Label("Starting Hollow…", systemImage: "hourglass")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.starting)
                 }
                 Spacer()
+                Button("Done") { onDismiss() }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                    .keyboardShortcut(.defaultAction)
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 12)
+            .padding(DesignTokens.Space.lg + 4)
+        }
+        .frame(minWidth: 520, idealWidth: 560, minHeight: 440, idealHeight: 480)
+        .background(Palette.panel)
+    }
 
-            Rectangle().fill(Palette.stroke).frame(height: 1)
-            HStack(spacing: 10) {
-                Button("Back") { step -= 1 }
-                    .buttonStyle(SlabButtonStyle())
-                    .disabled(step == 0)
-                Spacer(minLength: 12)
-                if step < steps.count - 1 {
-                    Button("Next") { step += 1 }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-                        .keyboardShortcut(.defaultAction)
-                } else {
-                    if let onCreateProfile, serverRunning {
-                        Button("Explore workspace") { onDismiss() }
-                            .buttonStyle(SlabButtonStyle())
-                        Button {
-                            onDismiss()
-                            onCreateProfile()
-                        } label: {
-                            Label("Create first profile", systemImage: "plus")
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-                        .keyboardShortcut(.defaultAction)
-                    } else {
-                        Button("Get started") { onDismiss() }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-                            .keyboardShortcut(.defaultAction)
-                    }
+    @ViewBuilder
+    private func action(for index: Int, done: Bool) -> some View {
+        switch index {
+        case 0:
+            Button(done ? "New profile" : "Create profile") {
+                onDismiss()
+                onCreateProfile?()
+            }
+            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: !done, compact: true))
+            .disabled(!serverRunning || onCreateProfile == nil)
+        case 1:
+            Button("Add proxy") { onDismiss(); onNavigate?(.proxies) }
+                .buttonStyle(SlabButtonStyle(compact: true))
+                .disabled(onNavigate == nil)
+        case 2:
+            Button("Open profile") {
+                if let first = model?.profiles.first {
+                    onDismiss()
+                    onNavigate?(.profile(first.id))
+                    model?.profileTabRequest = .fingerprint
                 }
             }
-            .padding(20)
+            .buttonStyle(SlabButtonStyle(compact: true))
+            .disabled(model?.profiles.isEmpty ?? true)
+        default:
+            Button("Open Agents") { onDismiss(); onNavigate?(.agents) }
+                .buttonStyle(SlabButtonStyle(compact: true))
+                .disabled(onNavigate == nil)
         }
-        .frame(minWidth: 460, idealWidth: 520, minHeight: 400, idealHeight: 440)
-        .background(Palette.panel)
     }
 }

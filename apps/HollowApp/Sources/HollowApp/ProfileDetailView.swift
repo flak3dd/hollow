@@ -47,8 +47,10 @@ struct ProfileDetailView: View {
     @State private var draft: ProfileDraft?
     @State private var showingDeleteConfirm = false
     @State private var showingDiscardConfirm = false
+    @State private var showingFixAllPreview = false
     @State private var showIdentifiers = false
     @State private var tab: ProfileDetailTab
+    @SceneStorage("hollow.profileTab") private var savedTab = ProfileDetailTab.overview.rawValue
 
     init(model: AppModel, profileId: String, initialTab: ProfileDetailTab = .overview) {
         self.model = model
@@ -91,6 +93,9 @@ struct ProfileDetailView: View {
             if model.pendingOpenProfileAgent == profileId {
                 tab = .agent
                 model.pendingOpenProfileAgent = nil
+            } else if initialTab == .overview, let restored = ProfileDetailTab(rawValue: savedTab) {
+                // Reopen on the tab you were last using.
+                tab = restored
             } else {
                 tab = initialTab
             }
@@ -105,12 +110,23 @@ struct ProfileDetailView: View {
             }
         }
         .onChange(of: tab) { _, newTab in
+            savedTab = newTab.rawValue
             if newTab == .cookies && CookiesBackend.ready {
                 Task { await model.loadCookies(profileId: profileId, silent: true) }
             }
         }
         // A refresh that changed this profile must be reflected, but not while
         // the user is mid-edit — that would wipe what they were typing.
+        .onChange(of: model.profileTabRequest) { _, request in
+            guard let request else { return }
+            model.profileTabRequest = nil
+            tab = request
+        }
+        .onChange(of: model.deleteRequestProfileId) { _, request in
+            guard request == profileId else { return }
+            model.deleteRequestProfileId = nil
+            showingDeleteConfirm = true
+        }
         .onChange(of: model.profiles) { _, _ in
             if !isDirty { reload() }
         }
@@ -190,25 +206,19 @@ struct ProfileDetailView: View {
                     badgeTint: Palette.textDim
                 )
             case .fingerprint:
-                let fpBadge: String?
-                let fpTint: Color
-                if let fpReport, fpReport.verified {
-                    if fpReport.isCoherent {
-                        fpBadge = "OK"
-                        fpTint = Palette.live
-                    } else {
-                        fpBadge = "!\(fpReport.findings.count)"
-                        fpTint = fpReport.fatalCount > 0 ? Palette.failed : Palette.starting
-                    }
-                } else {
-                    fpBadge = nil
-                    fpTint = Palette.textDim
+                let summary = ChecksSummary(coherence: model.coherenceReports[profileId], fingerprint: fpReport)
+                let badge = summary.badge
+                let fpTint: Color = switch badge?.tone {
+                case .good: Palette.live
+                case .warning: Palette.starting
+                case .bad: Palette.failed
+                case .neutral, nil: Palette.textDim
                 }
                 return SubnavTabItem(
                     tab: item,
                     title: item.title,
                     icon: item.icon,
-                    badge: fpBadge,
+                    badge: badge?.text,
                     badgeTint: fpTint
                 )
             }
@@ -227,8 +237,10 @@ struct ProfileDetailView: View {
             guard let count = item.badge else { return item.title }
             return "Cookies, \(count)"
         case .fingerprint:
-            guard let report = model.fingerprints[profileId], report.verified else { return item.title }
-            return report.isCoherent ? "Checks, fingerprint verified and coherent" : "Checks, \(report.findings.count) fingerprint findings"
+            return ChecksSummary(
+                coherence: model.coherenceReports[profileId],
+                fingerprint: model.fingerprints[profileId]
+            ).accessibilityLabel
         }
     }
 
@@ -273,7 +285,9 @@ struct ProfileDetailView: View {
                     Task { await model.inspectFingerprint(profileId: profileId) }
                 },
                 onDuplicate: { Task { await model.duplicateProfile(id: profileId) } },
-                onDelete: { showingDeleteConfirm = true }
+                onDelete: { showingDeleteConfirm = true },
+                launchProgress: model.launchProgress[profileId],
+                exitRoute: isRunning ? model.exitRoute(profileId: profileId) : nil
             )
 
             profileTabs(draft: draft.wrappedValue)
@@ -363,13 +377,7 @@ struct ProfileDetailView: View {
                             lastCoherenceFix: model.lastCoherenceFixes[profileId],
                             isPurgingWaf: model.purgingWafTokens.contains(profileId),
                             onAuditCoherence: { Task { await model.auditCoherence(profileId: profileId) } },
-                            onFixCoherence: {
-                                Task {
-                                    if let fixed = await model.fixCoherence(profileId: profileId) {
-                                        draft.wrappedValue = ProfileDraft(profile: fixed.profile)
-                                    }
-                                }
-                            },
+                            onFixCoherence: { showingFixAllPreview = true },
                             onFixFinding: { finding in
                                 Task {
                                     if let fixed = await model.fixCoherence(profileId: profileId, finding: finding) {
@@ -401,6 +409,22 @@ struct ProfileDetailView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This removes the profile and its settings. Its browser and proxy endpoint are stopped first — a delete that could not stop them is refused rather than leaving them running.")
+        }
+        .confirmationDialog(
+            "Apply \(fixAllFindings.count) fix\(fixAllFindings.count == 1 ? "" : "es")?",
+            isPresented: $showingFixAllPreview,
+            titleVisibility: .visible
+        ) {
+            Button("Apply fixes") {
+                Task {
+                    if let fixed = await model.fixCoherence(profileId: profileId) {
+                        self.draft = ProfileDraft(profile: fixed.profile)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(fixAllPreviewText)
         }
         .confirmationDialog(
             "Discard unsaved changes?",
@@ -436,19 +460,16 @@ struct ProfileDetailView: View {
         case .veto: Palette.failed
         case nil: Palette.textDim
         }
-        let title = coherence?.band.label ?? "Not checked yet"
-        var details: [String] = []
-        if let coherence {
-            details.append(String(format: "%.0f / 100", coherence.score))
-            let fixable = coherence.autoFixableCount
-            details.append(fixable > 0 ? "\(fixable) can be fixed automatically" : "Nothing to fix automatically")
-        } else {
-            details.append("Checks look for setup problems, such as a time zone that doesn't match the proxy, before you launch.")
+        let summary = ChecksSummary(coherence: coherence, fingerprint: fingerprint)
+        let title = summary.setupTitle
+        var details: [String] = [summary.setupDetail]
+        if let coherence, coherence.autoFixableCount > 0 {
+            details.append("\(coherence.autoFixableCount) can be fixed automatically")
         }
-        if let fingerprint, fingerprint.verified {
-            details.append(fingerprint.isCoherent
-                ? "Live fingerprint coherent"
-                : "Live fingerprint: \(fingerprint.findings.count) findings")
+        let liveTint: Color = switch summary.live {
+        case .notRun: Palette.textDim
+        case .coherent: Palette.live
+        case let .findings(_, fatal): fatal ? Palette.failed : Palette.starting
         }
         let findings = (coherence?.auditFindings ?? []).sorted {
             Self.severityRank($0.severity) < Self.severityRank($1.severity)
@@ -490,11 +511,7 @@ struct ProfileDetailView: View {
                     Spacer(minLength: 12)
                     if let coherence, coherence.autoFixableCount > 0 {
                         Button {
-                            Task {
-                                if let fixed = await model.fixCoherence(profileId: profileId) {
-                                    draft = ProfileDraft(profile: fixed.profile)
-                                }
-                            }
+                            showingFixAllPreview = true
                         } label: {
                             Label(isFixing && fixingFindingId == nil ? "Fixing…" : "Fix \(coherence.autoFixableCount)", systemImage: "wand.and.stars")
                         }
@@ -513,6 +530,19 @@ struct ProfileDetailView: View {
                         .buttonStyle(SlabButtonStyle(compact: true))
                         .help("Open the Checks tab for every finding")
                 }
+                Rectangle().fill(Palette.stroke).frame(height: 1)
+                HStack(spacing: 8) {
+                    StatusDot(color: liveTint, size: 7)
+                        .accessibilityHidden(true)
+                    Text(summary.liveTitle)
+                        .font(Typo.body.weight(.medium))
+                        .foregroundStyle(Palette.text)
+                    Text(summary.liveDetail)
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(2)
+                }
+                .accessibilityElement(children: .combine)
                 if !top.isEmpty {
                     Rectangle().fill(Palette.stroke).frame(height: 1)
                     VStack(alignment: .leading, spacing: 8) {
@@ -529,6 +559,12 @@ struct ProfileDetailView: View {
                                             .font(Typo.small)
                                             .foregroundStyle(Palette.textDim)
                                             .lineLimit(2)
+                                        if !finding.autoFixable {
+                                            Text("How to fix: \(CheckWording.manualFix(id: finding.id, category: finding.category))")
+                                                .font(Typo.small)
+                                                .foregroundStyle(Palette.text)
+                                                .lineLimit(2)
+                                        }
                                     }
                                 }
                                 .accessibilityElement(children: .combine)
@@ -564,6 +600,19 @@ struct ProfileDetailView: View {
             .overlay(shape.strokeBorder(coherence == nil ? Palette.stroke : tint.opacity(0.4), lineWidth: 1))
             .clipShape(shape)
         }
+    }
+
+    private var fixAllFindings: [CoherenceAuditFinding] {
+        (model.coherenceReports[profileId]?.auditFindings ?? []).filter(\.autoFixable)
+    }
+
+    /// What "Fix all" is about to change, shown before it runs.
+    private var fixAllPreviewText: String {
+        let lines = fixAllFindings.map { finding in
+            "• \(finding.title)" + (finding.fixAction.map { ": \($0)" } ?? "")
+        }
+        return (lines + ["", "This changes the profile's saved settings. You can undo it from the message that follows."])
+            .joined(separator: "\n")
     }
 
     /// Why fixes can't run right now, or nil when they can. Fixing replaces the
@@ -706,7 +755,7 @@ struct ProfileDetailView: View {
             Card {
                 VStack(alignment: .leading, spacing: 11) {
                     FieldRow(label: "Name") {
-                        MonoField(placeholder: "Profile name", text: draft.name)
+                        MonoField(placeholder: "Profile name", text: draft.name, mono: false)
                             .frame(maxWidth: 280)
                             .accessibilityLabel("Profile name")
                     }
@@ -750,7 +799,7 @@ struct ProfileDetailView: View {
                         }
                     }
                     FieldRow(label: "Homepage") {
-                        MonoField(placeholder: "about:blank", text: optionalBinding(draft, \.homepage))
+                        MonoField(placeholder: "about:blank", text: optionalBinding(draft, \.homepage), mono: false)
                             .frame(maxWidth: 320)
                             .accessibilityLabel("Homepage")
                     }
@@ -1688,6 +1737,8 @@ private struct ProfileHeader: View {
     let onVerify: () -> Void
     let onDuplicate: () -> Void
     let onDelete: () -> Void
+    var launchProgress: LaunchProgress? = nil
+    var exitRoute: ExitRoute? = nil
 
     @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
 
@@ -1704,19 +1755,19 @@ private struct ProfileHeader: View {
     }
 
     private var networkLabel: String {
-        guard proxyId != nil else { return "Network: direct (configured)" }
+        guard proxyId != nil else { return "Network: direct" }
         guard let proxyName else { return "Configured proxy unavailable" }
-        if isRunning, let ip = profile.observedEgressIp, !ip.isEmpty {
-            return "Proxy: \(proxyName) · \(ip)"
+        if isRunning, let exitRoute {
+            return "Proxy: \(proxyName) · exit IP \(exitRoute.label)"
         }
-        return "Proxy: \(proxyName) (configured)"
+        return "Proxy: \(proxyName)"
     }
 
     private var browserStatus: String {
-        guard serverUp else { return "Server not ready · browser status may be stale" }
-        guard isRunning else { return "Browser not listed as running" }
-        if let debugPort { return "Browser listed as running · port \(debugPort)" }
-        return "Browser listed as running"
+        guard serverUp else { return isRunning ? "Reconnecting…" : "Stopped · Hollow is starting" }
+        guard isRunning else { return "Stopped" }
+        if let debugPort { return "Running · port \(debugPort)" }
+        return "Running"
     }
 
     private var validationMessage: String? {
@@ -1751,7 +1802,18 @@ private struct ProfileHeader: View {
                         Text(browserStatus)
                             .font(Typo.small.weight(.medium))
                             .foregroundStyle(Palette.textDim)
-                        if isBusy {
+                        if let launchProgress {
+                            TimelineView(.periodic(from: launchProgress.startedAt, by: 1)) { context in
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text(launchProgress.label(now: context.date))
+                                        .font(Typo.small)
+                                        .foregroundStyle(Palette.starting)
+                                        .monospacedDigit()
+                                }
+                            }
+                            .accessibilityElement(children: .combine)
+                        } else if isBusy {
                             Text("· Working…")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textDim)
@@ -1765,22 +1827,39 @@ private struct ProfileHeader: View {
                 }
 
                 Spacer(minLength: 8)
-                Button(action: onDuplicate) {
-                    Image(systemName: "plus.square.on.square")
+                // Duplicate and Delete live in an overflow menu so the
+                // destructive action is never one stray click away from
+                // Launch.
+                Menu {
+                    Button {
+                        onDuplicate()
+                    } label: {
+                        Label("Duplicate Profile", systemImage: "plus.square.on.square")
+                    }
+                    .disabled(isBusy || !serverUp)
+                    Divider()
+                    Button(role: .destructive) {
+                        onDelete()
+                    } label: {
+                        Label("Delete Profile…", systemImage: "trash")
+                    }
+                    .disabled(isBusy)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(.body, weight: .semibold))
+                        .foregroundStyle(Palette.textDim)
+                        .frame(width: 30, height: 28)
+                        .background(Palette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
+                                .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+                        )
                 }
-                .buttonStyle(SlabButtonStyle())
-                .help("Duplicate profile")
-                .disabled(isBusy || !serverUp)
-                .accessibilityLabel("Duplicate profile")
-
-                Button(action: onDelete) {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
-                .disabled(isBusy)
-                .help("Delete profile…")
-                .accessibilityLabel("Delete profile")
-                .accessibilityHint("Opens a confirmation before deleting this profile.")
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More actions")
+                .accessibilityLabel("More profile actions")
             }
 
             if isDirty {
@@ -1832,6 +1911,7 @@ private struct ProfileHeader: View {
                 Button(action: onStop) {
                     Label("Stop browser", systemImage: "stop.fill")
                 }
+                .help("Stop browser (⌘.)")
                 .buttonStyle(SlabButtonStyle(tint: Palette.failed))
                 .disabled(isBusy)
             } else {
@@ -1843,7 +1923,10 @@ private struct ProfileHeader: View {
                 let altTitle = defaultLaunchThemed
                     ? (isDirty ? "Save & Launch plain" : "Launch plain")
                     : (isDirty ? "Save & Launch themed" : "Launch themed")
-                Menu {
+                // Split button: the primary launch is a real filled button, so
+                // it reads as the main action; the alternative lives behind the
+                // chevron. (A Menu label cannot carry SlabButtonStyle.)
+                HStack(spacing: 2) {
                     Button {
                         onLaunch(defaultLaunchThemed)
                     } label: {
@@ -1852,22 +1935,27 @@ private struct ProfileHeader: View {
                             systemImage: defaultLaunchThemed ? "paintpalette.fill" : "play.fill"
                         )
                     }
-                    Button {
-                        onLaunch(!defaultLaunchThemed)
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                    .help("\(primaryTitle) (⌘↩)")
+                    .accessibilityLabel(primaryTitle)
+                    Menu {
+                        Button {
+                            onLaunch(!defaultLaunchThemed)
+                        } label: {
+                            Label(
+                                altTitle,
+                                systemImage: defaultLaunchThemed ? "play.fill" : "paintpalette.fill"
+                            )
+                        }
                     } label: {
-                        Label(
-                            altTitle,
-                            systemImage: defaultLaunchThemed ? "play.fill" : "paintpalette.fill"
-                        )
+                        Image(systemName: "chevron.down")
+                            .slabMenuLabel(tint: Palette.accent, filled: true)
                     }
-                } label: {
-                    Label(
-                        primaryTitle,
-                        systemImage: defaultLaunchThemed ? "paintpalette.fill" : "play.fill"
-                    )
-                    .slabMenuLabel(tint: Palette.accent, filled: true)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel("More launch options")
                 }
-                .menuStyle(.borderlessButton)
                 .disabled(isBusy || !serverUp || (isDirty && !draft.isValid))
                 .help(isDirty && !draft.isValid
                     ? "Correct the profile name or dimensions before saving and launching."

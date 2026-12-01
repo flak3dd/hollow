@@ -97,6 +97,12 @@ struct CookiesView: View {
     var body: some View {
         if CookiesBackend.ready {
             liveBody
+                .dropDestination(for: URL.self) { urls, _ in
+                    guard isRunning, !isImporting, let url = urls.first(where: \.isFileURL),
+                          let data = try? Data(contentsOf: url) else { return false }
+                    onImport(data)
+                    return true
+                }
         } else {
             unavailableBanner
         }
@@ -111,7 +117,7 @@ struct CookiesView: View {
                     Image(systemName: "clock")
                         .font(.system(.callout))
                         .foregroundStyle(Palette.textFaint)
-                    Text("Cookie import/export is coming in the next build. The API routes are not available yet.")
+                    Text("Cookie import and export aren't available with this server version. Update Hollow to use them.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textFaint)
                 }

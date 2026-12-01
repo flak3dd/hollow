@@ -45,6 +45,7 @@ function swift() {
     .join("\n");
   const nums = (group) =>
     Object.entries(tokens[group])
+      .filter(([k]) => !k.startsWith("$"))
       .map(([k, v]) => `        static let ${camel(k)}: CGFloat = ${v}`)
       .join("\n");
   return `//
@@ -79,6 +80,10 @@ ${nums("space")}
 
     enum Radius {
 ${nums("radius")}
+    }
+
+    enum Opacity {
+${nums("opacity")}
     }
 }
 `;

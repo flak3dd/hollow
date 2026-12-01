@@ -241,12 +241,12 @@ private final class RainEngine {
 
 /// Honours Preferences → Effects and Reduce Motion.
 struct MatrixRainBackground: View {
-    @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.full.rawValue
+    @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.defaultValue.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var controlActiveState
 
     var body: some View {
-        let pref = VisualEffectsPref(rawValue: visualEffectsRaw) ?? .full
+        let pref = VisualEffectsPref(rawValue: visualEffectsRaw) ?? .defaultValue
         let active = controlActiveState == .key
         if pref == .off {
             Color.clear

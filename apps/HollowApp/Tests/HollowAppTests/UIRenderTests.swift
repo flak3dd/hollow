@@ -64,7 +64,7 @@ struct UIRenderTests {
             ("preferences", AnyView(PreferencesView(model: model))),
             ("appearance", AnyView(AppearanceView(model: model))),
             ("help", AnyView(HelpView())),
-            ("first-run-tour", AnyView(FirstRunTourView(onDismiss: {}))),
+            ("first-run-tour", AnyView(FirstRunTourView(model: model, onDismiss: {}))),
         ]
         for (name, view) in screens {
             let image = try capture(view.background(Palette.void).environment(\.colorScheme, .dark), width: 936, height: 720)
@@ -242,7 +242,12 @@ struct UIRenderTests {
             ("screen-profile-overview.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .overview)), 1080, 760),
             ("screen-profile-fingerprint.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .fingerprint)), 1080, 760),
             ("screen-profile-agent.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .agent)), 1080, 760),
-            ("screen-agents-hub.png", AnyView(AgentsView(model: model)), 1080, 760),
+            // A temp home, so the render never reads (or could write) the real
+            // Claude Desktop / Cursor configs.
+            ("screen-agents-hub.png", AnyView(AgentsView(
+                model: model,
+                installerHome: FileManager.default.temporaryDirectory.appending(path: "hollow-render-home-\(UUID().uuidString)")
+            )), 1080, 760),
         ]
         for (name, view, w, h) in shots {
             let image = try capture(view.background(Palette.void).environment(\.colorScheme, .dark), width: w, height: h)

@@ -58,6 +58,16 @@ h2 {
 }
 .sec-head + .sec-desc, h2 + .sec-desc { margin-top: -.35rem; }
 .sec-desc { margin: 0; padding: 0 var(--pad-x) .7rem; color: var(--dim); font-size: .85rem; }
+.lite {
+  font-size: .7rem; font-weight: 600; letter-spacing: .02em; color: var(--dim);
+  border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+  border-radius: 999px; padding: .05rem .5rem;
+}
+.gate-steps { margin: 0; padding: 0 var(--pad-x) .7rem 2.4rem; color: var(--text); font-size: .9rem; }
+.gate-steps li { margin: .2rem 0; }
+details.advanced { padding: 0 var(--pad-x) var(--pad-y); }
+details.advanced summary { cursor: pointer; color: var(--dim); font-size: .85rem; }
+details.advanced[open] summary { margin-bottom: .5rem; }
 /* Section navigation: plain anchors, so it works without script; the
    observer at the bottom only marks which section is in view. */
 .sec-nav {
@@ -272,6 +282,7 @@ dialog.confirm-modal .modal-actions {
 <div class="wrap">
   <header>
     <h1>Hollow</h1>
+    <span class="lite" title="A remote lite panel: profiles, agent tasks, proxies and appearance. Setup checks, cookies, identities and archives are in the Hollow app.">Remote lite</span>
     <span class="sub" id="endpoint"></span>
     <span class="grow"></span>
     <button type="button" class="ghost sm" id="refresh-btn" style="display:none">Refresh</button>
@@ -279,13 +290,23 @@ dialog.confirm-modal .modal-actions {
   </header>
 
   <section id="auth-gate">
-    <h2>Unlock the control panel</h2>
-    <form class="inline" id="auth-form" style="padding: var(--pad)">
-      <label for="auth-token-input" class="sr-only">API token</label>
-      <input type="password" id="auth-token-input" placeholder="Paste your API token" autocomplete="off" required aria-describedby="auth-status">
-      <button type="submit">Unlock</button>
-    </form>
-    <p class="status" id="auth-status" role="status" aria-live="polite">Open this panel from the Hollow app to unlock it automatically, or paste the API token from the <code>api.token</code> file in your Hollow data folder.</p>
+    <h2>Open this panel from the Hollow app</h2>
+    <p class="sec-desc">The app unlocks it for you, with no token to copy.</p>
+    <ol class="gate-steps">
+      <li>Open Hollow on this Mac.</li>
+      <li>Click the web panel button at the foot of the sidebar, or choose <strong>Settings › Server › Open web panel</strong>.</li>
+    </ol>
+    <p class="sec-desc">This is a lite panel for profiles, agent tasks, proxies and appearance. Setup checks, cookies, identities and archives are in the app.</p>
+    <details class="advanced">
+      <summary>Advanced: unlock with the API token</summary>
+      <form class="inline" id="auth-form">
+        <label for="auth-token-input" class="sr-only">API token</label>
+        <input type="password" id="auth-token-input" placeholder="Paste your API token" autocomplete="off" required aria-describedby="auth-status">
+        <button type="submit">Unlock</button>
+      </form>
+      <p class="sec-desc" style="padding: .5rem 0 0">The token is in the <code>api.token</code> file in your Hollow data folder.</p>
+    </details>
+    <p class="status" id="auth-status" role="status" aria-live="polite"></p>
   </section>
 
   <div id="app-body" style="display:none">
@@ -483,7 +504,9 @@ function confirmDestructive({ title, message, confirmLabel }) {
   const cancelBtn = document.getElementById("confirm-cancel");
   const okBtn = document.getElementById("confirm-ok");
   if (!dlg || typeof dlg.showModal !== "function") {
-    return Promise.resolve(window.confirm(title + "\n\n" + message));
+    // No native dialog: refuse rather than fall back to window.confirm,
+    // which some embedded browsers suppress (and so would auto-accept).
+    return Promise.resolve(false);
   }
   titleEl.textContent = title;
   msgEl.textContent = message;

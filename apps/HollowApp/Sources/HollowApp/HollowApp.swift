@@ -50,6 +50,71 @@ struct HollowApp: App {
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(!delegate.model.serverState.isRunning)
             }
+            CommandGroup(after: .toolbar) {
+                Button("Show/Hide Sidebar") { delegate.model.toggleSidebarRequest += 1 }
+                    .keyboardShortcut("s", modifiers: [.control, .command])
+            }
+            CommandGroup(after: .textEditing) {
+                Button("Find Profiles") { delegate.model.focusProfileSearch += 1 }
+                    .keyboardShortcut("f", modifiers: .command)
+            }
+            CommandMenu("Go") {
+                Button("Quick Jump…") { delegate.model.showQuickJump = true }
+                    .keyboardShortcut("k", modifiers: .command)
+                Divider()
+                Button("Overview") { delegate.model.navRequest = .overview }
+                    .keyboardShortcut("0", modifiers: [.command, .option])
+                Button("All Profiles") { delegate.model.navRequest = .allProfiles }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+                Button("Agents") { delegate.model.navRequest = .agents }
+                Button("Proxies") { delegate.model.navRequest = .proxies }
+                Button("Identities") { delegate.model.navRequest = .identities }
+                Button("Archives") { delegate.model.navRequest = .archives }
+            }
+            CommandMenu("Profile") {
+                let model = delegate.model
+                let selected = model.selectedProfileId
+                let running = selected.map { model.running[$0] != nil } ?? false
+                Button("Launch") {
+                    let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
+                    Task { await model.launchSelected(themed: themed) }
+                }
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(selected == nil || running || !model.serverState.isRunning)
+                Button("Stop") { Task { await model.stopSelected() } }
+                    .keyboardShortcut(".", modifiers: .command)
+                    .disabled(!running)
+                Button("Run Setup Check") {
+                    if let id = selected { Task { await model.auditCoherence(profileId: id) } }
+                }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+                .disabled(selected == nil || !model.serverState.isRunning)
+                Button("Duplicate") {
+                    if let id = selected { Task { await model.duplicateProfile(id: id) } }
+                }
+                .keyboardShortcut("d", modifiers: .command)
+                .disabled(selected == nil || !model.serverState.isRunning)
+                Divider()
+                ForEach(Array(ProfileDetailTab.allCases.enumerated()), id: \.element) { index, tab in
+                    Button(tab.title) { model.profileTabRequest = tab }
+                        .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                        .disabled(selected == nil)
+                }
+                Divider()
+                // No ⌘⌫ here: a menu shortcut would steal "delete to line
+                // start" from every text field in the window.
+                Button("Delete…") {
+                    if let id = selected { model.deleteRequestProfileId = id }
+                }
+                .disabled(selected == nil)
+            }
+            CommandGroup(replacing: .help) {
+                Button("Hollow Help") { delegate.model.navRequest = .help }
+            }
+        }
+
+        Settings {
+            SettingsView(model: delegate.model)
         }
     }
 }

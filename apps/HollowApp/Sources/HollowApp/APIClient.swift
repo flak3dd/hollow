@@ -288,6 +288,22 @@ struct APIClient: Sendable {
         try await send(path: "/appearance", method: "PUT", body: try encoder.encode(skin))
     }
 
+    struct MCPTool: Decodable, Equatable, Sendable {
+        let name: String
+        let description: String
+    }
+
+    struct MCPToolCatalog: Decodable, Equatable, Sendable {
+        let count: Int
+        let tools: [MCPTool]
+    }
+
+    /// The MCP tool catalogue the server's `hollow-mcp` serves (`GET /mcp/tools`).
+    /// Older servers don't have this route; callers fall back to the built-in list.
+    func mcpTools() async throws -> MCPToolCatalog {
+        try await send(path: "/mcp/tools", method: "GET", body: Optional<Data>.none)
+    }
+
     /// Maps every live profile ID to its CDP debug port (`GET /running`).
     func listRunning() async throws -> [String: Int] {
         try await send(path: "/running", method: "GET", body: Optional<Data>.none)

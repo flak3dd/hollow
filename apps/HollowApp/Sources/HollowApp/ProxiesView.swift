@@ -81,6 +81,13 @@ struct ProxiesView: View {
         HStack(spacing: 0) {
             list
                 .frame(width: 268)
+                .dropDestination(for: URL.self) { urls, _ in
+                    let texts = urls.filter(\.isFileURL).compactMap { try? String(contentsOf: $0, encoding: .utf8) }
+                    guard !texts.isEmpty, model.serverState.isRunning else { return false }
+                    Task { await model.importProxyList(texts.joined(separator: "\n")) }
+                    return true
+                }
+                .help("Drop a proxy list (one per line) here to add them")
             Rectangle()
                 .fill(Palette.stroke)
                 .frame(width: 1)
@@ -241,7 +248,7 @@ struct ProxiesView: View {
                     Spacer(minLength: 0)
                 }
                 .padding(10)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Palette.accent.opacity(0.12)))
+                .background(RoundedRectangle(cornerRadius: 7).fill(Palette.accent.opacity(DesignTokens.Opacity.tint)))
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isSelected)
             }
@@ -311,7 +318,7 @@ struct ProxiesView: View {
             .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(isSelected ? Palette.accent.opacity(0.12) : Color.clear)
+                    .fill(isSelected ? Palette.accent.opacity(DesignTokens.Opacity.tint) : Color.clear)
             )
             .contentShape(Rectangle())
         }
@@ -506,7 +513,7 @@ struct ProxiesView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(tint.opacity(0.08))
+                    .fill(tint.opacity(DesignTokens.Opacity.wash))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(tint.opacity(0.35), lineWidth: 1)
@@ -527,7 +534,7 @@ struct ProxiesView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .background(
-            Capsule().fill(tint.opacity(0.12))
+            Capsule().fill(tint.opacity(DesignTokens.Opacity.tint))
         )
     }
 
@@ -613,7 +620,7 @@ struct ProxiesView: View {
             Card {
                 VStack(alignment: .leading, spacing: 9) {
                     FieldRow(label: "Name") {
-                        MonoField(placeholder: "Office egress", text: draft.name)
+                        MonoField(placeholder: "Office egress", text: draft.name, mono: false)
                             .accessibilityLabel("Proxy name")
                             .frame(maxWidth: 320)
                     }
