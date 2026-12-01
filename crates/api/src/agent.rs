@@ -2174,6 +2174,10 @@ fn preview_body_snippet(raw: &str, max_chars: usize) -> String {
 
 /// Where the agent's model configuration lives, inside the data root.
 const CONFIG_FILE: &str = "agent.json";
+/// Marks a model key in `agent.json` sealed under the master key.
+const SEALED_KEY_PREFIX: &str = "sealed:";
+/// Associated data binding a sealed value to this use.
+const SEALED_KEY_AAD: &str = "agent.json/api_key";
 
 /// Cap on how many named local endpoints a user may save.
 pub const MAX_LOCAL_ENDPOINTS: usize = 32;
@@ -2340,6 +2344,84 @@ impl AgentConfig {
         if let Ok(v) = std::env::var("HOLLOW_AGENT_API_KEY") {
             self.api_key = (!v.trim().is_empty()).then(|| v.trim().to_string());
         }
+    }
+
+    /// Opens sealed model keys after reading `agent.json`. Returns whether
+    /// any key was still plaintext (a file from before keys were sealed), so
+    /// the caller can rewrite it sealed. A key sealed under another master
+    /// key cannot be opened and is dropped with a warning: the endpoint then
+    /// reports `has_api_key: false` and the key must be re-entered.
+    fn open_keys(&mut self, secrets: &hollow_store::SecretBox) -> bool {
+        let mut plaintext = false;
+        let mut open = |k: &mut Option<String>| {
+            let Some(v) = k.as_deref() else { return };
+            if let Some(sealed) = v.strip_prefix(SEALED_KEY_PREFIX) {
+                match secrets.open(SEALED_KEY_AAD, sealed) {
+                    Ok(p) => *k = Some(p),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "agent.json model key does not open under this master key; re-enter it");
+                        *k = None;
+                    }
+                }
+            } else if !v.is_empty() {
+                plaintext = true;
+            }
+        };
+        open(&mut self.api_key);
+        for ep in &mut self.endpoints {
+            open(&mut ep.api_key);
+        }
+        plaintext
+    }
+
+    /// A copy with every model key sealed under the master key.
+    fn sealed(&self, secrets: &hollow_store::SecretBox) -> std::io::Result<Self> {
+        let mut out = self.clone();
+        let seal = |k: &mut Option<String>| -> std::io::Result<()> {
+            if let Some(v) = k.as_deref() {
+                if !v.is_empty() && !v.starts_with(SEALED_KEY_PREFIX) {
+                    let s = secrets
+                        .seal(SEALED_KEY_AAD, v)
+                        .map_err(|e| std::io::Error::other(e.to_string()))?;
+                    *k = Some(format!("{SEALED_KEY_PREFIX}{s}"));
+                }
+            }
+            Ok(())
+        };
+        seal(&mut out.api_key)?;
+        for ep in &mut out.endpoints {
+            seal(&mut ep.api_key)?;
+        }
+        Ok(out)
+    }
+
+    /// [`Self::load_file`] with model keys opened; plaintext files are
+    /// rewritten sealed on the spot (the one-time migration).
+    pub fn load_file_sealed(data_root: &Path, secrets: &hollow_store::SecretBox) -> Self {
+        let mut cfg = Self::load_file(data_root);
+        if cfg.open_keys(secrets) {
+            match cfg.save_sealed(data_root, secrets) {
+                Ok(()) => tracing::info!("sealed plaintext model keys in agent.json"),
+                Err(e) => tracing::warn!(error = %e, "could not seal agent.json model keys"),
+            }
+        }
+        cfg
+    }
+
+    /// [`Self::load`] with model keys opened (see [`Self::load_file_sealed`]).
+    pub fn load_sealed(data_root: &Path, secrets: &hollow_store::SecretBox) -> Self {
+        let mut cfg = Self::load_file_sealed(data_root, secrets);
+        cfg.apply_env_overrides();
+        cfg
+    }
+
+    /// Saves with every model key sealed under the master key.
+    pub fn save_sealed(
+        &self,
+        data_root: &Path,
+        secrets: &hollow_store::SecretBox,
+    ) -> std::io::Result<()> {
+        self.sealed(secrets)?.save(data_root)
     }
 
     pub fn save(&self, data_root: &Path) -> std::io::Result<()> {
@@ -3376,14 +3458,14 @@ impl AgentRunner {
 
     /// The provider configuration as it stands right now.
     pub fn config(&self) -> AgentConfigView {
-        AgentConfig::load(&self.data_root).view()
+        AgentConfig::load_sealed(&self.data_root, self.service.secret_box()).view()
     }
 
     /// Probes the active OpenAI-compatible endpoint with a short-lived minimal
     /// `/chat/completions` POST so operators can confirm reachability and JSON
     /// compliance before starting a task.
     pub async fn probe_config_health(&self) -> AgentConfigHealth {
-        let cfg = AgentConfig::load(&self.data_root);
+        let cfg = AgentConfig::load_sealed(&self.data_root, self.service.secret_box());
         let base_url = cfg.base_url.trim().trim_end_matches('/').to_string();
         let model = cfg.model.trim().to_string();
         if base_url.is_empty() || model.is_empty() {
@@ -3523,9 +3605,9 @@ impl AgentRunner {
 
     /// Replaces parts of the provider configuration and persists it.
     pub async fn set_config(&self, input: AgentConfigInput) -> Result<AgentConfigView, AgentError> {
-        let mut cfg = AgentConfig::load_file(&self.data_root);
+        let mut cfg = AgentConfig::load_file_sealed(&self.data_root, self.service.secret_box());
         input.apply_to(&mut cfg).map_err(AgentError::BadRequest)?;
-        cfg.save(&self.data_root)
+        cfg.save_sealed(&self.data_root, self.service.secret_box())
             .map_err(|e| AgentError::ConfigStore(e.to_string()))?;
         Ok(cfg.view())
     }
@@ -3554,7 +3636,7 @@ impl AgentRunner {
             .get_profile(&profile_id)
             .await
             .map_err(|_| AgentError::NoSuchProfile)?;
-        if !AgentConfig::load(&self.data_root).has_model() {
+        if !AgentConfig::load_sealed(&self.data_root, self.service.secret_box()).has_model() {
             return Err(AgentError::ModelNotConfigured);
         }
         // Two-phase budget gate: reserve a slot before any browser work, and
@@ -3603,7 +3685,7 @@ impl AgentRunner {
             .collect();
         let decider = LlmDecider::new(
             spec.task.clone(),
-            AgentConfig::load(&self.data_root),
+            AgentConfig::load_sealed(&self.data_root, self.service.secret_box()),
             spec.credentials.clone(),
         )
         .with_vault_and_claims(vault_records, spec.claim_schema.clone());
@@ -6070,5 +6152,44 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn model_keys_are_sealed_at_rest_and_plaintext_files_migrate() {
+        let d = std::env::temp_dir().join(format!("hollow-agent-seal-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join(CONFIG_FILE);
+        let k1 = hollow_store::SecretBox::new(&hollow_store::MasterKey::from_bytes([1u8; 32]));
+        let k2 = hollow_store::SecretBox::new(&hollow_store::MasterKey::from_bytes([2u8; 32]));
+
+        // A file from before sealing: plaintext keys, flat and per endpoint.
+        std::fs::write(
+            &path,
+            r#"{"base_url":"http://127.0.0.1:1/v1","model":"m","api_key":"sk-dummy-flat",
+                "endpoints":[{"id":"default","name":"Default","base_url":"http://127.0.0.1:1/v1","model":"m","api_key":"sk-dummy-flat"},
+                             {"id":"b","name":"B","base_url":"http://127.0.0.1:2/v1","model":"m2","api_key":"sk-dummy-b"}],
+                "active_endpoint_id":"default"}"#,
+        )
+        .unwrap();
+
+        let cfg = AgentConfig::load_file_sealed(&d, &k1);
+        assert_eq!(cfg.api_key.as_deref(), Some("sk-dummy-flat"));
+        assert_eq!(cfg.endpoints[1].api_key.as_deref(), Some("sk-dummy-b"));
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("sk-dummy"), "plaintext left on disk: {raw}");
+        assert!(raw.contains(SEALED_KEY_PREFIX));
+
+        // Reading again opens the sealed values and does not re-wrap them.
+        let again = AgentConfig::load_file_sealed(&d, &k1);
+        assert_eq!(again, cfg);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+
+        // Saving keeps them sealed; a different master key cannot open them.
+        again.save_sealed(&d, &k1).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("sk-dummy"));
+        let wrong = AgentConfig::load_file_sealed(&d, &k2);
+        assert_eq!(wrong.api_key, None);
+        assert!(!wrong.view().has_api_key);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

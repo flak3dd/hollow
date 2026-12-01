@@ -453,6 +453,12 @@ pub struct Service {
 }
 
 impl Service {
+    /// The master-key box, for crate code that seals its own files
+    /// (`agent.json` model keys).
+    pub(crate) fn secret_box(&self) -> &SecretBox {
+        &self.secrets
+    }
+
     pub fn new(conn: Connection, secrets: Arc<SecretBox>, appearance: Arc<Appearance>) -> Self {
         Self {
             conn: Mutex::new(conn),
