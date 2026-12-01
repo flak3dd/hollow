@@ -736,6 +736,44 @@ struct UIRenderTests {
         }
     }
 
+    @Test("Folders and tags show in the sidebar and All profiles")
+    func foldersAndTagsRender() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "hollow-folders-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(server: ServerController(dataRoot: root))
+        func demo(_ id: String, _ name: String, _ color: String, folder: String?, tags: [String]) -> Profile {
+            Profile(id: id, name: name, color: color,
+                    geometry: WindowGeometry(maxWidth: 1440, maxHeight: 900, minWidth: 1024, minHeight: 700),
+                    settings: .default, createdAt: "2026-11-30T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z",
+                    tags: tags, folder: folder)
+        }
+        model.seedPreviewState(profiles: [
+            demo("p-1", "Berlin Research", "#6370F4", folder: "Client A", tags: ["research", "de"]),
+            demo("p-2", "Berlin Checkout", "#22C55E", folder: "Client A", tags: ["checkout"]),
+            demo("p-3", "Tokyo Storefront", "#F59E0B", folder: "Client B", tags: ["research"]),
+            demo("p-4", "Scratch", "#94A3B8", folder: nil, tags: []),
+        ])
+        let sidebar = try capture(
+            Sidebar(model: model, nav: .constant(.allProfiles)).background(Palette.void).environment(\.colorScheme, .dark),
+            width: 280, height: 720
+        )
+        let sidebarText = try recognizedText(sidebar)
+        #expect(sidebarText.contains("Client A") && sidebarText.contains("Client B") && sidebarText.contains("Unfiled"),
+                "folder headers should show; saw: \(sidebarText)")
+        try saveIfRequested(sidebar, name: "sidebar-folders.png")
+
+        let table = try capture(
+            AllProfilesView(model: model, onOpen: { _ in }).background(Palette.void).environment(\.colorScheme, .dark),
+            width: 1180, height: 520
+        )
+        let tableText = try recognizedText(table)
+        #expect(tableText.contains("Folder") && tableText.contains("Tags"), "folder and tag columns should show; saw: \(tableText)")
+        try saveIfRequested(table, name: "all-profiles-folders.png")
+        await Task.yield()
+    }
+
     private func capture<Content: View>(
         _ content: Content,
         width: CGFloat,

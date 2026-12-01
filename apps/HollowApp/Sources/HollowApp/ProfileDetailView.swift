@@ -759,6 +759,18 @@ struct ProfileDetailView: View {
                             .frame(maxWidth: 280)
                             .accessibilityLabel("Profile name")
                     }
+                    FieldRow(label: "Folder") {
+                        MonoField(placeholder: "Unfiled", text: draft.folderText, mono: false)
+                            .frame(maxWidth: 280)
+                            .accessibilityLabel("Profile folder")
+                            .help("One level of folders to group profiles in the sidebar and All profiles. Leave blank for Unfiled.")
+                    }
+                    FieldRow(label: "Tags") {
+                        MonoField(placeholder: "client-a, warm-up", text: draft.tagsText, mono: false)
+                            .frame(maxWidth: 280)
+                            .accessibilityLabel("Profile tags, comma separated")
+                            .help("Comma-separated labels for filtering. Up to 20, 32 characters each.")
+                    }
                     FieldRow(label: "Colour") {
                         HStack(spacing: 8) {
                             ColorPicker(

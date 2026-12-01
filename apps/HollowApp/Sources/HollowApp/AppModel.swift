@@ -510,6 +510,37 @@ final class AppModel {
         banner = Banner(level: .success, text: "Set \(name) on \(changed) profile\(changed == 1 ? "" : "s").\(skippedNote)")
     }
 
+    /// Moves profiles into a folder (nil = unfiled). Works on running profiles
+    /// too: a folder changes nothing about the browser.
+    func moveProfiles(_ ids: Set<String>, toFolder folder: String?) async {
+        let target = folder.flatMap(ProfileOrganisation.cleanFolder)
+        var changed = 0
+        for id in orderedProfileIds(ids) {
+            guard let profile = profiles.first(where: { $0.id == id }), profile.folder != target else { continue }
+            var draft = ProfileDraft(profile: profile)
+            draft.folder = target
+            if await save(profileId: id, spec: draft.spec) { changed += 1 }
+        }
+        banner = Banner(level: .success, text: "Moved \(changed) profile\(changed == 1 ? "" : "s") to \(target ?? "Unfiled").")
+    }
+
+    /// Adds or removes one tag on several profiles.
+    func setTag(_ tag: String, on ids: Set<String>, present: Bool) async {
+        guard let clean = ProfileOrganisation.parseTags(tag).first else { return }
+        var changed = 0
+        for id in orderedProfileIds(ids) {
+            guard let profile = profiles.first(where: { $0.id == id }) else { continue }
+            let next = present
+                ? ProfileOrganisation.normalizeTags(profile.tags + [clean])
+                : profile.tags.filter { $0.lowercased() != clean.lowercased() }
+            guard next != profile.tags else { continue }
+            var draft = ProfileDraft(profile: profile)
+            draft.tags = next
+            if await save(profileId: id, spec: draft.spec) { changed += 1 }
+        }
+        banner = Banner(level: .success, text: "\(present ? "Tagged" : "Untagged") \(changed) profile\(changed == 1 ? "" : "s") \(present ? "with" : "from") \(clean).")
+    }
+
     /// Renames one profile.
     func renameProfile(id: String, to name: String) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1804,10 +1835,28 @@ struct ProfileDraft: Equatable {
     var proxyId: String?
     var identityId: String?
     var proxyRequired: Bool = false
+    /// What the tag and folder fields hold while typing; cleaned on save.
+    var tagsText = ""
+    var folderText = ""
+    var tags: [String] {
+        get { ProfileOrganisation.parseTags(tagsText) }
+        set { tagsText = newValue.joined(separator: ", ") }
+    }
+    var folder: String? {
+        get { ProfileOrganisation.cleanFolder(folderText) }
+        set { folderText = newValue ?? "" }
+    }
+    /// What the server last had, so tags/folder are only sent when changed.
+    private var savedTags: [String] = []
+    private var savedFolder: String?
 
     init() {}
 
     init(profile: Profile) {
+        tags = profile.tags
+        folder = profile.folder
+        savedTags = profile.tags
+        savedFolder = profile.folder
         id = profile.id
         name = profile.name
         color = profile.color
@@ -1837,7 +1886,7 @@ struct ProfileDraft: Equatable {
             minWidth: geometry.minWidth.flatMap { $0 > 0 ? $0 : nil },
             minHeight: geometry.minHeight.flatMap { $0 > 0 ? $0 : nil }
         )
-        return ProfileSpec(
+        var spec = ProfileSpec(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             color: color.isEmpty ? nil : color,
             geometry: sanitizedGeometry,
@@ -1846,6 +1895,12 @@ struct ProfileDraft: Equatable {
             identityId: identityId,
             proxyRequired: proxyId != nil ? true : proxyRequired
         )
+        if tags != savedTags { spec.tags = tags }
+        if folder != savedFolder {
+            spec.sendsFolder = true
+            spec.folder = folder
+        }
+        return spec
     }
 
     var isValid: Bool {

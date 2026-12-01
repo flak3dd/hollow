@@ -655,7 +655,7 @@ private struct BannerStrip: View {
 
 // MARK: - Sidebar
 
-private struct Sidebar: View {
+struct Sidebar: View {
     @Bindable var model: AppModel
     @Binding var nav: NavItem?
     var onRequestBatchDelete: () -> Void = {}
@@ -663,17 +663,78 @@ private struct Sidebar: View {
     @State private var profileQuery = ""
     @State private var renameId: String?
     @State private var renameText = ""
+    @State private var newFolderFor: Set<String>?
+    @State private var newFolderName = ""
+    @State private var newTagFor: Set<String>?
+    @State private var newTagName = ""
+    /// Collapsed sidebar folders, newline-separated (folder names may hold commas).
+    @AppStorage("hollow.sidebar.collapsedFolders") private var collapsedFoldersRaw = ""
     @FocusState private var sidebarFocused: Bool
 
-    private var filteredProfiles: [Profile] {
+    private var collapsedFolders: Set<String> {
+        Set(collapsedFoldersRaw.split(separator: "\n").map(String.init))
+    }
+
+    private func toggleFolder(_ folder: String) {
+        var set = collapsedFolders
+        if set.contains(folder) { set.remove(folder) } else { set.insert(folder) }
+        collapsedFoldersRaw = set.sorted().joined(separator: "\n")
+    }
+
+    private var matchingProfiles: [Profile] {
         let q = profileQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return model.profiles }
         return model.profiles.filter { profile in
             let state = model.running[profile.id] != nil ? "running live" : "stopped"
             let proxy = profile.proxyId != nil ? "proxy configured" : "no proxy configured"
-            return [profile.name, profileOsBadge(profile), state, proxy]
+            return ([profile.name, profileOsBadge(profile), state, proxy, profile.folder ?? ""] + profile.tags)
                 .contains { $0.localizedCaseInsensitiveContains(q) }
         }
+    }
+
+    /// Folder groups for the sidebar. A search shows every match, expanded.
+    private var profileGroups: [ProfileOrganisation.Group] {
+        ProfileOrganisation.grouped(matchingProfiles)
+    }
+
+    private func isCollapsed(_ group: ProfileOrganisation.Group) -> Bool {
+        guard let f = group.folder, profileQuery.isEmpty else { return false }
+        return collapsedFolders.contains(f)
+    }
+
+    /// Visible rows in on-screen order (keyboard and shift-click walk this).
+    private var filteredProfiles: [Profile] {
+        profileGroups.flatMap { isCollapsed($0) ? [] : $0.profiles }
+    }
+
+    private var matchingCount: Int { matchingProfiles.count }
+
+    @ViewBuilder
+    private func folderHeader(_ group: ProfileOrganisation.Group) -> some View {
+        let collapsed = isCollapsed(group)
+        Button {
+            if let f = group.folder { toggleFolder(f) }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: group.folder == nil ? "tray" : (collapsed ? "chevron.right" : "chevron.down"))
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 10)
+                Text(group.title)
+                    .font(Typo.small.weight(.semibold))
+                    .lineLimit(1)
+                Spacer()
+                Text("\(group.profiles.count)")
+                    .font(Typo.small)
+            }
+            .foregroundStyle(Palette.textFaint)
+            .padding(.horizontal, 8)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(group.folder == nil || !profileQuery.isEmpty)
+        .accessibilityLabel("\(group.title) folder, \(group.profiles.count) profiles\(collapsed ? ", collapsed" : "")")
     }
 
     var body: some View {
@@ -689,7 +750,7 @@ private struct Sidebar: View {
                     group(
                         model.hasCurrentWorkspaceData || model.profiles.isEmpty ? "Profiles" : "Profiles (cached)",
                         trailing: model.hasCurrentWorkspaceData
-                            ? "\(filteredProfiles.count)\(profileQuery.isEmpty ? "" : "/\(model.profiles.count)")"
+                            ? "\(matchingCount)\(profileQuery.isEmpty ? "" : "/\(model.profiles.count)")"
                             : "—",
                         headerActionTitle: "+ New",
                         headerAction: model.serverState.isRunning ? { model.requestCreateProfile() } : nil
@@ -699,8 +760,15 @@ private struct Sidebar: View {
                             .accessibilityLabel("Filter profiles")
 
                         LazyVStack(alignment: .leading, spacing: 3) {
-                            ForEach(filteredProfiles) { profile in
-                                profileRow(profile)
+                            let groups = profileGroups
+                            let showHeaders = groups.contains { $0.folder != nil }
+                            ForEach(groups) { group in
+                                if showHeaders { folderHeader(group) }
+                                if !isCollapsed(group) {
+                                    ForEach(group.profiles) { profile in
+                                        profileRow(profile)
+                                    }
+                                }
                             }
                         }
                         if model.profiles.isEmpty {
@@ -718,7 +786,7 @@ private struct Sidebar: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                        } else if filteredProfiles.isEmpty {
+                        } else if matchingProfiles.isEmpty {
                             Text("No profiles match your search")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textFaint)
@@ -766,6 +834,49 @@ private struct Sidebar: View {
                 renameId = nil
             }
             Button("Cancel", role: .cancel) { renameId = nil }
+        }
+        .alert("New folder", isPresented: Binding(get: { newFolderFor != nil }, set: { if !$0 { newFolderFor = nil } })) {
+            TextField("Folder name", text: $newFolderName)
+            Button("Move") {
+                if let ids = newFolderFor { let name = newFolderName; Task { await model.moveProfiles(ids, toFolder: name) } }
+                newFolderFor = nil
+            }
+            Button("Cancel", role: .cancel) { newFolderFor = nil }
+        }
+        .alert("New tag", isPresented: Binding(get: { newTagFor != nil }, set: { if !$0 { newTagFor = nil } })) {
+            TextField("Tag", text: $newTagName)
+            Button("Add") {
+                if let ids = newTagFor { let name = newTagName; Task { await model.setTag(name, on: ids, present: true) } }
+                newTagFor = nil
+            }
+            Button("Cancel", role: .cancel) { newTagFor = nil }
+        }
+    }
+
+    /// "Move to Folder" and "Tags" menus shared by the row and batch menus.
+    @ViewBuilder
+    private func organiseMenus(_ ids: Set<String>) -> some View {
+        Menu("Move to Folder") {
+            Button("Unfiled") { Task { await model.moveProfiles(ids, toFolder: nil) } }
+            let folders = ProfileOrganisation.folders(in: model.profiles)
+            if !folders.isEmpty { Divider() }
+            ForEach(folders, id: \.self) { f in
+                Button(f) { Task { await model.moveProfiles(ids, toFolder: f) } }
+            }
+            Divider()
+            Button("New Folder…") { newFolderName = ""; newFolderFor = ids }
+        }
+        Menu("Tags") {
+            ForEach(ProfileOrganisation.tags(in: model.profiles), id: \.tag) { t in
+                let allHave = ids.allSatisfy { id in
+                    model.profiles.first { $0.id == id }?.tags.contains { $0.lowercased() == t.tag.lowercased() } ?? false
+                }
+                Button(allHave ? "Remove \(t.tag)" : "Add \(t.tag)") {
+                    Task { await model.setTag(t.tag, on: ids, present: !allHave) }
+                }
+            }
+            Divider()
+            Button("New Tag…") { newTagName = ""; newTagFor = ids }
         }
     }
 
@@ -935,6 +1046,7 @@ private struct Sidebar: View {
                 }
             }
             .disabled(isRunning)
+            organiseMenus([profile.id])
             Button("Run Setup Check") {
                 nav = .profile(profile.id)
                 model.profileTabRequest = .fingerprint
@@ -1034,6 +1146,7 @@ private struct Sidebar: View {
                             Button(proxy.name) { Task { await model.assignProxy(proxy.id, to: ids) } }
                         }
                     }
+                    organiseMenus(ids)
                     Button("Run Setup Check") { Task { await model.auditProfiles(ids: ids) } }
                     Button("Apply All Fixes") { Task { await model.fixProfiles(ids: ids) } }
                     Button("Export Archives") { Task { await model.exportArchives(ids: ids) } }
