@@ -847,6 +847,46 @@ pub fn resolve_credential_handles(
     Ok((out, used))
 }
 
+/// Network quiet this long counts as idle after a navigation.
+const NAV_IDLE_QUIET: Duration = Duration::from_millis(500);
+/// Cap on the network-idle wait; long-polling pages never go idle.
+const NAV_IDLE_CAP: Duration = Duration::from_secs(5);
+/// Cap on waiting for client-rendered text to stop changing.
+const NAV_TEXT_CAP: Duration = Duration::from_secs(4);
+
+/// Waits, briefly and with hard caps, for a just-loaded page to settle:
+/// network idle, then body text that is present and stable across two
+/// polls. Returns whether the page rendered any text at all.
+async fn settle_after_navigation(client: &CdpClient) -> bool {
+    let _ = client
+        .wait_until(
+            &hollow_cdp::WaitFor::NetworkIdle {
+                quiet_for: NAV_IDLE_QUIET,
+            },
+            NAV_IDLE_CAP,
+        )
+        .await;
+    let text_len = "(() => { if (!document.body) return 0; const t = (document.body.innerText || '').trim(); if (t.includes('Content is loading')) return 1; return t.length; })()";
+    let started = std::time::Instant::now();
+    let mut prev = usize::MAX;
+    loop {
+        let len = client
+            .extract_text(text_len)
+            .await
+            .ok()
+            .and_then(|e| e.value.as_u64())
+            .unwrap_or(0) as usize;
+        if len > 1 && len == prev {
+            return true;
+        }
+        if started.elapsed() >= NAV_TEXT_CAP {
+            return len > 1;
+        }
+        prev = len;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 /// How long the agent keeps trying to attach to a just-launched browser. A
 /// freshly branded engine copy can take well over 20 s to open its DevTools
 /// port on first run.
@@ -1785,46 +1825,16 @@ impl PageDriver for CdpClient {
                 }
             };
             if url.starts_with("http://") || url.starts_with("https://") {
-                // Allow client-rendered SPAs (such as AmIUnique's fingerprint
-                // view) to finish hydrating their DOM text before `observe()`
-                // takes the snapshot.
-                let hydration_expr = "(() => { if (document.readyState !== 'complete' || !document.body) return 0; const t = (document.body.innerText || '').trim(); if (t.includes('Content is loading')) return 1; return t.length; })()";
-                tokio::time::sleep(Duration::from_millis(2000)).await;
-                let mut prev_len: usize = 0;
-                let mut stable_ticks: u8 = 0;
-                for _ in 0..15 {
-                    let len = self
-                        .extract_text(hydration_expr)
-                        .await
-                        .ok()
-                        .and_then(|e| e.value.as_u64())
-                        .unwrap_or(0) as usize;
-                    if len >= 2000 || (len >= 200 && len == prev_len && stable_ticks >= 1) {
-                        break;
-                    }
-                    if len > 1 && len == prev_len {
-                        stable_ticks += 1;
-                    } else {
-                        stable_ticks = 0;
-                    }
-                    prev_len = len;
-                    tokio::time::sleep(Duration::from_millis(600)).await;
-                }
-                if already_there && prev_len <= 1 {
+                // `navigate` has already waited for `load`. Give client-
+                // rendered pages a short, capped settle: network idle, then
+                // body text that has stopped changing. Fast pages pay almost
+                // nothing; the old fixed 2 s sleep plus polling cost up to 11 s
+                // on every navigation.
+                let settled = settle_after_navigation(self).await;
+                if already_there && !settled {
+                    // Opened at launch but never rendered: one real reload.
                     let _ = self.navigate(url, Duration::from_secs(30)).await;
-                    tokio::time::sleep(Duration::from_millis(2000)).await;
-                    for _ in 0..10 {
-                        let len = self
-                            .extract_text(hydration_expr)
-                            .await
-                            .ok()
-                            .and_then(|e| e.value.as_u64())
-                            .unwrap_or(0) as usize;
-                        if len >= 200 {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(600)).await;
-                    }
+                    let _ = settle_after_navigation(self).await;
                 }
             }
             Ok(landed)
@@ -1944,9 +1954,18 @@ impl LlmDecider {
         if let Some(key) = &self.config.api_key {
             req = req.bearer_auth(key);
         }
-        req.send()
-            .await
-            .map_err(|e| format!("the model call failed: {e}"))
+        req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                format!(
+                    "the model did not answer within {} s; it may be overloaded or too slow for this task. Try again, or pick a faster model",
+                    LLM_TIMEOUT.as_secs()
+                )
+            } else if e.is_connect() {
+                format!("could not reach the model endpoint {url}: {e}")
+            } else {
+                format!("the model call failed: {e}")
+            }
+        })
     }
 }
 
@@ -2100,11 +2119,35 @@ impl LlmDecider {
                 .unwrap_or("no detail given");
             return Err(format!("the model provider answered {status}: {detail}"));
         }
-        body.pointer("/choices/0/message/content")
-            .and_then(|c| c.as_str())
-            .map(str::to_string)
-            .ok_or_else(|| "the model's reply had no message content".into())
+        reply_text(&body).ok_or_else(|| "the model's reply had no message content".into())
     }
+}
+
+/// The decision text of a chat-completions reply. Plain `content` wins; a
+/// model that answers with a tool call (`tool_calls`, or the legacy
+/// `function_call`) instead has the call turned into the same JSON action
+/// the prompt asks for: `{"action": <name>, ...arguments}`.
+fn reply_text(body: &serde_json::Value) -> Option<String> {
+    let msg = body.pointer("/choices/0/message")?;
+    if let Some(c) = msg.get("content").and_then(|c| c.as_str()) {
+        if !c.trim().is_empty() {
+            return Some(c.to_string());
+        }
+    }
+    let call = msg
+        .pointer("/tool_calls/0/function")
+        .or_else(|| msg.get("function_call"))?;
+    let name = call.get("name").and_then(|n| n.as_str()).unwrap_or("");
+    let mut args = match call.get("arguments") {
+        Some(serde_json::Value::String(raw)) => serde_json::from_str(raw).ok()?,
+        Some(v @ serde_json::Value::Object(_)) => v.clone(),
+        _ => serde_json::json!({}),
+    };
+    let obj = args.as_object_mut()?;
+    if !obj.contains_key("action") && !name.is_empty() {
+        obj.insert("action".into(), serde_json::Value::String(name.to_string()));
+    }
+    Some(args.to_string())
 }
 
 /// Bounds and single-lines a raw response body or snippet so error payloads
@@ -4070,6 +4113,14 @@ async fn drive_to_completion<D: Decider>(
     shared: &TaskShared,
 ) -> Terminal {
     let max_steps = spec.max_steps.unwrap_or(DEFAULT_MAX_STEPS);
+    // The starting url is step 0 and counts against the budget, so a task
+    // records at most `max_steps` steps in all. The model still always gets
+    // at least one decision.
+    let last_index = if spec.url.is_some() {
+        max_steps.saturating_sub(1).max(1)
+    } else {
+        max_steps
+    };
 
     if let Some(url) = &spec.url {
         if shared.is_cancelled() {
@@ -4104,7 +4155,7 @@ async fn drive_to_completion<D: Decider>(
                 .await;
             return Terminal::Cancelled;
         }
-        if index > max_steps {
+        if index > last_index {
             let reason =
                 format!("the step budget of {max_steps} was exhausted before the task completed");
             shared.finish(TaskState::Failed, Some(reason)).await;
@@ -4217,7 +4268,7 @@ async fn drive_to_completion<D: Decider>(
                                 outcome: fail_msg.clone(),
                             })
                             .await;
-                        if index >= max_steps {
+                        if index >= last_index {
                             shared.finish(TaskState::Failed, Some(fail_msg)).await;
                             return Terminal::Failed(String::new());
                         }
@@ -5130,6 +5181,45 @@ mod tests {
             "a confused model must terminate on its own"
         );
         assert_eq!(actions.len(), 2);
+    }
+
+    #[test]
+    fn a_tool_call_reply_becomes_a_decision() {
+        let tool = serde_json::json!({"choices":[{"message":{"content":null,"tool_calls":[{"type":"function","function":{"name":"click","arguments":"{\"reference\":\"e2\"}"}}]}}]});
+        let d = parse_decision(&reply_text(&tool).unwrap()).unwrap();
+        assert_eq!(d.kind(), "click");
+        let legacy = serde_json::json!({"choices":[{"message":{"content":"","function_call":{"name":"done","arguments":"{\"result\":\"ok\"}"}}}]});
+        assert_eq!(
+            parse_decision(&reply_text(&legacy).unwrap())
+                .unwrap()
+                .kind(),
+            "done"
+        );
+        let plain = serde_json::json!({"choices":[{"message":{"content":"{\"action\":\"fail\",\"reason\":\"x\"}"}}]});
+        assert_eq!(
+            parse_decision(&reply_text(&plain).unwrap()).unwrap().kind(),
+            "fail"
+        );
+        assert!(reply_text(&serde_json::json!({"choices":[{"message":{}}]})).is_none());
+    }
+
+    #[tokio::test]
+    async fn the_starting_url_counts_against_the_step_budget() {
+        let spec = TaskSpec {
+            task: "t".into(),
+            url: Some("https://start.test".into()),
+            max_steps: Some(3),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+        let click = || Decision::Click {
+            reference: "e1".into(),
+            thought: None,
+        };
+        let (view, _) = run(vec![click(), click(), click(), click()], spec).await;
+        assert_eq!(view.state, TaskState::Failed);
+        assert_eq!(view.steps.len(), 3, "max_steps 3 = start url + 2 decisions");
     }
 
     #[tokio::test]

@@ -132,7 +132,11 @@ fn management_screens_keep_secrets_write_only() {
             .into_iter()
             .find(|t| attr(t, "id") == Some(field))
             .unwrap_or_else(|| panic!("{field} missing"));
-        assert_eq!(attr(tag, "type"), Some("password"), "{field} must be masked");
+        assert_eq!(
+            attr(tag, "type"),
+            Some("password"),
+            "{field} must be masked"
+        );
     }
     let render = &PANEL[PANEL.find("function renderVault(").unwrap()..];
     let render = &render[..render.find("\n}\n").unwrap()];
