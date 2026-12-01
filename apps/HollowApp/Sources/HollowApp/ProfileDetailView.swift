@@ -190,25 +190,19 @@ struct ProfileDetailView: View {
                     badgeTint: Palette.textDim
                 )
             case .fingerprint:
-                let fpBadge: String?
-                let fpTint: Color
-                if let fpReport, fpReport.verified {
-                    if fpReport.isCoherent {
-                        fpBadge = "OK"
-                        fpTint = Palette.live
-                    } else {
-                        fpBadge = "!\(fpReport.findings.count)"
-                        fpTint = fpReport.fatalCount > 0 ? Palette.failed : Palette.starting
-                    }
-                } else {
-                    fpBadge = nil
-                    fpTint = Palette.textDim
+                let summary = ChecksSummary(coherence: model.coherenceReports[profileId], fingerprint: fpReport)
+                let badge = summary.badge
+                let fpTint: Color = switch badge?.tone {
+                case .good: Palette.live
+                case .warning: Palette.starting
+                case .bad: Palette.failed
+                case .neutral, nil: Palette.textDim
                 }
                 return SubnavTabItem(
                     tab: item,
                     title: item.title,
                     icon: item.icon,
-                    badge: fpBadge,
+                    badge: badge?.text,
                     badgeTint: fpTint
                 )
             }
@@ -227,8 +221,10 @@ struct ProfileDetailView: View {
             guard let count = item.badge else { return item.title }
             return "Cookies, \(count)"
         case .fingerprint:
-            guard let report = model.fingerprints[profileId], report.verified else { return item.title }
-            return report.isCoherent ? "Checks, fingerprint verified and coherent" : "Checks, \(report.findings.count) fingerprint findings"
+            return ChecksSummary(
+                coherence: model.coherenceReports[profileId],
+                fingerprint: model.fingerprints[profileId]
+            ).accessibilityLabel
         }
     }
 
@@ -436,19 +432,16 @@ struct ProfileDetailView: View {
         case .veto: Palette.failed
         case nil: Palette.textDim
         }
-        let title = coherence?.band.label ?? "Not checked yet"
-        var details: [String] = []
-        if let coherence {
-            details.append(String(format: "%.0f / 100", coherence.score))
-            let fixable = coherence.autoFixableCount
-            details.append(fixable > 0 ? "\(fixable) can be fixed automatically" : "Nothing to fix automatically")
-        } else {
-            details.append("Checks look for setup problems, such as a time zone that doesn't match the proxy, before you launch.")
+        let summary = ChecksSummary(coherence: coherence, fingerprint: fingerprint)
+        let title = summary.setupTitle
+        var details: [String] = [summary.setupDetail]
+        if let coherence, coherence.autoFixableCount > 0 {
+            details.append("\(coherence.autoFixableCount) can be fixed automatically")
         }
-        if let fingerprint, fingerprint.verified {
-            details.append(fingerprint.isCoherent
-                ? "Live fingerprint coherent"
-                : "Live fingerprint: \(fingerprint.findings.count) findings")
+        let liveTint: Color = switch summary.live {
+        case .notRun: Palette.textDim
+        case .coherent: Palette.live
+        case let .findings(_, fatal): fatal ? Palette.failed : Palette.starting
         }
         let findings = (coherence?.auditFindings ?? []).sorted {
             Self.severityRank($0.severity) < Self.severityRank($1.severity)
@@ -513,6 +506,19 @@ struct ProfileDetailView: View {
                         .buttonStyle(SlabButtonStyle(compact: true))
                         .help("Open the Checks tab for every finding")
                 }
+                Rectangle().fill(Palette.stroke).frame(height: 1)
+                HStack(spacing: 8) {
+                    StatusDot(color: liveTint, size: 7)
+                        .accessibilityHidden(true)
+                    Text(summary.liveTitle)
+                        .font(Typo.body.weight(.medium))
+                        .foregroundStyle(Palette.text)
+                    Text(summary.liveDetail)
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(2)
+                }
+                .accessibilityElement(children: .combine)
                 if !top.isEmpty {
                     Rectangle().fill(Palette.stroke).frame(height: 1)
                     VStack(alignment: .leading, spacing: 8) {
