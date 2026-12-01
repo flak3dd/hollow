@@ -76,6 +76,9 @@ final class AppModel {
     /// The single finding being fixed, per profile, while `fixingCoherence` holds it.
     private(set) var fixingCoherenceFinding: [String: String] = [:]
     private(set) var lastCoherenceFixes: [String: CoherenceFixResult] = [:]
+    /// The saved settings from just before the last fix, per profile, so the
+    /// fix can be undone.
+    private(set) var fixUndo: [String: ProfileSpec] = [:]
     private(set) var purgingWafTokens: Set<String> = []
     private(set) var proxyTestReports: [String: ProxyTestReport] = [:]
     /// Launches in flight, per profile, for staged progress in the UI.
@@ -973,6 +976,7 @@ final class AppModel {
     func fixCoherence(profileId: String, finding: CoherenceAuditFinding? = nil) async -> CoherenceFixResult? {
         guard let api = server.api else { return nil }
         guard !fixingCoherence.contains(profileId) else { return nil }
+        let before = profiles.first(where: { $0.id == profileId }).map { ProfileDraft(profile: $0).spec }
         fixingCoherence.insert(profileId)
         fixingCoherenceFinding[profileId] = finding?.id
         defer {
@@ -988,25 +992,47 @@ final class AppModel {
             lastCoherenceFixes[profileId] = result
             let count = result.appliedFixes.count
             let restartHint = running[profileId] != nil ? " Restart the browser to apply launch settings." : ""
+            let scores = "score \(CheckWording.score(result.beforeScore)) → \(CheckWording.score(result.afterScore))"
+            let undo: Banner.Action?
+            if count > 0 || finding != nil, let before {
+                fixUndo[profileId] = before
+                undo = Banner.Action(title: "Undo", id: "undoFix:\(profileId)")
+            } else {
+                undo = nil
+            }
             if let finding {
                 banner = Banner(
                     level: .success,
-                    text: "Fixed “\(finding.title)”: score \(String(format: "%.1f", result.beforeScore)) → \(String(format: "%.1f", result.afterScore)).\(restartHint)"
+                    text: "Fixed “\(finding.title)”: \(scores).\(restartHint)",
+                    action: undo
                 )
                 return result
             }
             banner = Banner(
                 level: .success,
                 text: count == 0
-                    ? "No auto-fixable browser config changes needed (\(String(format: "%.1f", result.afterScore))/100)."
-                    : "Quick Fix applied \(count) update(s): score \(String(format: "%.1f", result.beforeScore)) → \(String(format: "%.1f", result.afterScore)).\(restartHint)"
+                    ? "Nothing needed fixing (score \(CheckWording.score(result.afterScore)))."
+                    : "Fixed \(count) setting\(count == 1 ? "" : "s"): \(scores).\(restartHint)",
+                action: undo
             )
             return result
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            banner = Banner(level: .failure, text: "Could not apply Quick Fix: \(message)")
+            banner = Banner(level: .failure, text: "Couldn't apply the fix: \(message)")
             return nil
         }
+    }
+
+    /// Restores the settings saved just before the last fix.
+    @discardableResult
+    func undoFix(profileId: String) async -> Bool {
+        guard let spec = fixUndo[profileId] else { return false }
+        guard await save(profileId: profileId, spec: spec) else { return false }
+        fixUndo.removeValue(forKey: profileId)
+        lastCoherenceFixes.removeValue(forKey: profileId)
+        banner = Banner(level: .info, text: "Undid the fix. Settings are back to how they were.")
+        await auditCoherence(profileId: profileId)
+        return true
     }
 
     /// Selectively purges stale WAF clearance tokens while preserving site login cookies.
@@ -1534,6 +1560,10 @@ final class AppModel {
             selectedProfileId = profileId
             let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
             Task { await launchSelected(themed: themed) }
+            return nil
+        case let id where id.hasPrefix("undoFix:"):
+            let profileId = String(id.dropFirst("undoFix:".count))
+            Task { await undoFix(profileId: profileId) }
             return nil
         case "openProxies":
             return .proxies

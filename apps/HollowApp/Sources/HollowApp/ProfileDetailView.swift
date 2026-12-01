@@ -47,6 +47,7 @@ struct ProfileDetailView: View {
     @State private var draft: ProfileDraft?
     @State private var showingDeleteConfirm = false
     @State private var showingDiscardConfirm = false
+    @State private var showingFixAllPreview = false
     @State private var showIdentifiers = false
     @State private var tab: ProfileDetailTab
 
@@ -361,13 +362,7 @@ struct ProfileDetailView: View {
                             lastCoherenceFix: model.lastCoherenceFixes[profileId],
                             isPurgingWaf: model.purgingWafTokens.contains(profileId),
                             onAuditCoherence: { Task { await model.auditCoherence(profileId: profileId) } },
-                            onFixCoherence: {
-                                Task {
-                                    if let fixed = await model.fixCoherence(profileId: profileId) {
-                                        draft.wrappedValue = ProfileDraft(profile: fixed.profile)
-                                    }
-                                }
-                            },
+                            onFixCoherence: { showingFixAllPreview = true },
                             onFixFinding: { finding in
                                 Task {
                                     if let fixed = await model.fixCoherence(profileId: profileId, finding: finding) {
@@ -399,6 +394,22 @@ struct ProfileDetailView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This removes the profile and its settings. Its browser and proxy endpoint are stopped first — a delete that could not stop them is refused rather than leaving them running.")
+        }
+        .confirmationDialog(
+            "Apply \(fixAllFindings.count) fix\(fixAllFindings.count == 1 ? "" : "es")?",
+            isPresented: $showingFixAllPreview,
+            titleVisibility: .visible
+        ) {
+            Button("Apply fixes") {
+                Task {
+                    if let fixed = await model.fixCoherence(profileId: profileId) {
+                        self.draft = ProfileDraft(profile: fixed.profile)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(fixAllPreviewText)
         }
         .confirmationDialog(
             "Discard unsaved changes?",
@@ -485,11 +496,7 @@ struct ProfileDetailView: View {
                     Spacer(minLength: 12)
                     if let coherence, coherence.autoFixableCount > 0 {
                         Button {
-                            Task {
-                                if let fixed = await model.fixCoherence(profileId: profileId) {
-                                    draft = ProfileDraft(profile: fixed.profile)
-                                }
-                            }
+                            showingFixAllPreview = true
                         } label: {
                             Label(isFixing && fixingFindingId == nil ? "Fixing…" : "Fix \(coherence.autoFixableCount)", systemImage: "wand.and.stars")
                         }
@@ -578,6 +585,19 @@ struct ProfileDetailView: View {
             .overlay(shape.strokeBorder(coherence == nil ? Palette.stroke : tint.opacity(0.4), lineWidth: 1))
             .clipShape(shape)
         }
+    }
+
+    private var fixAllFindings: [CoherenceAuditFinding] {
+        (model.coherenceReports[profileId]?.auditFindings ?? []).filter(\.autoFixable)
+    }
+
+    /// What "Fix all" is about to change, shown before it runs.
+    private var fixAllPreviewText: String {
+        let lines = fixAllFindings.map { finding in
+            "• \(finding.title)" + (finding.fixAction.map { ": \($0)" } ?? "")
+        }
+        return (lines + ["", "This changes the profile's saved settings. You can undo it from the message that follows."])
+            .joined(separator: "\n")
     }
 
     /// Why fixes can't run right now, or nil when they can. Fixing replaces the
