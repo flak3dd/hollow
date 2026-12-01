@@ -242,6 +242,8 @@ struct UIRenderTests {
             ("screen-profile-overview.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .overview)), 1080, 760),
             ("screen-profile-fingerprint.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .fingerprint)), 1080, 760),
             ("screen-profile-agent.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .agent)), 1080, 760),
+            ("screen-profile-panel-route.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .overview, initialPanel: .route)), 1280, 800),
+            ("screen-profile-panel-device.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .overview, initialPanel: .device)), 1280, 800),
             // A temp home, so the render never reads (or could write) the real
             // Claude Desktop / Cursor configs.
             ("screen-agents-hub.png", AnyView(AgentsView(
@@ -259,6 +261,36 @@ struct UIRenderTests {
         for (name, view, w, h) in shots {
             let image = try capture(view.background(Palette.void).environment(\.colorScheme, .dark), width: w, height: h)
             #expect(try sampledColorCount(image) > 40, "\(name) should draw real UI")
+            try saveIfRequested(image, name: name)
+            await Task.yield()
+        }
+    }
+
+    @Test("The Health panel renders the score a real setup check produced")
+    func healthPanelRendersRealScore() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "hollow-health-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(server: ServerController(dataRoot: root))
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let profile = Profile(id: "prof-health", name: "Berlin Research", color: "#6370F4",
+                              geometry: WindowGeometry(maxWidth: 1440, maxHeight: 900, minWidth: 1024, minHeight: 700),
+                              settings: .default, createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z")
+        for (name, json, expected) in [
+            ("screen-profile-panel-health-before.png", RealCoherenceFixtures.before, "49"),
+            ("screen-profile-panel-health.png", RealCoherenceFixtures.after, "78"),
+        ] {
+            let report = try decoder.decode(CoherenceReport.self, from: Data(json.utf8))
+            model.seedPreviewState(profiles: [profile], coherenceReports: [profile.id: report], simulateRunningServer: true)
+            let image = try capture(
+                ProfileDetailView(model: model, profileId: profile.id, initialTab: .overview, initialPanel: .health)
+                    .background(Palette.void).environment(\.colorScheme, .dark),
+                width: 1280, height: 800
+            )
+            let text = try recognizedText(image)
+            #expect(text.contains(expected) && text.contains("/ 100"), "Health should show the real score \(expected); saw: \(text)")
             try saveIfRequested(image, name: name)
             await Task.yield()
         }
