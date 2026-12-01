@@ -4584,6 +4584,10 @@ async fn wait_at_human_gate(
     }
 }
 
+/// How many times a failed completion proof lets the model try `done` again
+/// before the task is ended for review. The first failure is not a retry.
+const MAX_DONE_PROOF_RETRIES: u32 = 2;
+
 async fn drive_to_completion<D: Decider>(
     driver: &impl PageDriver,
     decider: &mut D,
@@ -4616,6 +4620,10 @@ async fn drive_to_completion<D: Decider>(
     }
 
     let mut index: u32 = 1;
+    // `done` attempts that failed their completion proofs. A model that keeps
+    // repeating the same `done` is not going to satisfy the proof, so the
+    // task ends instead of burning the rest of the step budget.
+    let mut failed_done_attempts: u32 = 0;
     loop {
         if shared.is_cancelled() {
             shared
@@ -4830,6 +4838,18 @@ async fn drive_to_completion<D: Decider>(
                                     .with_elapsed(elapsed_ms),
                             )
                             .await;
+                        failed_done_attempts += 1;
+                        if failed_done_attempts > MAX_DONE_PROOF_RETRIES {
+                            shared
+                                .finish(
+                                    TaskState::Failed,
+                                    Some(format!(
+                                        "{fail_msg} (gave up after {failed_done_attempts} attempts to finish; needs review)"
+                                    )),
+                                )
+                                .await;
+                            return Terminal::Failed(String::new());
+                        }
                         if index >= max_steps {
                             shared.finish(TaskState::Failed, Some(fail_msg)).await;
                             return Terminal::Failed(String::new());
@@ -6005,6 +6025,38 @@ mod tests {
         ] {
             assert!(parse_decision(raw).is_ok(), "failed to parse {raw}");
         }
+    }
+
+    /// Regression (stress S01): a `done` that keeps failing its proof used to
+    /// be retried until the step budget ran out (17 identical dones).
+    #[tokio::test]
+    async fn repeated_done_after_a_failed_proof_ends_the_task_instead_of_looping() {
+        let spec = TaskSpec {
+            task: "return valid json".into(),
+            max_steps: Some(24),
+            proofs: vec![crate::proofs::ProofSpec::ResultJson {
+                required_keys: vec!["status".into()],
+            }],
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+
+        let never_valid = || Decision::Done {
+            result: "still not json".into(),
+        };
+        let (view, _) = run(
+            (0..20).map(|_| never_valid()).collect::<Vec<_>>(),
+            spec,
+        )
+        .await;
+
+        assert_eq!(view.state, TaskState::Failed);
+        // One attempt plus MAX_DONE_PROOF_RETRIES retries, not the whole budget.
+        assert_eq!(view.steps.len(), (MAX_DONE_PROOF_RETRIES + 1) as usize);
+        let err = view.error.as_deref().unwrap_or_default();
+        assert!(err.contains("completion proof failed"), "{err}");
+        assert!(err.contains("needs review"), "{err}");
     }
 
     #[tokio::test]
