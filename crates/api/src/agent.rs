@@ -1099,8 +1099,11 @@ impl CdpTaskDriver {
         service: Arc<Service>,
         realism: hollow_cdp::InputRealism,
         navigation_policy: Option<crate::vault::NavigationPolicy>,
+        attach_timeout: Duration,
     ) -> Result<Self, hollow_cdp::CdpError> {
-        let target = hollow_cdp::attach_first_page(port, Duration::from_secs(20)).await?;
+        // The launcher picks the timeout: a freshly branded profile needs far
+        // longer than 20s on first launch while macOS verifies its signature.
+        let target = hollow_cdp::attach_first_page(port, attach_timeout).await?;
         let client = CdpClient::connect(&target.ws_url).await?;
         if let Err(e) = client.setup().await {
             client.close().await;
@@ -4463,12 +4466,14 @@ async fn run_task<D: Decider + Send>(
     };
 
     let realism = spec.resolved_input_realism().to_cdp(shared.profile_id);
+    let attach_timeout = ctx.launcher.attach_timeout(&shared.profile_id).await;
     let driver = match CdpTaskDriver::connect(
         port,
         shared.profile_id,
         ctx.service.clone(),
         realism,
         spec.navigation_policy.clone(),
+        attach_timeout,
     )
     .await
     {
@@ -5782,6 +5787,47 @@ mod tests {
         let terminal = drive_to_completion(&page, &mut decider, &spec, &shared, None).await;
         assert!(matches!(terminal, Terminal::Cancelled));
         assert_eq!(shared.view().await.state, TaskState::Cancelled);
+    }
+
+    // ---- attach timeout ----
+
+    /// Regression: `CdpTaskDriver::connect` used to ignore the launcher's
+    /// attach timeout and always wait 20s, so freshly branded profiles (90s)
+    /// failed at zero steps. The caller's timeout must be the one honoured.
+    #[tokio::test]
+    async fn connect_honours_the_attach_timeout_it_is_given() {
+        let secrets = Arc::new(hollow_store::SecretBox::new(
+            &hollow_store::MasterKey::from_bytes([7u8; 32]),
+        ));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        let appearance = Arc::new(crate::appearance::Appearance::transient());
+        let service = Arc::new(Service::new(conn, secrets, appearance));
+        // A port nothing listens on: bind, note it, release it.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let started = std::time::Instant::now();
+        let res = CdpTaskDriver::connect(
+            port,
+            ProfileId::new(),
+            service,
+            hollow_cdp::InputRealism::Instant,
+            None,
+            Duration::from_millis(1200),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert!(res.is_err(), "nothing is listening, so attach must fail");
+        assert!(
+            elapsed >= Duration::from_millis(1100),
+            "attach gave up early: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "attach ignored the 1.2s timeout it was given (the old hardcoded 20s?): {elapsed:?}"
+        );
     }
 
     // ---- the registry ----
