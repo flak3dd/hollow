@@ -459,7 +459,8 @@ fn is_credential_field(text: &str) -> bool {
 
 fn is_payment_field(text: &str) -> bool {
     let w = words(text);
-    w.iter().any(|x| matches!(*x, "cvv" | "cvc" | "cvv2" | "iban" | "routing"))
+    w.iter()
+        .any(|x| matches!(*x, "cvv" | "cvc" | "cvv2" | "iban" | "routing"))
         || text.contains("card number")
         || text.contains("credit card")
         || text.contains("debit card")
@@ -959,7 +960,10 @@ mod tests {
     #[test]
     fn enter_with_no_target_follows_the_page_and_defaults_to_asking_without_one() {
         let todo = page_with(vec![textbox("e1", "What needs to be done?")]);
-        assert_eq!(classify_risk(&enter(None), Some(&todo), None), ActionRisk::None);
+        assert_eq!(
+            classify_risk(&enter(None), Some(&todo), None),
+            ActionRisk::None
+        );
         let login = page_with(vec![textbox("e1", "Password"), button("e2", "Sign in")]);
         assert_eq!(
             classify_risk(&enter(None), Some(&login), None),

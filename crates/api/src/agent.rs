@@ -5895,7 +5895,8 @@ mod tests {
             &spec,
             Some(runner.service.clone()),
         ));
-        task.set_state(TaskState::Running, "task_started", None).await;
+        task.set_state(TaskState::Running, "task_started", None)
+            .await;
         task.enter_human_gate(crate::proofs::HumanGateView {
             kind: "challenge".into(),
             reason: "verify".into(),
@@ -6106,11 +6107,7 @@ mod tests {
         let never_valid = || Decision::Done {
             result: "still not json".into(),
         };
-        let (view, _) = run(
-            (0..20).map(|_| never_valid()).collect::<Vec<_>>(),
-            spec,
-        )
-        .await;
+        let (view, _) = run((0..20).map(|_| never_valid()).collect::<Vec<_>>(), spec).await;
 
         assert_eq!(view.state, TaskState::Failed);
         // One attempt plus MAX_DONE_PROOF_RETRIES retries, not the whole budget.
