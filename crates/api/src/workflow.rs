@@ -316,9 +316,8 @@ pub fn classify_risk(
             if risk != ActionRisk::None {
                 return risk;
             }
-            // Enter on a form field is a submit; other keys are not.
             if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
-                ActionRisk::Submit
+                enter_risk(page, reference.as_deref())
             } else {
                 ActionRisk::None
             }
@@ -377,6 +376,95 @@ fn host_matches(host: &str, allowed: &str) -> bool {
             .to_ascii_lowercase()
     });
     host == allowed || host.ends_with(&format!(".{allowed}"))
+}
+
+/// Risk of pressing Enter where the target's own text did not already match.
+///
+/// Enter submits only the form its field belongs to, so a plain text box (a
+/// todo input, a search field) is not a submit. It is one when the field
+/// itself is a credential or payment field, or when the page has a control
+/// that would take the Enter: a button that classifies as submit, payment or
+/// post. The snapshot carries no form membership, so page context stands in
+/// for it, and errs toward asking. Enter on a link or button only activates
+/// that element, which was classified by its own text above.
+fn enter_risk(page: Option<&PageSnapshot>, reference: Option<&str>) -> ActionRisk {
+    let target = reference.and_then(|r| page.and_then(|p| resolve_ref(p, r)));
+    if let Some(el) = target {
+        let text_entry = matches!(
+            el.role.to_ascii_lowercase().as_str(),
+            "textbox" | "searchbox" | "combobox" | "spinbutton" | ""
+        );
+        if !text_entry {
+            return ActionRisk::None;
+        }
+        let own = format!("{} {}", el.name, el.role).to_ascii_lowercase();
+        if is_payment_field(&own) {
+            return ActionRisk::Payment;
+        }
+        if is_credential_field(&own) {
+            return ActionRisk::Submit;
+        }
+    }
+    let Some(page) = page else {
+        // No snapshot to judge by: keep the gate.
+        return ActionRisk::Submit;
+    };
+    let mut worst = ActionRisk::None;
+    let rank = |r: ActionRisk| match r {
+        ActionRisk::Payment => 3,
+        ActionRisk::Post => 2,
+        ActionRisk::Submit => 1,
+        _ => 0,
+    };
+    for el in &page.elements {
+        if target.is_some_and(|t| t.id == el.id) {
+            continue;
+        }
+        let hay = format!("{} {} {}", el.name, el.role, el.tag).to_ascii_lowercase();
+        let own = format!("{} {}", el.name, el.role).to_ascii_lowercase();
+        let r = if el.role.eq_ignore_ascii_case("button") {
+            classify_element_text(hay)
+        } else if is_payment_field(&own) {
+            ActionRisk::Payment
+        } else if is_credential_field(&own) {
+            ActionRisk::Submit
+        } else {
+            ActionRisk::None
+        };
+        if rank(r) > rank(worst) {
+            worst = r;
+        }
+    }
+    worst
+}
+
+fn words(s: &str) -> Vec<&str> {
+    s.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+fn is_credential_field(text: &str) -> bool {
+    let w = words(text);
+    w.iter().any(|x| {
+        matches!(
+            *x,
+            "password" | "passwd" | "passcode" | "pin" | "otp" | "totp" | "2fa" | "mfa"
+        )
+    }) || text.contains("one-time")
+        || text.contains("verification code")
+        || text.contains("security code")
+        || text.contains("authentication code")
+}
+
+fn is_payment_field(text: &str) -> bool {
+    let w = words(text);
+    w.iter().any(|x| matches!(*x, "cvv" | "cvc" | "cvv2" | "iban" | "routing"))
+        || text.contains("card number")
+        || text.contains("credit card")
+        || text.contains("debit card")
+        || text.contains("expiry")
+        || text.contains("expiration")
 }
 
 fn element_haystack(page: Option<&PageSnapshot>, reference: &str) -> String {
@@ -760,6 +848,128 @@ mod tests {
             classify_risk(&nav, Some(&page), Some("evil.example")),
             ActionRisk::None
         );
+    }
+
+    fn textbox(id: &str, name: &str) -> Ref {
+        Ref {
+            role: "textbox".into(),
+            tag: "input".into(),
+            ..button(id, name)
+        }
+    }
+
+    fn press(reference: Option<&str>, key: &str) -> Decision {
+        Decision::Press {
+            reference: reference.map(str::to_string),
+            key: key.into(),
+            ctrl: false,
+            alt: false,
+            shift: false,
+            meta: false,
+            thought: None,
+        }
+    }
+
+    fn enter(reference: Option<&str>) -> Decision {
+        press(reference, "Enter")
+    }
+
+    /// Regression (stress A01): Enter in a todo box was classed as a submit and
+    /// stopped the task at an approval gate.
+    #[test]
+    fn enter_in_a_plain_text_box_is_not_a_submit() {
+        let page = page_with(vec![
+            textbox("e1", "What needs to be done?"),
+            Ref {
+                role: "link".into(),
+                tag: "a".into(),
+                ..button("e2", "real TodoMVC app.")
+            },
+        ]);
+        assert_eq!(
+            classify_risk(&enter(Some("e1")), Some(&page), None),
+            ActionRisk::None
+        );
+        // Enter on a link just follows it; the link's own text decides.
+        assert_eq!(
+            classify_risk(&enter(Some("e2")), Some(&page), None),
+            ActionRisk::None
+        );
+        // A search box with a harmless Search button is still not a gate.
+        let search = page_with(vec![textbox("e1", "Search"), button("e2", "Search")]);
+        assert_eq!(
+            classify_risk(&enter(Some("e1")), Some(&search), None),
+            ActionRisk::None
+        );
+    }
+
+    #[test]
+    fn enter_in_a_credential_field_is_still_a_submit() {
+        let page = page_with(vec![textbox("e1", "Password")]);
+        assert_eq!(
+            classify_risk(&enter(Some("e1")), Some(&page), None),
+            ActionRisk::Submit
+        );
+        let otp = page_with(vec![textbox("e1", "One-time code")]);
+        assert_eq!(
+            classify_risk(&enter(Some("e1")), Some(&otp), None),
+            ActionRisk::Submit
+        );
+    }
+
+    #[test]
+    fn enter_in_a_payment_field_is_still_gated_as_payment() {
+        let page = page_with(vec![textbox("e1", "Card number")]);
+        assert_eq!(
+            classify_risk(&enter(Some("e1")), Some(&page), None),
+            ActionRisk::Payment
+        );
+    }
+
+    #[test]
+    fn enter_in_a_form_with_a_submit_control_is_gated() {
+        // A username box beside a password field and a Log in button.
+        let login = page_with(vec![
+            textbox("e1", "Username"),
+            textbox("e2", "Password"),
+            button("e3", "Log in"),
+        ]);
+        assert_eq!(
+            classify_risk(&enter(Some("e1")), Some(&login), None),
+            ActionRisk::Submit
+        );
+        // A message box next to a Send message button posts on Enter.
+        let composer = page_with(vec![textbox("e1", "Message"), button("e2", "Send message")]);
+        assert_eq!(
+            classify_risk(&enter(Some("e1")), Some(&composer), None),
+            ActionRisk::Post
+        );
+        // Payment outranks submit when both are on the page.
+        let checkout = page_with(vec![
+            textbox("e1", "Name"),
+            button("e2", "Submit"),
+            button("e3", "Place order"),
+        ]);
+        assert_eq!(
+            classify_risk(&enter(Some("e1")), Some(&checkout), None),
+            ActionRisk::Payment
+        );
+    }
+
+    #[test]
+    fn enter_with_no_target_follows_the_page_and_defaults_to_asking_without_one() {
+        let todo = page_with(vec![textbox("e1", "What needs to be done?")]);
+        assert_eq!(classify_risk(&enter(None), Some(&todo), None), ActionRisk::None);
+        let login = page_with(vec![textbox("e1", "Password"), button("e2", "Sign in")]);
+        assert_eq!(
+            classify_risk(&enter(None), Some(&login), None),
+            ActionRisk::Submit
+        );
+        // No snapshot at all: keep the gate.
+        assert_eq!(classify_risk(&enter(None), None, None), ActionRisk::Submit);
+        // Other keys are never gated.
+        let tab = press(None, "Tab");
+        assert_eq!(classify_risk(&tab, Some(&login), None), ActionRisk::None);
     }
 
     #[test]
