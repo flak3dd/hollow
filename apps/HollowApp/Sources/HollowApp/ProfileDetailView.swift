@@ -1714,19 +1714,19 @@ private struct ProfileHeader: View {
     }
 
     private var networkLabel: String {
-        guard proxyId != nil else { return "Network: direct (configured)" }
+        guard proxyId != nil else { return "Network: direct" }
         guard let proxyName else { return "Configured proxy unavailable" }
         if isRunning, let exitRoute {
             return "Proxy: \(proxyName) · exit IP \(exitRoute.label)"
         }
-        return "Proxy: \(proxyName) (configured)"
+        return "Proxy: \(proxyName)"
     }
 
     private var browserStatus: String {
-        guard serverUp else { return "Server not ready · browser status may be stale" }
-        guard isRunning else { return "Browser not listed as running" }
-        if let debugPort { return "Browser listed as running · port \(debugPort)" }
-        return "Browser listed as running"
+        guard serverUp else { return isRunning ? "Reconnecting…" : "Stopped · Hollow is starting" }
+        guard isRunning else { return "Stopped" }
+        if let debugPort { return "Running · port \(debugPort)" }
+        return "Running"
     }
 
     private var validationMessage: String? {
@@ -1864,7 +1864,10 @@ private struct ProfileHeader: View {
                 let altTitle = defaultLaunchThemed
                     ? (isDirty ? "Save & Launch plain" : "Launch plain")
                     : (isDirty ? "Save & Launch themed" : "Launch themed")
-                Menu {
+                // Split button: the primary launch is a real filled button, so
+                // it reads as the main action; the alternative lives behind the
+                // chevron. (A Menu label cannot carry SlabButtonStyle.)
+                HStack(spacing: 2) {
                     Button {
                         onLaunch(defaultLaunchThemed)
                     } label: {
@@ -1873,22 +1876,27 @@ private struct ProfileHeader: View {
                             systemImage: defaultLaunchThemed ? "paintpalette.fill" : "play.fill"
                         )
                     }
-                    Button {
-                        onLaunch(!defaultLaunchThemed)
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityLabel(primaryTitle)
+                    Menu {
+                        Button {
+                            onLaunch(!defaultLaunchThemed)
+                        } label: {
+                            Label(
+                                altTitle,
+                                systemImage: defaultLaunchThemed ? "play.fill" : "paintpalette.fill"
+                            )
+                        }
                     } label: {
-                        Label(
-                            altTitle,
-                            systemImage: defaultLaunchThemed ? "play.fill" : "paintpalette.fill"
-                        )
+                        Image(systemName: "chevron.down")
+                            .slabMenuLabel(tint: Palette.accent, filled: true)
                     }
-                } label: {
-                    Label(
-                        primaryTitle,
-                        systemImage: defaultLaunchThemed ? "paintpalette.fill" : "play.fill"
-                    )
-                    .slabMenuLabel(tint: Palette.accent, filled: true)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel("More launch options")
                 }
-                .menuStyle(.borderlessButton)
                 .disabled(isBusy || !serverUp || (isDirty && !draft.isValid))
                 .help(isDirty && !draft.isValid
                     ? "Correct the profile name or dimensions before saving and launching."
