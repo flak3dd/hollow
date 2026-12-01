@@ -16,10 +16,13 @@ enum VisualEffectsPref: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// Subtle and still by default: the animated rain is opt-in.
+    static let defaultValue = VisualEffectsPref.reduce
+
     var label: String {
         switch self {
         case .full: "Full"
-        case .reduce: "Reduce"
+        case .reduce: "Subtle"
         case .off: "Off"
         }
     }
@@ -100,13 +103,13 @@ struct PreferencesView: View {
     var model: AppModel? = nil
     @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
     @AppStorage(HollowPrefs.autoStartServer) private var autoStartServer = true
-    @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.full.rawValue
+    @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.defaultValue.rawValue
     @AppStorage(HollowPrefs.confirmQuitWhenLive) private var confirmQuitWhenLive = true
     @AppStorage(HollowPrefs.appearanceMode) private var appearanceModeRaw = AppearanceMode.storedDefault
 
     private var visualEffects: Binding<VisualEffectsPref> {
         Binding(
-            get: { VisualEffectsPref(rawValue: visualEffectsRaw) ?? .full },
+            get: { VisualEffectsPref(rawValue: visualEffectsRaw) ?? .defaultValue },
             set: { visualEffectsRaw = $0.rawValue }
         )
     }

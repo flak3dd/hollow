@@ -282,7 +282,7 @@ struct StatusDot: View {
     var glow: Bool = false
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.full.rawValue
+    @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.defaultValue.rawValue
 
     private var shouldAnimate: Bool {
         glow && !reduceMotion && visualEffectsRaw == VisualEffectsPref.full.rawValue
