@@ -62,6 +62,11 @@ struct AgentsView: View {
     @Bindable var model: AppModel
 
     @State private var presets: [AgentPreset] = []
+    /// The tool list from the running server; nil until loaded or on an older server.
+    @State private var liveTools: [(String, String)]?
+    @State private var installPlan: MCPClientInstaller.Plan?
+    @State private var installMessage: String?
+    @State private var installRefresh = 0
     @State private var selectedPresetId: UUID?
     @State private var showingDeleteConfirm = false
     @State private var copiedField: String?
@@ -106,6 +111,10 @@ struct AgentsView: View {
 
                 connectionCard
 
+                SectionLabel(text: "Use Hollow from your AI app")
+                mcpConfigCard
+
+                SectionLabel(text: "Built-in agent")
                 localAgentCard
 
                 browserUseUltraCard
@@ -114,7 +123,6 @@ struct AgentsView: View {
 
                 promptHistorySection
 
-                mcpConfigCard
                 httpConfigCard
 
                 presetsSection
@@ -134,6 +142,17 @@ struct AgentsView: View {
                 // Observe-only: reattach to API-owned runs (no cancel on leave).
                 await model.syncAgentTasksFromServer()
             }
+            Task {
+                if let catalog = try? await model.server.api?.mcpTools(), !catalog.tools.isEmpty {
+                    liveTools = catalog.tools.map { ($0.name, $0.description) }
+                }
+            }
+        }
+        .sheet(item: Binding(
+            get: { installPlan.map { IdentifiedPlan(plan: $0) } },
+            set: { installPlan = $0?.plan }
+        )) { item in
+            installConfirmSheet(item.plan)
         }
         .onChange(of: presets) { _, _ in savePresets() }
         .onChange(of: model.selectedProfileId) { _, id in
@@ -1559,10 +1578,27 @@ struct AgentsView: View {
             SectionLabel(text: "MCP Server")
             Card {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("The MCP server speaks stdio. An AI client launches it as a child process, so the process boundary is the trust boundary — no token is needed.")
+                    Text("Let Claude Desktop or Cursor drive your profiles. Hollow adds itself to the app's MCP settings after you confirm, and keeps a backup of the old file.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    installButtons
+
+                    if let installMessage {
+                        Text(installMessage)
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    DisclosureGroup("Set it up by hand") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("The MCP server speaks stdio. An AI client launches it as a child process, so the process boundary is the trust boundary — no token is needed.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
@@ -1581,6 +1617,9 @@ struct AgentsView: View {
                         content: cursorConfig,
                         id: "cursor"
                     )
+                    }
+                    }
+                    .font(Typo.small.weight(.medium))
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
@@ -1588,6 +1627,88 @@ struct AgentsView: View {
                 }
             }
         }
+    }
+
+    private var installer: MCPClientInstaller? {
+        guard let binary = ServerController.resolveMcpBinary()?.path else { return nil }
+        return MCPClientInstaller(
+            home: FileManager.default.homeDirectoryForCurrentUser,
+            mcpBinary: binary,
+            dataRoot: model.server.dataRoot.path
+        )
+    }
+
+    private var installButtons: some View {
+        let _ = installRefresh
+        return HStack(spacing: 8) {
+            ForEach(MCPClientInstaller.Client.allCases) { client in
+                let installed = installer?.isInstalled(client) ?? false
+                Button {
+                    guard let installer else { return }
+                    do {
+                        installPlan = try installer.plan(for: client)
+                    } catch {
+                        installMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    }
+                } label: {
+                    Label(installed ? "In \(client.rawValue) · update" : "Add to \(client.rawValue)",
+                          systemImage: installed ? "checkmark.circle.fill" : "plus.circle")
+                }
+                .buttonStyle(SlabButtonStyle(tint: installed ? Palette.live : Palette.accent, filled: !installed))
+                .disabled(installer == nil)
+                .help(installer == nil
+                      ? "hollow-mcp wasn't found next to the app, so there's nothing to point \(client.rawValue) at."
+                      : "Shows the exact change before anything is written")
+            }
+        }
+    }
+
+    private func installConfirmSheet(_ plan: MCPClientInstaller.Plan) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(plan.alreadyInstalled ? "Update Hollow in \(plan.client.rawValue)?" : "Add Hollow to \(plan.client.rawValue)?")
+                .font(Typo.title)
+                .foregroundStyle(Palette.text)
+            Text(plan.existed
+                 ? "This rewrites \(plan.url.path). The current file is copied next to it as a .hollow-backup first. Other servers in it are kept."
+                 : "This creates \(plan.url.path).")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                Text(plan.newContents)
+                    .font(Typo.mono)
+                    .foregroundStyle(Palette.text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .frame(height: 220)
+            .background(Palette.inset, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md))
+            Text("Restart \(plan.client.rawValue) afterwards so it picks up the change.")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+            HStack {
+                Spacer()
+                Button("Cancel") { installPlan = nil }
+                    .buttonStyle(SlabButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+                Button(plan.alreadyInstalled ? "Update" : "Add") {
+                    do {
+                        let backup = try installer?.apply(plan)
+                        installMessage = "Added Hollow to \(plan.client.rawValue)." + (backup.map { " Backup: \($0.path)" } ?? "") + " Restart \(plan.client.rawValue) to use it."
+                    } catch {
+                        installMessage = "Couldn't write \(plan.url.path): \(error.localizedDescription)"
+                    }
+                    installPlan = nil
+                    installRefresh += 1
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 560)
+        .background(Palette.panel)
     }
 
     private var claudeDesktopConfig: String {
@@ -1696,12 +1817,12 @@ struct AgentsView: View {
 
     private var toolsList: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Available MCP Tools (\(Self.mcpTools.count))")
+            Text("Available MCP tools (\((liveTools ?? Self.mcpTools).count))")
                 .font(Typo.heading)
                 .foregroundStyle(Palette.text)
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 4) {
-                ForEach(Self.mcpTools, id: \.0) { tool, desc in
+                ForEach(liveTools ?? Self.mcpTools, id: \.0) { tool, desc in
                     HStack(spacing: 6) {
                         Text(tool)
                             .font(Typo.monoSmall)

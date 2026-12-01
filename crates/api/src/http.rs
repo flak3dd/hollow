@@ -139,6 +139,7 @@ fn router_with_schedules(
         .route("/profiles/{id}/route", get(get_profile_route))
         .route("/appearance", get(get_appearance).put(put_appearance))
         .route("/running", get(list_running))
+        .route("/mcp/tools", get(list_mcp_tools))
         .route("/profiles/{id}/launch", post(launch_profile))
         .route("/profiles/{id}/stop", post(stop_profile))
         .route("/profiles/{id}/fingerprint", post(fingerprint_profile))
@@ -713,6 +714,16 @@ async fn put_appearance(State(state): State<AppState>, Json(skin): Json<Skin>) -
 
 async fn healthz() -> Response {
     (StatusCode::OK, "ok").into_response()
+}
+
+/// The MCP tool catalogue: `{ "count": n, "tools": [{ "name", "description" }] }`.
+/// Read-only and static; added so clients stop hard-coding the list.
+async fn list_mcp_tools() -> Response {
+    let tools: Vec<serde_json::Value> = crate::mcp::tool_catalog()
+        .into_iter()
+        .map(|(name, description)| serde_json::json!({ "name": name, "description": description }))
+        .collect();
+    Json(serde_json::json!({ "count": tools.len(), "tools": tools })).into_response()
 }
 
 /// Every live browser profile and its CDP debug port (`{ "<profile_id>": port }`).
@@ -2825,6 +2836,24 @@ mod tests {
     /// `/` is deliberately absent: it is the one route that runs on the `Host`
     /// check alone. It is named here so that adding a second exempt route fails
     /// this test rather than passing it unnoticed.
+    #[tokio::test]
+    async fn the_mcp_tool_catalogue_is_served_and_needs_a_token() {
+        let (handle, token, _dir) = boot().await;
+        let addr = handle.local_addr();
+        assert_eq!(get(addr, &[], "/mcp/tools").await.0, 401);
+        let auth = format!("Bearer {token}");
+        let (status, body) = get(addr, &[("authorization", &auth)], "/mcp/tools").await;
+        assert_eq!(status, 200);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let tools = v["tools"].as_array().unwrap();
+        assert_eq!(v["count"].as_u64().unwrap() as usize, tools.len());
+        assert_eq!(tools.len(), crate::mcp::tool_catalog().len());
+        assert_eq!(tools.len(), 68, "the app, site and docs all say 68 tools");
+        assert!(tools.iter().any(|t| t["name"] == "list_profiles"));
+        assert!(tools.iter().all(|t| !t["description"].as_str().unwrap().is_empty()));
+        handle.shutdown().await;
+    }
+
     #[tokio::test]
     async fn only_the_panel_is_reachable_without_a_token() {
         let (handle, _, _dir) = boot().await;

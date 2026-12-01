@@ -53,6 +53,24 @@ impl Toolset {
     }
 }
 
+/// Name and description of every MCP tool, in router order. The Mac app reads
+/// this (through `GET /mcp/tools`) instead of keeping its own copy, so the
+/// catalogue it shows can't drift from what `hollow-mcp` actually serves.
+pub fn tool_catalog() -> Vec<(String, String)> {
+    let mut tools: Vec<(String, String)> = Toolset::tool_router()
+        .list_all()
+        .into_iter()
+        .map(|t| {
+            (
+                t.name.to_string(),
+                t.description.map(|d| d.to_string()).unwrap_or_default(),
+            )
+        })
+        .collect();
+    tools.sort_by(|a, b| a.0.cmp(&b.0));
+    tools
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Toolset {
     fn get_info(&self) -> ServerInfo {
