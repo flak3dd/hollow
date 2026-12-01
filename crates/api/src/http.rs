@@ -923,6 +923,8 @@ const PROFILE_PATCH_KEYS: &[&str] = &[
     "proxy_id",
     "identity_id",
     "proxy_required",
+    "tags",
+    "folder",
 ];
 
 /// Turns a `PATCH /profiles/{id}` body into a full [`ProfileSpec`].
@@ -2783,6 +2785,52 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["code"], "bad_request");
         assert!(v["error"].as_str().unwrap().contains("proxyId"), "{body}");
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn profiles_carry_tags_and_a_folder_through_create_patch_and_list() {
+        let (handle, token, _dir) = boot().await;
+        let auth = format!("Bearer {token}");
+        let addr = handle.local_addr();
+        let (status, body) = send(
+            addr,
+            "POST",
+            "/profiles",
+            &auth,
+            Some(&serde_json::json!({ "name": "tagged", "tags": [" Work ", "work", "Client A"], "folder": " Clients " })),
+        )
+        .await;
+        assert_eq!(status, 201, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["tags"], serde_json::json!(["Work", "Client A"]));
+        assert_eq!(v["folder"], "Clients");
+        let id = v["id"].as_str().unwrap().to_string();
+
+        // Tags only: the folder is left alone.
+        let (_, body) = send(addr, "PATCH", &format!("/profiles/{id}"), &auth,
+            Some(&serde_json::json!({ "tags": ["Shop"] }))).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["tags"], serde_json::json!(["Shop"]));
+        assert_eq!(v["folder"], "Clients");
+
+        // null clears the folder; the tags are left alone.
+        let (_, body) = send(addr, "PATCH", &format!("/profiles/{id}"), &auth,
+            Some(&serde_json::json!({ "folder": null }))).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(v["folder"].is_null(), "{body}");
+        assert_eq!(v["tags"], serde_json::json!(["Shop"]));
+
+        let (status, body) = send(addr, "PATCH", &format!("/profiles/{id}"), &auth,
+            Some(&serde_json::json!({ "tags": ["a,b"] }))).await;
+        assert_eq!(status, 400, "{body}");
+        let (status, _) = send(addr, "PATCH", &format!("/profiles/{id}"), &auth,
+            Some(&serde_json::json!({ "folder": "a/b" }))).await;
+        assert_eq!(status, 400);
+
+        let (_, body) = send(addr, "GET", "/profiles", &auth, None).await;
+        let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(list[0]["tags"], serde_json::json!(["Shop"]));
         handle.shutdown().await;
     }
 

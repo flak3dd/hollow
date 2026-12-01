@@ -84,6 +84,19 @@ pub struct ProfileSpec {
     /// (which defaults `proxy_required` to `true`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_required: Option<bool>,
+    /// Labels for finding and filtering profiles. Atomic: present replaces
+    /// the whole list (`[]` clears it); omitted leaves it alone. Trimmed and
+    /// de-duplicated; at most 20 tags of 32 characters, no commas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    /// One-level folder. Three-state like `proxy_id`: omitted → leave alone;
+    /// `null` or blank → no folder; a name → move into that folder.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_explicit_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub folder: Option<Option<String>>,
 }
 
 /// A proxy as the outside world is allowed to see it.
@@ -786,6 +799,15 @@ impl Service {
         }
         if let Some(identity_id) = spec.identity_id {
             profile.identity_id = identity_id;
+        }
+        if let Some(tags) = &spec.tags {
+            profile.tags = hollow_core::normalize_tags(tags)?;
+        }
+        if let Some(folder) = &spec.folder {
+            profile.folder = match folder {
+                Some(name) => hollow_core::normalize_folder(name)?,
+                None => None,
+            };
         }
         if let Some(settings) = &spec.settings {
             // Validated here, not on launch. A browser that refuses to start

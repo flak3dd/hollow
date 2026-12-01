@@ -1690,6 +1690,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn profile_tools_accept_tags_and_folder_without_adding_tools() {
+        let tools = Toolset::tool_router().list_all();
+        assert_eq!(tools.len(), 68);
+        for name in ["create_profile", "update_profile"] {
+            let t = tools.iter().find(|t| t.name == name).unwrap();
+            let schema = serde_json::to_string(&t.input_schema).unwrap();
+            assert!(schema.contains("\"tags\"") && schema.contains("\"folder\""), "{name}: {schema}");
+        }
+    }
+
     fn input() -> ProxyInput {
         ProxyInput {
             name: "residential".into(),
