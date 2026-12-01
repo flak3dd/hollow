@@ -180,6 +180,13 @@ struct ContentView: View {
             model.navRequest = nil
             requestNav(request)
         }
+        // Drop a profile archive anywhere on the window to import it.
+        .dropDestination(for: URL.self) { urls, _ in
+            let archives = urls.filter(DropImport.isArchive)
+            guard let first = archives.first, model.serverState.isRunning else { return false }
+            Task { _ = await model.importArchive(path: first.path) }
+            return true
+        }
         .sheet(isPresented: $model.showQuickJump) {
             QuickJumpView(model: model) { item in
                 handleQuickJump(item)

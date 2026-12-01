@@ -81,6 +81,13 @@ struct ProxiesView: View {
         HStack(spacing: 0) {
             list
                 .frame(width: 268)
+                .dropDestination(for: URL.self) { urls, _ in
+                    let texts = urls.filter(\.isFileURL).compactMap { try? String(contentsOf: $0, encoding: .utf8) }
+                    guard !texts.isEmpty, model.serverState.isRunning else { return false }
+                    Task { await model.importProxyList(texts.joined(separator: "\n")) }
+                    return true
+                }
+                .help("Drop a proxy list (one per line) here to add them")
             Rectangle()
                 .fill(Palette.stroke)
                 .frame(width: 1)

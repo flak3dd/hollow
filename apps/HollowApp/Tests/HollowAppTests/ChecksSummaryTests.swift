@@ -156,3 +156,35 @@ struct WindowStateTests {
         #expect(SidebarLayout.clamp(260) == 260)
     }
 }
+
+@Suite("Drop import")
+struct DropImportTests {
+    @Test("Proxy lists parse the common forms and skip junk")
+    func proxyList() {
+        let text = """
+        # my proxies
+        1.2.3.4:8080
+        proxy.example.com:3128:alice:s3cret
+        socks5h://bob:pw@10.0.0.2:1080
+
+        http://example.net:80
+        not a proxy
+        host:99999
+        """
+        let r = ProxyListParser.parse(text)
+        #expect(r.proxies.count == 4)
+        #expect(r.skipped == 2)
+        #expect(r.proxies[0] == .init(kind: .http, host: "1.2.3.4", port: 8080, username: nil, password: nil))
+        #expect(r.proxies[1].username == "alice" && r.proxies[1].password == "s3cret")
+        #expect(r.proxies[2].kind == .socks5 && r.proxies[2].username == "bob" && r.proxies[2].port == 1080)
+        #expect(r.proxies[3].name == "example.net:80")
+    }
+
+    @Test("Only archive files are imported from a window drop")
+    func archives() {
+        #expect(DropImport.isArchive(URL(fileURLWithPath: "/tmp/a.hollow")))
+        #expect(DropImport.isArchive(URL(fileURLWithPath: "/tmp/a.ZIP")))
+        #expect(!DropImport.isArchive(URL(fileURLWithPath: "/tmp/cookies.json")))
+        #expect(!DropImport.isArchive(URL(string: "https://example.com/a.zip")!))
+    }
+}

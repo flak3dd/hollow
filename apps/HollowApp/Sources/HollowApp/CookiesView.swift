@@ -97,6 +97,12 @@ struct CookiesView: View {
     var body: some View {
         if CookiesBackend.ready {
             liveBody
+                .dropDestination(for: URL.self) { urls, _ in
+                    guard isRunning, !isImporting, let url = urls.first(where: \.isFileURL),
+                          let data = try? Data(contentsOf: url) else { return false }
+                    onImport(data)
+                    return true
+                }
         } else {
             unavailableBanner
         }

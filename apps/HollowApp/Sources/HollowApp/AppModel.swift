@@ -895,6 +895,33 @@ final class AppModel {
         }
     }
 
+    /// Adds every proxy from a dropped list. Existing proxies are left alone.
+    func importProxyList(_ text: String) async {
+        guard let api = server.api else { return }
+        let parsed = ProxyListParser.parse(text)
+        guard !parsed.proxies.isEmpty else {
+            banner = Banner(level: .failure, text: "No proxies found in that file. Use one per line, like host:port or socks5://user:pass@host:port.")
+            return
+        }
+        busy.insert("proxy-import")
+        defer { busy.remove("proxy-import") }
+        var added = 0
+        var failed = 0
+        for entry in parsed.proxies {
+            do {
+                _ = try await api.createProxy(entry.input)
+                added += 1
+            } catch {
+                failed += 1
+            }
+        }
+        await refresh()
+        var text = "Added \(added) \(added == 1 ? "proxy" : "proxies")."
+        let skipped = parsed.skipped + failed
+        if skipped > 0 { text += " Skipped \(skipped) \(skipped == 1 ? "line" : "lines") that couldn't be added." }
+        banner = Banner(level: added > 0 ? .success : .failure, text: text)
+    }
+
     @discardableResult
     func importArchive(path: String) async -> Profile? {
         guard let api = server.api else { return nil }
