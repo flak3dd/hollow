@@ -1282,6 +1282,25 @@ LATE_SPECIALS = {
 }
 
 
+def private_base_url(url: str) -> bool:
+    """Only local, LAN, mDNS or tailnet model servers: free, no key, no
+    hosted provider. Ports the harness protects are refused too."""
+    import ipaddress
+    m = re.match(r"https?://([^/:]+)(?::(\d+))?", url or "")
+    if not m:
+        return False
+    host, port = m.group(1).lower(), int(m.group(2) or 80)
+    if port in PROTECTED_PORTS:
+        return False
+    if host in ("localhost",) or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_private or ip in ipaddress.ip_network("100.64.0.0/10")
+
+
 def tier_ids(tier: str) -> List[str]:
     if tier in TIER_UNION:
         want: List[str] = []
@@ -2554,7 +2573,11 @@ def real_model_checks(run: Dict[str, Any], view: Dict[str, Any], status: str) ->
     elif rid == "A04":
         if not re.search(r"\d+[.,]\d{2}", result):
             notes.append("result has no prices")
-    elif rid in {"P03", "P04", "P05", "P06", "P07", "A02", "X03"}:
+    elif rid in {"P04", "P05"}:
+        # count questions: a bare number is a full answer (Spark P05 said "30")
+        if not re.search(r"\d", result):
+            notes.append("result has no count")
+    elif rid in {"P03", "P06", "P07", "A02", "X03"}:
         if len(result.strip()) < 10:
             notes.append("empty or trivial result")
     if notes and status == "pass":
@@ -2702,6 +2725,10 @@ def main() -> int:
     parser.add_argument("--list", action="store_true", help="print the selected run ids and exit")
     parser.add_argument("--real-model", default="",
                         help="phase 5 only: ollama:<model> (local, free), e.g. ollama:llama3.1:8b")
+    parser.add_argument("--real-base-url", default="",
+                        help="OpenAI-compatible base URL for --real-model on a private host "
+                             "(localhost, LAN, *.local or tailnet 100.64/10), e.g. a DGX Spark's "
+                             "Ollama at http://<host>:11434/v1. No key is sent.")
     args = parser.parse_args()
     only = [x.strip() for x in args.only.split(",") if x.strip()]
     by_id = {r["id"]: r for r in CATALOGUE}
@@ -2718,12 +2745,17 @@ def main() -> int:
         return 0
     soak_secs = max(30, min(int(args.soak_secs), 600))
     if args.real_model:
-        if not args.real_model.startswith("ollama:"):
-            log("only ollama:<model> is supported; paid providers are not wired into the harness")
+        if not args.real_model.startswith(("ollama:", "local:")):
+            log("only ollama:<model> or local:<model> (with --real-base-url on a private host) "
+                "is supported; paid providers are not wired into the harness")
             return 2
-        REAL_MODEL.update({"enabled": True, "base_url": OLLAMA_BASE,
+        base = args.real_base_url or OLLAMA_BASE
+        if not private_base_url(base):
+            log(f"refusing --real-base-url {base}: only private/LAN/tailnet hosts (no hosted providers)")
+            return 2
+        REAL_MODEL.update({"enabled": True, "base_url": base,
                            "model": args.real_model.split(":", 1)[1],
-                           "label": f"real-model {args.real_model}"})
+                           "label": f"real-model {args.real_model} @ {host_of(base)}"})
     for b in (API_BIN, MCP_BIN):
         if not b.is_file():
             log(f"missing {b}; build with: cargo build --release -p hollow-api --bin hollow-api --bin hollow-mcp")
