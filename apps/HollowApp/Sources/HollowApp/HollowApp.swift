@@ -51,6 +51,9 @@ struct HollowApp: App {
                 .disabled(!delegate.model.serverState.isRunning)
             }
         }
+        MenuBarExtra("Hollow agent", systemImage: "sparkle") {
+            AgentNeedsYouMenu(model: delegate.model)
+        }
     }
 }
 
@@ -63,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let shutdownGrace: Duration = .seconds(8)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AgentNeedsYou.shared.start(observing: model)
         for window in NSApp.windows {
             // Do NOT set isMovableByWindowBackground. With hidden titlebar +
             // custom SlabButtonStyle / Menu labels, AppKit treats control

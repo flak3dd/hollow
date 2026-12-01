@@ -1530,6 +1530,24 @@ struct ResumeTaskBody: Codable, Sendable {
     var operatorNote: String?
 }
 
+struct TaskMessageBody: Codable, Sendable {
+    var text: String
+}
+
+struct TaskExtendBody: Codable, Sendable {
+    var extraSecs: UInt64
+}
+
+struct TaskContinueBody: Codable, Sendable {
+    var extraSteps: Int?
+}
+
+struct OpenWindowView: Codable, Sendable {
+    var mode: String
+    var headless: Bool
+    var pid: UInt32? = nil
+}
+
 /// A task the agent runs on a profile's browser.
 struct AgentTaskSpec: Codable, Sendable {
     var task: String
@@ -1538,6 +1556,8 @@ struct AgentTaskSpec: Codable, Sendable {
     var credentials: [SiteCredentialModel]
     var idempotencyKey: String? = nil
     var closureTier: String? = nil
+    var humanTimeoutSecs: Int? = nil
+    var outputFormat: String? = nil
 }
 
 /// One task, as the server returns it.
@@ -1553,6 +1573,14 @@ struct AgentTaskView: Codable, Identifiable, Sendable {
     let proofResults: [ProofResultModel]?
     let createdAt: String
     let updatedAt: String
+    var errorClass: String? = nil
+    var errorMessage: String? = nil
+    var phase: String? = nil
+    var liveScreenshot: String? = nil
+    var control: String? = nil
+    var pendingApproval: PendingApprovalModel? = nil
+    var usage: TokenUsageModel? = nil
+    var outputFormat: String? = nil
 
     var isLive: Bool {
         state == "queued"
@@ -1563,6 +1591,8 @@ struct AgentTaskView: Codable, Identifiable, Sendable {
     }
 
     var isAwaitingHuman: Bool { state == "awaiting_human" }
+    var isPaused: Bool { control == "pause" || control == "takeover" }
+    var isTakeover: Bool { control == "takeover" }
     var isDone: Bool { state == "done" }
     var isFailed: Bool { state == "failed" || state == "cancelled" || state == "detached" }
 
@@ -1582,6 +1612,61 @@ struct AgentStep: Codable, Sendable {
     let index: Int
     let action: AgentAction
     let outcome: String
+    var label: String? = nil
+    var screenshot: String? = nil
+    var elapsedMs: Int? = nil
+
+    var plainTitle: String {
+        if let label, !label.isEmpty { return label }
+        return action.action
+    }
+}
+
+struct PendingApprovalModel: Codable, Sendable, Equatable {
+    var risk: String
+    var label: String
+    var url: String
+}
+
+struct TokenUsageModel: Codable, Sendable, Equatable {
+    var promptTokens: Int
+    var completionTokens: Int
+    var totalTokens: Int
+}
+
+struct AgentRecipe: Codable, Identifiable, Sendable {
+    var id: String
+    var name: String
+    var prompt: String
+    var variablesJson: String? = nil
+    var guardrailsJson: String? = nil
+    var createdAt: String? = nil
+    var updatedAt: String? = nil
+}
+
+struct AgentRecipeInput: Codable, Sendable {
+    var id: String? = nil
+    var name: String
+    var prompt: String
+    var variables: [String] = []
+}
+
+struct AgentScheduleView: Codable, Identifiable, Sendable {
+    var id: String
+    var name: String? = nil
+    var profileId: String? = nil
+    var task: String? = nil
+    var cronish: String? = nil
+    var active: Bool? = nil
+}
+
+struct AgentScheduleInput: Codable, Sendable {
+    var id: String? = nil
+    var name: String
+    var profileId: String
+    var task: String
+    var cronish: String? = nil
+    var repeatWindowSecs: Int? = nil
 }
 
 struct AgentAction: Codable, Sendable {

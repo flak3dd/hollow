@@ -1249,12 +1249,22 @@ final class AppModel {
     /// Ownership: the API process runs the loop (`tokio::spawn`). This app only
     /// mirrors status. Closing Profile → Agent, switching tabs, or minimizing
     /// must **not** cancel the run — only ``cancelAgentTask`` / Stop does.
+    func replaceAgentTask(_ task: AgentTaskView) {
+        if let i = agentTasks.firstIndex(where: { $0.id == task.id }) {
+            agentTasks[i] = task
+        } else {
+            agentTasks.insert(task, at: 0)
+        }
+        ensureAgentTaskPolling()
+    }
+
     func startAgentTask(
         profileId: String,
         task: String,
         url: String?,
         maxSteps: Int? = nil,
-        credentials: [SiteCredentialModel]
+        credentials: [SiteCredentialModel],
+        humanTimeoutSecs: Int? = nil
     ) async {
         guard let api = server.api else {
             banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
@@ -1267,7 +1277,16 @@ final class AppModel {
         agentBusy.insert(profileId)
         defer { agentBusy.remove(profileId) }
         do {
-            let spec = AgentTaskSpec(task: task, url: url, maxSteps: maxSteps, credentials: credentials)
+            let timeout = humanTimeoutSecs
+                ?? (UserDefaults.standard.object(forKey: HollowPrefs.agentHumanTimeoutSecs) as? Int)
+                ?? 3600
+            let spec = AgentTaskSpec(
+                task: task,
+                url: url,
+                maxSteps: maxSteps,
+                credentials: credentials,
+                humanTimeoutSecs: timeout
+            )
             let created = try await api.startTask(profileId: profileId, spec: spec)
             if let i = agentTasks.firstIndex(where: { $0.id == created.id }) {
                 agentTasks[i] = created
