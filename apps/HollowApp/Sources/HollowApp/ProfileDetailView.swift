@@ -112,6 +112,16 @@ struct ProfileDetailView: View {
         }
         // A refresh that changed this profile must be reflected, but not while
         // the user is mid-edit — that would wipe what they were typing.
+        .onChange(of: model.profileTabRequest) { _, request in
+            guard let request else { return }
+            model.profileTabRequest = nil
+            tab = request
+        }
+        .onChange(of: model.deleteRequestProfileId) { _, request in
+            guard request == profileId else { return }
+            model.deleteRequestProfileId = nil
+            showingDeleteConfirm = true
+        }
         .onChange(of: model.profiles) { _, _ in
             if !isDirty { reload() }
         }
@@ -1879,6 +1889,7 @@ private struct ProfileHeader: View {
                 Button(action: onStop) {
                     Label("Stop browser", systemImage: "stop.fill")
                 }
+                .help("Stop browser (⌘.)")
                 .buttonStyle(SlabButtonStyle(tint: Palette.failed))
                 .disabled(isBusy)
             } else {
@@ -1903,7 +1914,7 @@ private struct ProfileHeader: View {
                         )
                     }
                     .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("\(primaryTitle) (⌘↩)")
                     .accessibilityLabel(primaryTitle)
                     Menu {
                         Button {

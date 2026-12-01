@@ -514,6 +514,8 @@ struct EmptyState: View {
 struct SearchField: View {
     let placeholder: String
     @Binding var text: String
+    /// Change this value to move keyboard focus into the field (⌘F).
+    var focusTrigger: Int = 0
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -540,6 +542,7 @@ struct SearchField: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
+        .onChange(of: focusTrigger) { _, _ in focused = true }
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)

@@ -111,6 +111,16 @@ struct ContentView: View {
                 requestNav(.profile(id))
             }
         }
+        .onChange(of: model.navRequest) { _, request in
+            guard let request else { return }
+            model.navRequest = nil
+            requestNav(request)
+        }
+        .sheet(isPresented: $model.showQuickJump) {
+            QuickJumpView(model: model) { item in
+                handleQuickJump(item)
+            }
+        }
         .onChange(of: model.pendingOpenAgentsHub) { _, pending in
             guard pending else { return }
             model.pendingOpenAgentsHub = false
@@ -248,6 +258,25 @@ struct ContentView: View {
             return true
         }
         return false
+    }
+
+    private func handleQuickJump(_ item: QuickJumpItem) {
+        let parts = item.id.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return }
+        switch parts[0] {
+        case "profile": requestNav(.profile(parts[1]))
+        case "action":
+            if parts[1] == "new" { model.requestCreateProfile() }
+            if parts[1] == "refresh" { Task { await model.refresh() } }
+        case "nav":
+            let map: [String: NavItem] = [
+                "overview": .overview, "agents": .agents, "proxies": .proxies,
+                "identities": .identities, "archives": .archives, "server": .server,
+                "log": .log, "help": .help,
+            ]
+            if let target = map[parts[1]] { requestNav(target) }
+        default: break
+        }
     }
 
     private func applyNav(_ new: NavItem) {
@@ -560,7 +589,7 @@ private struct Sidebar: View {
                         headerActionTitle: "+ New",
                         headerAction: model.serverState.isRunning ? { model.requestCreateProfile() } : nil
                     ) {
-                        SearchField(placeholder: "Search profiles", text: $profileQuery)
+                        SearchField(placeholder: "Search profiles", text: $profileQuery, focusTrigger: model.focusProfileSearch)
                             .padding(.bottom, 4)
                             .accessibilityLabel("Filter profiles")
 
@@ -599,13 +628,6 @@ private struct Sidebar: View {
                         row(.archives, "Archives", "archivebox")
                     }
 
-                    group("System") {
-                        row(.server, "Server", "server.rack")
-                        row(.appearance, "Panel & browser skin", "paintpalette")
-                        row(.preferences, "Preferences", "gearshape")
-                        row(.log, "Server log", "text.alignleft")
-                        row(.help, "Help", "questionmark.circle")
-                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.top, 14)
@@ -857,6 +879,10 @@ private struct Sidebar: View {
         }
     }
 
+    private func requestNavFromFooter(_ item: NavItem) {
+        model.navRequest = item
+    }
+
     private var footer: some View {
         VStack(spacing: 7) {
             Rectangle().fill(Palette.stroke).frame(height: 1)
@@ -906,6 +932,24 @@ private struct Sidebar: View {
                 .help("New profile (⌘N)")
                 .disabled(!model.serverState.isRunning)
                 .accessibilityLabel("New profile")
+
+                Spacer(minLength: 0)
+
+                Button {
+                    requestNavFromFooter(.help)
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                }
+                .buttonStyle(SlabButtonStyle())
+                .help("Hollow Help")
+                .accessibilityLabel("Help")
+
+                SettingsLink {
+                    Image(systemName: "gearshape")
+                }
+                .buttonStyle(SlabButtonStyle())
+                .help("Settings (⌘,)")
+                .accessibilityLabel("Settings")
             }
         }
         .padding(.horizontal, 10)

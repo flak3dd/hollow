@@ -93,6 +93,23 @@ final class AppModel {
     private(set) var lastImportResult: [String: CookieImportResult] = [:]
 
     var banner: Banner?
+
+    // MARK: Window-level requests from menus and shortcuts
+    //
+    // Menu commands live on the App, but navigation, focus and confirmation
+    // sheets live in views. These one-shot requests carry a command across
+    // that boundary; the view that acts on one clears it.
+
+    /// A screen the window should show next.
+    var navRequest: NavItem?
+    /// Bumped to move focus to the sidebar's profile search.
+    var focusProfileSearch = 0
+    /// A profile tab the open profile should switch to.
+    var profileTabRequest: ProfileDetailTab?
+    /// The profile whose delete confirmation should open.
+    var deleteRequestProfileId: String?
+    /// Whether the ⌘K quick jump is showing.
+    var showQuickJump = false
     var selectedProfileId: String?
     /// Cmd/shift multi-select in the sidebar (batch stop/delete).
     var batchSelectedIds: Set<String> = []

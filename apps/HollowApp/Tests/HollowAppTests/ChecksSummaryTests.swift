@@ -77,3 +77,23 @@ struct CheckWordingTests {
         #expect(!CheckWording.manualFix(id: "something_new", category: "geo").isEmpty)
     }
 }
+
+@Suite("Quick jump")
+struct QuickJumpTests {
+    private let items = [
+        QuickJumpItem(id: "profile:1", title: "Uber Eats", subtitle: "Profile", icon: "", kind: .profile),
+        QuickJumpItem(id: "profile:2", title: "Berlin research", subtitle: "Profile · running", icon: "", kind: .profile),
+        QuickJumpItem(id: "nav:proxies", title: "Proxies", subtitle: "Screen", icon: "", kind: .screen),
+    ]
+
+    @Test("Prefix matches come first")
+    func prefixFirst() {
+        #expect(QuickJump.filter(items, query: "ber").map(\.id) == ["profile:2", "profile:1"])
+    }
+
+    @Test("Subtitles match too, and an empty query lists everything")
+    func subtitles() {
+        #expect(QuickJump.filter(items, query: "running").map(\.id) == ["profile:2"])
+        #expect(QuickJump.filter(items, query: "  ").count == 3)
+    }
+}
