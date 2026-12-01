@@ -975,6 +975,17 @@ pub struct StoredStepRow {
     pub updated_at: String,
 }
 
+/// What [`TaskJournalStore::scrub_history`] found (and, unless a dry run, fixed).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryScrubReport {
+    pub dry_run: bool,
+    pub secrets_checked: usize,
+    pub task_rows_scanned: usize,
+    pub task_rows_changed: usize,
+    pub step_rows_scanned: usize,
+    pub step_rows_changed: usize,
+}
+
 pub struct TaskJournalStore<'a> {
     conn: &'a Connection,
 }
@@ -982,6 +993,114 @@ pub struct TaskJournalStore<'a> {
 impl<'a> TaskJournalStore<'a> {
     pub fn new(conn: &'a Connection) -> Self {
         Self { conn }
+    }
+
+    /// Replaces every occurrence of each of `values` with `marker` in stored
+    /// task history: `automation_tasks` (task, spec_json, result, error) and
+    /// `automation_steps` (action_json, outcome, url_before, url_after).
+    ///
+    /// A one-off cleanup for history written before outputs were scrubbed at
+    /// the source. Values shorter than `min_len` are ignored. With `dry_run`
+    /// the rows are only counted. Runs in one transaction.
+    pub fn scrub_history(
+        &self,
+        values: &[String],
+        marker: &str,
+        min_len: usize,
+        dry_run: bool,
+    ) -> Result<HistoryScrubReport, StoreError> {
+        let mut vals: Vec<&String> = values
+            .iter()
+            .filter(|v| v.chars().count() >= min_len)
+            .collect();
+        vals.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        vals.dedup();
+        let scrub = |t: &str| -> String {
+            let mut out = t.to_string();
+            for v in &vals {
+                if out.contains(v.as_str()) {
+                    out = out.replace(v.as_str(), marker);
+                }
+            }
+            out
+        };
+        let mut report = HistoryScrubReport {
+            dry_run,
+            secrets_checked: vals.len(),
+            ..Default::default()
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt =
+                tx.prepare("SELECT id, task, spec_json, result, error FROM automation_tasks")?;
+            #[allow(clippy::type_complexity)]
+            let rows: Vec<(String, String, String, Option<String>, Option<String>)> = stmt
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            report.task_rows_scanned = rows.len();
+            for (id, task, spec, result, error) in rows {
+                let (t2, s2) = (scrub(&task), scrub(&spec));
+                let r2 = result.as_deref().map(&scrub);
+                let e2 = error.as_deref().map(&scrub);
+                if t2 != task || s2 != spec || r2 != result || e2 != error {
+                    report.task_rows_changed += 1;
+                    if !dry_run {
+                        tx.execute(
+                            "UPDATE automation_tasks SET task = ?1, spec_json = ?2, result = ?3, error = ?4 WHERE id = ?5",
+                            params![t2, s2, r2, e2, id],
+                        )?;
+                    }
+                }
+            }
+        }
+        {
+            let mut stmt = tx.prepare(
+                "SELECT task_id, step_index, action_json, outcome, url_before, url_after FROM automation_steps",
+            )?;
+            #[allow(clippy::type_complexity)]
+            let rows: Vec<(
+                String,
+                i64,
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+            )> = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                })?
+                .collect::<Result<_, _>>()?;
+            report.step_rows_scanned = rows.len();
+            for (tid, idx, action, outcome, ub, ua) in rows {
+                let (a2, o2) = (scrub(&action), scrub(&outcome));
+                let ub2 = ub.as_deref().map(&scrub);
+                let ua2 = ua.as_deref().map(&scrub);
+                if a2 != action || o2 != outcome || ub2 != ub || ua2 != ua {
+                    report.step_rows_changed += 1;
+                    if !dry_run {
+                        tx.execute(
+                            "UPDATE automation_steps SET action_json = ?1, outcome = ?2, url_before = ?3, url_after = ?4 WHERE task_id = ?5 AND step_index = ?6",
+                            params![a2, o2, ub2, ua2, tid, idx],
+                        )?;
+                    }
+                }
+            }
+        }
+        if dry_run {
+            tx.rollback()?;
+        } else {
+            tx.commit()?;
+        }
+        Ok(report)
     }
 
     pub fn get_by_idempotency_key(&self, key: &str) -> Result<Option<StoredTaskRow>, StoreError> {
@@ -1127,21 +1246,54 @@ impl<'a> TaskJournalStore<'a> {
         Ok(out)
     }
 
+    /// Bumps `updated_at` on the named tasks that are still live. This is
+    /// the heartbeat a running process writes so that another process
+    /// starting up on the same database (the app's `hollow-api`, an agent's
+    /// `hollow-mcp`) can tell those tasks are not orphans.
+    pub fn heartbeat_tasks(&self, ids: &[String]) -> Result<usize, StoreError> {
+        let now = now_rfc3339();
+        let mut n = 0;
+        for id in ids {
+            n += self.conn.execute(
+                "UPDATE automation_tasks SET updated_at = ?1
+                 WHERE id = ?2 AND state IN ('queued', 'launching', 'running', 'verifying', 'awaiting_human')",
+                params![now, id],
+            )?;
+        }
+        Ok(n)
+    }
+
     /// Cold-Wake reconciliation (`reliable-autonomy` invariant + Decision A3):
     /// - Tasks in `queued` / `launching` / `running` / `verifying` from a dead
     ///   daemon process are never blindly replayed over mutating `intent_logged`
     ///   steps; they transition to `failed` with an explicit crash-recovery diagnostic.
     /// - Tasks in `awaiting_human` whose lease expired transition to `detached`
     ///   (`detach_keep_browser`) so live user sessions are never killed.
-    pub fn reconcile_cold_wake(&self) -> Result<usize, StoreError> {
+    ///
+    /// Marks orphaned in-flight tasks failed. A task counts as orphaned only
+    /// when its row has not been touched for `stale_after`: the process
+    /// driving a task heartbeats it (see [`Self::heartbeat_tasks`]), so a
+    /// second process opening the same database never fails another
+    /// process's live work. Pass `Duration::ZERO` to reap every live row.
+    pub fn reconcile_cold_wake(
+        &self,
+        stale_after: std::time::Duration,
+    ) -> Result<usize, StoreError> {
         let live = self.list_tasks(500)?;
         let now = OffsetDateTime::now_utc();
         let now_str = now_rfc3339();
         let mut updated = 0usize;
+        let cutoff = now - stale_after;
+        let is_stale = |updated_at: &str| {
+            stale_after.is_zero()
+                || OffsetDateTime::parse(updated_at, &time::format_description::well_known::Rfc3339)
+                    .map(|t| t <= cutoff)
+                    .unwrap_or(true)
+        };
 
         for t in live {
             match t.state.as_str() {
-                "queued" | "launching" | "running" | "verifying" => {
+                "queued" | "launching" | "running" | "verifying" if is_stale(&t.updated_at) => {
                     let steps = self.list_steps(&t.id)?;
                     let diag = if let Some(last) =
                         steps.last().filter(|s| s.phase == "intent_logged")
@@ -1776,5 +1928,99 @@ mod tests {
             .unwrap();
         assert!(!raw_cipher.contains("S3cret!Pass"));
         assert!(raw_cipher.starts_with("v1:"));
+    }
+
+    fn live_row(conn: &Connection, id: &str, updated_at: &str) -> StoredTaskRow {
+        let profile = hollow_core::Profile::new(format!("p-{id}")).unwrap();
+        crate::upsert_profile(conn, &profile).unwrap();
+        StoredTaskRow {
+            id: id.into(),
+            profile_id: profile.id,
+            batch_id: None,
+            playbook_id: None,
+            idempotency_key: None,
+            state: "running".into(),
+            task: "t".into(),
+            spec_json: "{}".into(),
+            closure_tier: "none".into(),
+            human_gate_json: None,
+            proof_results_json: "[]".into(),
+            result: None,
+            error: None,
+            created_at: updated_at.into(),
+            updated_at: updated_at.into(),
+        }
+    }
+
+    #[test]
+    fn cold_wake_only_reaps_tasks_nobody_has_heartbeated() {
+        let secrets = SecretBox::new(&MasterKey::from_bytes([7u8; 32]));
+        let conn = crate::open_in_memory(&secrets).unwrap();
+        let store = TaskJournalStore::new(&conn);
+        // One task another process is driving right now, one abandoned an hour ago.
+        store
+            .upsert_task(&live_row(&conn, "fresh", &now_rfc3339()))
+            .unwrap();
+        store
+            .upsert_task(&live_row(&conn, "orphan", "2020-01-01T00:00:00Z"))
+            .unwrap();
+
+        let reaped = store
+            .reconcile_cold_wake(std::time::Duration::from_secs(45))
+            .unwrap();
+        assert_eq!(reaped, 1);
+        assert_eq!(store.get_task("fresh").unwrap().unwrap().state, "running");
+        assert_eq!(store.get_task("orphan").unwrap().unwrap().state, "failed");
+
+        // A heartbeat keeps a live row fresh and never revives a finished one.
+        assert_eq!(
+            store
+                .heartbeat_tasks(&["fresh".into(), "orphan".into()])
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn history_scrub_dry_run_counts_and_the_real_run_rewrites() {
+        let secrets = SecretBox::new(&MasterKey::from_bytes([7u8; 32]));
+        let conn = crate::open_in_memory(&secrets).unwrap();
+        let store = TaskJournalStore::new(&conn);
+        let mut row = live_row(&conn, "t1", &now_rfc3339());
+        row.result = Some("pw dummy-secret-123 ok".into());
+        store.upsert_task(&row).unwrap();
+        store
+            .log_step_intent("t1", 0, r#"{"value":"dummy-secret-123"}"#, None)
+            .unwrap();
+        let vals = vec!["dummy-secret-123".to_string(), "abc".to_string()];
+
+        let dry = store.scrub_history(&vals, "[redacted]", 4, true).unwrap();
+        assert_eq!(
+            (
+                dry.secrets_checked,
+                dry.task_rows_changed,
+                dry.step_rows_changed
+            ),
+            (1, 1, 1)
+        );
+        assert!(store
+            .get_task("t1")
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap()
+            .contains("dummy-secret-123"));
+
+        let wet = store.scrub_history(&vals, "[redacted]", 4, false).unwrap();
+        assert_eq!((wet.task_rows_changed, wet.step_rows_changed), (1, 1));
+        assert_eq!(
+            store.get_task("t1").unwrap().unwrap().result.as_deref(),
+            Some("pw [redacted] ok")
+        );
+        assert!(store.list_steps("t1").unwrap()[0]
+            .action_json
+            .contains("[redacted]"));
+        let again = store.scrub_history(&vals, "[redacted]", 4, false).unwrap();
+        assert_eq!((again.task_rows_changed, again.step_rows_changed), (0, 0));
     }
 }

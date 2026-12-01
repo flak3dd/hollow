@@ -1717,7 +1717,9 @@ fn agent_error_response(e: &AgentError) -> Response {
     let status = match e {
         AgentError::BadRequest(_) => StatusCode::BAD_REQUEST,
         AgentError::NoSuchProfile | AgentError::NoSuchTask => StatusCode::NOT_FOUND,
-        AgentError::TaskAlreadyRunning(_) | AgentError::NotAwaitingHuman(_) => StatusCode::CONFLICT,
+        AgentError::TaskAlreadyRunning { .. } | AgentError::NotAwaitingHuman(_) => {
+            StatusCode::CONFLICT
+        }
         AgentError::Busy(_) => StatusCode::TOO_MANY_REQUESTS,
         AgentError::ModelNotConfigured => StatusCode::CONFLICT,
         AgentError::ConfigStore(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -4821,6 +4823,15 @@ mod delete_profile_tests {
         )
         .await;
         assert_eq!(unknown_cap.0, 400, "{}", unknown_cap.1);
+        let zero_ttl = send(
+            addr,
+            "POST",
+            "/auth/tokens",
+            &root_auth,
+            Some(&serde_json::json!({ "name": "zero", "ttl_seconds": 0 })),
+        )
+        .await;
+        assert_eq!(zero_ttl.0, 400, "{}", zero_ttl.1);
         assert!(unknown_cap.1.contains("read_profiles"), "{}", unknown_cap.1);
         let minted_json: serde_json::Value = serde_json::from_str(&minted_resp.1).unwrap();
         let scoped_raw = minted_json["token"].as_str().unwrap();
@@ -5036,6 +5047,18 @@ mod delete_profile_tests {
         let fetched_json: serde_json::Value = serde_json::from_str(&fetched.1).unwrap();
         assert_eq!(fetched_json["steps"][1]["locator"], "button:Download CSV");
         assert_eq!(fetched_json["pending_heals"].as_array().unwrap().len(), 1);
+
+        // An unknown heal id is refused, and nothing changes.
+        let typo = send(
+            addr,
+            "POST",
+            &format!("/playbooks/{pb_id}/promote-heals"),
+            &auth,
+            Some(&serde_json::json!({ "heal_ids": ["heal_1", "heal_9"] })),
+        )
+        .await;
+        assert_eq!(typo.0, 400, "{}", typo.1);
+        assert!(typo.1.contains("heal_9"), "{}", typo.1);
 
         // Explicitly promote heal_1 -> step[1] updates and pending_heals empties!
         let promoted = send(

@@ -507,7 +507,7 @@ struct ProfileAgentPane: View {
                         .disabled(isRunning)
                     }
 
-                    Text("Optional site logins are sent to the selected model provider on matching sites and when the page is blank. Only add credentials you trust that provider to receive.")
+                    Text("Optional site logins are filled into matching sites without being shown to the model: it only sees a placeholder, and the values are redacted from task history.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textFaint)
                         .fixedSize(horizontal: false, vertical: true)

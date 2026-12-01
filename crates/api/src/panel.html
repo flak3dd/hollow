@@ -314,6 +314,9 @@ dialog.confirm-modal .modal-actions {
     <a href="#sec-profiles">Profiles</a>
     <a href="#sec-agent-model">Agent model</a>
     <a href="#sec-agent-tasks">Agent tasks</a>
+    <a href="#sec-schedules">Schedules</a>
+    <a href="#sec-vault">Vault</a>
+    <a href="#sec-tokens">Tokens</a>
     <a href="#sec-proxies">Proxies</a>
     <a href="#sec-appearance">Appearance</a>
   </nav>
@@ -385,7 +388,7 @@ dialog.confirm-modal .modal-actions {
       </div>
       <div class="inline">
         <button type="submit" id="ep-submit-btn">Save endpoint</button>
-        <span class="meta">Keys are stored write-only in agent.json (mode 0600) and never echoed back.</span>
+        <span class="meta">Keys are encrypted with your master key in agent.json (mode 0600) and never echoed back.</span>
       </div>
     </form>
     </details>
@@ -436,6 +439,138 @@ dialog.confirm-modal .modal-actions {
     </div>
     <div id="tasks-list"><p class="empty">No agent tasks yet.</p></div>
     <p class="status" id="task-status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section id="sec-schedules" aria-labelledby="h-schedules">
+    <div class="sec-head">
+      <h2 id="h-schedules">Schedules</h2>
+      <span class="badge" id="schedules-count">0</span>
+      <span class="grow"></span>
+    </div>
+    <p class="sec-desc">Agent tasks that run on their own, on a cron-style timetable or a fixed interval.</p>
+    <div id="schedules"><p class="empty">Loading&hellip;</p></div>
+    <details class="create" id="new-schedule-details">
+    <summary>New schedule</summary>
+    <form id="new-schedule" class="pad">
+      <div class="grid-2">
+        <div class="field">
+          <label for="sch-name">Name</label>
+          <input id="sch-name" name="name" maxlength="128" autocomplete="off" required>
+        </div>
+        <div class="field">
+          <label for="sch-profile">Profile</label>
+          <select id="sch-profile" name="profile_id" required></select>
+        </div>
+        <div class="field">
+          <label for="sch-cron">Timetable (cron, hourly or daily)</label>
+          <input id="sch-cron" name="cronish" class="mono" placeholder="*/30 * * * *" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="sch-every">Or every N seconds</label>
+          <input id="sch-every" name="repeat_window_secs" class="mono" inputmode="numeric" placeholder="3600" autocomplete="off">
+        </div>
+      </div>
+      <div class="field">
+        <label for="sch-task">Task</label>
+        <textarea id="sch-task" name="task" placeholder="What the agent should do each time" required></textarea>
+      </div>
+      <div class="inline"><button type="submit">Save schedule</button></div>
+    </form>
+    </details>
+    <p class="status" id="schedule-status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section id="sec-vault" aria-labelledby="h-vault">
+    <div class="sec-head">
+      <h2 id="h-vault">Vault</h2>
+      <span class="badge" id="vault-count">0</span>
+      <span class="grow"></span>
+    </div>
+    <p class="sec-desc">Logins agents can fill by handle without ever seeing them. Values are write-only: they are never shown again, here or anywhere else.</p>
+    <div id="vault"><p class="empty">Loading&hellip;</p></div>
+    <details class="create" id="new-vault-details">
+    <summary>New vault entry</summary>
+    <form id="new-vault" class="pad" autocomplete="off">
+      <div class="grid-2">
+        <div class="field">
+          <label for="vault-alias">Alias (used in handles)</label>
+          <input id="vault-alias" name="alias" class="mono" placeholder="github" pattern="[A-Za-z0-9_-]+" autocomplete="off" required>
+        </div>
+        <div class="field">
+          <label for="vault-origin">Site origin</label>
+          <input id="vault-origin" name="primary_origin" class="mono" placeholder="https://github.com" autocomplete="off" required>
+        </div>
+        <div class="field">
+          <label for="vault-username">Username (optional)</label>
+          <input id="vault-username" name="username" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="vault-password">Password (write-only)</label>
+          <input id="vault-password" name="password" type="password" autocomplete="new-password">
+        </div>
+        <div class="field">
+          <label for="vault-totp">TOTP secret (write-only, optional)</label>
+          <input id="vault-totp" name="totp_secret" type="password" class="mono" autocomplete="new-password">
+        </div>
+        <div class="field">
+          <label for="vault-token">API token (write-only, optional)</label>
+          <input id="vault-token" name="api_token" type="password" class="mono" autocomplete="new-password">
+        </div>
+      </div>
+      <div class="inline"><button type="submit">Save to vault</button></div>
+    </form>
+    </details>
+    <p class="status" id="vault-status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section id="sec-tokens" aria-labelledby="h-tokens">
+    <div class="sec-head">
+      <h2 id="h-tokens">Tokens</h2>
+      <span class="badge" id="tokens-count">0</span>
+      <span class="grow"></span>
+    </div>
+    <p class="sec-desc">Scoped API tokens for scripts and agents. A new token can do nothing you do not tick.</p>
+    <div id="tokens"><p class="empty">Loading&hellip;</p></div>
+    <div id="token-minted" class="pad" style="display:none">
+      <div class="inline">
+        <label for="token-minted-value" class="sr-only">New token (hidden)</label>
+        <input id="token-minted-value" type="password" class="mono" readonly autocomplete="off">
+        <button type="button" class="sm" id="token-copy-btn">Copy token</button>
+        <button type="button" class="ghost sm" id="token-dismiss-btn">Done</button>
+      </div>
+      <p class="meta">Copy it now: Hollow stores only a hash and cannot show this token again.</p>
+    </div>
+    <details class="create" id="new-token-details">
+    <summary>New token</summary>
+    <form id="new-token" class="pad">
+      <div class="grid-2">
+        <div class="field">
+          <label for="tok-name">Name</label>
+          <input id="tok-name" name="name" maxlength="128" autocomplete="off" required>
+        </div>
+        <div class="field">
+          <label for="tok-ttl">Expires after (hours, blank = never)</label>
+          <input id="tok-ttl" name="ttl_hours" class="mono" inputmode="numeric" autocomplete="off">
+        </div>
+      </div>
+      <div class="inline" style="flex-wrap: wrap">
+          <label for="tok-cap-observe" class="check-inline"><input type="checkbox" id="tok-cap-observe" name="observe"> Observe pages</label>
+          <label for="tok-cap-session_act" class="check-inline"><input type="checkbox" id="tok-cap-session_act" name="session_act"> Drive sessions</label>
+          <label for="tok-cap-run_tasks" class="check-inline"><input type="checkbox" id="tok-cap-run_tasks" name="run_tasks"> Run agent tasks</label>
+          <label for="tok-cap-run_playbooks" class="check-inline"><input type="checkbox" id="tok-cap-run_playbooks" name="run_playbooks"> Run playbooks</label>
+          <label for="tok-cap-run_batches" class="check-inline"><input type="checkbox" id="tok-cap-run_batches" name="run_batches"> Run batches</label>
+          <label for="tok-cap-manage_cookies" class="check-inline"><input type="checkbox" id="tok-cap-manage_cookies" name="manage_cookies"> Manage cookies</label>
+          <label for="tok-cap-fingerprint" class="check-inline"><input type="checkbox" id="tok-cap-fingerprint" name="fingerprint"> Fingerprint settings</label>
+          <label for="tok-cap-manage_profiles" class="check-inline"><input type="checkbox" id="tok-cap-manage_profiles" name="manage_profiles"> Manage profiles</label>
+          <label for="tok-cap-delete_profiles" class="check-inline"><input type="checkbox" id="tok-cap-delete_profiles" name="delete_profiles"> Delete profiles</label>
+          <label for="tok-cap-manage_proxies" class="check-inline"><input type="checkbox" id="tok-cap-manage_proxies" name="manage_proxies"> Manage proxies</label>
+          <label for="tok-cap-manage_vault" class="check-inline"><input type="checkbox" id="tok-cap-manage_vault" name="manage_vault"> Manage vault</label>
+          <label for="tok-cap-appearance" class="check-inline"><input type="checkbox" id="tok-cap-appearance" name="appearance"> Appearance</label>
+      </div>
+      <div class="inline"><button type="submit">Create token</button></div>
+    </form>
+    </details>
+    <p class="status" id="token-status" role="status" aria-live="polite"></p>
   </section>
 
   <section id="sec-proxies" aria-labelledby="h-proxies">
@@ -1328,6 +1463,224 @@ function renderLoadError(hostId, what, err, statusId) {
   say(document.getElementById(statusId), "Couldn't load " + what + ". Check the Hollow server is running, then retry.", true);
 }
 
+
+const TOKEN_CAPS = ["observe", "session_act", "run_tasks", "run_playbooks", "run_batches", "manage_cookies",
+  "fingerprint", "manage_profiles", "delete_profiles", "manage_proxies", "manage_vault", "appearance"];
+
+function profileName(id) {
+  const p = cachedProfiles.find((x) => x.id === id);
+  return p ? p.name : id;
+}
+
+function deleteButton(label, confirmOpts, path, statusId, doneMsg) {
+  const del = el("button", { class: "danger sm", type: "button" }, [label]);
+  del.addEventListener("click", async () => {
+    if (!(await confirmDestructive(confirmOpts))) return;
+    del.disabled = true;
+    try {
+      await api("DELETE", path);
+      say(document.getElementById(statusId), doneMsg, false, true);
+      await refresh();
+    } catch (e) {
+      say(document.getElementById(statusId), e.message, true);
+      del.disabled = false;
+    }
+  });
+  return del;
+}
+
+function renderSchedules(list) {
+  document.getElementById("schedules-count").textContent = String(list.length);
+  const sel = document.getElementById("sch-profile");
+  const prev = sel.value;
+  sel.textContent = "";
+  for (const p of cachedProfiles) {
+    const o = el("option", { value: p.id }, [p.name]);
+    if (p.id === prev) o.selected = true;
+    sel.append(o);
+  }
+  const host = document.getElementById("schedules");
+  host.textContent = "";
+  if (!list.length) {
+    host.append(el("p", { class: "empty" }, ["No schedules yet. Choose New schedule below to add one."]));
+    return;
+  }
+  for (const sc of list) {
+    const when = sc.spec.cronish ? sc.spec.cronish : sc.spec.repeat_window_secs ? "every " + sc.spec.repeat_window_secs + " s" : "no timetable";
+    const toggle = el("button", { class: "ghost sm", type: "button" }, [sc.active ? "Pause" : "Resume"]);
+    toggle.addEventListener("click", async () => {
+      toggle.disabled = true;
+      try {
+        await api("PUT", "/agent/schedules/" + encodeURIComponent(sc.id) + "/active", { active: !sc.active });
+        await refresh();
+      } catch (e) {
+        say(document.getElementById("schedule-status"), e.message, true);
+        toggle.disabled = false;
+      }
+    });
+    const runsBtn = el("button", { class: "ghost sm", type: "button" }, ["Runs"]);
+    const runsBox = el("div", { class: "meta", style: "display:none; flex-basis:100%" }, []);
+    runsBtn.addEventListener("click", async () => {
+      if (runsBox.style.display !== "none") { runsBox.style.display = "none"; return; }
+      try {
+        const runs = await api("GET", "/agent/schedules/" + encodeURIComponent(sc.id) + "/runs");
+        runsBox.textContent = "";
+        if (!runs || !runs.length) runsBox.append("No runs yet.");
+        for (const r of (runs || []).slice(0, 10)) {
+          runsBox.append(el("div", {}, [r.fired_at + " · " + r.state + (r.detail ? " · " + r.detail : "")]));
+        }
+        runsBox.style.display = "";
+      } catch (e) {
+        say(document.getElementById("schedule-status"), e.message, true);
+      }
+    });
+    host.append(el("div", { class: "row" }, [
+      el("span", { class: "grow" }, [
+        el("div", { class: "name" }, [sc.name, el("span", { class: sc.active ? "badge ok" : "badge" }, [sc.active ? "active" : "paused"])]),
+        el("div", { class: "meta" }, [profileName(sc.profile_id) + " · " + when]),
+      ]),
+      runsBtn,
+      toggle,
+      moreMenu([deleteButton("Delete",
+        { title: `Delete schedule "${sc.name}"?`, message: "It stops running and its run history is removed. This cannot be undone.", confirmLabel: "Delete schedule" },
+        "/agent/schedules/" + encodeURIComponent(sc.id), "schedule-status", `Deleted ${sc.name}.`)]),
+      runsBox,
+    ]));
+  }
+}
+
+function renderVault(list) {
+  document.getElementById("vault-count").textContent = String(list.length);
+  const host = document.getElementById("vault");
+  host.textContent = "";
+  if (!list.length) {
+    host.append(el("p", { class: "empty" }, ["No vault entries yet. Choose New vault entry below to add one."]));
+    return;
+  }
+  for (const v of list) {
+    const has = [v.has_username && "username", v.has_password && "password", v.has_totp && "TOTP", v.has_token && "token"].filter(Boolean);
+    host.append(el("div", { class: "row" }, [
+      el("span", { class: "grow" }, [
+        el("div", { class: "name" }, [v.alias]),
+        el("div", { class: "meta" }, [v.primary_origin + " · holds " + (has.join(", ") || "nothing")]),
+        el("div", { class: "meta" }, [(v.handles || []).join("  ")]),
+      ]),
+      moreMenu([deleteButton("Delete",
+        { title: `Delete vault entry "${v.alias}"?`, message: "Tasks using its handles will no longer be able to fill it. This cannot be undone.", confirmLabel: "Delete entry" },
+        "/vault/secrets/" + encodeURIComponent(v.id), "vault-status", `Deleted ${v.alias}.`)]),
+    ]));
+  }
+}
+
+function renderTokens(list) {
+  document.getElementById("tokens-count").textContent = String(list.length);
+  const host = document.getElementById("tokens");
+  host.textContent = "";
+  if (!list.length) {
+    host.append(el("p", { class: "empty" }, ["No scoped tokens yet. Choose New token below to add one."]));
+    return;
+  }
+  for (const t of list) {
+    const caps = Object.entries(t.capabilities || {}).filter(([, on]) => on).map(([k]) => k);
+    const bits = [t.token_prefix + "…", caps.length ? caps.join(", ") : "no capabilities"];
+    if (t.expires_at) bits.push("expires " + t.expires_at);
+    if (t.last_used_at) bits.push("last used " + t.last_used_at);
+    host.append(el("div", { class: "row" }, [
+      el("span", { class: "grow" }, [
+        el("div", { class: "name" }, [t.name]),
+        el("div", { class: "meta" }, [bits.join(" · ")]),
+      ]),
+      moreMenu([deleteButton("Revoke",
+        { title: `Revoke token "${t.name}"?`, message: "Anything using it is locked out at once. This cannot be undone.", confirmLabel: "Revoke token" },
+        "/auth/tokens/" + encodeURIComponent(t.id), "token-status", `Revoked ${t.name}.`)]),
+    ]));
+  }
+}
+
+document.getElementById("new-schedule").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const status = document.getElementById("schedule-status");
+  const spec = { name: f.elements.namedItem("name").value.trim(), profile_id: f.profile_id.value, task: f.task.value.trim() };
+  if (f.cronish.value.trim()) spec.cronish = f.cronish.value.trim();
+  if (f.repeat_window_secs.value.trim()) spec.repeat_window_secs = Number(f.repeat_window_secs.value.trim());
+  if (!spec.cronish && !spec.repeat_window_secs) { say(status, "Give a timetable or an interval.", true); return; }
+  try {
+    await api("POST", "/agent/schedules", spec);
+    f.reset();
+    say(status, `Saved ${spec.name}.`, false, true);
+    await refresh();
+  } catch (err) { say(status, err.message, true); }
+});
+
+document.getElementById("new-vault").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const status = document.getElementById("vault-status");
+  const body = { alias: f.alias.value.trim(), primary_origin: f.primary_origin.value.trim() };
+  for (const k of ["username", "password", "totp_secret", "api_token"]) {
+    if (f[k].value) body[k] = f[k].value;
+  }
+  try {
+    await api("POST", "/vault/secrets", body);
+    say(status, `Saved ${body.alias}. Its values are now write-only.`, false, true);
+    await refresh();
+  } catch (err) {
+    say(status, err.message, true);
+  } finally {
+    // Never leave a secret sitting in the form, whatever happened.
+    for (const k of ["password", "totp_secret", "api_token"]) f[k].value = "";
+    for (const k of Object.keys(body)) delete body[k];
+  }
+});
+
+document.getElementById("new-token").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const status = document.getElementById("token-status");
+  const capabilities = {};
+  for (const k of TOKEN_CAPS) capabilities[k] = document.getElementById("tok-cap-" + k).checked;
+  const body = { name: f.elements.namedItem("name").value.trim(), capabilities };
+  const hours = f.ttl_hours.value.trim();
+  if (hours) body.ttl_seconds = Math.round(Number(hours) * 3600);
+  try {
+    const minted = await api("POST", "/auth/tokens", body);
+    f.reset();
+    const box = document.getElementById("token-minted");
+    document.getElementById("token-minted-value").value = minted.token;
+    box.style.display = "";
+    say(status, `Created ${body.name}. Copy the token now; it is not shown again.`, false, true);
+    await refresh();
+  } catch (err) { say(status, err.message, true); }
+});
+
+function clearMintedToken() {
+  document.getElementById("token-minted-value").value = "";
+  document.getElementById("token-minted").style.display = "none";
+}
+document.getElementById("token-copy-btn").addEventListener("click", async () => {
+  const v = document.getElementById("token-minted-value").value;
+  const status = document.getElementById("token-status");
+  try {
+    await navigator.clipboard.writeText(v);
+    say(status, "Token copied.", false, true);
+  } catch (_) {
+    say(status, "Couldn't copy automatically. Select the field and copy it by hand.", true);
+  }
+});
+document.getElementById("token-dismiss-btn").addEventListener("click", clearMintedToken);
+
+async function refreshManagement() {
+  const [sch, vault, toks] = await Promise.all([
+    api("GET", "/agent/schedules").then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
+    api("GET", "/vault/secrets").then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
+    api("GET", "/auth/tokens").then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
+  ]);
+  if (sch.ok) renderSchedules(sch.v || []); else renderLoadError("schedules", "schedules", sch.e, "schedule-status");
+  if (vault.ok) renderVault(vault.v || []); else renderLoadError("vault", "vault entries", vault.e, "vault-status");
+  if (toks.ok) renderTokens(toks.v || []); else renderLoadError("tokens", "tokens", toks.e, "token-status");
+}
+
 async function refresh() {
   for (const id of ["profiles", "proxies"]) document.getElementById(id).setAttribute("aria-busy", "true");
   const [profilesRes, proxiesRes, runningList, agentCfg, tasks] = await Promise.all([
@@ -1354,6 +1707,7 @@ async function refresh() {
   else renderLoadError("profiles", "profiles", profilesRes.e, "profile-status");
   if (agentCfg) renderAgentConfig(agentCfg);
   renderTasks(tasks || []);
+  await refreshManagement();
   if (!profilesRes.ok && !proxiesRes.ok && profilesRes.e && profilesRes.e.message === "Authentication failed.") {
     throw profilesRes.e;
   }

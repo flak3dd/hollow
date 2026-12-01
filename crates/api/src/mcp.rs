@@ -76,8 +76,41 @@ impl ServerHandler for Toolset {
     fn get_info(&self) -> ServerInfo {
         let mut info = ServerInfo::default();
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
+        info.server_info = rmcp::model::Implementation::new("hollow", env!("CARGO_PKG_VERSION"));
         info
     }
+
+    /// A tool that ran and failed answers with a tool result marked
+    /// `isError`, so the calling model sees the message and can recover. Only
+    /// protocol problems stay JSON-RPC errors: an unknown tool, or arguments
+    /// that do not match the tool's schema.
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        tool_failure_as_result(self.tool_router.call(tcc).await)
+    }
+}
+
+/// See [`Toolset::call_tool`].
+fn tool_failure_as_result(
+    outcome: Result<CallToolResult, rmcp::ErrorData>,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    match outcome {
+        Err(e) if !is_protocol_error(&e) => Ok(CallToolResult::error(vec![
+            rmcp::model::ContentBlock::text(e.message.to_string()),
+        ])),
+        other => other,
+    }
+}
+
+fn is_protocol_error(e: &rmcp::ErrorData) -> bool {
+    e.code == rmcp::model::ErrorCode::METHOD_NOT_FOUND
+        || (e.code == rmcp::model::ErrorCode::INVALID_PARAMS
+            && (e.message == "tool not found"
+                || e.message.starts_with("failed to deserialize parameters")))
 }
 
 #[tool_router(router = tool_router)]
@@ -1436,7 +1469,7 @@ fn agent_error(e: crate::agent::AgentError) -> McpError {
         E::BadRequest(_)
         | E::NoSuchProfile
         | E::NoSuchTask
-        | E::TaskAlreadyRunning(_)
+        | E::TaskAlreadyRunning { .. }
         | E::NotAwaitingHuman(_)
         | E::Busy(_)
         | E::ModelNotConfigured => ErrorData::invalid_params(e.to_string(), None),
@@ -1492,6 +1525,27 @@ pub async fn serve_stdio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_failures_become_is_error_results_and_protocol_errors_stay() {
+        let failed =
+            tool_failure_as_result(Err(ErrorData::invalid_params("no such profile 1234", None)))
+                .unwrap();
+        assert_eq!(failed.is_error, Some(true));
+        assert!(serde_json::to_string(&failed)
+            .unwrap()
+            .contains("no such profile 1234"));
+        let internal = tool_failure_as_result(Err(internal("disk full"))).unwrap();
+        assert_eq!(internal.is_error, Some(true));
+
+        for protocol in [
+            ErrorData::invalid_params("tool not found", None),
+            ErrorData::invalid_params("failed to deserialize parameters: missing field `id`", None),
+            ErrorData::method_not_found::<rmcp::model::CallToolRequestMethod>(),
+        ] {
+            assert!(tool_failure_as_result(Err(protocol)).is_err());
+        }
+    }
 
     /// A launcher over a throwaway data root, for tests that never launch a
     /// real browser.

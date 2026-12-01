@@ -121,3 +121,34 @@ fn every_script_built_control_has_an_aria_label() {
         "script-built controls without an aria-label: {missing:#?}"
     );
 }
+
+/// The vault, token and schedule screens exist, and secrets only ever go
+/// one way: into a password field and out in a request body.
+#[test]
+fn management_screens_keep_secrets_write_only() {
+    for id in ["sec-vault", "sec-tokens", "sec-schedules"] {
+        assert!(PANEL.contains(&format!("<section id=\"{id}\"")), "{id}");
+    }
+    for field in ["vault-password", "vault-totp", "vault-token"] {
+        let tag = opening_tags(PANEL, "input")
+            .into_iter()
+            .find(|t| attr(t, "id") == Some(field))
+            .unwrap_or_else(|| panic!("{field} missing"));
+        assert_eq!(
+            attr(tag, "type"),
+            Some("password"),
+            "{field} must be masked"
+        );
+    }
+    let render = &PANEL[PANEL.find("function renderVault(").unwrap()..];
+    let render = &render[..render.find("\n}\n").unwrap()];
+    for leak in [".password", ".totp_secret", ".api_token", ".username"] {
+        assert!(!render.contains(leak), "renderVault reads {leak}");
+    }
+    // The freshly minted token is masked, never rendered as text.
+    let minted = opening_tags(PANEL, "input")
+        .into_iter()
+        .find(|t| attr(t, "id") == Some("token-minted-value"))
+        .unwrap();
+    assert_eq!(attr(minted, "type"), Some("password"));
+}

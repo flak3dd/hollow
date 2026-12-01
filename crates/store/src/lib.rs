@@ -19,10 +19,10 @@ mod proxy;
 
 pub use automation::{
     decode_totp_secret, generate_totp_at, normalize_strict_origin, now_rfc3339, sha256_bytes,
-    sha256_hex, totp_from_key_bytes, validate_vault_alias, BatchStore, PendingSelectorHeal,
-    PlaybookStore, ScheduleStore, ScopedTokenRecord, ScopedTokenStore, SealedVaultMaterial,
-    StoredBatchRow, StoredPlaybookRow, StoredScheduleRow, StoredStepRow, StoredTaskRow,
-    TaskJournalStore, TokenCapabilities, VaultSecretRecord, VaultStore,
+    sha256_hex, totp_from_key_bytes, validate_vault_alias, BatchStore, HistoryScrubReport,
+    PendingSelectorHeal, PlaybookStore, ScheduleStore, ScopedTokenRecord, ScopedTokenStore,
+    SealedVaultMaterial, StoredBatchRow, StoredPlaybookRow, StoredScheduleRow, StoredStepRow,
+    StoredTaskRow, TaskJournalStore, TokenCapabilities, VaultSecretRecord, VaultStore,
 };
 pub use cookies::{CookieStagingStore, StagedCookieImport};
 pub use crypto::{CryptoError, MasterKey, SecretBox};

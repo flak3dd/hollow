@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hollow_cdp::{
-    attach_first_page, CdpClient, ClickOptions, DialogPolicy, DialogWatcher, Locator,
-    ObserveOptions, PageSnapshot, TypeOptions,
+    CdpClient, ClickOptions, DialogPolicy, DialogWatcher, Locator, ObserveOptions, PageSnapshot,
+    TypeOptions,
 };
 use hollow_core::ProfileId;
 use hollow_store::{now_rfc3339, PendingSelectorHeal, StoredPlaybookRow};
@@ -325,7 +325,7 @@ pub async fn execute_playbook(
         }
     };
 
-    let target = attach_first_page(port, Duration::from_secs(20))
+    let target = crate::agent::attach_with_backoff(port)
         .await
         .map_err(|e| ApiError::Internal(format!("attach failed: {e}")))?;
     let client = CdpClient::connect(&target.ws_url)

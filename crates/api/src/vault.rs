@@ -115,16 +115,19 @@ impl From<VaultSecretRecord> for VaultSecretView {
 /// A capability name that isn't one of these is refused rather than ignored:
 /// `{"read_profiles": true}` used to mint a token with the default grants
 /// while the caller believed it had asked for something narrower.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+///
+/// Omitted `capabilities` and `{}` mean the same thing: every capability
+/// marked `default_grant` takes [`DEFAULT_GRANT`], the rest are off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScopedTokenCapabilitiesInput {
-    #[serde(default = "default_true")]
+    #[serde(default = "default_grant")]
     pub observe: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_grant")]
     pub session_act: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_grant")]
     pub run_tasks: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_grant")]
     pub run_playbooks: bool,
     #[serde(default)]
     pub run_batches: bool,
@@ -134,18 +137,32 @@ pub struct ScopedTokenCapabilitiesInput {
     pub delete_profiles: bool,
     #[serde(default)]
     pub manage_proxies: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_grant")]
     pub manage_cookies: bool,
     #[serde(default)]
     pub manage_vault: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_grant")]
     pub fingerprint: bool,
     #[serde(default)]
     pub appearance: bool,
 }
 
-fn default_true() -> bool {
-    true
+/// DECISION PENDING (Barbara): what a token gets for the everyday
+/// capabilities (observe, session_act, run_tasks, run_playbooks,
+/// manage_cookies, fingerprint) when the caller does not say. `false` = a new
+/// token can do nothing until granted (safe); `true` = the old `{}` behaviour.
+pub const DEFAULT_GRANT: bool = false;
+
+fn default_grant() -> bool {
+    DEFAULT_GRANT
+}
+
+impl Default for ScopedTokenCapabilitiesInput {
+    /// Exactly what `{}` deserialises to, so omitting `capabilities` can never
+    /// grant more or less than sending an empty object.
+    fn default() -> Self {
+        serde_json::from_str("{}").expect("every field has a serde default")
+    }
 }
 
 impl From<ScopedTokenCapabilitiesInput> for TokenCapabilities {
@@ -254,7 +271,7 @@ pub struct NavigationPolicy {
     /// When `true` (default), once a `{{secret:...}}` handle is interpolated,
     /// subsequent navigations are restricted to the secret's pinned origins
     /// plus `allowed_hosts` to prevent prompt-injected exfiltration.
-    #[serde(default = "default_true")]
+    #[serde(default = "default_grant")]
     pub block_cross_origin_after_secret: bool,
 }
 
@@ -356,6 +373,10 @@ pub struct ResolvedFill {
     pub plaintext: String,
     pub used_secrets: bool,
     pub permitted_origins: Vec<String>,
+    /// Every plaintext piece the handles resolved to. The caller registers
+    /// these with its [`crate::redact::SecretScrubber`] so they are scrubbed
+    /// from everything the task or session emits afterwards.
+    pub secret_values: Vec<String>,
 }
 
 /// Checks whether `raw` contains any `{{secret:...}}` interpolation token.
@@ -380,6 +401,7 @@ pub async fn resolve_secret_handles(
             plaintext: raw.to_string(),
             used_secrets: false,
             permitted_origins: Vec::new(),
+            secret_values: Vec::new(),
         });
     }
 
@@ -387,6 +409,7 @@ pub async fn resolve_secret_handles(
     let mut cursor = raw;
     let mut used = false;
     let mut origins = Vec::new();
+    let mut pieces: Vec<String> = Vec::new();
     let now_unix = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
 
     while let Some(start) = cursor.find("{{secret:") {
@@ -480,6 +503,7 @@ pub async fn resolve_secret_handles(
         };
 
         out.push_str(&resolved_piece);
+        pieces.push(resolved_piece);
         used = true;
         origins.push(rec.primary_origin.clone());
         origins.extend(rec.allowed_origins.clone());
@@ -491,6 +515,7 @@ pub async fn resolve_secret_handles(
         plaintext: out,
         used_secrets: used,
         permitted_origins: origins,
+        secret_values: pieces,
     })
 }
 
@@ -513,6 +538,25 @@ pub fn generate_scoped_token_string() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn omitted_and_empty_capabilities_grant_the_same_and_nothing_by_default() {
+        let omitted: ScopedTokenInput = serde_json::from_str(r#"{"name":"a"}"#).unwrap();
+        let empty: ScopedTokenInput =
+            serde_json::from_str(r#"{"name":"a","capabilities":{}}"#).unwrap();
+        assert_eq!(omitted.capabilities, empty.capabilities);
+        assert_eq!(
+            omitted.capabilities,
+            ScopedTokenCapabilitiesInput::default()
+        );
+        let caps: TokenCapabilities = empty.capabilities.into();
+        assert_eq!(caps.observe, DEFAULT_GRANT);
+        assert_eq!(caps.run_tasks, DEFAULT_GRANT);
+        assert!(!caps.manage_vault && !caps.delete_profiles && !caps.run_batches);
+        let granted: ScopedTokenInput =
+            serde_json::from_str(r#"{"name":"a","capabilities":{"observe":true}}"#).unwrap();
+        assert!(granted.capabilities.observe);
+    }
 
     #[test]
     fn taint_fence_blocks_unapproved_cross_origin_navigation_after_secret_use() {
