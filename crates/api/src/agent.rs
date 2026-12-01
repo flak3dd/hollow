@@ -4594,6 +4594,34 @@ async fn wait_at_human_gate(
 /// before the task is ended for review. The first failure is not a retry.
 const MAX_DONE_PROOF_RETRIES: u32 = 2;
 
+/// Reads per step before an observation error ends the task.
+///
+/// A click that navigates can tear down the document mid-read, and the browser
+/// answers "Cannot find context with specified id"; the next read lands on the
+/// new document. One bad read must not fail an otherwise healthy task.
+const OBSERVE_ATTEMPTS: u32 = 3;
+const OBSERVE_RETRY_DELAY: Duration = Duration::from_millis(400);
+
+async fn observe_with_retry(
+    driver: &impl PageDriver,
+    shared: &TaskShared,
+) -> Result<(PageSnapshot, RefTable), String> {
+    let mut last = String::new();
+    for attempt in 0..OBSERVE_ATTEMPTS {
+        if attempt > 0 {
+            if shared.is_cancelled() {
+                break;
+            }
+            tokio::time::sleep(OBSERVE_RETRY_DELAY).await;
+        }
+        match driver.observe().await {
+            Ok(observed) => return Ok(observed),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
 async fn drive_to_completion<D: Decider>(
     driver: &impl PageDriver,
     decider: &mut D,
@@ -4652,7 +4680,7 @@ async fn drive_to_completion<D: Decider>(
             inner.phase = Some("reading".into());
         }
 
-        let (mut page, refs) = match driver.observe().await {
+        let (mut page, refs) = match observe_with_retry(driver, shared).await {
             Ok(p) => p,
             Err(e) => {
                 let reason = format!("could not observe the page: {}", driver.scrub(&e));
@@ -5575,6 +5603,8 @@ mod tests {
     /// A page that never changes and records what was done to it.
     struct FakePage {
         actions: Arc<std::sync::Mutex<Vec<String>>>,
+        /// How many upcoming observations fail before the page reads cleanly.
+        observe_errors: Arc<std::sync::atomic::AtomicU32>,
     }
 
     #[allow(clippy::manual_async_fn)]
@@ -5583,7 +5613,17 @@ mod tests {
             &self,
         ) -> impl std::future::Future<Output = Result<(PageSnapshot, RefTable), String>> + Send
         {
-            async { Ok((snap(), RefTable::default())) }
+            let errors = self.observe_errors.clone();
+            async move {
+                use std::sync::atomic::Ordering;
+                if errors
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok()
+                {
+                    return Err("Cannot find context with specified id".into());
+                }
+                Ok((snap(), RefTable::default()))
+            }
         }
         fn navigate(
             &self,
@@ -5656,6 +5696,7 @@ mod tests {
     async fn run(script: Vec<Decision>, spec: TaskSpec) -> (TaskView, Vec<String>) {
         let page = Arc::new(FakePage {
             actions: Arc::new(std::sync::Mutex::new(Vec::new())),
+            observe_errors: Arc::default(),
         });
         let shared = Arc::new(TaskShared::new(ProfileId::new(), "t".into()));
         let mut decider = Scripted(script.into());
@@ -5663,6 +5704,49 @@ mod tests {
         let view = shared.view().await;
         let actions = page.actions.lock().unwrap().clone();
         (view, actions)
+    }
+
+    #[tokio::test]
+    async fn a_read_that_loses_its_document_is_retried_not_fatal() {
+        let spec = TaskSpec {
+            task: "t".into(),
+            url: Some("https://start.test".into()),
+            max_steps: Some(4),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+        let run_with = |errors: u32| {
+            let spec = spec.clone();
+            async move {
+                let page = FakePage {
+                    actions: Arc::new(std::sync::Mutex::new(Vec::new())),
+                    observe_errors: Arc::new(std::sync::atomic::AtomicU32::new(errors)),
+                };
+                let shared = TaskShared::new(ProfileId::new(), "t".into());
+                let mut decider = Scripted(
+                    vec![Decision::Done {
+                        result: "ok".into(),
+                    }]
+                    .into(),
+                );
+                drive_to_completion(&page, &mut decider, &spec, &shared, None).await;
+                shared.view().await
+            }
+        };
+
+        // A navigation tearing down one or two reads is survivable.
+        let view = run_with(2).await;
+        assert_eq!(view.state, TaskState::Done, "error: {:?}", view.error);
+
+        // A page that never reads still fails, with the browser's reason.
+        let view = run_with(u32::MAX).await;
+        assert_eq!(view.state, TaskState::Failed);
+        assert!(view
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("could not observe the page"));
     }
 
     #[tokio::test]
@@ -5787,6 +5871,7 @@ mod tests {
         .unwrap();
         let page = FakePage {
             actions: Arc::new(std::sync::Mutex::new(Vec::new())),
+            observe_errors: Arc::default(),
         };
         let shared = Arc::new(TaskShared::new(ProfileId::new(), "t".into()));
         let mut decider = Scripted(vec![].into()); // empty script errors immediately
@@ -5806,6 +5891,7 @@ mod tests {
         .unwrap();
         let page = FakePage {
             actions: Arc::new(std::sync::Mutex::new(Vec::new())),
+            observe_errors: Arc::default(),
         };
         let shared = Arc::new(TaskShared::new(ProfileId::new(), "t".into()));
         let mut decider = Scripted(vec![].into());
@@ -6167,6 +6253,7 @@ mod tests {
         // Test operator resume flow with operator_note propagation:
         let page = Arc::new(FakePage {
             actions: Arc::new(std::sync::Mutex::new(Vec::new())),
+            observe_errors: Arc::default(),
         });
         let shared = Arc::new(TaskShared::new(ProfileId::new(), "2fa".into()));
         let mut decider = Scripted(
@@ -6287,6 +6374,7 @@ mod tests {
 
         let page = FakePage {
             actions: Arc::new(std::sync::Mutex::new(Vec::new())),
+            observe_errors: Arc::default(),
         };
         let shared = Arc::new(TaskShared::new(ProfileId::new(), spec.task.clone()));
         let mut rx = shared.events.subscribe();
