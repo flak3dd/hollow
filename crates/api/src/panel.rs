@@ -230,6 +230,17 @@ mod tests {
     }
 
     #[test]
+    fn profiles_show_folders_and_tags_and_save_them_only_when_changed() {
+        assert!(TEMPLATE.contains(r#"id="profile-folder-filter""#), "folder filter");
+        assert!(TEMPLATE.contains("groupProfilesByFolder(profiles)"), "grouped by folder");
+        assert!(TEMPLATE.contains(r#"class: "badge tag""#), "tag badges");
+        assert!(TEMPLATE.contains(r#"name: "folder""#) && TEMPLATE.contains(r#"name: "tags""#), "drawer fields");
+        assert!(TEMPLATE.contains("body.tags = nextTags") && TEMPLATE.contains("body.folder = nextFolder"));
+        // Sent only on change, so a PATCH stays valid on servers without tags.
+        assert!(TEMPLATE.contains("if (nextFolder !== (p.folder || null))"));
+    }
+
+    #[test]
     fn proxies_panel_exposes_live_server_proxy_test() {
         assert!(
             TEMPLATE.contains(r#"api("POST", "/proxies/" + encodeURIComponent(p.id) + "/test")"#)
