@@ -1045,6 +1045,21 @@ private struct Sidebar: View {
     }
 }
 
+/// Exposes a row's hover-only quick action (Launch/Stop) to VoiceOver as a
+/// named action, so it's reachable without a pointer.
+private struct QuickAccessibilityAction: ViewModifier {
+    let name: String
+    let action: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let action, !name.isEmpty {
+            content.accessibilityAction(named: Text(name), action)
+        } else {
+            content
+        }
+    }
+}
+
 /// One sidebar row, with hover, quick action, and selection.
 private struct SidebarRow: View {
     let title: String
@@ -1063,6 +1078,18 @@ private struct SidebarRow: View {
 
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var accessibilityStateValue: String {
+        var parts: [String] = []
+        if accessibilityHint != title {
+            let prefix = "\(title), "
+            parts.append(accessibilityHint.hasPrefix(prefix) ? String(accessibilityHint.dropFirst(prefix.count)) : accessibilityHint)
+        } else if let subtitle {
+            parts.append(subtitle)
+        }
+        if isBatchSelected { parts.append("in selection") }
+        return parts.joined(separator: ", ")
+    }
 
     init(
         title: String,
@@ -1151,8 +1178,13 @@ private struct SidebarRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(accessibilityHint)
+            // The name is the label; state (running, proxy, exit IP, in
+            // selection) is the value, so VoiceOver reads them in that order
+            // and rotor navigation by name stays clean.
+            .accessibilityLabel(title)
+            .accessibilityValue(accessibilityStateValue)
             .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+            .modifier(QuickAccessibilityAction(name: quickActionHelp, action: onQuickAction))
 
             if let quickActionIcon, let onQuickAction, (hovering || isSelected) {
                 Button(action: onQuickAction) {
