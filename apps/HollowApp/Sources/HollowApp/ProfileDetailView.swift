@@ -50,13 +50,16 @@ struct ProfileDetailView: View {
     @State private var showingFixAllPreview = false
     @State private var showIdentifiers = false
     @State private var tab: ProfileDetailTab
+    /// Route / Device / Health drawer; nil is closed.
+    @State private var sidePanel: ProfileSidePanel?
     @SceneStorage("hollow.profileTab") private var savedTab = ProfileDetailTab.overview.rawValue
 
-    init(model: AppModel, profileId: String, initialTab: ProfileDetailTab = .overview) {
+    init(model: AppModel, profileId: String, initialTab: ProfileDetailTab = .overview, initialPanel: ProfileSidePanel? = nil) {
         self.model = model
         self.profileId = profileId
         self.initialTab = initialTab
         _tab = State(initialValue: initialTab)
+        _sidePanel = State(initialValue: initialPanel)
         if let existing = model.profiles.first(where: { $0.id == profileId }) {
             _draft = State(initialValue: ProfileDraft(profile: existing))
         } else {
@@ -244,6 +247,31 @@ struct ProfileDetailView: View {
         }
     }
 
+    /// Opens (or switches, or closes) the Route / Device / Health drawer.
+    private var sidePanelSwitcher: some View {
+        HStack(spacing: 2) {
+            ForEach(ProfileSidePanel.allCases) { p in
+                let isOn = sidePanel == p
+                Button {
+                    sidePanel = isOn ? nil : p
+                } label: {
+                    Label(p.title, systemImage: p.icon)
+                        .font(Typo.small.weight(isOn ? .semibold : .medium))
+                        .foregroundStyle(isOn ? Palette.text : Palette.textDim)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(isOn ? Palette.elevated : Color.clear))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isOn ? "Close \(p.title)" : "Show \(p.title)")
+                .accessibilityLabel("\(p.title) panel")
+                .accessibilityAddTraits(isOn ? [.isSelected] : [])
+            }
+        }
+        .padding(.trailing, 12)
+    }
+
     /// Every profile tab stays visible, so Cookies (and Agent, Browser, Checks)
     /// can be found without opening a menu. A dropdown here hid them.
     private func profileTabs(draft: ProfileDraft) -> some View {
@@ -290,8 +318,13 @@ struct ProfileDetailView: View {
                 exitRoute: isRunning ? model.exitRoute(profileId: profileId) : nil
             )
 
-            profileTabs(draft: draft.wrappedValue)
+            HStack(spacing: 0) {
+                profileTabs(draft: draft.wrappedValue)
+                sidePanelSwitcher
+            }
+            .background(Palette.panel)
 
+            HStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     switch tab {
@@ -394,6 +427,19 @@ struct ProfileDetailView: View {
                 .padding(18)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if sidePanel != nil {
+                ProfileSidePanelView(
+                    model: model,
+                    profileId: profileId,
+                    panel: $sidePanel,
+                    draft: draft,
+                    isRunning: isRunning,
+                    onOpenTab: { tab = $0 },
+                    onFixAll: { showingFixAllPreview = true }
+                )
+                .transition(.move(edge: .trailing))
+            }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Intentionally no full-pane .contentShape: with a custom titlebar it
@@ -758,6 +804,18 @@ struct ProfileDetailView: View {
                         MonoField(placeholder: "Profile name", text: draft.name, mono: false)
                             .frame(maxWidth: 280)
                             .accessibilityLabel("Profile name")
+                    }
+                    FieldRow(label: "Folder") {
+                        MonoField(placeholder: "Unfiled (no folder)", text: draft.folderText, mono: false)
+                            .frame(maxWidth: 280)
+                            .accessibilityLabel("Profile folder")
+                            .help("One level of folders to group profiles in the sidebar and All profiles. Leave blank for Unfiled.")
+                    }
+                    FieldRow(label: "Tags") {
+                        MonoField(placeholder: "No tags (comma-separated)", text: draft.tagsText, mono: false)
+                            .frame(maxWidth: 280)
+                            .accessibilityLabel("Profile tags, comma separated")
+                            .help("Comma-separated labels for filtering. Up to 20, 32 characters each.")
                     }
                     FieldRow(label: "Colour") {
                         HStack(spacing: 8) {

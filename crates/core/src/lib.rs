@@ -17,7 +17,10 @@ pub use browser_theme::{theme_manifest, Rgb, ThemeColors};
 pub use cookie::{Cookie, CookieFormat, CookieParse, SameSite};
 pub use geo_locale::{apply_proxy_geo_to_settings, locale_for_country, CountryLocale};
 pub use identity::{ClaimedOs, GeoIdentity, IdentityId};
-pub use profile::{Profile, ProfileId, ProfileSummary, WindowColor, WindowGeometry};
+pub use profile::{
+    normalize_folder, normalize_tags, Profile, ProfileId, ProfileSummary, WindowColor,
+    WindowGeometry, MAX_FOLDER_CHARS, MAX_TAGS, MAX_TAG_CHARS,
+};
 pub use proxy::{ProxyConfig, ProxyCredentials, ProxyId, ProxyKind};
 pub use skin::{Accent, Density, Radius, Skin, Theme};
 
@@ -109,6 +112,12 @@ pub enum DomainError {
 
     #[error("screen dimension must be between {min} and {max} pixels (got {got})")]
     InvalidScreenDimension { min: u32, max: u32, got: u32 },
+
+    #[error("tag is invalid: {reason}")]
+    InvalidTag { reason: String },
+
+    #[error("folder name is invalid: {reason}")]
+    InvalidFolder { reason: String },
 }
 
 /// Maximum length of a profile display name, in bytes.

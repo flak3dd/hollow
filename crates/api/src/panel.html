@@ -145,6 +145,8 @@ details.more[open] > .more-menu {
 .badge.accent { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
 .badge.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
 .badge.bad { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
+.badge.tag { background: transparent; border: 1px solid var(--line, currentColor); opacity: 0.85; }
+.folder-head { font-size: 12px; font-weight: 600; opacity: 0.7; margin: 12px 0 4px; display: flex; gap: 6px; }
 .empty { padding: 1.25rem var(--pad-x); color: var(--dim); margin: 0; }
 .load-error { padding: 1.25rem var(--pad-x); color: var(--bad); margin: 0; display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
 /* Visually hidden but read by screen readers: labels for compact inline forms. */
@@ -325,6 +327,10 @@ dialog.confirm-modal .modal-actions {
       <h2 id="h-profiles">Profiles</h2>
       <span class="badge" id="profiles-count">0</span>
       <span class="grow"></span>
+      <label for="profile-folder-filter" class="sr-only">Show folder</label>
+      <select id="profile-folder-filter" aria-label="Show folder" style="display:none">
+        <option value="*">All folders</option>
+      </select>
     </div>
     <p class="sec-desc">Each profile is a separate browser. Launch one, change its settings, or hand it to an agent.</p>
     <div id="profiles"><p class="empty">Loading&hellip;</p></div>
@@ -626,6 +632,28 @@ dialog.confirm-modal .modal-actions {
 const STORAGE_KEY = "hollow_panel_token";
 let sessionToken = sessionStorage.getItem(STORAGE_KEY) || "";
 let cachedProfiles = [];
+// Folder filter for the profile list: "*" = all, "" = unfiled, else that folder.
+let profileFolderFilter = "*";
+const compareText = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base" });
+// Unfiled first, then folders A–Z; the server's order inside each group.
+function groupProfilesByFolder(profiles) {
+  const groups = new Map();
+  for (const p of profiles) {
+    const key = p.folder || "";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  }
+  return [...groups.keys()].sort((a, b) => (a === "" ? -1 : b === "" ? 1 : compareText(a, b)))
+    .map((folder) => ({ folder, profiles: groups.get(folder) }));
+}
+function parseTagText(text) {
+  const out = [];
+  for (const raw of String(text).split(",")) {
+    const tag = raw.trim().split(/\s+/).join(" ");
+    if (tag && !out.some((t) => t.toLowerCase() === tag.toLowerCase())) out.push(tag);
+  }
+  return out;
+}
 let cachedProxies = [];
 let cachedRunning = {};
 let cachedAgentConfig = null;
@@ -889,10 +917,33 @@ function renderProfiles(profiles) {
     return;
   }
 
-  for (const p of profiles) {
+  const allGroups = groupProfilesByFolder(profiles);
+  const hasFolders = allGroups.some((g) => g.folder !== "");
+  const folderSelect = document.getElementById("profile-folder-filter");
+  folderSelect.textContent = "";
+  folderSelect.append(el("option", { value: "*" }, ["All folders"]));
+  for (const g of allGroups) {
+    folderSelect.append(el("option", { value: g.folder }, [(g.folder || "Unfiled") + " (" + g.profiles.length + ")"]));
+  }
+  if (profileFolderFilter !== "*" && !allGroups.some((g) => g.folder === profileFolderFilter)) profileFolderFilter = "*";
+  folderSelect.value = profileFolderFilter;
+  folderSelect.style.display = hasFolders ? "" : "none";
+  folderSelect.onchange = () => { profileFolderFilter = folderSelect.value; renderProfiles(cachedProfiles); };
+  const shownGroups = allGroups.filter((g) => profileFolderFilter === "*" || g.folder === profileFolderFilter);
+
+  for (const group of shownGroups) {
+  if (hasFolders) {
+    host.append(el("div", { class: "folder-head", role: "heading", "aria-level": "3" }, [
+      (group.folder || "Unfiled") + " · " + group.profiles.length,
+    ]));
+  }
+  for (const p of group.profiles) {
     const runningPort = cachedRunning[p.id];
     const proxy = cachedProxies.find((x) => x.id === p.proxy_id);
     const nameRowChildren = [document.createTextNode(p.name)];
+    for (const tag of p.tags || []) {
+      nameRowChildren.push(el("span", { class: "badge tag" }, [tag]));
+    }
     if (runningPort) {
       nameRowChildren.push(el("span", { class: "badge ok" }, ["LIVE :" + runningPort]));
     }
@@ -954,6 +1005,21 @@ function renderProfiles(profiles) {
     proxySelect.addEventListener("change", () => {
       if (proxySelect.value) reqCheck.checked = true;
     });
+    const folderInput = el("input", {
+      id: fieldId("folder"),
+      name: "folder",
+      "aria-label": "Folder",
+      placeholder: "Unfiled",
+      maxlength: "64",
+      value: p.folder || "",
+    });
+    const tagsInput = el("input", {
+      id: fieldId("tags"),
+      name: "tags",
+      "aria-label": "Tags, comma separated",
+      placeholder: "No tags (comma-separated)",
+      value: (p.tags || []).join(", "),
+    });
 
     const saveBtn = el("button", { type: "button", class: "sm" }, ["Save profile"]);
     saveBtn.addEventListener("click", async () => {
@@ -968,12 +1034,18 @@ function renderProfiles(profiles) {
           { user_agent: val ? val : null }
         );
         const nextProxyId = proxySelect.value ? proxySelect.value : null;
-        await api("PATCH", "/profiles/" + encodeURIComponent(p.id), {
+        const body = {
           name: p.name,
           proxy_id: nextProxyId,
           proxy_required: nextProxyId ? reqCheck.checked : false,
           settings,
-        });
+        };
+        // Only send tags/folder when they changed; the server tidies them.
+        const nextTags = parseTagText(tagsInput.value);
+        if (JSON.stringify(nextTags) !== JSON.stringify(p.tags || [])) body.tags = nextTags;
+        const nextFolder = folderInput.value.trim() || null;
+        if (nextFolder !== (p.folder || null)) body.folder = nextFolder;
+        await api("PATCH", "/profiles/" + encodeURIComponent(p.id), body);
         say(document.getElementById("profile-status"), "Saved " + p.name + ".", false, true);
         await refresh();
       } catch (e) {
@@ -993,6 +1065,8 @@ function renderProfiles(profiles) {
         el("div", { class: "field", style: "justify-content: flex-end" }, [
           el("label", { class: "check-inline" }, [reqCheck, document.createTextNode("Require proxy (block direct launch)")]),
         ]),
+        el("div", { class: "field" }, [el("label", { for: fieldId("folder") }, ["Folder"]), folderInput]),
+        el("div", { class: "field" }, [el("label", { for: fieldId("tags") }, ["Tags (comma separated)"]), tagsInput]),
       ]),
       el("div", { class: "drawer-row" }, [saveBtn, cancelDrawerBtn])
     );
@@ -1053,6 +1127,7 @@ function renderProfiles(profiles) {
 
     row.append(launchBtn, agentBtn, cfgBtn, moreMenu([del]));
     host.append(row, drawer);
+  }
   }
 }
 

@@ -19,6 +19,11 @@ struct FleetRow: Identifiable, Equatable {
     let score: Int
     let scoreText: String
     let updated: String
+    var folder: String = ""
+    var tags: [String] = []
+    var tagsText: String { tags.joined(separator: ", ") }
+    /// Unfiled sorts first, then folders A–Z.
+    var folderKey: String { folder.isEmpty ? "" : "1" + folder.lowercased() }
 
     enum Filter: String, CaseIterable, Identifiable {
         case all = "All", running = "Running", stopped = "Stopped", noProxy = "No proxy", needsFixes = "Needs fixes"
@@ -40,7 +45,9 @@ struct FleetRow: Identifiable, Equatable {
                 exit: live ? (model.exitRoute(profileId: p.id)?.label ?? "—") : "—",
                 score: score ?? -1,
                 scoreText: report.map { "\(Int($0.score.rounded())) · \($0.band.label)" } ?? "Not run",
-                updated: String(p.updatedAt.prefix(10))
+                updated: String(p.updatedAt.prefix(10)),
+                folder: p.folder ?? "",
+                tags: p.tags
             )
         }
     }
@@ -54,6 +61,22 @@ struct FleetRow: Identifiable, Equatable {
         case .needsFixes: rows.filter { needsFixes.contains($0.id) }
         }
     }
+
+    /// Folder filter: nil = every folder, "" = unfiled, else that folder.
+    /// Tag filter: nil = any, else rows carrying that tag (case-insensitive).
+    static func apply(folder: String?, tag: String?, to rows: [FleetRow]) -> [FleetRow] {
+        rows.filter { row in
+            (folder == nil || row.folder == folder) &&
+            (tag == nil || row.tags.contains { $0.lowercased() == tag!.lowercased() })
+        }
+    }
+
+    /// Group by folder: stable by folder first, keeping the chosen sort inside.
+    static func groupedByFolder(_ rows: [FleetRow]) -> [FleetRow] {
+        rows.enumerated()
+            .sorted { $0.element.folderKey != $1.element.folderKey ? $0.element.folderKey < $1.element.folderKey : $0.offset < $1.offset }
+            .map(\.element)
+    }
 }
 
 struct AllProfilesView: View {
@@ -62,6 +85,13 @@ struct AllProfilesView: View {
     @State private var sortOrder = [KeyPathComparator(\FleetRow.name)]
     @State private var filter: FleetRow.Filter = .all
     @State private var query = ""
+    @State private var folderFilter: String?
+    @State private var tagFilter: String?
+    @AppStorage("hollow.fleet.groupByFolder") private var groupByFolder = false
+    @State private var newFolderFor: Set<String>?
+    @State private var newFolderName = ""
+    @State private var newTagFor: Set<String>?
+    @State private var newTagName = ""
 
     private var needsFixes: Set<String> {
         Set(model.coherenceReports.filter { $0.value.band != .ready || !$0.value.auditFindings.isEmpty }.keys)
@@ -69,11 +99,16 @@ struct AllProfilesView: View {
 
     private var rows: [FleetRow] {
         var r = FleetRow.apply(filter, to: FleetRow.rows(model: model), needsFixes: needsFixes)
+        r = FleetRow.apply(folder: folderFilter, tag: tagFilter, to: r)
         let q = query.trimmingCharacters(in: .whitespaces)
         if !q.isEmpty {
-            r = r.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.proxy.localizedCaseInsensitiveContains(q) }
+            r = r.filter {
+                $0.name.localizedCaseInsensitiveContains(q) || $0.proxy.localizedCaseInsensitiveContains(q)
+                    || $0.folder.localizedCaseInsensitiveContains(q) || $0.tagsText.localizedCaseInsensitiveContains(q)
+            }
         }
-        return r.sorted(using: sortOrder)
+        let sorted = r.sorted(using: sortOrder)
+        return groupByFolder ? FleetRow.groupedByFolder(sorted) : sorted
     }
 
     private var selection: Binding<Set<String>> {
@@ -92,18 +127,51 @@ struct AllProfilesView: View {
                         .font(Typo.small).foregroundStyle(Palette.textDim)
                 }
                 Spacer()
-                SearchField(placeholder: "Filter by name or proxy", text: $query)
-                    .frame(width: 240)
+                SearchField(placeholder: "Filter by name, proxy, folder or tag", text: $query)
+                    .frame(width: 260)
             }
-            Picker("Show", selection: $filter) {
-                ForEach(FleetRow.Filter.allCases) { Text($0.rawValue).tag($0) }
+            HStack(spacing: DesignTokens.Space.md) {
+                Picker("Show", selection: $filter) {
+                    ForEach(FleetRow.Filter.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 480)
+                Picker("Folder", selection: $folderFilter) {
+                    Text("All folders").tag(String?.none)
+                    Text("Unfiled").tag(String?.some(""))
+                    let folders = ProfileOrganisation.folders(in: model.profiles)
+                    if !folders.isEmpty { Divider() }
+                    ForEach(folders, id: \.self) { Text($0).tag(String?.some($0)) }
+                }
+                .frame(maxWidth: 180)
+                .accessibilityLabel("Filter by folder")
+                Picker("Tag", selection: $tagFilter) {
+                    Text("Any tag").tag(String?.none)
+                    let tags = ProfileOrganisation.tags(in: model.profiles)
+                    if !tags.isEmpty { Divider() }
+                    ForEach(tags, id: \.tag) { Text("\($0.tag) (\($0.count))").tag(String?.some($0.tag)) }
+                }
+                .frame(maxWidth: 180)
+                .accessibilityLabel("Filter by tag")
+                Toggle("Group by folder", isOn: $groupByFolder)
+                    .toggleStyle(.checkbox)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 520)
 
             Table(rows, selection: selection, sortOrder: $sortOrder) {
                 TableColumn("Name", value: \.name)
+                TableColumn("Folder", value: \.folderKey) { row in
+                    Text(row.folder.isEmpty ? "—" : row.folder)
+                        .foregroundStyle(row.folder.isEmpty ? Palette.textFaint : Palette.text)
+                }
+                .width(min: 70, ideal: 110)
+                TableColumn("Tags", value: \.tagsText) { row in
+                    Text(row.tagsText.isEmpty ? "—" : row.tagsText)
+                        .foregroundStyle(row.tags.isEmpty ? Palette.textFaint : Palette.textDim)
+                        .lineLimit(1)
+                        .help(row.tagsText)
+                }
+                .width(min: 70, ideal: 140)
                 TableColumn("Status", value: \.statusRank) { row in
                     Text(row.status).foregroundStyle(row.statusRank == 0 ? Palette.live : Palette.textDim)
                 }
@@ -123,11 +191,50 @@ struct AllProfilesView: View {
                 Button("Stop") { Task { await model.stopProfiles(ids: ids) } }
                 Button("Run Setup Check") { Task { await model.auditProfiles(ids: ids) } }
                 Button("Apply All Fixes") { Task { await model.fixProfiles(ids: ids) } }
+                Divider()
+                Menu("Move to Folder") {
+                    Button("Unfiled") { Task { await model.moveProfiles(ids, toFolder: nil) } }
+                    let folders = ProfileOrganisation.folders(in: model.profiles)
+                    if !folders.isEmpty { Divider() }
+                    ForEach(folders, id: \.self) { f in
+                        Button(f) { Task { await model.moveProfiles(ids, toFolder: f) } }
+                    }
+                    Divider()
+                    Button("New Folder…") { newFolderName = ""; newFolderFor = ids }
+                }
+                Menu("Tags") {
+                    ForEach(ProfileOrganisation.tags(in: model.profiles), id: \.tag) { t in
+                        let allHave = ids.allSatisfy { id in
+                            model.profiles.first { $0.id == id }?.tags.contains { $0.lowercased() == t.tag.lowercased() } ?? false
+                        }
+                        Button(allHave ? "Remove \(t.tag)" : "Add \(t.tag)") {
+                            Task { await model.setTag(t.tag, on: ids, present: !allHave) }
+                        }
+                    }
+                    Divider()
+                    Button("New Tag…") { newTagName = ""; newTagFor = ids }
+                }
             } primaryAction: { ids in
                 if let id = ids.first { onOpen(id) }
             }
             .accessibilityLabel("All profiles table")
         }
         .padding(DesignTokens.Space.xl)
+        .alert("New folder", isPresented: Binding(get: { newFolderFor != nil }, set: { if !$0 { newFolderFor = nil } })) {
+            TextField("Folder name", text: $newFolderName)
+            Button("Move") {
+                if let ids = newFolderFor { Task { await model.moveProfiles(ids, toFolder: newFolderName) } }
+                newFolderFor = nil
+            }
+            Button("Cancel", role: .cancel) { newFolderFor = nil }
+        }
+        .alert("New tag", isPresented: Binding(get: { newTagFor != nil }, set: { if !$0 { newTagFor = nil } })) {
+            TextField("Tag", text: $newTagName)
+            Button("Add") {
+                if let ids = newTagFor { Task { await model.setTag(newTagName, on: ids, present: true) } }
+                newTagFor = nil
+            }
+            Button("Cancel", role: .cancel) { newTagFor = nil }
+        }
     }
 }

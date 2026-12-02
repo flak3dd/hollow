@@ -69,3 +69,41 @@ struct MCPToolCatalogWireTests {
         #expect(catalog.tools.first?.name == "list_profiles")
     }
 }
+
+@Suite("MCP connection status")
+struct MCPConnectionStatusTests {
+    private func seen(_ name: String, last: UInt64, connected: Bool) -> MCPClientSeen {
+        MCPClientSeen(name: name, version: nil, firstSeen: 0, lastSeen: last, connected: connected)
+    }
+
+    @Test("Client names map to the install targets")
+    func mapping() {
+        #expect(MCPConnectionStatus.client(for: "claude-ai") == .claudeDesktop)
+        #expect(MCPConnectionStatus.client(for: "cursor-vscode") == .cursor)
+        #expect(MCPConnectionStatus.client(for: "zed") == nil)
+    }
+
+    @Test("Labels say connected and how long ago")
+    func labels() {
+        #expect(MCPConnectionStatus.label(seen("claude-ai", last: 1_000, connected: true), now: 1_020) == "Connected · last seen just now")
+        #expect(MCPConnectionStatus.label(seen("claude-ai", last: 1_000, connected: false), now: 1_000 + 7_200) == "Last seen 2 h ago")
+        #expect(MCPConnectionStatus.ago(1_000, now: 1_000 + 300) == "5 min ago")
+        #expect(MCPConnectionStatus.ago(1_000, now: 1_000 + 3 * 86_400) == "3 d ago")
+    }
+
+    @Test("Latest record wins per target; unknown apps listed separately")
+    func grouping() {
+        let all = [seen("claude-ai", last: 5, connected: false), seen("claude-ai-beta", last: 9, connected: true), seen("zed", last: 3, connected: false)]
+        #expect(MCPConnectionStatus.latest(for: .claudeDesktop, in: all)?.name == "claude-ai-beta")
+        #expect(MCPConnectionStatus.latest(for: .cursor, in: all) == nil)
+        #expect(MCPConnectionStatus.others(in: all).map(\.name) == ["zed"])
+    }
+
+    @Test("The server's /mcp/clients shape decodes")
+    func decode() throws {
+        let json = #"{"clients":[{"name":"claude-ai","version":"0.14.0","first_seen":10,"last_seen":20,"connected":true}]}"#
+        let d = JSONDecoder(); d.keyDecodingStrategy = .convertFromSnakeCase
+        let list = try d.decode(MCPClientList.self, from: Data(json.utf8))
+        #expect(list.clients == [MCPClientSeen(name: "claude-ai", version: "0.14.0", firstSeen: 10, lastSeen: 20, connected: true)])
+    }
+}

@@ -562,6 +562,8 @@ async fn fix_coherence(
             proxy_id: Some(profile.proxy_id),
             identity_id: Some(profile.identity_id),
             proxy_required: Some(proxy_required),
+            tags: None,
+            folder: None,
         };
         profile = service.update_profile(id, spec).await?;
     }

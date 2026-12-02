@@ -32,10 +32,15 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
     var observedEgressIp: String?
     let createdAt: String
     let updatedAt: String
+    /// Labels for finding and filtering. Empty on servers without tags.
+    var tags: [String] = []
+    /// One-level folder; nil is unfiled (and what older servers report).
+    var folder: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, name, identityId, proxyId, proxyRequired
         case color, geometry, settings, observedEgressIp, createdAt, updatedAt
+        case tags, folder
     }
 
     init(
@@ -49,8 +54,12 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
         settings: BrowserSettings,
         observedEgressIp: String? = nil,
         createdAt: String,
-        updatedAt: String
+        updatedAt: String,
+        tags: [String] = [],
+        folder: String? = nil
     ) {
+        self.tags = tags
+        self.folder = folder
         self.id = id
         self.name = name
         self.identityId = identityId
@@ -77,6 +86,8 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
         observedEgressIp = try c.decodeIfPresent(String.self, forKey: .observedEgressIp)
         createdAt = try c.decode(String.self, forKey: .createdAt)
         updatedAt = try c.decode(String.self, forKey: .updatedAt)
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        folder = try c.decodeIfPresent(String.self, forKey: .folder)
     }
 }
 
@@ -97,9 +108,16 @@ struct ProfileSpec: Codable, Sendable {
     var identityId: String? = nil
     /// Whether direct launches are blocked when `proxyId` is nil.
     var proxyRequired: Bool? = nil
+    /// Replacement tag list; nil leaves the tags alone (and keeps the request
+    /// valid on servers that predate tags, which refuse unknown keys).
+    var tags: [String]? = nil
+    /// When true, `folder` is sent (nil → JSON null, which clears it).
+    var sendsFolder = false
+    var folder: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case name, color, geometry, settings, proxyId, identityId, proxyRequired
+        case tags, folder
     }
 
     init(
@@ -129,6 +147,9 @@ struct ProfileSpec: Codable, Sendable {
         proxyId = try c.decodeIfPresent(String.self, forKey: .proxyId)
         identityId = try c.decodeIfPresent(String.self, forKey: .identityId)
         proxyRequired = try c.decodeIfPresent(Bool.self, forKey: .proxyRequired)
+        tags = try c.decodeIfPresent([String].self, forKey: .tags)
+        sendsFolder = c.contains(.folder)
+        folder = try c.decodeIfPresent(String.self, forKey: .folder)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -142,6 +163,8 @@ struct ProfileSpec: Codable, Sendable {
         try c.encode(proxyId, forKey: .proxyId)
         try c.encode(identityId, forKey: .identityId)
         try c.encodeIfPresent(proxyRequired, forKey: .proxyRequired)
+        try c.encodeIfPresent(tags, forKey: .tags)
+        if sendsFolder { try c.encode(folder, forKey: .folder) }
     }
 }
 

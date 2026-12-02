@@ -682,7 +682,17 @@ const MIGRATIONS: &[Migration] = &[
     Migration::sql_only(7, "proxy_required", V7_PROXY_REQUIRED),
     Migration::sql_only(8, "automation_expansion", V8_AUTOMATION_EXPANSION),
     Migration::sql_only(9, "automation_schedules", V9_AUTOMATION_SCHEDULES),
+    Migration::sql_only(10, "profile_tags_folders", V10_PROFILE_TAGS_FOLDERS),
 ];
+
+/// v10 adds profile tags (a JSON array, read and written whole like
+/// `browser_settings`) and a one-level folder. Existing profiles get no tags
+/// and no folder, which is exactly what they had before.
+const V10_PROFILE_TAGS_FOLDERS: &str = r#"
+ALTER TABLE profiles ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE profiles ADD COLUMN folder TEXT;
+CREATE INDEX IF NOT EXISTS idx_profiles_folder ON profiles(folder);
+"#;
 
 /// Recurring schedule rows. The full [`crate::automation::ScheduleSpec`] is
 /// kept as JSON in one column rather than flattened: a schedule is read and
@@ -809,8 +819,8 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
         "INSERT INTO profiles (id, name, identity_id, proxy_id, color,
                                max_width, max_height, min_width, min_height,
                                observed_egress_ip, created_at, updated_at,
-                               browser_settings, proxy_required)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+                               browser_settings, proxy_required, tags, folder)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
          ON CONFLICT(id) DO UPDATE SET
              name=excluded.name, identity_id=excluded.identity_id,
              proxy_id=excluded.proxy_id,
@@ -820,6 +830,7 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
              observed_egress_ip=excluded.observed_egress_ip,
              browser_settings=excluded.browser_settings,
              proxy_required=excluded.proxy_required,
+             tags=excluded.tags, folder=excluded.folder,
              updated_at=excluded.updated_at",
         params![
             p.id.to_string(),
@@ -839,6 +850,8 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
             // definition of what a setting means.
             serde_json::to_string(&p.settings).unwrap_or_else(|_| "{}".to_string()),
             i64::from(p.proxy_required),
+            serde_json::to_string(&p.tags).unwrap_or_else(|_| "[]".to_string()),
+            p.folder,
         ],
     )?;
     Ok(())
@@ -859,7 +872,7 @@ pub fn get_profile(conn: &Connection, id: &ProfileId) -> Result<Profile, StoreEr
         "SELECT id, name, identity_id, proxy_id, color,
                 max_width, max_height, min_width, min_height,
                 observed_egress_ip, created_at, updated_at, browser_settings,
-                proxy_required
+                proxy_required, tags, folder
          FROM profiles WHERE id = ?1",
     )?;
     let row = stmt
@@ -887,7 +900,7 @@ pub fn list_profiles(conn: &Connection) -> Result<Vec<Profile>, StoreError> {
         "SELECT id, name, identity_id, proxy_id, color,
                 max_width, max_height, min_width, min_height,
                 observed_egress_ip, created_at, updated_at, browser_settings,
-                proxy_required
+                proxy_required, tags, folder
          FROM profiles ORDER BY name COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([], row_to_profile)?;
@@ -950,6 +963,10 @@ fn row_to_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
         observed_egress_ip: row.get(9)?,
         created_at: parse_ts(&row.get::<_, String>(10)?),
         updated_at: parse_ts(&row.get::<_, String>(11)?),
+        // Tolerant like settings: an unreadable blob reads as no tags rather
+        // than making the profile unlistable.
+        tags: serde_json::from_str(&row.get::<_, String>(14)?).unwrap_or_default(),
+        folder: row.get(15)?,
     })
 }
 
@@ -1513,6 +1530,58 @@ mod tests {
                 .is_err(),
             "profiles.persona_id column must be dropped at v6"
         );
+    }
+
+    /// An existing v9 store (profiles, no tags or folders) opens at the latest
+    /// version with every profile intact and reading as untagged and unfiled;
+    /// tags and folders then round-trip through a reopen.
+    #[test]
+    fn a_v9_store_migrates_to_tags_and_folders_without_losing_profiles() {
+        let dir = TempDir::new("v9-tags-folders");
+        let db = dir.join("hollow.db");
+        let ids = [ProfileId::new(), ProfileId::new()];
+        {
+            let conn = Connection::open(&db).unwrap();
+            for sql in [
+                SCHEMA, V2_ADD, V2_DROP, V3_SETTINGS, V4_COOKIE_STAGING, V5_STORE_META,
+                V6_DROP_PERSONAS, V7_PROXY_REQUIRED, V8_AUTOMATION_EXPANSION, V9_AUTOMATION_SCHEDULES,
+            ] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch("PRAGMA user_version = 9").unwrap();
+            for (i, id) in ids.iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO profiles (id, name, color, max_width, max_height, created_at, updated_at)
+                     VALUES (?1, ?2, '#adb1eb', 1512, 982, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    params![id.to_string(), format!("v9-{i}")],
+                )
+                .unwrap();
+            }
+        }
+
+        let secrets = test_secrets();
+        let conn = open(&db, &secrets).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 10);
+        assert_eq!(schema_version(&conn).unwrap(), latest_schema_version());
+        let all = list_profiles(&conn).unwrap();
+        assert_eq!(all.len(), 2);
+        for p in &all {
+            assert!(p.tags.is_empty(), "{} gained tags", p.name);
+            assert_eq!(p.folder, None);
+        }
+
+        let mut p = get_profile(&conn, &ids[0]).unwrap();
+        p.tags = vec!["Work".into(), "client A".into()];
+        p.folder = Some("Clients".into());
+        upsert_profile(&conn, &p).unwrap();
+        drop(conn);
+
+        let conn = open(&db, &secrets).unwrap();
+        let back = get_profile(&conn, &ids[0]).unwrap();
+        assert_eq!(back.tags, ["Work", "client A"]);
+        assert_eq!(back.folder.as_deref(), Some("Clients"));
+        let other = get_profile(&conn, &ids[1]).unwrap();
+        assert!(other.tags.is_empty() && other.folder.is_none());
     }
 
     #[test]
