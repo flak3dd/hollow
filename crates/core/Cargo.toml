@@ -13,3 +13,5 @@ schemars.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 time.workspace = true
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }

@@ -118,7 +118,7 @@ mod tests {
         };
         let out = render(&s).unwrap();
         assert!(
-            !out.contains("--bg:#f6f6f4"),
+            !out.contains("--bg:#f1f5f9"),
             "got {}",
             &out[..200.min(out.len())]
         );

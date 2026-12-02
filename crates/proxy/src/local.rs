@@ -38,15 +38,79 @@ use crate::error::ProxyError;
 use crate::socks5::{self, TargetAddr};
 use crate::upstream::{self, Destination};
 use hollow_core::ProxyConfig;
+use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Buffer size for each direction of a relay.
 const RELAY_BUF: usize = 32 * 1024;
+
+/// How long a tunnel may stay half-open after one side has finished.
+///
+/// When Chrome closes a connection the relay half-closes the upstream and waits
+/// for it to finish. An upstream that never closes its side (some rotating
+/// gateways keep the socket until their own idle timeout) would otherwise pin
+/// the tunnel, its thread and an upstream connection slot forever. Providers
+/// that cap concurrent connections then refuse the next launch's handshake.
+pub(crate) const HALF_CLOSE_LINGER: Duration = Duration::from_secs(10);
+
+/// The sockets of every connection an endpoint is serving, so `stop` can close
+/// them. Stopping only the accept loop would leave running tunnels on the old
+/// upstream after the profile stopped, holding upstream connections open.
+///
+/// Stored as `Arc<TcpStream>` rather than `try_clone()` duplicates so tracking
+/// a live tunnel consumes zero extra file descriptors.
+#[derive(Debug, Default)]
+struct Tunnels {
+    next_id: AtomicU64,
+    closed: AtomicBool,
+    open: Mutex<HashMap<u64, Vec<Arc<TcpStream>>>>,
+}
+
+impl Tunnels {
+    fn open(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Vec<Arc<TcpStream>>>> {
+        self.open.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn new_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Tracks `stream` under `id` without duplicating the underlying OS socket
+    /// descriptor. After `close_all` the stream is shut down at once instead,
+    /// so a connection racing the stop cannot slip through.
+    fn track(&self, id: u64, stream: &Arc<TcpStream>) {
+        let mut open = self.open();
+        if self.closed.load(Ordering::SeqCst) {
+            let _ = stream.shutdown(Shutdown::Both);
+            return;
+        }
+        open.entry(id).or_default().push(Arc::clone(stream));
+    }
+
+    fn forget(&self, id: u64) {
+        self.open().remove(&id);
+    }
+
+    fn close_all(&self) {
+        let drained: Vec<Arc<TcpStream>> = {
+            let mut open = self.open();
+            self.closed.store(true, Ordering::SeqCst);
+            open.drain().flat_map(|(_, v)| v).collect()
+        };
+        for s in drained {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn tracked(&self) -> usize {
+        self.open().values().map(Vec::len).sum()
+    }
+}
 
 /// A running local endpoint for one profile.
 #[derive(Debug)]
@@ -56,6 +120,7 @@ pub struct LocalEndpoint {
     /// Set once the accept thread has actually left, so `stop` can wait on it.
     stopped: Arc<AtomicBool>,
     live: Arc<AtomicU64>,
+    tunnels: Arc<Tunnels>,
 }
 
 impl LocalEndpoint {
@@ -84,13 +149,23 @@ impl LocalEndpoint {
         self.live.load(Ordering::Relaxed)
     }
 
-    /// Asks the accept thread to stop, and waits briefly for it to leave.
+    /// Sockets (client and upstream sides) of connections still open.
+    pub fn open_tunnel_sockets(&self) -> usize {
+        self.tunnels.tracked()
+    }
+
+    /// Asks the accept thread to stop, closes every tunnel still open, and
+    /// waits briefly for the accept thread to leave.
+    ///
+    /// Open tunnels are closed, not left to drain: a stopped profile must not
+    /// keep traffic (or upstream connection slots) on its old route.
     ///
     /// The wait is bounded on purpose. A proxy that cannot be torn down must not
     /// be able to hang a profile shutdown or a test run: after the deadline we
     /// return anyway, and the port is released when the listener drops.
     pub fn stop(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        self.tunnels.close_all();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !self.stopped.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
@@ -112,12 +187,14 @@ pub fn start(upstream: &ProxyConfig) -> Result<LocalEndpoint, ProxyError> {
     let shutdown = Arc::new(AtomicBool::new(false));
     let stopped = Arc::new(AtomicBool::new(false));
     let live = Arc::new(AtomicU64::new(0));
+    let tunnels = Arc::new(Tunnels::default());
 
     let endpoint = LocalEndpoint {
         port,
         shutdown: shutdown.clone(),
         stopped: stopped.clone(),
         live: live.clone(),
+        tunnels: tunnels.clone(),
     };
 
     // The upstream is cloned into each connection thread. It is immutable for
@@ -127,7 +204,7 @@ pub fn start(upstream: &ProxyConfig) -> Result<LocalEndpoint, ProxyError> {
     thread::Builder::new()
         .name(format!("hollow-proxy-accept-{port}"))
         .spawn(move || {
-            accept_loop(listener, &config, &shutdown, live);
+            accept_loop(listener, &config, &shutdown, live, tunnels);
             stopped.store(true, Ordering::SeqCst);
         })?;
 
@@ -139,6 +216,7 @@ fn accept_loop(
     upstream: &ProxyConfig,
     shutdown: &AtomicBool,
     live: Arc<AtomicU64>,
+    tunnels: Arc<Tunnels>,
 ) {
     // Non-blocking accept plus a short sleep, so the loop notices the shutdown
     // flag promptly. `accept` has no timeout of its own, and a blocking accept
@@ -147,6 +225,7 @@ fn accept_loop(
         tracing::warn!("proxy listener could not go non-blocking: {e}");
         return;
     }
+    let mut last_resource_warn: Option<Instant> = None;
     while !shutdown.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((conn, _peer)) => {
@@ -154,13 +233,18 @@ fn accept_loop(
                 let _ = conn.set_nodelay(true);
                 let _ = conn.set_read_timeout(Some(socks5::HANDSHAKE_TIMEOUT));
                 let _ = conn.set_write_timeout(Some(socks5::HANDSHAKE_TIMEOUT));
+                let client = Arc::new(conn);
                 live.fetch_add(1, Ordering::Relaxed);
                 let up = upstream.clone();
                 let live_slot = live.clone();
+                let conn_tunnels = tunnels.clone();
                 let spawned = thread::Builder::new()
                     .name("hollow-proxy-conn".into())
                     .spawn(move || {
-                        serve(conn, &up);
+                        let id = conn_tunnels.new_id();
+                        conn_tunnels.track(id, &client);
+                        serve(client, &up, &conn_tunnels, id);
+                        conn_tunnels.forget(id);
                         live_slot.fetch_sub(1, Ordering::Relaxed);
                     });
                 if let Err(e) = spawned {
@@ -171,12 +255,62 @@ fn accept_loop(
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(10));
             }
+            Err(e) if is_resource_exhausted(&e) => {
+                // Transient EMFILE / ENFILE / ENOBUFS must never kill the
+                // listener permanently: pause briefly so finishing tunnels can
+                // release file descriptors, then keep accepting.
+                let should_log = last_resource_warn
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+                if should_log {
+                    tracing::warn!(
+                        error = %e,
+                        live = live.load(Ordering::Relaxed),
+                        "proxy accept hit resource limit; backing off instead of stopping"
+                    );
+                    last_resource_warn = Some(Instant::now());
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) if is_transient_accept_error(&e) => {
+                tracing::debug!("transient proxy accept error (continuing): {e}");
+            }
             Err(e) => {
-                tracing::debug!("proxy accept loop ended: {e}");
+                if shutdown.load(Ordering::SeqCst) {
+                    tracing::debug!("proxy accept loop ended: {e}");
+                } else {
+                    tracing::warn!("proxy accept loop ended unexpectedly: {e}");
+                }
                 return;
             }
         }
     }
+}
+
+/// True when `accept()` failed because the process or kernel temporarily ran
+/// out of file descriptors or socket buffers (`EMFILE`, `ENFILE`, `ENOBUFS`,
+/// `ENOMEM`). Backing off lets finishing tunnels free descriptors so the
+/// profile's proxy stays alive.
+fn is_resource_exhausted(e: &io::Error) -> bool {
+    if e.kind() == io::ErrorKind::OutOfMemory {
+        return true;
+    }
+    match e.raw_os_error() {
+        // POSIX EMFILE (24), ENFILE (23), ENOMEM (12); macOS/BSD ENOBUFS (55);
+        // Linux ENOBUFS (105); Windows WSAEMFILE (10024), WSAENOBUFS (10055).
+        Some(12 | 23 | 24 | 55 | 105 | 10024 | 10055) => true,
+        _ => false,
+    }
+}
+
+/// True when `accept()` failed because a peer aborted before the handshake
+/// completed or a signal interrupted the syscall.
+fn is_transient_accept_error(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::Interrupted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+    ) || is_resource_exhausted(e)
 }
 
 /// Terminates one local handshake and relays the connection.
@@ -187,16 +321,26 @@ fn accept_loop(
 /// nothing: Chrome shows a generic connection error, and an operator reading
 /// logs cannot tell a dead upstream from a refused destination. The reply code
 /// is the only diagnostic channel SOCKS5 offers, so it is used.
-fn serve(mut client: TcpStream, upstream: &ProxyConfig) {
-    if let Err(e) = handshake(&mut client) {
+fn serve(client: Arc<TcpStream>, upstream: &ProxyConfig, tunnels: &Tunnels, id: u64) {
+    if let Err(e) = handshake(&client) {
         tracing::debug!("local proxy handshake failed: {e}");
         let _ = client.shutdown(Shutdown::Both);
         return;
     }
-    if let Err(e) = bridge(&mut client, upstream) {
-        tracing::debug!("local proxy connection failed: {e}");
+    if let Err(e) = bridge(Arc::clone(&client), upstream, tunnels, id) {
+        if matches!(
+            e,
+            ProxyError::Wire(
+                socks5::WireError::CredentialsRejected | socks5::WireError::AuthClosed
+            )
+        ) {
+            tracing::warn!(upstream = %upstream.name, error = %e, "upstream proxy rejected credentials during tunnel");
+        } else {
+            tracing::debug!("local proxy connection failed: {e}");
+        }
         let bound = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-        let _ = socks5::write_reply(&mut client, reply_code(&e), bound);
+        let mut client_io: &TcpStream = &client;
+        let _ = socks5::write_reply(&mut client_io, reply_code(&e), bound);
     }
     let _ = client.shutdown(Shutdown::Both);
 }
@@ -204,24 +348,31 @@ fn serve(mut client: TcpStream, upstream: &ProxyConfig) {
 /// The unauthenticated local greeting. Only "no auth" is ever offered: this
 /// endpoint is loopback-bound and holds no credentials, so a client asking for
 /// them is not Chrome.
-fn handshake(client: &mut TcpStream) -> Result<(), ProxyError> {
-    let offered = socks5::read_greeting(client)?;
+fn handshake(client: &TcpStream) -> Result<(), ProxyError> {
+    let mut io = client;
+    let offered = socks5::read_greeting(&mut io)?;
     let method = match socks5::choose_method(&offered, &[socks5::METHOD_NONE]) {
         Ok(m) => m,
         Err(e) => {
             // The refusal has to go out before returning, or the client sees a
             // closed socket and never learns which method was wanted.
-            socks5::write_method(client, socks5::METHOD_NONE_ACCEPTABLE)?;
+            socks5::write_method(&mut io, socks5::METHOD_NONE_ACCEPTABLE)?;
             return Err(e.into());
         }
     };
-    socks5::write_method(client, method)?;
+    socks5::write_method(&mut io, method)?;
     Ok(())
 }
 
 /// Reads the CONNECT, establishes the upstream tunnel, and relays.
-fn bridge(client: &mut TcpStream, upstream: &ProxyConfig) -> Result<(), ProxyError> {
-    let (target, port) = socks5::read_connect(client)?;
+fn bridge(
+    client: Arc<TcpStream>,
+    upstream: &ProxyConfig,
+    tunnels: &Tunnels,
+    id: u64,
+) -> Result<(), ProxyError> {
+    let mut client_io: &TcpStream = &client;
+    let (target, port) = socks5::read_connect(&mut client_io)?;
 
     let dest = match &target {
         TargetAddr::V4(a) => Destination::Addr(SocketAddr::new((*a).into(), port)),
@@ -263,6 +414,8 @@ fn bridge(client: &mut TcpStream, upstream: &ProxyConfig) -> Result<(), ProxyErr
         }
         Err(e) => return Err(e),
     };
+    let remote = Arc::new(remote);
+    tunnels.track(id, &remote);
 
     // A handshake deadline must not survive into the relay, or a long-lived
     // websocket would be torn down by the 30s handshake timeout.
@@ -274,13 +427,10 @@ fn bridge(client: &mut TcpStream, upstream: &ProxyConfig) -> Result<(), ProxyErr
     let bound = remote
         .local_addr()
         .unwrap_or(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)));
-    socks5::write_reply(client, socks5::REP_SUCCEEDED, bound)?;
+    let mut reply_io: &TcpStream = &client;
+    socks5::write_reply(&mut reply_io, socks5::REP_SUCCEEDED, bound)?;
 
-    // `relay` needs owned sockets so it can move one into a thread; cloning the
-    // client here keeps the borrow of the caller's stream valid until this
-    // returns. Both handles refer to the same connection.
-    let owned_client = client.try_clone()?;
-    relay(owned_client, remote);
+    relay(client, remote);
     Ok(())
 }
 
@@ -291,6 +441,7 @@ fn is_transient_upstream_error(e: &ProxyError) -> bool {
         e,
         ProxyError::Io(_)
             | ProxyError::Wire(socks5::WireError::Truncated)
+            | ProxyError::Wire(socks5::WireError::ConnectClosed)
             | ProxyError::Wire(socks5::WireError::Io(_))
             | ProxyError::Wire(socks5::WireError::Refused(
                 socks5::rep::GENERAL_FAILURE
@@ -307,7 +458,9 @@ fn reply_code(e: &ProxyError) -> u8 {
         // The upstream's own verdict is the best information we have.
         ProxyError::Wire(socks5::WireError::Refused(code)) => *code,
         // Credentials that were rejected upstream are not a destination problem.
-        ProxyError::Wire(socks5::WireError::CredentialsRejected) => socks5::rep::NOT_ALLOWED,
+        ProxyError::Wire(
+            socks5::WireError::CredentialsRejected | socks5::WireError::AuthClosed,
+        ) => socks5::rep::NOT_ALLOWED,
         // A destination we refused ourselves. "Not allowed" is exactly what RFC
         // 1928 says this code means, and it is the one case where the caller's
         // request - not the network - is the problem.
@@ -320,22 +473,90 @@ fn reply_code(e: &ProxyError) -> u8 {
 
 /// Pumps bytes both ways until either side closes.
 ///
-/// Takes ownership so each direction can be a `try_clone` of the same socket,
-/// which is the standard way to get concurrent read and write on one connection
-/// in blocking Rust. One direction finishing means the connection is over;
-/// half-closing the write side lets the peer observe a clean close rather than a
-/// response that looks truncated.
-fn relay(mut a: TcpStream, mut b: TcpStream) {
-    let Ok(a_read) = a.try_clone() else { return };
-    let Ok(b_read) = b.try_clone() else { return };
+/// Shares the two `Arc<TcpStream>` handles directly across both directions
+/// (`&TcpStream` implements `Read` and `Write`), avoiding `try_clone()` socket
+/// duplication so each active tunnel holds only 2 OS file descriptors instead
+/// of 9.
+///
+/// After one direction ends, the other gets [`HALF_CLOSE_LINGER`] to finish,
+/// then both sockets are explicitly shut down (`Shutdown::Both`). Calling
+/// `set_read_timeout` alone does not wake an in-flight `read()` on macOS, so
+/// the `Condvar` deadline guarantees half-closed tunnels never leak threads or
+/// descriptors when either Chrome or an upstream gateway keeps a socket idle.
+fn relay(a: impl Into<Arc<TcpStream>>, b: impl Into<Arc<TcpStream>>) {
+    relay_with_linger(a, b, HALF_CLOSE_LINGER)
+}
 
-    let t = thread::spawn(move || {
-        let _ = copy(b_read, &mut a);
+#[derive(Default)]
+struct RelayHalfClose {
+    a_to_b_done: bool,
+    b_to_a_done: bool,
+}
+
+fn finish_direction(
+    state: &(Mutex<RelayHalfClose>, Condvar),
+    is_a_to_b: bool,
+    a: &TcpStream,
+    b: &TcpStream,
+    linger: Duration,
+) {
+    if is_a_to_b {
+        let _ = b.shutdown(Shutdown::Write);
+        let _ = b.set_read_timeout(Some(linger));
+    } else {
         let _ = a.shutdown(Shutdown::Write);
+        let _ = a.set_read_timeout(Some(linger));
+    }
+
+    let (lock, cvar) = state;
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if is_a_to_b {
+        guard.a_to_b_done = true;
+    } else {
+        guard.b_to_a_done = true;
+    }
+    cvar.notify_all();
+
+    let other_done = |st: &RelayHalfClose| {
+        if is_a_to_b {
+            st.b_to_a_done
+        } else {
+            st.a_to_b_done
+        }
+    };
+    if !other_done(&guard) {
+        let (after, _) = cvar
+            .wait_timeout_while(guard, linger, |st| !other_done(st))
+            .unwrap_or_else(|e| e.into_inner());
+        if !other_done(&after) {
+            let _ = a.shutdown(Shutdown::Both);
+            let _ = b.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+fn relay_with_linger(
+    a: impl Into<Arc<TcpStream>>,
+    b: impl Into<Arc<TcpStream>>,
+    linger: Duration,
+) {
+    let a = a.into();
+    let b = b.into();
+    let state = Arc::new((Mutex::new(RelayHalfClose::default()), Condvar::new()));
+
+    let a_bg = Arc::clone(&a);
+    let b_bg = Arc::clone(&b);
+    let state_bg = Arc::clone(&state);
+    let t = thread::spawn(move || {
+        let _ = copy(&*b_bg, &*a_bg);
+        finish_direction(&state_bg, false, &a_bg, &b_bg, linger);
     });
-    let _ = copy(a_read, &mut b);
-    let _ = b.shutdown(Shutdown::Write);
+
+    let _ = copy(&*a, &*b);
+    finish_direction(&state, true, &a, &b, linger);
     let _ = t.join();
+    let _ = a.shutdown(Shutdown::Both);
+    let _ = b.shutdown(Shutdown::Both);
 }
 
 fn copy(mut from: impl io::Read, mut to: impl io::Write) -> io::Result<u64> {
@@ -434,6 +655,137 @@ mod tests {
             c.flush().unwrap();
         });
         addr
+    }
+
+    /// A SOCKS5 upstream that accepts one CONNECT and then never closes its
+    /// side, like a gateway that waits for its own idle timeout. `closed` is set
+    /// once it observes the relay closing the connection.
+    fn sticky_upstream() -> (u16, Arc<AtomicBool>) {
+        let l = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = closed.clone();
+        thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let _ = socks5::read_greeting(&mut c);
+            let _ = socks5::write_method(&mut c, socks5::METHOD_NONE);
+            let _ = socks5::read_connect(&mut c);
+            let _ = socks5::write_reply(
+                &mut c,
+                socks5::REP_SUCCEEDED,
+                "127.0.0.1:0".parse().unwrap(),
+            );
+            c.write_all(b"hello").unwrap();
+            // Keep reading until the relay goes away, but never close first.
+            let mut buf = [0u8; 64];
+            loop {
+                match c.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            // Peer half-closed. A sticky gateway stays idle with its side open.
+            // After a pause longer than any linger, probe: the first write to a
+            // socket the relay has closed draws a reset, the next one fails.
+            thread::sleep(Duration::from_millis(1000));
+            for _ in 0..3 {
+                if c.write_all(b"x").is_err() {
+                    flag.store(true, Ordering::SeqCst);
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        (port, closed)
+    }
+
+    fn wait_for(flag: &AtomicBool, within: Duration) -> bool {
+        let deadline = std::time::Instant::now() + within;
+        while std::time::Instant::now() < deadline {
+            if flag.load(Ordering::SeqCst) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        flag.load(Ordering::SeqCst)
+    }
+
+    fn open_connected_tunnel(ep: &LocalEndpoint) -> TcpStream {
+        let mut c = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, ep.port()))).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        socks5::write_greeting(&mut c, &[socks5::METHOD_NONE]).unwrap();
+        assert_eq!(socks5::read_method(&mut c).unwrap(), socks5::METHOD_NONE);
+        socks5::write_connect(&mut c, &TargetAddr::Domain("example.com".into()), 443).unwrap();
+        assert_eq!(socks5::read_reply(&mut c).unwrap(), socks5::REP_SUCCEEDED);
+        let mut hello = [0u8; 5];
+        c.read_exact(&mut hello).unwrap();
+        assert_eq!(&hello, b"hello");
+        c
+    }
+
+    /// Regression: stopping an endpoint used to stop only its accept loop, so
+    /// tunnels already open kept their upstream connections after the profile
+    /// stopped. Seen live as ESTABLISHED upstream sockets and CLOSE_WAIT
+    /// loopback sockets on a stopped endpoint's port, while the next launch's
+    /// handshake to the same provider failed.
+    #[test]
+    fn stop_closes_tunnels_that_are_still_open() {
+        let (port, upstream_closed) = sticky_upstream();
+        let ep = start(&socks_config(port)).unwrap();
+        let mut client = open_connected_tunnel(&ep);
+        assert!(
+            ep.open_tunnel_sockets() >= 2,
+            "client and upstream sockets are tracked"
+        );
+
+        ep.stop();
+
+        assert!(
+            wait_for(&upstream_closed, Duration::from_secs(3)),
+            "the upstream connection outlived the stopped endpoint"
+        );
+        let mut buf = [0u8; 16];
+        let n = client.read(&mut buf).unwrap_or(0);
+        assert_eq!(n, 0, "the client side should be closed too");
+        assert_eq!(ep.open_tunnel_sockets(), 0);
+    }
+
+    /// Regression: once the browser closed its side, the relay waited forever
+    /// for an upstream that never closed, pinning the tunnel, its thread and an
+    /// upstream connection slot.
+    #[test]
+    fn a_half_closed_tunnel_is_not_held_open_by_a_sticky_upstream() {
+        let (port, upstream_closed) = sticky_upstream();
+        let up = socks_config(port);
+        let client_side = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let client = TcpStream::connect(client_side.local_addr().unwrap()).unwrap();
+        let (relay_client, _) = client_side.accept().unwrap();
+        let remote = upstream::open_tunnel(
+            &up,
+            &Destination::host_port("example.com", 443),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        remote.set_read_timeout(None).unwrap();
+
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = done.clone();
+        thread::spawn(move || {
+            relay_with_linger(relay_client, remote, Duration::from_millis(300));
+            done_flag.store(true, Ordering::SeqCst);
+        });
+
+        // The browser closes its side, as Chrome does when it drops a socket.
+        client.shutdown(Shutdown::Write).unwrap();
+
+        assert!(
+            wait_for(&done, Duration::from_secs(3)),
+            "the relay never finished"
+        );
+        assert!(
+            wait_for(&upstream_closed, Duration::from_secs(3)),
+            "the upstream connection was never closed"
+        );
     }
 
     fn socks_config(port: u16) -> ProxyConfig {
@@ -719,5 +1071,91 @@ mod tests {
         // The listener is closed, so a fresh bind of the same port succeeds.
         // Best effort: the OS may hand the port straight back, or not.
         let _ = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+    }
+
+    /// Regression: when the upstream closes first while Chrome leaves its
+    /// keep-alive socket idle (no FIN from client), `set_read_timeout` on an
+    /// in-flight `read()` does not wake the blocked thread on macOS. The
+    /// Condvar linger deadline must explicitly `shutdown(Shutdown::Both)` so
+    /// the tunnel thread exits and releases both FDs promptly.
+    #[test]
+    fn a_half_closed_tunnel_is_not_held_open_when_client_stays_idle() {
+        let upstream_listener =
+            TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut up, _) = upstream_listener.accept().unwrap();
+            let _ = up.write_all(b"bye");
+            let _ = up.shutdown(Shutdown::Both);
+        });
+
+        let client_listener =
+            TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let mut client = TcpStream::connect(client_listener.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let (relay_client, _) = client_listener.accept().unwrap();
+        let relay_remote = TcpStream::connect(upstream_addr).unwrap();
+        relay_client.set_read_timeout(None).unwrap();
+        relay_remote.set_read_timeout(None).unwrap();
+
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = done.clone();
+        thread::spawn(move || {
+            relay_with_linger(relay_client, relay_remote, Duration::from_millis(250));
+            done_flag.store(true, Ordering::SeqCst);
+        });
+
+        // Client receives the upstream payload and EOF, then stays completely
+        // silent without closing its own write half (mimicking an idle browser
+        // keep-alive socket).
+        let mut got = Vec::new();
+        client.read_to_end(&mut got).unwrap();
+        assert_eq!(got, b"bye");
+
+        assert!(
+            wait_for(&done, Duration::from_secs(3)),
+            "relay leaked when upstream closed while client kept its socket open"
+        );
+    }
+
+    /// Regression: transient `accept()` errors (especially `EMFILE` / `ENFILE`
+    /// under macOS's low Finder FD default) must back off and keep the proxy
+    /// listener alive instead of exiting the accept loop permanently.
+    #[test]
+    fn transient_accept_errors_are_classified_for_recovery() {
+        for raw in [12, 23, 24, 55, 105] {
+            let err = io::Error::from_raw_os_error(raw);
+            assert!(
+                is_resource_exhausted(&err),
+                "raw OS error {raw} should trigger resource-exhausted backoff"
+            );
+            assert!(is_transient_accept_error(&err));
+        }
+        for kind in [
+            io::ErrorKind::Interrupted,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::OutOfMemory,
+        ] {
+            assert!(is_transient_accept_error(&io::Error::new(kind, "transient")));
+        }
+        let fatal = io::Error::from_raw_os_error(9); // EBADF
+        assert!(!is_resource_exhausted(&fatal));
+        assert!(!is_transient_accept_error(&fatal));
+    }
+
+    #[test]
+    fn active_tunnel_tracks_exactly_two_shared_sockets() {
+        let (port, _closed) = sticky_upstream();
+        let ep = start(&socks_config(port)).unwrap();
+        let client = open_connected_tunnel(&ep);
+        assert_eq!(
+            ep.open_tunnel_sockets(),
+            2,
+            "an active tunnel should track only client + remote (no duplicated FDs)"
+        );
+        drop(client);
+        ep.stop();
+        assert_eq!(ep.open_tunnel_sockets(), 0);
     }
 }

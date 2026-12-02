@@ -275,9 +275,32 @@ final class ServerController {
         return nil
     }
 
+    /// Raises macOS LaunchServices' 256-FD soft limit (`RLIMIT_NOFILE`) before
+    /// spawning `hollow-api`, so proxied Chrome profiles inherit enough file
+    /// descriptors for concurrent web traffic even when Hollow.app is opened
+    /// from Finder or Spotlight.
+    @discardableResult
+    nonisolated static func raiseOpenFileLimit() -> rlim_t {
+        var limit = rlimit()
+        guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return 0 }
+        let targets: [rlim_t] = [65_536, 10_240, 4_096]
+        for wanted in targets {
+            let cap = min(wanted, limit.rlim_max)
+            if cap <= limit.rlim_cur {
+                return limit.rlim_cur
+            }
+            var next = rlimit(rlim_cur: cap, rlim_max: limit.rlim_max)
+            if setrlimit(RLIMIT_NOFILE, &next) == 0 {
+                return cap
+            }
+        }
+        return limit.rlim_cur
+    }
+
     // MARK: - Lifecycle
 
     func start() async {
+        Self.raiseOpenFileLimit()
         // `.failed` is a starting point, not a terminal one. It is where a
         // slow start, a stale port or a dead token leaves the controller, and
         // every surface that offers Start treats it as retryable

@@ -13,7 +13,7 @@ struct HelpView: View {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Help")
-                        .font(.system(size: 21, weight: .semibold))
+                        .font(.system(.title, weight: .semibold))
                         .foregroundStyle(Palette.text)
                     Text("Start with the local server, then create and launch a browser profile.")
                         .font(Typo.small)
@@ -28,7 +28,7 @@ struct HelpView: View {
                             step("1", "Start the server", "Hollow needs the hollow-api executable. Start it in Server if it is not already running. If startup fails, read the error there and check Logs.")
                             step("2", "Create a profile", "Use the sidebar + button or ⌘N. Add a proxy or identity if you need one; both are optional.")
                             step("3", "Launch a browser", "A plain launch needs a supported installed browser or a configured engine. Live cookie lists and fingerprint reports require a running browser. Cookies imported while stopped are staged for the next launch.")
-                            step("4", "Choose a skin if needed", "Appearance controls the web panel and themed browser skin. Themed launch requires a compatible engine pinned in Hollow’s data root; it is not downloaded automatically.")
+                            step("4", "Choose a skin if needed", "Panel & browser skin (under System) sets the look of the web panel and themed browser launches. Themed launch requires a compatible engine pinned in Hollow’s data root; it is not downloaded automatically.")
                         }
                     }
                 }

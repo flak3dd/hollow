@@ -127,6 +127,15 @@ fn merge(first: Value, second: Value) -> Snapshot {
     if let Some(w) = second.get("webrtc_host_ip_leak").and_then(Value::as_bool) {
         snap.webrtc_host_ip_leak = w;
     }
+    if let Some(p) = second.get("iframe_platform").and_then(Value::as_str) {
+        snap.iframe_platform = Some(p.to_string());
+    }
+    if let Some(c) = second
+        .get("iframe_hardware_concurrency")
+        .and_then(Value::as_u64)
+    {
+        snap.iframe_hardware_concurrency = Some(c as u32);
+    }
 
     snap
 }

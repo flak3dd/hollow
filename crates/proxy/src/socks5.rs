@@ -83,6 +83,12 @@ pub enum WireError {
     #[error("upstream rejected the credentials")]
     CredentialsRejected,
 
+    #[error("upstream closed the connection during SOCKS5 authentication")]
+    AuthClosed,
+
+    #[error("upstream closed the connection during SOCKS5 CONNECT")]
+    ConnectClosed,
+
     #[error("upstream refused the connection: {0:#04x}")]
     Refused(u8),
 

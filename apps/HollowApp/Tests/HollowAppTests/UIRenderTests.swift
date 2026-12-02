@@ -64,6 +64,8 @@ struct UIRenderTests {
             ("preferences", AnyView(PreferencesView(model: model))),
             ("appearance", AnyView(AppearanceView(model: model))),
             ("help", AnyView(HelpView())),
+            ("first-run-tour", AnyView(FirstRunTourView(onDismiss: {}))),
+            ("license-login", AnyView(LicenseLoginView(model: model))),
         ]
         for (name, view) in screens {
             let image = try capture(view.background(Palette.void).environment(\.colorScheme, .dark), width: 936, height: 720)

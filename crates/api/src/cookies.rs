@@ -55,6 +55,20 @@ pub enum CookieOpError {
     TooLarge(String),
 }
 
+impl CookieOpError {
+    /// Stable machine code for the `{"error", "code"}` error shape.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NotRunning => "profile_not_running",
+            Self::Attach(_) => "browser_attach_failed",
+            Self::Cdp(_) => "cookie_operation_failed",
+            Self::Staging(_) => "cookie_staging_failed",
+            Self::BadRequest(_) => "bad_request",
+            Self::TooLarge(_) => "payload_too_large",
+        }
+    }
+}
+
 impl From<ParseError> for CookieOpError {
     fn from(e: ParseError) -> Self {
         CookieOpError::BadRequest(e.to_string())
@@ -570,6 +584,59 @@ pub fn inspect_cookie_jar(
     })
 }
 
+/// Returns `true` when both egress IPs are non-empty and differ, indicating
+/// that the profile's exit route rotated since its previous launch.
+pub fn egress_route_rotated(previous_ip: Option<&str>, current_ip: Option<&str>) -> bool {
+    match (previous_ip, current_ip) {
+        (Some(prev), Some(curr)) => {
+            let p = prev.trim();
+            let c = curr.trim();
+            !p.is_empty() && !c.is_empty() && p != c
+        }
+        _ => false,
+    }
+}
+
+/// Automatically purges IP/TLS-bound WAF clearance tokens (`cf_clearance`,
+/// `_abck`, `datadome`, `_px3`, etc.) when a profile launches onto a different
+/// egress IP than its prior launch, while preserving all login/session cookies.
+///
+/// Returns the number of stale WAF tokens purged (`0` when the exit IP did not
+/// rotate or no WAF tokens were present).
+pub async fn purge_stale_waf_on_route_rotation(
+    launcher: &Launcher,
+    id: &ProfileId,
+    previous_ip: Option<&str>,
+    current_ip: Option<&str>,
+) -> usize {
+    if !egress_route_rotated(previous_ip, current_ip) {
+        return 0;
+    }
+    match purge_waf_tokens(launcher, id).await {
+        Ok(res) if !res.purged.is_empty() => {
+            tracing::info!(
+                profile = %id,
+                previous_ip = ?previous_ip,
+                current_ip = ?current_ip,
+                purged = res.purged.len(),
+                preserved = res.preserved_cookie_count,
+                mode = %res.mode,
+                "auto-purged stale cross-IP WAF clearance tokens on egress route rotation"
+            );
+            res.purged.len()
+        }
+        Ok(_) => 0,
+        Err(err) => {
+            tracing::debug!(
+                profile = %id,
+                %err,
+                "skipped automatic WAF clearance purge on route rotation"
+            );
+            0
+        }
+    }
+}
+
 /// Exports the jar as Netscape text or a JSON array.
 pub async fn export(
     launcher: &Launcher,
@@ -720,6 +787,7 @@ async fn stage_batch_remainder(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launch::Launcher;
 
     #[test]
     fn inspect_cookie_jar_grades_healthy_jar_and_strips_waf_and_expired_entries() {
@@ -810,5 +878,91 @@ mod tests {
         assert!(!sanitized.contains("cf_clearance"));
         assert!(!sanitized.contains("_abck"));
         assert!(!sanitized.contains("stale_token"));
+    }
+
+    #[test]
+    fn egress_route_rotated_distinguishes_rotation_from_same_ip_and_missing() {
+        assert!(egress_route_rotated(
+            Some("198.51.100.1"),
+            Some("203.0.113.9")
+        ));
+        assert!(!egress_route_rotated(
+            Some("198.51.100.1"),
+            Some("198.51.100.1")
+        ));
+        assert!(!egress_route_rotated(None, Some("203.0.113.9")));
+        assert!(!egress_route_rotated(Some("198.51.100.1"), None));
+        assert!(!egress_route_rotated(Some(""), Some("203.0.113.9")));
+    }
+
+    #[tokio::test]
+    async fn route_rotation_purges_waf_tokens_and_preserves_login_cookies() {
+        let tmp = std::env::temp_dir().join(format!(
+            "hollow-waf-purge-{}-{}",
+            std::process::id(),
+            ProfileId::new()
+        ));
+        let launcher = Launcher::new(tmp.clone());
+        let pid = ProfileId::new();
+        let db_dir = tmp
+            .join("profiles")
+            .join(pid.to_string())
+            .join("data")
+            .join("Default");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let db_path = db_dir.join("Cookies");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "CREATE TABLE cookies (name TEXT, host_key TEXT, value TEXT)",
+            [],
+        )
+        .unwrap();
+        for (name, host) in [
+            ("cf_clearance", ".example.com"),
+            ("_abck", ".shop.example"),
+            ("datadome", ".tickets.example"),
+            ("_px3", ".portal.example"),
+            ("session_id", ".example.com"),
+            ("auth_token", ".shop.example"),
+        ] {
+            conn.execute(
+                "INSERT INTO cookies (name, host_key, value) VALUES (?1, ?2, 'v')",
+                [name, host],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        // Same IP relaunch must NOT purge anything.
+        let same = purge_stale_waf_on_route_rotation(
+            &launcher,
+            &pid,
+            Some("198.51.100.10"),
+            Some("198.51.100.10"),
+        )
+        .await;
+        assert_eq!(same, 0);
+
+        // Rotated IP must purge all 4 WAF tokens while preserving the 2 login cookies.
+        let rotated = purge_stale_waf_on_route_rotation(
+            &launcher,
+            &pid,
+            Some("198.51.100.10"),
+            Some("203.0.113.42"),
+        )
+        .await;
+        assert_eq!(rotated, 4);
+
+        let verify = rusqlite::Connection::open(&db_path).unwrap();
+        let mut stmt = verify
+            .prepare("SELECT name FROM cookies ORDER BY name")
+            .unwrap();
+        let remaining: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(remaining, vec!["auth_token", "session_id"]);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

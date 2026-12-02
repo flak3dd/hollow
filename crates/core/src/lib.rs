@@ -3,6 +3,7 @@
 pub mod browser;
 pub mod browser_theme;
 pub mod cookie;
+pub mod design_tokens;
 pub mod geo_locale;
 pub mod identity;
 pub mod profile;

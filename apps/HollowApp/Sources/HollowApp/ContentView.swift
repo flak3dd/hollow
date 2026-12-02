@@ -105,6 +105,19 @@ struct ContentView: View {
     }
 
     var body: some View {
+        Group {
+            if model.isLicensed {
+                workspaceShell
+            } else {
+                LicenseLoginView(model: model)
+            }
+        }
+        .background(Palette.base.allowsHitTesting(false))
+        .environment(\.colorScheme, lightColorScheme ? .light : .dark)
+        .preferredColorScheme(lightColorScheme ? .light : .dark)
+    }
+
+    private var workspaceShell: some View {
         ZStack {
             HStack(spacing: 0) {
                 CalmProfileSidebar(
@@ -221,9 +234,6 @@ struct ContentView: View {
                 .zIndex(20)
             }
         }
-        .background(Palette.base.allowsHitTesting(false))
-        .environment(\.colorScheme, lightColorScheme ? .light : .dark)
-        .preferredColorScheme(lightColorScheme ? .light : .dark)
         .onChange(of: model.profiles) { _, profiles in
             if case let .profile(id) = nav, !profiles.contains(where: { $0.id == id }) {
                 applyNav(Self.preferredOpeningProfile(in: model).map { .profile($0.id) } ?? .overview)

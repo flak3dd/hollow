@@ -48,7 +48,7 @@ struct LogView: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Server log")
-                    .font(.system(size: 21, weight: .semibold))
+                    .font(.system(.title, weight: .semibold))
                     .foregroundStyle(Palette.text)
                 Text(hasFilter ? "\(filteredLines.count) of \(lines.count) retained lines match" : "\(lines.count) retained lines · up to 500 shown")
                     .font(Typo.small)

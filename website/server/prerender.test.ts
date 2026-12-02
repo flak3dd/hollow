@@ -8,6 +8,8 @@ import { serveStatic } from "./_core/vite";
 import { MAC_FAQS } from "../shared/macCopy";
 import {
   FACEBOOK_DOMAIN_VERIFICATION,
+  GOOGLE_ADS_CONVERSION_SEND_TO,
+  GOOGLE_ADS_ID,
   GTM_CONTAINER_ID,
   INDEXABLE_PAGES,
   MAC_DOWNLOAD_EVENT,
@@ -183,6 +185,13 @@ describe("prerendered route HTML", () => {
         head.indexOf("<title")
       );
       expect(head).toContain("function gtag()");
+      expect(head.match(/function gtag\(\)/g)).toHaveLength(1);
+      expect(head).toContain(
+        `https://www.googletagmanager.com/gtag/js?id=${GOOGLE_ADS_ID}`
+      );
+      expect(head.match(/gtag\/js\?id=/g)).toHaveLength(1);
+      expect(head).toContain(`gtag('config', '${GOOGLE_ADS_ID}')`);
+      expect(head).toContain(`send_to: "${GOOGLE_ADS_CONVERSION_SEND_TO}"`);
       expect(head).toContain("gtm.start");
       expect(head).toContain(GTM_CONTAINER_ID);
       expect(head).toContain(MAC_DOWNLOAD_EVENT);

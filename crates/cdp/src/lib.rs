@@ -40,7 +40,10 @@ pub use cookies::{clear_cookies, delete_cookie, enable_network, get_all_cookies,
 pub use dialog::{Dialog, DialogPolicy, DialogRecord, DialogWatcher};
 pub use error::{CdpError, Code, Result};
 pub use history::{Direction, HistoryEntry};
-pub use input::{Key, Modifiers, ScrollTarget};
+pub use input::{
+    click_dwell_ms, cubic_bezier_trajectory, key_hold_ms, keystroke_cadence_ms, minimum_jerk,
+    target_inner_point, Key, KinematicPoint, Modifiers, ScrollTarget,
+};
 pub use locate::{Locator, LocatorError, Resolution, Strategy};
 pub use network::{NetworkCapturedEntry, NetworkTap, NetworkWatchSpec};
 pub use page::{

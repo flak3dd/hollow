@@ -24,10 +24,10 @@ struct AppearanceView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Appearance")
-                        .font(.system(size: 21, weight: .semibold))
+                    Text("Panel & browser skin")
+                        .font(.system(.title, weight: .semibold))
                         .foregroundStyle(Palette.text)
-                    Text("Choose a skin for the web panel and themed browser launches. Hollow’s workspace colors are controlled separately in Preferences.")
+                    Text("Choose a skin for the web panel and themed browser launches. Hollow’s own light and dark mode is under Preferences › Appearance.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
@@ -229,7 +229,7 @@ struct AppearanceView: View {
             Spacer(minLength: 12)
             Picker(label, selection: selected) {
                 ForEach(options, id: \.self) { option in
-                    Text(option.rawValue.capitalized).tag(option)
+                    Text(Self.displayName(option.rawValue)).tag(option)
                 }
             }
             .labelsHidden()
@@ -252,7 +252,7 @@ struct AppearanceView: View {
                         Text("Sample profile")
                             .font(Typo.value)
                             .foregroundStyle(Palette.text)
-                        Text("\(draft.theme.rawValue.capitalized) theme · \(draft.accent.rawValue.capitalized) accent")
+                        Text("\(draft.theme.rawValue.capitalized) theme · \(Self.displayName(draft.accent.rawValue)) accent")
                             .font(Typo.small)
                             .foregroundStyle(Palette.textDim)
                             .fixedSize(horizontal: false, vertical: true)
@@ -274,9 +274,16 @@ struct AppearanceView: View {
         }
     }
 
+    /// "indigo" is the wire name of the shared Hollow accent, so it is shown as
+    /// Hollow blue; every other option shows its own name.
+    static func displayName(_ raw: String) -> String {
+        raw == Accent.indigo.rawValue ? "Hollow blue" : raw.capitalized
+    }
+
     private var accentColor: Color {
         switch draft.accent {
-        case .indigo: Color(red: 0.486, green: 0.545, blue: 0.965)
+        // The shared Hollow accent (design/tokens.json), wire name "indigo".
+        case .indigo: Palette.accent
         case .teal: Color(red: 0.157, green: 0.702, blue: 0.702)
         case .amber: Color(red: 0.910, green: 0.678, blue: 0.259)
         case .rose: Color(red: 0.918, green: 0.443, blue: 0.518)

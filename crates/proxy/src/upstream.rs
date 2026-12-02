@@ -278,6 +278,55 @@ pub fn probe(upstream: &ProxyConfig, timeout: Duration) -> Result<(), ProxyError
     Ok(())
 }
 
+/// Where an HTTP upstream is asked to `CONNECT` during [`probe_auth`]. Only the
+/// status line is read: a 407 means the credentials were refused, anything else
+/// means they were accepted (whether the destination itself was reachable is
+/// not what this check is about).
+const AUTH_PROBE_AUTHORITY: &str = "example.com:443";
+
+/// Confirms the upstream accepts this config's credentials, without relaying.
+///
+/// [`probe`] proves only that the port answers. A proxy that rejects the
+/// stored username and password passes it, the profile launches "healthy",
+/// and then every page fails with a generic connection error. This runs the
+/// real handshake instead: SOCKS5 greeting plus RFC 1929 auth (no CONNECT is
+/// sent), or an HTTP `CONNECT` whose status is checked for 407.
+pub fn probe_auth(upstream: &ProxyConfig, timeout: Duration) -> Result<(), ProxyError> {
+    match upstream.kind {
+        ProxyKind::Socks5 => {
+            let mut s = dial(upstream, timeout)?;
+            socks5_negotiate(upstream, &mut s)?;
+            let _ = s.shutdown(std::net::Shutdown::Both);
+            Ok(())
+        }
+        ProxyKind::Http => {
+            let mut s = dial(upstream, timeout)?;
+            let mut req = format!(
+                "CONNECT {AUTH_PROBE_AUTHORITY} HTTP/1.1\r\nHost: {AUTH_PROBE_AUTHORITY}\r\n"
+            );
+            if let Some(c) = &upstream.credentials {
+                req.push_str(&format!(
+                    "Proxy-Authorization: Basic {}\r\n",
+                    base64(format!("{}:{}", c.username, c.password).as_bytes())
+                ));
+            }
+            req.push_str("\r\n");
+            s.write_all(req.as_bytes())?;
+            let head = read_connect_headers(&mut s)?;
+            let _ = s.shutdown(std::net::Shutdown::Both);
+            let status = head.lines().next().unwrap_or_default().trim_end();
+            if status.split_whitespace().nth(1) == Some("407") {
+                return Err(ProxyError::InvalidUpstream(
+                    upstream.id,
+                    format!("CONNECT rejected: {status}"),
+                ));
+            }
+            Ok(())
+        }
+        ProxyKind::WireGuard => Ok(()),
+    }
+}
+
 fn dial(upstream: &ProxyConfig, timeout: Duration) -> Result<TcpStream, ProxyError> {
     use std::net::ToSocketAddrs;
     let addrs = (upstream.host.as_str(), upstream.port)
@@ -380,38 +429,7 @@ fn connect_socks5(
     timeout: Duration,
 ) -> Result<TcpStream, ProxyError> {
     let mut s = dial(upstream, timeout)?;
-
-    // Offer user/pass only when we have credentials. Offering a method we
-    // cannot satisfy would let the upstream pick it and then fail confusingly.
-    let offered: Vec<u8> = match &upstream.credentials {
-        Some(_) => vec![socks5::METHOD_USERPASS, socks5::METHOD_NONE],
-        None => vec![socks5::METHOD_NONE],
-    };
-    socks5::write_greeting(&mut s, &offered)?;
-    let method = socks5::read_method(&mut s)?;
-    if method == socks5::METHOD_NONE_ACCEPTABLE {
-        return Err(ProxyError::InvalidUpstream(
-            upstream.id,
-            "no acceptable authentication method".into(),
-        ));
-    }
-    if method == socks5::METHOD_USERPASS {
-        let c = upstream.credentials.as_ref().ok_or_else(|| {
-            ProxyError::InvalidUpstream(
-                upstream.id,
-                "upstream demanded credentials but none are configured".into(),
-            )
-        })?;
-        socks5::write_auth(&mut s, &c.username, &c.password)?;
-        if !socks5::read_auth(&mut s)? {
-            return Err(ProxyError::Wire(socks5::WireError::CredentialsRejected));
-        }
-    } else if method != socks5::METHOD_NONE {
-        return Err(ProxyError::InvalidUpstream(
-            upstream.id,
-            format!("upstream chose unknown method {method:#04x}"),
-        ));
-    }
+    socks5_negotiate(upstream, &mut s)?;
 
     // Remote DNS means forwarding the name. Otherwise resolve here, which is
     // only correct when the upstream shares the host's network.
@@ -443,11 +461,108 @@ fn connect_socks5(
     };
 
     socks5::write_connect(&mut s, &target, port)?;
-    let rep = socks5::read_reply(&mut s)?;
+    let rep = socks5::read_reply(&mut s).map_err(|e| match e {
+        socks5::WireError::Truncated => ProxyError::Wire(socks5::WireError::ConnectClosed),
+        other => ProxyError::Wire(other),
+    })?;
     if rep != socks5::REP_SUCCEEDED {
         return Err(ProxyError::Wire(socks5::WireError::Refused(rep)));
     }
     Ok(s)
+}
+
+/// Secondary diagnosis when a SOCKS5 endpoint closes the socket with EOF
+/// during the initial greeting (instead of sending `0x05 0xFF` or an HTTP 400).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Socks5GreetingEofHint {
+    /// The server closed on a no-auth greeting (`0x05 0x01 0x00`), but replied
+    /// `0x05 0x02` when offered username/password auth.
+    RequiresUserPass,
+    /// The server closed on binary SOCKS5 bytes, but answered an HTTP `CONNECT`
+    /// request with an `HTTP/` status line.
+    SpeaksHttpConnect,
+}
+
+/// Probes why a SOCKS5 endpoint dropped the TCP stream during the greeting.
+///
+/// Best-effort diagnostic used only by [`crate::probe::test_proxy`]; never
+/// fails the caller if the extra check itself times out or closes.
+pub(crate) fn diagnose_socks5_greeting_eof(
+    upstream: &ProxyConfig,
+    timeout: Duration,
+) -> Option<Socks5GreetingEofHint> {
+    let probe_timeout = timeout.min(Duration::from_secs(4));
+
+    if upstream.credentials.is_none() {
+        if let Ok(mut s) = dial(upstream, probe_timeout) {
+            if socks5::write_greeting(&mut s, &[socks5::METHOD_USERPASS]).is_ok()
+                && matches!(socks5::read_method(&mut s), Ok(socks5::METHOD_USERPASS))
+            {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+                return Some(Socks5GreetingEofHint::RequiresUserPass);
+            }
+        }
+    }
+
+    if let Ok(mut s) = dial(upstream, probe_timeout) {
+        let req = format!(
+            "CONNECT {AUTH_PROBE_AUTHORITY} HTTP/1.1\r\nHost: {AUTH_PROBE_AUTHORITY}\r\n\r\n"
+        );
+        if s.write_all(req.as_bytes()).is_ok() {
+            let mut prefix = [0u8; 5];
+            if s.read_exact(&mut prefix).is_ok() && &prefix == b"HTTP/" {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+                return Some(Socks5GreetingEofHint::SpeaksHttpConnect);
+            }
+        }
+    }
+
+    None
+}
+
+/// SOCKS5 greeting and, when the upstream asks for it, username/password auth.
+fn socks5_negotiate(upstream: &ProxyConfig, s: &mut TcpStream) -> Result<(), ProxyError> {
+    // Offer user/pass only when we have credentials. Offering a method we
+    // cannot satisfy would let the upstream pick it and then fail confusingly.
+    let offered: Vec<u8> = match &upstream.credentials {
+        Some(_) => vec![socks5::METHOD_USERPASS, socks5::METHOD_NONE],
+        None => vec![socks5::METHOD_NONE],
+    };
+    socks5::write_greeting(s, &offered)?;
+    let method = socks5::read_method(s)?;
+    if method == socks5::METHOD_NONE_ACCEPTABLE {
+        return Err(ProxyError::InvalidUpstream(
+            upstream.id,
+            "no acceptable authentication method".into(),
+        ));
+    }
+    if method == socks5::METHOD_USERPASS {
+        let c = upstream.credentials.as_ref().ok_or_else(|| {
+            ProxyError::InvalidUpstream(
+                upstream.id,
+                "upstream demanded credentials but none are configured".into(),
+            )
+        })?;
+        socks5::write_auth(s, &c.username, &c.password)?;
+        match socks5::read_auth(s) {
+            Ok(true) => {}
+            Ok(false) => return Err(ProxyError::Wire(socks5::WireError::CredentialsRejected)),
+            Err(socks5::WireError::Truncated) => {
+                // Many SOCKS5 servers close the TCP connection immediately on
+                // invalid credentials (or IP-allowlist mismatch) rather than
+                // returning an RFC 1929 [0x01, 0x01] failure frame.
+                return Err(ProxyError::Wire(socks5::WireError::AuthClosed));
+            }
+            Err(e) => return Err(ProxyError::Wire(e)),
+        }
+    } else if method != socks5::METHOD_NONE {
+        return Err(ProxyError::InvalidUpstream(
+            upstream.id,
+            format!("upstream chose unknown method {method:#04x}"),
+        ));
+    }
+
+    Ok(())
 }
 
 fn addr_to_target(ip: std::net::IpAddr) -> TargetAddr {

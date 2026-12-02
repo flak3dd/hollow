@@ -109,6 +109,25 @@ pub struct WafTokenFinding {
     pub stale_cross_ip: bool,
 }
 
+/// Thermodynamic lifecycle stage of a profile's browser storage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageLifecycleStage {
+    /// No cookies, LocalStorage, or IndexedDB exist yet.
+    #[default]
+    DayZeroCold,
+    /// Early organic browsing state (< 48h span or < 15 cookies).
+    Warming,
+    /// Aged multi-day state with organic revisits and coupled DOM storage.
+    Mature,
+    /// Synthetic cookie burst (many hosts in < 30 min with near-zero revisits).
+    SyntheticBurst,
+    /// Large cookie jar decoupled from empty LocalStorage and IndexedDB.
+    StorageDecoupled,
+    /// Egress IP rotated while IP/TLS-bound WAF clearance tokens remain in jar.
+    RouteRotatedStaleWaf,
+}
+
 /// Read-only on-disk storage maturity & WAF cookie forensics for a profile's `user_data_dir`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StorageForensics {
@@ -137,11 +156,35 @@ pub struct StorageForensics {
     pub waf_tokens: Vec<WafTokenFinding>,
     /// True when no cookies or storage exist yet (Day-0 cold profile).
     pub is_day_zero_cold: bool,
+    /// Lifecycle state classification derived from storage age, coupling, and WAF freshness.
+    #[serde(default)]
+    pub lifecycle_stage: StorageLifecycleStage,
 }
 
 impl StorageForensics {
     pub fn stale_waf_token_count(&self) -> usize {
         self.waf_tokens.iter().filter(|t| t.stale_cross_ip).count()
+    }
+
+    /// Classifies the current storage forensics into a deterministic lifecycle stage.
+    pub fn classify_lifecycle(&self) -> StorageLifecycleStage {
+        if self.stale_waf_token_count() > 0 {
+            StorageLifecycleStage::RouteRotatedStaleWaf
+        } else if self.cookie_robot_burst_detected {
+            StorageLifecycleStage::SyntheticBurst
+        } else if self.storage_decoupled {
+            StorageLifecycleStage::StorageDecoupled
+        } else if self.is_day_zero_cold {
+            StorageLifecycleStage::DayZeroCold
+        } else if self.cookie_age_span_hours >= 48.0
+            && self.total_cookies >= 15
+            && self.updated_cookie_count >= 3
+            && (self.local_storage_present || self.indexed_db_present)
+        {
+            StorageLifecycleStage::Mature
+        } else {
+            StorageLifecycleStage::Warming
+        }
     }
 }
 
@@ -967,6 +1010,9 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
         amiunique_live,
     );
 
+    let mut storage = input.storage.clone();
+    storage.lifecycle_stage = storage.classify_lifecycle();
+
     CoherenceReport {
         score,
         band,
@@ -986,7 +1032,7 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
                 .unwrap_or_else(default_crowd_similarity_pct)
                 .clamp(0.0, 100.0),
         ),
-        storage: input.storage.clone(),
+        storage,
         workspace_collision: input.workspace_collision.clone(),
         live_cdp_included: input.live_report.is_some(),
         amiunique: input.amiunique.clone(),
@@ -1351,6 +1397,7 @@ pub fn inspect_storage(
 
     let Some(db_path) = find_cookies_db(user_data_dir) else {
         out.is_day_zero_cold = !out.local_storage_present && !out.indexed_db_present;
+        out.lifecycle_stage = out.classify_lifecycle();
         return out;
     };
 
@@ -1361,6 +1408,7 @@ pub fn inspect_storage(
         Ok(c) => c,
         Err(_) => {
             out.is_day_zero_cold = !out.local_storage_present && !out.indexed_db_present;
+            out.lifecycle_stage = out.classify_lifecycle();
             return out;
         }
     };
@@ -1370,6 +1418,7 @@ pub fn inspect_storage(
     let columns = table_columns(&conn, "cookies");
     if !columns.contains("name") || !columns.contains("host_key") {
         out.is_day_zero_cold = !out.local_storage_present && !out.indexed_db_present;
+        out.lifecycle_stage = out.classify_lifecycle();
         return out;
     }
 
@@ -1471,6 +1520,7 @@ pub fn inspect_storage(
 
     out.is_day_zero_cold =
         out.total_cookies == 0 && !out.local_storage_present && !out.indexed_db_present;
+    out.lifecycle_stage = out.classify_lifecycle();
 
     out
 }
@@ -1543,6 +1593,7 @@ mod tests {
             storage_decoupled: false,
             waf_tokens: vec![],
             is_day_zero_cold: false,
+            lifecycle_stage: StorageLifecycleStage::Mature,
         }
     }
 
@@ -1876,5 +1927,73 @@ mod tests {
         assert_eq!(clean_report.band, CoherenceBand::Ready);
         assert_eq!(clean_report.auto_fixable_count, 0);
         assert!(clean_report.short_report.contains("AmIUnique.org"));
+    }
+
+    #[test]
+    fn storage_lifecycle_classifies_all_six_thermodynamic_states() {
+        let cold = StorageForensics {
+            is_day_zero_cold: true,
+            ..Default::default()
+        };
+        assert_eq!(cold.classify_lifecycle(), StorageLifecycleStage::DayZeroCold);
+
+        let warming = StorageForensics {
+            cookies_db_found: true,
+            total_cookies: 8,
+            distinct_hosts: 4,
+            cookie_age_span_hours: 6.0,
+            updated_cookie_count: 1,
+            local_storage_present: true,
+            is_day_zero_cold: false,
+            ..Default::default()
+        };
+        assert_eq!(warming.classify_lifecycle(), StorageLifecycleStage::Warming);
+
+        let mature = StorageForensics {
+            cookies_db_found: true,
+            total_cookies: 40,
+            distinct_hosts: 12,
+            cookie_age_span_hours: 72.0,
+            updated_cookie_count: 10,
+            local_storage_present: true,
+            indexed_db_present: true,
+            is_day_zero_cold: false,
+            ..Default::default()
+        };
+        assert_eq!(mature.classify_lifecycle(), StorageLifecycleStage::Mature);
+
+        let burst = StorageForensics {
+            cookie_robot_burst_detected: true,
+            ..mature.clone()
+        };
+        assert_eq!(
+            burst.classify_lifecycle(),
+            StorageLifecycleStage::SyntheticBurst
+        );
+
+        let decoupled = StorageForensics {
+            storage_decoupled: true,
+            local_storage_present: false,
+            indexed_db_present: false,
+            ..mature.clone()
+        };
+        assert_eq!(
+            decoupled.classify_lifecycle(),
+            StorageLifecycleStage::StorageDecoupled
+        );
+
+        let stale_waf = StorageForensics {
+            waf_tokens: vec![WafTokenFinding {
+                name: "cf_clearance".into(),
+                host_key: ".example.com".into(),
+                vendor: "Cloudflare".into(),
+                stale_cross_ip: true,
+            }],
+            ..mature
+        };
+        assert_eq!(
+            stale_waf.classify_lifecycle(),
+            StorageLifecycleStage::RouteRotatedStaleWaf
+        );
     }
 }

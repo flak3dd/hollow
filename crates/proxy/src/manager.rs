@@ -62,6 +62,10 @@ pub struct StartOptions {
     /// and proves nothing, so skipping is reasonable. It must never be used to
     /// wave through an expectation that was actually set.
     pub skip_verify: bool,
+    /// When `skip_verify` is true, attempt a bounded non-fatal geo lookup to
+    /// record `observed_egress_ip` for workspace collision checks and cross-IP
+    /// WAF rotation cleanup, without failing launch if the geo service errors.
+    pub observe_egress: bool,
 }
 
 impl Default for StartOptions {
@@ -70,6 +74,7 @@ impl Default for StartOptions {
             timeout: crate::upstream::CONNECT_TIMEOUT,
             geo_url: None,
             skip_verify: false,
+            observe_egress: false,
         }
     }
 }
@@ -79,7 +84,19 @@ impl StartOptions {
     pub fn unverified() -> Self {
         Self {
             skip_verify: true,
+            observe_egress: false,
             ..Default::default()
+        }
+    }
+
+    /// Options for a profile with no egress expectations that still records
+    /// its observed exit IP on a best-effort, non-fatal basis.
+    pub fn observe_only(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            geo_url: None,
+            skip_verify: true,
+            observe_egress: true,
         }
     }
 }
@@ -218,9 +235,32 @@ impl ProxyManager {
         // Reachability next, even when verification is skipped. One round trip
         // now beats a profile that launches healthy and fails every request.
         upstream::probe(upstream, opts.timeout)?;
+        // Then the credentials, also even when verification is skipped: a
+        // proxy that refuses them would otherwise launch "healthy" and fail
+        // every page silently.
+        upstream::probe_auth(upstream, opts.timeout)?;
 
         let egress = if opts.skip_verify {
-            None
+            if opts.observe_egress {
+                let observed = match &opts.geo_url {
+                    Some(url) => geo::resolve_through(upstream, url, opts.timeout),
+                    None => geo::resolve_through(upstream, geo::DEFAULT_GEO_URL, opts.timeout),
+                };
+                match observed {
+                    Ok(e) => Some(e),
+                    Err(err) => {
+                        tracing::debug!(
+                            profile = %profile,
+                            proxy = %upstream.id,
+                            %err,
+                            "best-effort egress observation unavailable; continuing launch"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            }
         } else {
             let observed = match &opts.geo_url {
                 Some(url) => geo::resolve_through(upstream, url, opts.timeout)?,
@@ -528,6 +568,144 @@ mod tests {
         assert!(m.active_profiles().is_empty());
     }
 
+    /// A SOCKS5 upstream that requires user/pass and accepts only `u`/`p`.
+    fn socks_auth_upstream() -> u16 {
+        let l = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = l.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                thread::spawn(move || {
+                    if socks5::read_greeting(&mut c).is_err() {
+                        return;
+                    }
+                    let _ = socks5::write_method(&mut c, socks5::METHOD_USERPASS);
+                    let Ok(head) = socks5::read_exact(&mut c, 2) else {
+                        return;
+                    };
+                    let user = socks5::read_exact(&mut c, head[1] as usize).unwrap_or_default();
+                    let plen = socks5::read_exact(&mut c, 1).map(|b| b[0]).unwrap_or(0);
+                    let pass = socks5::read_exact(&mut c, plen as usize).unwrap_or_default();
+                    let ok = user == b"u" && pass == b"p";
+                    let _ = std::io::Write::write_all(
+                        &mut c,
+                        &[socks5::AUTH_VERSION, if ok { 0 } else { 1 }],
+                    );
+                    if ok && socks5::read_connect(&mut c).is_ok() {
+                        let _ = socks5::write_reply(
+                            &mut c,
+                            socks5::REP_SUCCEEDED,
+                            "127.0.0.1:0".parse().unwrap(),
+                        );
+                    }
+                    let _ = c.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+        port
+    }
+
+    /// An HTTP upstream that answers 407 unless Basic auth is `u:p`.
+    fn http_auth_upstream() -> u16 {
+        let l = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = l.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut raw = Vec::new();
+                    let mut b = [0u8; 1];
+                    while !raw.ends_with(b"\r\n\r\n") {
+                        match c.read(&mut b) {
+                            Ok(1) => raw.push(b[0]),
+                            _ => return,
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&raw);
+                    // base64("u:p") == "dTpw"
+                    let reply: &[u8] = if req.contains("Proxy-Authorization: Basic dTpw") {
+                        b"HTTP/1.1 200 Connection established\r\n\r\n"
+                    } else {
+                        b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n"
+                    };
+                    let _ = c.write_all(reply);
+                    let _ = c.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+        port
+    }
+
+    fn with_creds(mut c: ProxyConfig, user: &str, pass: &str) -> ProxyConfig {
+        c.credentials = Some(hollow_core::ProxyCredentials {
+            username: user.into(),
+            password: pass.into(),
+        });
+        c
+    }
+
+    /// Regression (P1-1): an unverified start only checked that the port
+    /// answered, so a proxy that rejected the stored credentials launched
+    /// "healthy" and every page then failed silently.
+    #[test]
+    fn rejected_socks5_credentials_refuse_to_start_even_unverified() {
+        let m = ProxyManager::new();
+        let port = socks_auth_upstream();
+        let bad = with_creds(socks_config(port), "u", "wrong");
+        let err = m
+            .start(ProfileId::new(), &bad, &StartOptions::unverified())
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ProxyError::Wire(socks5::WireError::CredentialsRejected)
+            ),
+            "got {err}"
+        );
+        assert!(
+            m.active_profiles().is_empty(),
+            "no endpoint on a refused start"
+        );
+
+        let good = with_creds(socks_config(port), "u", "p");
+        assert!(m
+            .start(ProfileId::new(), &good, &StartOptions::unverified())
+            .is_ok());
+    }
+
+    #[test]
+    fn rejected_http_credentials_refuse_to_start_even_unverified() {
+        let m = ProxyManager::new();
+        let port = http_auth_upstream();
+        let base = ProxyConfig::new("h", ProxyKind::Http, "127.0.0.1", port);
+        let err = m
+            .start(
+                ProfileId::new(),
+                &with_creds(base.clone(), "u", "wrong"),
+                &StartOptions::unverified(),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("407"), "got {err}");
+        assert!(m.active_profiles().is_empty());
+
+        let err = m
+            .start(ProfileId::new(), &base, &StartOptions::unverified())
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("407"),
+            "missing credentials too: {err}"
+        );
+
+        assert!(m
+            .start(
+                ProfileId::new(),
+                &with_creds(base, "u", "p"),
+                &StartOptions::unverified()
+            )
+            .is_ok());
+    }
+
     #[test]
     fn an_unreachable_upstream_leaves_no_endpoint() {
         let m = ProxyManager::new();
@@ -746,5 +924,34 @@ mod tests {
         m.stop_all();
         assert!(m.active_profiles().is_empty());
         drop((a, b));
+    }
+
+    #[test]
+    fn observe_only_records_egress_without_expectations_and_never_fails_on_geo_error() {
+        let m = ProxyManager::new();
+        // 1. Live mock geo server: observe_only populates egress even with no expectations set.
+        let geo_port = geo_upstream("DE", "198.51.100.77");
+        let cfg = socks_config(geo_port);
+        assert!(Expectations::from_config(&cfg).is_empty());
+        let mut opts = StartOptions::observe_only(Duration::from_secs(3));
+        opts.geo_url = Some("http://geo.test/json".into());
+        let p1 = ProfileId::new();
+        let (h1, _) = m.start(p1, &cfg, &opts).expect("observe_only starts");
+        let observed = h1.egress().expect("egress must be recorded");
+        assert_eq!(observed.ip, "198.51.100.77");
+        assert_eq!(observed.country.as_deref(), Some("DE"));
+        h1.stop();
+
+        // 2. Non-geo upstream (closes immediately on HTTP): observe_only still succeeds cleanly!
+        let plain_port = live_upstream();
+        let plain_cfg = socks_config(plain_port);
+        let mut opts2 = StartOptions::observe_only(Duration::from_millis(500));
+        opts2.geo_url = Some("http://127.0.0.1:1/fail".into());
+        let p2 = ProfileId::new();
+        let (h2, _) = m
+            .start(p2, &plain_cfg, &opts2)
+            .expect("geo failure in observe_only must be non-fatal");
+        assert!(h2.egress().is_none());
+        h2.stop();
     }
 }

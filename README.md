@@ -411,7 +411,7 @@ Phase 6 remains diagnostic only — the CLI reports; it does not patch or spoof.
 HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
 ```
 
-Thirty-five tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
+68 tools, including `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
 `delete_proxy`, `list_identities`, `get_identity`, `create_identity`,
 `update_identity`, `delete_identity`, `list_profiles`,
 `get_profile`, `create_profile`, `update_profile`, `delete_profile`,
@@ -419,7 +419,9 @@ Thirty-five tools: `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
 `list_running`, `fingerprint_profile`, `list_cookies`, `import_cookies`, `delete_cookie`,
 `clear_cookies`, `export_cookies`, `export_profile`, `inspect_archive`,
 `import_archive`, `run_task`, `list_tasks`, `get_task`, `cancel_task`,
-`get_agent_config`, `set_agent_config`.
+`get_agent_config`, `set_agent_config`, `test_proxy`, `coherence_profile`,
+`fix_coherence`, `fix_coherence_finding` and `purge_waf_tokens`, plus the vault,
+session, playbook and batch tools.
 
 ### Agentic automation
 
@@ -543,8 +545,23 @@ silent success. Duplicate `Host` or `Authorization` headers are refused outright
 rather than resolved, since which copy wins is a guess about how whatever sits
 in front of the server will parse the same bytes.
 
-Rejections return the bare body `forbidden` and log the reason. Naming which
-check failed hands a prober a map of what to try next.
+A missing or wrong token is a `401` with `WWW-Authenticate: Bearer`, and both
+get the identical body, so a prober can't tell "no token" from "nearly right".
+A bad `Host`, duplicated headers or a scoped token without the capability are a
+`403`, because no token fixes them. The reason is logged, not returned: naming
+which check failed hands a prober a map of what to try next.
+
+### Error responses
+
+Every error body has the same shape: `{"error": "<sentence to show>", "code":
+"<stable machine code>"}`, for example `{"error": "No AI model is set up yet.
+…", "code": "model_not_configured"}`. Launch errors also repeat the sentence as
+`message` for older clients. An unreachable or broken upstream proxy at launch
+is a `502`; starting an agent task with no model set up is a `409` and no
+browser is opened. `PATCH /profiles/{id}` is a partial update (every key is
+optional, unknown keys are refused by name), and identity time zones must be
+IANA names such as `Australia/Melbourne`; the stored UTC offset is derived from
+the zone, daylight saving included.
 
 **What this does not defend:** malware already running as this user can read the
 token file. Nothing here stops that, and claiming otherwise would be worse than

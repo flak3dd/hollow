@@ -893,6 +893,23 @@ struct WireContractTests {
         #expect(atFormat.username == "bob")
         #expect(atFormat.password == "hunter2")
 
+        var slashInColonPass = ProxyDraft()
+        let okSlashColon = slashInColonPass.applyQuickPaste("89.105.210.197:1080:user1:ab/cd/ef")
+        #expect(okSlashColon)
+        #expect(slashInColonPass.host == "89.105.210.197")
+        #expect(slashInColonPass.port == "1080")
+        #expect(slashInColonPass.username == "user1")
+        #expect(slashInColonPass.password == "ab/cd/ef")
+
+        var slashInUriPass = ProxyDraft()
+        let okSlashUri = slashInUriPass.applyQuickPaste("socks5://user1:ab/cd@89.105.210.197:1080/ignored")
+        #expect(okSlashUri)
+        #expect(slashInUriPass.kind == .socks5)
+        #expect(slashInUriPass.host == "89.105.210.197")
+        #expect(slashInUriPass.port == "1080")
+        #expect(slashInUriPass.username == "user1")
+        #expect(slashInUriPass.password == "ab/cd")
+
         var hostPortOnly = ProxyDraft()
         let okWg = hostPortOnly.applyQuickPaste("wireguard://10.8.0.1:51820")
         #expect(okWg)
@@ -1229,6 +1246,71 @@ struct WireContractTests {
         #expect(failed.statusCode == 502)
         #expect(failed.latencyMs == 118)
         #expect(failed.error?.contains("text/html") == true)
+    }
+
+    @Test("License verification wire contract, key normalization, and offline grace window")
+    func licenseVerifyWireContractAndValidation() throws {
+        #expect(LicenseClient.isValidEmail("Alice@HollowBrowser.com "))
+        #expect(!LicenseClient.isValidEmail("not-an-email"))
+        #expect(LicenseClient.normalizeAccessKey(" hlw-abcd-2345-efgh-6789 ") == "HLW-ABCD-2345-EFGH-6789")
+        #expect(LicenseClient.isValidAccessKeyFormat("hlw-abcd-2345-efgh-6789"))
+        #expect(!LicenseClient.isValidAccessKeyFormat("HLW-0000-1111-OOOO-IIII"))
+        #expect(!LicenseClient.isValidAccessKeyFormat("invalid"))
+
+        let okJson = Data(#"""
+        {
+          "valid": true,
+          "status": "active",
+          "message": null,
+          "plan": "hollow-macos",
+          "keyPrefix": "HLW-ABCD",
+          "customerEmailMasked": "a***@example.com",
+          "currentPeriodEnd": 1800000000,
+          "cancelAtPeriodEnd": false,
+          "verifiedAt": "2026-11-25T00:00:00.000Z"
+        }
+        """#.utf8)
+        let ok = try JSONDecoder().decode(LicenseVerifyResponse.self, from: okJson)
+        #expect(ok.valid)
+        #expect(ok.status == "active")
+        #expect(ok.keyPrefix == "HLW-ABCD")
+        #expect(ok.plan == "hollow-macos")
+
+        let mismatchJson = Data(#"""
+        {
+          "valid": false,
+          "status": "email_mismatch",
+          "message": "The billing email entered does not match this Access Key."
+        }
+        """#.utf8)
+        let mismatch = try JSONDecoder().decode(LicenseVerifyResponse.self, from: mismatchJson)
+        #expect(!mismatch.valid)
+        #expect(mismatch.status == "email_mismatch")
+        #expect(mismatch.message?.contains("billing email") == true)
+
+        let fresh = LicenseSession(
+            email: "alice@example.com",
+            keyPrefix: "HLW-ABCD",
+            plan: "hollow-macos",
+            status: "active",
+            customerEmailMasked: "a***@example.com",
+            currentPeriodEnd: 1800000000,
+            cancelAtPeriodEnd: false,
+            lastVerifiedAt: Date()
+        )
+        #expect(fresh.isWithinOfflineGracePeriod)
+
+        let stale = LicenseSession(
+            email: "alice@example.com",
+            keyPrefix: "HLW-ABCD",
+            plan: "hollow-macos",
+            status: "active",
+            customerEmailMasked: "a***@example.com",
+            currentPeriodEnd: 1800000000,
+            cancelAtPeriodEnd: false,
+            lastVerifiedAt: Date().addingTimeInterval(-(LicenseSession.offlineGraceInterval + 60))
+        )
+        #expect(!stale.isWithinOfflineGracePeriod)
     }
 
     @Test("CoherenceReport decodes 10-gate G1..G10 payload and card_term snake_case")
@@ -2108,6 +2190,12 @@ struct WireContractTests {
         let substituted = TaskRecipeCatalog.replacePlaceholder("site", in: mixed, with: "store.test")
         #expect(substituted == "On store.test, buy {items} using {{secret:payment.card}} and verify store.test receipt.")
         #expect(TaskRecipeCatalog.extractPlaceholders(from: substituted) == ["items"])
+    }
+
+    @Test("ServerController raises RLIMIT_NOFILE well above macOS Finder 256-FD default")
+    func serverControllerRaisesOpenFileLimit() {
+        let current = ServerController.raiseOpenFileLimit()
+        #expect(current >= 4_096)
     }
 
 }

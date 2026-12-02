@@ -175,6 +175,25 @@ struct Handle {
     fingerprint: String,
 }
 
+#[cfg(test)]
+impl RefTable {
+    pub(crate) fn with_test_ref(ref_id: &str, object_id: &str) -> Self {
+        let mut handles = std::collections::HashMap::new();
+        handles.insert(
+            ref_id.to_string(),
+            Handle {
+                object_id: object_id.to_string(),
+                fingerprint: "btn".to_string(),
+            },
+        );
+        Self {
+            handles,
+            url: "https://example.test".into(),
+            built: Some(Instant::now()),
+        }
+    }
+}
+
 /// The refs valid for one page.
 #[derive(Debug, Clone, Default)]
 pub struct RefTable {
@@ -1044,46 +1063,50 @@ impl CdpClient {
             _ => 0,
         };
 
-        let (tx, ty) = match realism {
-            InputRealism::Instant => (cx, cy),
+        let ((tx, ty), press_dwell_ms) = match realism {
+            InputRealism::Instant => ((cx, cy), 0u64),
             InputRealism::NaturalSeeded { seed } => {
+                let (target_x, target_y) = crate::input::target_inner_point(cx, cy, w, h, seed);
                 let mut rng = seed ^ 0x9e37_79b9_7f4a_7c15;
-                let mut next_unit = || -> f64 {
-                    rng = rng
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
-                    ((rng >> 32) as f64) / (u32::MAX as f64) - 0.5
-                };
-                let jx = next_unit() * (w * 0.36).min(18.0);
-                let jy = next_unit() * (h * 0.36).min(12.0);
-                let target_x = cx + jx;
-                let target_y = cy + jy;
-                let start_x = (target_x - 64.0 + next_unit() * 40.0).max(4.0);
-                let start_y = (target_y - 48.0 + next_unit() * 36.0).max(4.0);
-                let ctrl_x = (start_x + target_x) * 0.5 + next_unit() * 28.0;
-                let ctrl_y = (start_y + target_y) * 0.5 - 18.0;
-                for step in 1..=4 {
-                    let t = (step as f64) / 5.0;
-                    let omt = 1.0 - t;
-                    let mx = omt * omt * start_x + 2.0 * omt * t * ctrl_x + t * t * target_x;
-                    let my = omt * omt * start_y + 2.0 * omt * t * ctrl_y + t * t * target_y;
+                rng = rng
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let ox = (((rng >> 32) as f64) / (u32::MAX as f64) - 0.5) * 90.0;
+                rng = rng
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let oy = (((rng >> 32) as f64) / (u32::MAX as f64) - 0.5) * 70.0;
+                let start_x = (target_x - 110.0 + ox).max(4.0);
+                let start_y = (target_y - 75.0 + oy).max(4.0);
+                let trajectory = crate::input::cubic_bezier_trajectory(
+                    (start_x, start_y),
+                    (target_x, target_y),
+                    seed,
+                );
+                for pt in trajectory {
                     let _ = self
                         .send(
                             "Input.dispatchMouseEvent",
-                            json!({ "type": "mouseMoved", "x": mx, "y": my, "button": "none", "modifiers": modifiers }),
+                            json!({
+                                "type": "mouseMoved",
+                                "x": pt.x,
+                                "y": pt.y,
+                                "button": "none",
+                                "modifiers": modifiers,
+                            }),
                         )
                         .await;
-                    tokio::time::sleep(Duration::from_millis(9)).await;
+                    tokio::time::sleep(Duration::from_millis(pt.delay_ms)).await;
                 }
-                (target_x, target_y)
+                ((target_x, target_y), crate::input::click_dwell_ms(seed))
             }
         };
 
-        for phase in ["mouseMoved", "mousePressed", "mouseReleased"] {
+        if matches!(realism, InputRealism::Instant) {
             self.send(
                 "Input.dispatchMouseEvent",
                 json!({
-                    "type": phase,
+                    "type": "mouseMoved",
                     "x": tx,
                     "y": ty,
                     "button": "left",
@@ -1096,6 +1119,39 @@ impl CdpClient {
                 ref_id: ref_id.to_string(),
             })?;
         }
+        self.send(
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mousePressed",
+                "x": tx,
+                "y": ty,
+                "button": "left",
+                "clickCount": 1,
+                "modifiers": modifiers,
+            }),
+        )
+        .await
+        .map_err(|_| RefError::Failed {
+            ref_id: ref_id.to_string(),
+        })?;
+        if press_dwell_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(press_dwell_ms)).await;
+        }
+        self.send(
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mouseReleased",
+                "x": tx,
+                "y": ty,
+                "button": "left",
+                "clickCount": 1,
+                "modifiers": modifiers,
+            }),
+        )
+        .await
+        .map_err(|_| RefError::Failed {
+            ref_id: ref_id.to_string(),
+        })?;
         Ok(json!({ "x": tx, "y": ty }))
     }
 
@@ -1130,6 +1186,7 @@ impl CdpClient {
                         })?;
                 } else {
                     let mut rng = seed ^ 0x517c_c1b7_2722_0a95;
+                    let mut prev_ch: Option<char> = None;
                     for ch in value.chars() {
                         let s = ch.to_string();
                         self.send("Input.insertText", json!({ "text": s }))
@@ -1140,7 +1197,8 @@ impl CdpClient {
                         rng = rng
                             .wrapping_mul(6364136223846793005)
                             .wrapping_add(1442695040888963407);
-                        let delay_ms = 14 + ((rng >> 48) % 24);
+                        let delay_ms = crate::input::keystroke_cadence_ms(rng, ch, prev_ch);
+                        prev_ch = Some(ch);
                         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                     }
                 }

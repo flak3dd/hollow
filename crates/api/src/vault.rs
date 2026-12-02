@@ -112,7 +112,11 @@ impl From<VaultSecretRecord> for VaultSecretView {
 // Scoped Automation Token DTOs
 // ---------------------------------------------------------------------------
 
+/// A capability name that isn't one of these is refused rather than ignored:
+/// `{"read_profiles": true}` used to mint a token with the default grants
+/// while the caller believed it had asked for something narrower.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ScopedTokenCapabilitiesInput {
     #[serde(default = "default_true")]
     pub observe: bool,
@@ -183,6 +187,7 @@ impl From<TokenCapabilities> for ScopedTokenCapabilitiesInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ScopedTokenInput {
     pub name: String,
     /// Empty means "may access any profile". Non-empty restricts requests to the listed profiles.

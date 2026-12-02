@@ -150,6 +150,142 @@ impl Modifiers {
     }
 }
 
+/// One waypoint along a human-kinematic pointer trajectory.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KinematicPoint {
+    pub x: f64,
+    pub y: f64,
+    /// Inter-frame delay in milliseconds before dispatching the next step.
+    pub delay_ms: u64,
+}
+
+#[inline]
+fn lcg_next(state: &mut u64) -> u64 {
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    *state
+}
+
+#[inline]
+fn next_signed_unit(state: &mut u64) -> f64 {
+    ((lcg_next(state) >> 32) as f64) / (u32::MAX as f64) - 0.5
+}
+
+/// Minimum-jerk quintic easing curve (`10t³ - 15t⁴ + 6t⁵`), producing zero
+/// velocity and acceleration at endpoints with a smooth bell-shaped velocity
+/// peak in mid-flight (Flash & Hogan biological reaching model).
+#[inline]
+pub fn minimum_jerk(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    let t3 = t * t * t;
+    t3 * (10.0 + t * (-15.0 + 6.0 * t))
+}
+
+/// Computes a safe inner-quad landing coordinate around `(cx, cy)` so clicks
+/// land organically inside the element rather than repeating exact dead-center.
+pub fn target_inner_point(cx: f64, cy: f64, w: f64, h: f64, seed: u64) -> (f64, f64) {
+    let mut rng = seed ^ 0x9e37_79b9_7f4a_7c15;
+    // Sum of two centered uniforms approximates a bounded bell curve in [-0.5, 0.5].
+    let gx = (next_signed_unit(&mut rng) + next_signed_unit(&mut rng)) * 0.5;
+    let gy = (next_signed_unit(&mut rng) + next_signed_unit(&mut rng)) * 0.5;
+    let jx = gx * (w * 0.36).min(18.0);
+    let jy = gy * (h * 0.36).min(12.0);
+    (cx + jx, cy + jy)
+}
+
+/// Generates a non-collinear cubic-Bezier pointer trajectory from `from` to `to`
+/// paced with a minimum-jerk velocity profile and Fitts's-Law step count.
+pub fn cubic_bezier_trajectory(
+    from: (f64, f64),
+    to: (f64, f64),
+    seed: u64,
+) -> Vec<KinematicPoint> {
+    let mut rng = seed ^ 0xd1b5_4a32_d192_ed03;
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let dist = dx.hypot(dy).max(1.0);
+
+    // Fitts's-Law step count scaled logarithmically by travel distance.
+    let steps = ((4.0 + 2.2 * (1.0 + dist / 24.0).log2()).round() as usize).clamp(6, 14);
+
+    // Unit normal perpendicular to the chord for organic lateral bow.
+    let (nx, ny) = (-dy / dist, dx / dist);
+    let arc_sign = if (lcg_next(&mut rng) & 1) == 0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let bow1 = arc_sign * (dist * 0.14).clamp(6.0, 42.0) * (0.7 + (next_signed_unit(&mut rng) + 0.5) * 0.6);
+    let bow2 = arc_sign * (dist * 0.09).clamp(4.0, 28.0) * (0.5 + (next_signed_unit(&mut rng) + 0.5) * 0.8);
+
+    let p1 = (
+        from.0 + dx * 0.28 + nx * bow1,
+        from.1 + dy * 0.28 + ny * bow1,
+    );
+    let p2 = (
+        from.0 + dx * 0.74 + nx * bow2,
+        from.1 + dy * 0.74 + ny * bow2,
+    );
+
+    let mut points = Vec::with_capacity(steps);
+    for step in 1..=steps {
+        let linear_t = (step as f64) / (steps as f64);
+        let u = minimum_jerk(linear_t);
+        let omu = 1.0 - u;
+        let x = if step == steps {
+            to.0
+        } else {
+            omu * omu * omu * from.0
+                + 3.0 * omu * omu * u * p1.0
+                + 3.0 * omu * u * u * p2.0
+                + u * u * u * to.0
+        };
+        let y = if step == steps {
+            to.1
+        } else {
+            omu * omu * omu * from.1
+                + 3.0 * omu * omu * u * p1.1
+                + 3.0 * omu * u * u * p2.1
+                + u * u * u * to.1
+        };
+        // Slightly slower frame intervals near the deceleration target.
+        let jitter = (lcg_next(&mut rng) >> 56) % 6;
+        let decel_bonus = if linear_t > 0.75 { 4 } else { 0 };
+        let delay_ms = 7 + jitter + decel_bonus;
+        points.push(KinematicPoint { x, y, delay_ms });
+    }
+    points
+}
+
+/// Seeded realistic human mouse button hold duration (`38..=92` ms) between
+/// `mousePressed` and `mouseReleased`.
+pub fn click_dwell_ms(seed: u64) -> u64 {
+    let mut rng = seed ^ 0xa076_1d64_78bd_642f;
+    38 + ((lcg_next(&mut rng) >> 48) % 55)
+}
+
+/// Seeded realistic human key hold duration (`22..=64` ms) between `keyDown`
+/// and `keyUp`.
+pub fn key_hold_ms(seed: u64) -> u64 {
+    let mut rng = seed ^ 0xe703_7ed1_a0b4_28db;
+    22 + ((lcg_next(&mut rng) >> 48) % 43)
+}
+
+/// Seeded realistic inter-keystroke interval (`18..=72` ms), faster on repeated
+/// letters and slightly paused after spaces or punctuation.
+pub fn keystroke_cadence_ms(seed: u64, ch: char, prev: Option<char>) -> u64 {
+    let mut rng = seed ^ ((ch as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let base = 20 + ((lcg_next(&mut rng) >> 48) % 28);
+    if prev == Some(ch) {
+        base.saturating_sub(4).max(18)
+    } else if ch.is_whitespace() || ch.is_ascii_punctuation() {
+        (base + 14).min(72)
+    } else {
+        base
+    }
+}
+
 /// Where to scroll.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -168,6 +304,17 @@ impl CdpClient {
     /// `KeyboardEvent.key` will not fire at all if only the `key` value is set
     /// without the matching virtual key code.
     pub async fn press(&self, key: &Key, mods: Modifiers) -> Result<()> {
+        self.press_with_dwell(key, mods, 0).await
+    }
+
+    /// Presses and releases a key with a realistic hold duration (`dwell_ms`)
+    /// between `keyDown` and `keyUp`.
+    pub async fn press_with_dwell(
+        &self,
+        key: &Key,
+        mods: Modifiers,
+        dwell_ms: u64,
+    ) -> Result<()> {
         let base = json!({
             "key": key.dom_key(),
             "code": key.physical_code(),
@@ -176,11 +323,15 @@ impl CdpClient {
             "modifiers": mods.bits(),
         });
 
-        for phase in ["keyDown", "keyUp"] {
-            let mut params = base.clone();
-            params["type"] = json!(phase);
-            self.send("Input.dispatchKeyEvent", params).await?;
+        let mut down = base.clone();
+        down["type"] = json!("keyDown");
+        self.send("Input.dispatchKeyEvent", down).await?;
+        if dwell_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(dwell_ms)).await;
         }
+        let mut up = base;
+        up["type"] = json!("keyUp");
+        self.send("Input.dispatchKeyEvent", up).await?;
         Ok(())
     }
 
@@ -448,5 +599,55 @@ mod tests {
     fn scroll_target_serialises_for_the_wire() {
         let j = serde_json::to_string(&ScrollTarget::Element).unwrap();
         assert_eq!(j, "\"element\"");
+    }
+
+    #[test]
+    fn minimum_jerk_has_bell_shaped_velocity_and_exact_endpoints() {
+        assert_eq!(minimum_jerk(0.0), 0.0);
+        assert_eq!(minimum_jerk(1.0), 1.0);
+        let s1 = minimum_jerk(0.1) - minimum_jerk(0.0);
+        let smid = minimum_jerk(0.55) - minimum_jerk(0.45);
+        let send = minimum_jerk(1.0) - minimum_jerk(0.9);
+        assert!(smid > s1 * 5.0, "mid-flight must be faster than launch: {smid} vs {s1}");
+        assert!(smid > send * 5.0, "mid-flight must be faster than landing: {smid} vs {send}");
+    }
+
+    #[test]
+    fn cubic_bezier_trajectory_is_non_collinear_and_hits_target() {
+        let from = (120.0, 180.0);
+        let to = (520.0, 420.0);
+        let pts = cubic_bezier_trajectory(from, to, 0xCAFE_BABE);
+        assert!((6..=14).contains(&pts.len()), "got {} points", pts.len());
+        let last = pts.last().unwrap();
+        assert_eq!((last.x, last.y), to);
+
+        // Compute maximum perpendicular deviation from the straight chord from->to.
+        let dx = to.0 - from.0;
+        let dy = to.1 - from.1;
+        let chord_len = dx.hypot(dy);
+        let max_perp = pts
+            .iter()
+            .map(|p| ((p.x - from.0) * dy - (p.y - from.1) * dx).abs() / chord_len)
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_perp > 2.0,
+            "human trajectory must curve off the straight line, got max_perp={max_perp}"
+        );
+        assert!(pts.iter().all(|p| p.delay_ms >= 7));
+    }
+
+    #[test]
+    fn target_inner_point_and_dwell_timings_stay_within_human_bounds() {
+        let (x, y) = target_inner_point(200.0, 300.0, 100.0, 40.0, 42);
+        assert!((x - 200.0).abs() <= 18.0);
+        assert!((y - 300.0).abs() <= 12.0);
+        for seed in [0_u64, 1, 42, 0xDEAD_BEEF, u64::MAX] {
+            let dwell = click_dwell_ms(seed);
+            assert!((38..=92).contains(&dwell), "click dwell {dwell} out of range");
+            let hold = key_hold_ms(seed);
+            assert!((22..=64).contains(&hold), "key hold {hold} out of range");
+            let cadence = keystroke_cadence_ms(seed, 'a', Some('b'));
+            assert!((18..=72).contains(&cadence), "cadence {cadence} out of range");
+        }
     }
 }

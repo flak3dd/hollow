@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import worker, { type Env, type WorkerExecutionContext } from "../worker/index";
 import {
   FACEBOOK_DOMAIN_VERIFICATION,
+  GOOGLE_ADS_CONVERSION_SEND_TO,
+  GOOGLE_ADS_ID,
   GTM_CONTAINER_ID,
   GTM_HEAD_SNIPPET,
   GTM_NOSCRIPT_SNIPPET,
@@ -256,6 +258,15 @@ describe("worker crawl and document responses", () => {
     expect(gtmAt).toBeGreaterThan(charsetAt);
     expect(gtmAt).toBeLessThan(titleAt);
     expect(html).toContain("function gtag()");
+    expect(html.match(/function gtag\(\)/g)).toHaveLength(1);
+    expect(html).toContain(
+      `https://www.googletagmanager.com/gtag/js?id=${GOOGLE_ADS_ID}`
+    );
+    expect(html.match(/gtag\/js\?id=/g)).toHaveLength(1);
+    expect(html).toContain(`gtag('config', '${GOOGLE_ADS_ID}')`);
+    expect(html).toContain(`send_to: "${GOOGLE_ADS_CONVERSION_SEND_TO}"`);
+    expect(html).toContain('transport_type: "beacon"');
+    expect(html).not.toContain("preventDefault");
     expect(html).toContain("gtm.start");
     expect(html).toContain(GTM_CONTAINER_ID);
     expect(html).toContain(MAC_DOWNLOAD_EVENT);
@@ -305,6 +316,14 @@ describe("worker crawl and document responses", () => {
       expect(body).toContain("https://www.googletagmanager.com/gtm.js");
       expect(body).toContain("gtm.start");
       expect(body).toContain("function gtag()");
+      expect(body.match(/function gtag\(\)/g)).toHaveLength(1);
+      expect(body).toContain(
+        `https://www.googletagmanager.com/gtag/js?id=${GOOGLE_ADS_ID}`
+      );
+      expect(body.match(/gtag\/js\?id=/g)).toHaveLength(1);
+      expect(body).toContain(`gtag('config', '${GOOGLE_ADS_ID}')`);
+      expect(body).toContain(`send_to: "${GOOGLE_ADS_CONVERSION_SEND_TO}"`);
+      expect(body.match(/send_to:/g)).toHaveLength(1);
       expect(body).toContain(MAC_DOWNLOAD_EVENT);
       expect(body).toContain(
         `https://www.googletagmanager.com/ns.html?id=${GTM_CONTAINER_ID}`
