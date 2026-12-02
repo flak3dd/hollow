@@ -134,6 +134,7 @@ struct PreferencesView: View {
 
                 if let model {
                     accountSection(model: model)
+                    AutofillVaultSection(model: model)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {

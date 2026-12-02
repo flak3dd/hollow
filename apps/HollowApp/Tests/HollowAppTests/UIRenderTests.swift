@@ -206,10 +206,54 @@ struct UIRenderTests {
             model: "qwen2.5-vl:32b",
             hasApiKey: true,
             endpoints: [
-                LocalEndpointView(id: "ep-local", name: "Local Ollama Vision", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5-vl:32b", hasApiKey: true),
-                LocalEndpointView(id: "ep-openrouter", name: "OpenRouter Sonnet", baseUrl: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4", hasApiKey: true),
+                LocalEndpointView(
+                    id: "ep-local",
+                    name: "Local Ollama Vision",
+                    baseUrl: "http://127.0.0.1:11434/v1",
+                    model: "qwen2.5-vl:32b",
+                    hasApiKey: true,
+                    timeoutSecs: 45,
+                    structuredOutputs: true,
+                    visionEnabled: true,
+                    contextWindowTokens: 32_768
+                ),
+                LocalEndpointView(
+                    id: "ep-openrouter",
+                    name: "OpenRouter Sonnet",
+                    baseUrl: "https://openrouter.ai/api/v1",
+                    model: "anthropic/claude-sonnet-4",
+                    hasApiKey: true,
+                    timeoutSecs: 60,
+                    structuredOutputs: true,
+                    visionEnabled: true,
+                    contextWindowTokens: 204_800,
+                    costPer1mInputUsd: 3.0,
+                    costPer1mOutputUsd: 15.0
+                ),
+                LocalEndpointView(
+                    id: "ep-openai",
+                    name: "OpenAI GPT-4.1",
+                    baseUrl: "https://api.openai.com/v1",
+                    model: "gpt-4.1",
+                    hasApiKey: true,
+                    timeoutSecs: 60,
+                    structuredOutputs: true,
+                    visionEnabled: true,
+                    contextWindowTokens: 131_072,
+                    costPer1mInputUsd: 2.0,
+                    costPer1mOutputUsd: 8.0
+                ),
             ],
             activeEndpointId: "ep-local"
+        )
+        let agentHealth = AgentConfigHealth(
+            reachable: true,
+            configured: true,
+            baseUrl: "http://127.0.0.1:11434/v1",
+            model: "qwen2.5-vl:32b",
+            statusCode: 200,
+            latencyMs: 42,
+            error: nil
         )
         let task = AgentTaskView(
             id: "task-9f31c2e4",
@@ -229,14 +273,154 @@ struct UIRenderTests {
             updatedAt: "2026-11-23T04:12:14Z"
         )
 
+        let autofillPresets: [AutofillPresetViewModel] = [
+            AutofillPresetViewModel(
+                id: "af-card-visa",
+                kind: "card",
+                alias: "visa_4821",
+                label: "Personal Visa",
+                handle: "{{card:visa_4821}}",
+                tier: 3,
+                profileId: nil,
+                countryCode: "DE",
+                metadata: AutofillPresetMetadataModel(
+                    cardBrand: "Visa",
+                    cardLast4: "4821",
+                    cardExpMonth: 9,
+                    cardExpYear: 2028,
+                    maxAmountCents: 25_000,
+                    allowedCurrencies: ["EUR", "USD"],
+                    allowedMerchants: ["nordic-gear.example"],
+                    requireKnownPspIframe: true,
+                    maskedSummary: "Visa •••• 4821 · exp 09/28",
+                    availableFields: ["card_number", "cardholder_name", "card_exp_month", "card_exp_year", "card_cvv"]
+                ),
+                createdAt: "2026-12-01T10:00:00Z",
+                updatedAt: "2026-12-02T04:10:00Z"
+            ),
+            AutofillPresetViewModel(
+                id: "af-card-amex",
+                kind: "card",
+                alias: "amex_1009",
+                label: "Corporate Amex",
+                handle: "{{card:amex_1009}}",
+                tier: 3,
+                profileId: profileId,
+                countryCode: "US",
+                metadata: AutofillPresetMetadataModel(
+                    cardBrand: "Amex",
+                    cardLast4: "1009",
+                    cardExpMonth: 11,
+                    cardExpYear: 2028,
+                    maxAmountCents: 50_000,
+                    allowedCurrencies: ["USD"],
+                    allowedMerchants: ["billing.cloudstack.example"],
+                    requireKnownPspIframe: true,
+                    maskedSummary: "Amex •••• 1009 · exp 11/28",
+                    availableFields: ["card_number", "cardholder_name", "card_exp_month", "card_exp_year", "card_cvv"]
+                ),
+                createdAt: "2026-12-01T10:05:00Z",
+                updatedAt: "2026-12-02T04:12:00Z"
+            ),
+            AutofillPresetViewModel(
+                id: "af-personal-berlin",
+                kind: "personal",
+                alias: "berlin_home",
+                label: "Berlin Home",
+                handle: "{{preset:berlin_home}}",
+                tier: 1,
+                profileId: profileId,
+                countryCode: "DE",
+                metadata: AutofillPresetMetadataModel(
+                    maskedSummary: "Clara Weber · 10117 Berlin, DE",
+                    availableFields: ["full_name", "email", "phone", "address_line1", "postal_code", "city"]
+                ),
+                createdAt: "2026-12-01T09:30:00Z",
+                updatedAt: "2026-12-02T04:00:00Z"
+            ),
+            AutofillPresetViewModel(
+                id: "af-personal-us",
+                kind: "personal",
+                alias: "us_billing",
+                label: "US Billing Contact",
+                handle: "{{preset:us_billing}}",
+                tier: 1,
+                profileId: nil,
+                countryCode: "US",
+                metadata: AutofillPresetMetadataModel(
+                    maskedSummary: "Alex Chen · Austin, TX 78701",
+                    availableFields: ["full_name", "email", "phone", "address_line1", "postal_code", "city"]
+                ),
+                createdAt: "2026-12-01T09:35:00Z",
+                updatedAt: "2026-12-02T04:02:00Z"
+            ),
+        ]
+        let pendingApprovals: [PendingFillApprovalViewModel] = [
+            PendingFillApprovalViewModel(
+                id: "appr-checkout-01",
+                nonce: "nonce-84921",
+                presetId: "af-card-visa",
+                presetAlias: "visa_4821",
+                presetKind: "card",
+                presetLabel: "Personal Visa",
+                presetSummary: "Visa •••• 4821 · exp 09/28",
+                tier: 3,
+                profileId: profileId,
+                taskId: task.id,
+                origin: "https://nordic-gear.example",
+                formAction: "/checkout",
+                frameOrigin: "https://js.stripe.com",
+                visibleTotal: "€186.15",
+                currency: "EUR",
+                domFormHash: "sha256:9a4f...e21c",
+                fields: [
+                    ProposedFillFieldModel(fieldKey: "card_number", label: "Card number", selector: "input[autocomplete='cc-number']", required: true, maskedPreview: "•••• •••• •••• 4821", selectedByDefault: true),
+                    ProposedFillFieldModel(fieldKey: "cardholder_name", label: "Name on card", selector: "input[autocomplete='cc-name']", required: true, maskedPreview: "Clara Weber", selectedByDefault: true),
+                    ProposedFillFieldModel(fieldKey: "card_exp", label: "Expiration", selector: "input[autocomplete='cc-exp']", required: true, maskedPreview: "09/28", selectedByDefault: true),
+                    ProposedFillFieldModel(fieldKey: "card_cvv", label: "Security code", selector: "input[autocomplete='cc-csc']", required: true, maskedPreview: "•••", selectedByDefault: true),
+                ],
+                guardrails: [
+                    AutofillGuardrailModel(code: "spend_cap_ok", severity: "info", message: "Visible total €186.15 is within the $250.00 spend cap."),
+                    AutofillGuardrailModel(code: "psp_frame_ok", severity: "info", message: "Hosted payment frame verified (js.stripe.com) · Post-card click freeze armed."),
+                ],
+                hardBlocked: false,
+                nonSubmitEnforced: true,
+                createdAt: "2026-12-02T05:10:00Z",
+                expiresAt: "2026-12-02T05:15:00Z"
+            ),
+        ]
+        let autofillReceipts: [AutofillReceiptViewModel] = [
+            AutofillReceiptViewModel(
+                id: "rcpt-01",
+                taskId: task.id,
+                profileId: profileId,
+                origin: "https://nordic-gear.example",
+                presetId: "af-personal-berlin",
+                presetAlias: "berlin_home",
+                presetKind: "personal",
+                presetLabel: "Berlin Home",
+                fieldsFilled: ["full_name", "email", "address_line1", "postal_code"],
+                approvalSource: "desktop",
+                visibleTotal: "€186.15",
+                status: "filled_non_submit",
+                submittedByHuman: false,
+                createdAt: "2026-12-02T05:09:42Z"
+            ),
+        ]
+
         model.seedPreviewState(
             profiles: [profile],
             proxies: [proxy],
             identities: [identity],
             running: [profileId: 9222],
             agentConfig: agentConfig,
+            agentConfigHealth: agentHealth,
             agentTasks: [task],
-            fingerprints: [profileId: fpReport]
+            fingerprints: [profileId: fpReport],
+            autofillPresets: autofillPresets,
+            pendingFillApprovals: pendingApprovals,
+            autofillReceipts: autofillReceipts,
+            simulateRunningServer: true
         )
 
         let shots: [(String, AnyView, CGFloat, CGFloat)] = [
@@ -244,7 +428,22 @@ struct UIRenderTests {
             ("screen-profile-overview.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .overview)), 1080, 760),
             ("screen-profile-fingerprint.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .fingerprint)), 1080, 760),
             ("screen-profile-agent.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .agent)), 1080, 760),
-            ("screen-agents-hub.png", AnyView(AgentsView(model: model, initialStudioTab: .providers)), 1080, 760),
+            ("screen-agents-hub.png", AnyView(AgentsView(model: model, initialStudioTab: .providers)), 1180, 828),
+            ("screen-autofill-vault.png", AnyView(
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Settings · Autofill Vault & Wallet")
+                            .font(.system(.title, weight: .semibold))
+                            .foregroundStyle(Palette.text)
+                        Text("Encrypted Saved Cards, Personal Detail Presets, Per-Fill Approvals, and Practice Sandbox.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                    }
+                    AutofillVaultSection(model: model)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            ), 1140, 880),
             ("screen-agents-tasks.png", AnyView(AgentsView(model: model, initialStudioTab: .tasks)), 1080, 760),
             ("screen-agents-playbooks.png", AnyView(AgentsView(model: model, initialStudioTab: .playbooks)), 1080, 760),
             ("screen-agents-vault.png", AnyView(AgentsView(model: model, initialStudioTab: .vault)), 1080, 760),
@@ -415,10 +614,54 @@ struct UIRenderTests {
             model: "qwen2.5-vl:32b",
             hasApiKey: true,
             endpoints: [
-                LocalEndpointView(id: "ep-local", name: "Local Ollama Vision", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5-vl:32b", hasApiKey: true),
-                LocalEndpointView(id: "ep-openrouter", name: "OpenRouter Sonnet", baseUrl: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4", hasApiKey: true),
+                LocalEndpointView(
+                    id: "ep-local",
+                    name: "Local Ollama Vision",
+                    baseUrl: "http://127.0.0.1:11434/v1",
+                    model: "qwen2.5-vl:32b",
+                    hasApiKey: true,
+                    timeoutSecs: 45,
+                    structuredOutputs: true,
+                    visionEnabled: true,
+                    contextWindowTokens: 32_768
+                ),
+                LocalEndpointView(
+                    id: "ep-openrouter",
+                    name: "OpenRouter Sonnet",
+                    baseUrl: "https://openrouter.ai/api/v1",
+                    model: "anthropic/claude-sonnet-4",
+                    hasApiKey: true,
+                    timeoutSecs: 60,
+                    structuredOutputs: true,
+                    visionEnabled: true,
+                    contextWindowTokens: 204_800,
+                    costPer1mInputUsd: 3.0,
+                    costPer1mOutputUsd: 15.0
+                ),
+                LocalEndpointView(
+                    id: "ep-openai",
+                    name: "OpenAI GPT-4.1",
+                    baseUrl: "https://api.openai.com/v1",
+                    model: "gpt-4.1",
+                    hasApiKey: true,
+                    timeoutSecs: 60,
+                    structuredOutputs: true,
+                    visionEnabled: true,
+                    contextWindowTokens: 131_072,
+                    costPer1mInputUsd: 2.0,
+                    costPer1mOutputUsd: 8.0
+                ),
             ],
             activeEndpointId: "ep-local"
+        )
+        let agentHealth = AgentConfigHealth(
+            reachable: true,
+            configured: true,
+            baseUrl: "http://127.0.0.1:11434/v1",
+            model: "qwen2.5-vl:32b",
+            statusCode: 200,
+            latencyMs: 42,
+            error: nil
         )
 
         model.seedPreviewState(
@@ -427,6 +670,7 @@ struct UIRenderTests {
             identities: identities,
             running: ["prof-berlin-01": 9222],
             agentConfig: agentConfig,
+            agentConfigHealth: agentHealth,
             agentTasks: [],
             fingerprints: [:],
             simulateRunningServer: true

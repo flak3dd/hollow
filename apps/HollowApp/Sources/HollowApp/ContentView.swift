@@ -339,6 +339,12 @@ struct ContentView: View {
             }
             .frame(minWidth: 560, idealWidth: 600, minHeight: 650)
         }
+        .sheet(isPresented: Binding(
+            get: { model.presentPairiOSSheet },
+            set: { model.presentPairiOSSheet = $0 }
+        )) {
+            CompanionPairingSheet(model: model)
+        }
         .sheet(
             isPresented: Binding(
                 get: { model.presentFirstRunTour },
@@ -677,6 +683,28 @@ private struct CalmProfileSidebar: View {
                         isSelected: nav?.isSystemItem == true,
                         action: { onSelectNav(model.serverState.isRunning ? .preferences : .server) }
                     )
+
+                    Button {
+                        model.presentPairiOSSheet = true
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "iphone")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(model.server.tunnelStatus?.active == true ? Palette.live : Palette.textFaint)
+                                .frame(width: 26, height: 26)
+                                .contentShape(Rectangle())
+                            if model.server.tunnelStatus?.active == true {
+                                Circle()
+                                    .fill(Palette.live)
+                                    .frame(width: 5, height: 5)
+                                    .offset(x: -4, y: 4)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!model.serverState.isRunning)
+                    .help("Pair Hollow for iPhone / iPad (QR & HTTPS Tunnel)")
+                    .accessibilityLabel("Pair Hollow for iPhone")
 
                     Button(action: onOpenCommandPalette) {
                         Image(systemName: "magnifyingglass")

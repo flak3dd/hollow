@@ -849,3 +849,174 @@ public struct LocalVaultItem: Codable, Identifiable, Hashable, Sendable {
         self.createdAt = createdAt
     }
 }
+
+// MARK: - Blind-Handle Encrypted Autofill Vault (Cards, Personal Presets, Entities, Docs)
+
+public struct HollowAutofillPresetMetadata: Codable, Equatable, Hashable, Sendable {
+    public var cardBrand: String?
+    public var cardLast4: String?
+    public var cardExpMonth: Int?
+    public var cardExpYear: Int?
+    public var maxAmountCents: UInt64?
+    public var allowedCurrencies: [String]
+    public var allowedMerchants: [String]
+    public var requireKnownPspIframe: Bool
+    public var maskedSummary: String?
+    public var availableFields: [String]
+
+    public init(
+        cardBrand: String? = nil,
+        cardLast4: String? = nil,
+        cardExpMonth: Int? = nil,
+        cardExpYear: Int? = nil,
+        maxAmountCents: UInt64? = nil,
+        allowedCurrencies: [String] = [],
+        allowedMerchants: [String] = [],
+        requireKnownPspIframe: Bool = false,
+        maskedSummary: String? = nil,
+        availableFields: [String] = []
+    ) {
+        self.cardBrand = cardBrand
+        self.cardLast4 = cardLast4
+        self.cardExpMonth = cardExpMonth
+        self.cardExpYear = cardExpYear
+        self.maxAmountCents = maxAmountCents
+        self.allowedCurrencies = allowedCurrencies
+        self.allowedMerchants = allowedMerchants
+        self.requireKnownPspIframe = requireKnownPspIframe
+        self.maskedSummary = maskedSummary
+        self.availableFields = availableFields
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cardBrand = try c.decodeIfPresent(String.self, forKey: .cardBrand)
+        cardLast4 = try c.decodeIfPresent(String.self, forKey: .cardLast4)
+        cardExpMonth = try c.decodeIfPresent(Int.self, forKey: .cardExpMonth)
+        cardExpYear = try c.decodeIfPresent(Int.self, forKey: .cardExpYear)
+        maxAmountCents = try c.decodeIfPresent(UInt64.self, forKey: .maxAmountCents)
+        allowedCurrencies = try c.decodeIfPresent([String].self, forKey: .allowedCurrencies) ?? []
+        allowedMerchants = try c.decodeIfPresent([String].self, forKey: .allowedMerchants) ?? []
+        requireKnownPspIframe = try c.decodeIfPresent(Bool.self, forKey: .requireKnownPspIframe) ?? false
+        maskedSummary = try c.decodeIfPresent(String.self, forKey: .maskedSummary)
+        availableFields = try c.decodeIfPresent([String].self, forKey: .availableFields) ?? []
+    }
+}
+
+public struct HollowAutofillPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let kind: String
+    public let alias: String
+    public let label: String
+    public let handle: String
+    public let tier: Int
+    public let profileId: String?
+    public let countryCode: String?
+    public let metadata: HollowAutofillPresetMetadata
+    public let createdAt: String
+    public let updatedAt: String
+}
+
+public struct HollowProposedFillField: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { fieldKey }
+    public let fieldKey: String
+    public let label: String
+    public let selector: String?
+    public let required: Bool
+    public let maskedPreview: String?
+    public let selectedByDefault: Bool
+}
+
+public struct HollowAutofillGuardrail: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { code + message }
+    public let code: String
+    public let severity: String
+    public let message: String
+}
+
+public struct HollowPendingFillApproval: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let nonce: String
+    public let presetId: String
+    public let presetAlias: String
+    public let presetKind: String
+    public let presetLabel: String
+    public let presetSummary: String
+    public let tier: Int
+    public let profileId: String?
+    public let taskId: String?
+    public let origin: String
+    public let formAction: String?
+    public let frameOrigin: String?
+    public let visibleTotal: String?
+    public let currency: String?
+    public let domFormHash: String
+    public let fields: [HollowProposedFillField]
+    public let guardrails: [HollowAutofillGuardrail]
+    public let hardBlocked: Bool
+    public let nonSubmitEnforced: Bool
+    public let createdAt: String
+    public let expiresAt: String
+}
+
+public struct HollowApproveFillRequest: Codable, Sendable {
+    public let nonce: String
+    public let selectedFields: [String]?
+    public let currentOrigin: String?
+    public let currentVisibleTotal: String?
+    public let currentDomFormHash: String?
+    public let approvalSource: String
+
+    public init(
+        nonce: String,
+        selectedFields: [String]? = nil,
+        currentOrigin: String? = nil,
+        currentVisibleTotal: String? = nil,
+        currentDomFormHash: String? = nil,
+        approvalSource: String = "ios_face_id"
+    ) {
+        self.nonce = nonce
+        self.selectedFields = selectedFields
+        self.currentOrigin = currentOrigin
+        self.currentVisibleTotal = currentVisibleTotal
+        self.currentDomFormHash = currentDomFormHash
+        self.approvalSource = approvalSource
+    }
+}
+
+public struct HollowRejectFillRequest: Codable, Sendable {
+    public let reason: String?
+    public let approvalSource: String
+
+    public init(reason: String? = nil, approvalSource: String = "ios_face_id") {
+        self.reason = reason
+        self.approvalSource = approvalSource
+    }
+}
+
+public struct HollowAutofillReceipt: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let taskId: String?
+    public let profileId: String?
+    public let origin: String
+    public let presetId: String
+    public let presetAlias: String
+    public let presetKind: String
+    public let presetLabel: String
+    public let fieldsFilled: [String]
+    public let approvalSource: String
+    public let visibleTotal: String?
+    public let status: String
+    public let submittedByHuman: Bool
+    public let createdAt: String
+}
+
+public struct HollowExecuteFillResult: Codable, Equatable, Sendable {
+    public let approvalId: String
+    public let status: String
+    public let fieldsFilled: [String]
+    public let cdpInjectedCount: Int
+    public let redactionShieldActive: Bool
+    public let postCardClickFrozen: Bool
+    public let receipt: HollowAutofillReceipt
+}

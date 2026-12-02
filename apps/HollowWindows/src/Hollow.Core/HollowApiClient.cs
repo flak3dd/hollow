@@ -146,6 +146,67 @@ public sealed class HollowApiClient : IDisposable
     public async Task<JsonNode?> PullCloudSyncAsync(CancellationToken ct = default) =>
         await SendAsync("POST", "/cloud-sync/pull", new JsonObject(), ct).ConfigureAwait(false);
 
+    public Uri BaseUri => _baseUri;
+
+    public async Task<IReadOnlyList<AutofillPresetSummary>> ListAutofillPresetsAsync(CancellationToken ct = default)
+    {
+        var node = await SendAsync("GET", "/autofill/presets", cancellationToken: ct).ConfigureAwait(false);
+        return HollowCatalog.ParseAutofillPresets(node);
+    }
+
+    public async Task<AutofillPresetSummary> CreateAutofillPresetAsync(JsonObject body, CancellationToken ct = default)
+    {
+        var node = await SendAsync("POST", "/autofill/presets", body, ct).ConfigureAwait(false);
+        var wrapped = new JsonArray { node?.DeepClone() };
+        return HollowCatalog.ParseAutofillPresets(wrapped).First();
+    }
+
+    public async Task DeleteAutofillPresetAsync(string presetId, CancellationToken ct = default) =>
+        await SendRawAsync("DELETE", $"/autofill/presets/{Uri.EscapeDataString(presetId)}", cancellationToken: ct).ConfigureAwait(false);
+
+    public async Task<IReadOnlyList<PendingFillApprovalSummary>> ListPendingFillApprovalsAsync(CancellationToken ct = default)
+    {
+        var node = await SendAsync("GET", "/autofill/approvals", cancellationToken: ct).ConfigureAwait(false);
+        return HollowCatalog.ParsePendingFillApprovals(node);
+    }
+
+    public async Task<ExecuteFillSummary> ApproveFillAsync(
+        string approvalId,
+        string nonce,
+        IReadOnlyList<string> selectedFields,
+        string? currentOrigin = null,
+        string? currentVisibleTotal = null,
+        string? currentDomFormHash = null,
+        CancellationToken ct = default)
+    {
+        var fieldsArr = new JsonArray();
+        foreach (var f in selectedFields) fieldsArr.Add(f);
+        var body = new JsonObject
+        {
+            ["nonce"] = nonce,
+            ["selected_fields"] = fieldsArr,
+            ["approval_source"] = "windows_desktop"
+        };
+        if (!string.IsNullOrWhiteSpace(currentOrigin)) body["current_origin"] = currentOrigin;
+        if (!string.IsNullOrWhiteSpace(currentVisibleTotal)) body["current_visible_total"] = currentVisibleTotal;
+        if (!string.IsNullOrWhiteSpace(currentDomFormHash)) body["current_dom_form_hash"] = currentDomFormHash;
+        var node = await SendAsync("POST", $"/autofill/approvals/{Uri.EscapeDataString(approvalId)}/approve", body, ct).ConfigureAwait(false);
+        return HollowCatalog.ParseExecuteFillResult(node);
+    }
+
+    public async Task RejectFillAsync(string approvalId, string? reason = null, CancellationToken ct = default)
+    {
+        var body = new JsonObject { ["approval_source"] = "windows_desktop" };
+        if (!string.IsNullOrWhiteSpace(reason)) body["reason"] = reason;
+        await SendAsync("POST", $"/autofill/approvals/{Uri.EscapeDataString(approvalId)}/reject", body, ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<AutofillReceiptSummary>> ListAutofillReceiptsAsync(int limit = 25, CancellationToken ct = default)
+    {
+        var node = await SendAsync("GET", $"/autofill/receipts?limit={limit}", cancellationToken: ct).ConfigureAwait(false);
+        return HollowCatalog.ParseAutofillReceipts(node);
+    }
+
     /// <summary>Streams Server-Sent Events from <c>/agent/events</c> or <c>/tasks/{id}/events</c>.</summary>
     public async IAsyncEnumerable<HollowSseEvent> StreamEventsAsync(
         string path = "/agent/events",

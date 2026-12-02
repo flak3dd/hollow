@@ -56,9 +56,10 @@ struct CompanionPairingSheet: View {
                             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
 
-                    Text("Scan in Hollow iOS → Vault → Scan Desktop QR")
+                    Text("Scan in Hollow for iPhone → Connect → Scan Mac QR (or Settings → Server)")
                         .font(Typo.value)
                         .foregroundStyle(Palette.text)
+                        .multilineTextAlignment(.center)
 
                     Text(res.baseUrl)
                         .font(Typo.mono)
@@ -116,6 +117,10 @@ struct CompanionPairingSheet: View {
                 }
             }
 
+            if !pairedCompanionTokens.isEmpty {
+                pairedDevicesSection
+            }
+
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }
@@ -139,7 +144,42 @@ struct CompanionPairingSheet: View {
             if companionBaseUrl.isEmpty, let url = status?.publicUrl {
                 companionBaseUrl = url
             }
+            await model.loadAgentsStudioData()
         }
+    }
+
+    private var pairedCompanionTokens: [ScopedTokenViewModel] {
+        model.scopedTokens.filter { $0.name.hasPrefix("ios-companion:") }
+    }
+
+    private var pairedDevicesSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Paired iPhones & iPads (\(pairedCompanionTokens.count))")
+                .font(Typo.small.weight(.semibold))
+                .foregroundStyle(Palette.textDim)
+            ForEach(pairedCompanionTokens.prefix(4)) { tok in
+                HStack(spacing: 8) {
+                    Image(systemName: "iphone")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.accent)
+                    Text(tok.name.replacingOccurrences(of: "ios-companion:", with: ""))
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.text)
+                    Spacer()
+                    Text(tok.tokenPrefix)
+                        .font(Typo.mono)
+                        .foregroundStyle(Palette.textFaint)
+                    Button("Revoke") {
+                        Task { await model.revokeScopedAutomationToken(id: tok.id) }
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                }
+                .padding(.vertical, 3)
+            }
+        }
+        .padding(10)
+        .background(Palette.raised)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     @ViewBuilder
@@ -229,6 +269,7 @@ struct CompanionPairingSheet: View {
                 baseUrl: trimmedUrl.isEmpty ? nil : trimmedUrl,
                 hostName: hostName.trimmingCharacters(in: .whitespacesAndNewlines)
             )
+            await model.loadAgentsStudioData()
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

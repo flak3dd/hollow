@@ -169,6 +169,7 @@ final class AppModel {
     var batchAnchorId: String?
     /// ContentView presents the create-profile sheet when true.
     var presentCreateProfile = false
+    var presentPairiOSSheet = false
     /// ContentView presents the universal ⌘K Command Palette overlay when true.
     var presentCommandPalette = false
     /// ContentView presents the first-run tour when true (set once if never dismissed).
@@ -420,6 +421,7 @@ final class AppModel {
         identities: [GeoIdentity] = [],
         running: [String: Int] = [:],
         agentConfig: AgentConfigView? = nil,
+        agentConfigHealth: AgentConfigHealth? = nil,
         agentTasks: [AgentTaskView] = [],
         fingerprints: [String: FingerprintReport] = [:],
         coherenceReports: [String: CoherenceReport] = [:],
@@ -428,6 +430,9 @@ final class AppModel {
         cookieInspections: [String: CookieJarInspection] = [:],
         agentMirrorFrames: [String: AgentMirrorFrameModel] = [:],
         agentMemoryBank: AgentMemoryBankModel? = nil,
+        autofillPresets: [AutofillPresetViewModel] = [],
+        pendingFillApprovals: [PendingFillApprovalViewModel] = [],
+        autofillReceipts: [AutofillReceiptViewModel] = [],
         simulateRunningServer: Bool = false,
         inspectorOpen: Bool? = nil,
         activeInspectorLens: InspectorLens? = nil,
@@ -439,6 +444,7 @@ final class AppModel {
         self.identities = identities
         self.running = running
         self.agentConfig = agentConfig
+        self.agentConfigHealth = agentConfigHealth
         self.agentTasks = agentTasks
         self.fingerprints = fingerprints
         self.coherenceReports = coherenceReports
@@ -447,6 +453,9 @@ final class AppModel {
         self.cookieInspections = cookieInspections
         self.agentMirrorFrames = agentMirrorFrames
         self.agentMemoryBank = agentMemoryBank
+        self.autofillPresets = autofillPresets
+        self.pendingFillApprovals = pendingFillApprovals
+        self.autofillReceipts = autofillReceipts
         self.workspaceDataState = .loaded
         self.selectedProfileId = profiles.first?.id
         if let inspectorOpen { self.inspectorOpen = inspectorOpen }
@@ -1585,6 +1594,9 @@ final class AppModel {
     private(set) var profileTabs: [String: [ProfileTabView]] = [:]
     private(set) var profileOriginTrust: [String: [OriginTrustModel]] = [:]
     private(set) var vaultSecretChips: [VaultSecretChipView] = []
+    private(set) var autofillPresets: [AutofillPresetViewModel] = []
+    private(set) var pendingFillApprovals: [PendingFillApprovalViewModel] = []
+    private(set) var autofillReceipts: [AutofillReceiptViewModel] = []
     private(set) var savedPlaybooks: [PlaybookSummaryView] = []
     private(set) var fleetBatches: [BatchViewModel] = []
     private(set) var agentSchedules: [ScheduleViewModel] = []
@@ -1661,6 +1673,91 @@ final class AppModel {
         }
         if let tokens = try? await api.listScopedTokens() {
             scopedTokens = tokens
+        }
+        await refreshAutofillVault()
+    }
+
+    func refreshAutofillVault() async {
+        guard let api = server.api else { return }
+        if let presets = try? await api.listAutofillPresets() {
+            autofillPresets = presets
+        }
+        if let approvals = try? await api.listAutofillApprovals() {
+            pendingFillApprovals = approvals
+        }
+        if let receipts = try? await api.listAutofillReceipts() {
+            autofillReceipts = receipts
+        }
+    }
+
+    func saveAutofillPreset(_ input: AutofillPresetInputModel) async -> Bool {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to save encrypted cards and presets.")
+            return false
+        }
+        do {
+            let created = try await api.createAutofillPreset(input)
+            await refreshAutofillVault()
+            banner = Banner(level: .success, text: "Saved encrypted preset \(created.handle).")
+            return true
+        } catch {
+            report(error, doing: "save autofill preset")
+            return false
+        }
+    }
+
+    func deleteAutofillPreset(id: String) async {
+        guard let api = server.api else { return }
+        do {
+            try await api.deleteAutofillPreset(id: id)
+            autofillPresets.removeAll { $0.id == id }
+            banner = Banner(level: .info, text: "Deleted encrypted preset.")
+        } catch {
+            report(error, doing: "delete autofill preset")
+        }
+    }
+
+    func approvePendingFill(
+        _ approval: PendingFillApprovalViewModel,
+        selectedFields: [String]
+    ) async -> Bool {
+        guard let api = server.api else { return false }
+        do {
+            let res = try await api.approveAutofillRequest(
+                id: approval.id,
+                body: ApproveFillBodyModel(
+                    nonce: approval.nonce,
+                    selectedFields: selectedFields,
+                    currentOrigin: approval.origin,
+                    currentVisibleTotal: approval.visibleTotal,
+                    currentDomFormHash: approval.domFormHash,
+                    approvalSource: "desktop"
+                )
+            )
+            await refreshAutofillVault()
+            let note = res.postCardClickFrozen
+                ? "Filled \(approval.presetLabel) (\(res.fieldsFilled.count) field(s)). Non-submit freeze active — review checkout and click Pay yourself."
+                : "Filled \(approval.presetLabel) (\(res.fieldsFilled.count) field(s)) with Post-Fill Redaction active."
+            banner = Banner(level: .success, text: note)
+            return true
+        } catch {
+            report(error, doing: "approve fill")
+            await refreshAutofillVault()
+            return false
+        }
+    }
+
+    func rejectPendingFill(_ approval: PendingFillApprovalViewModel) async {
+        guard let api = server.api else { return }
+        do {
+            _ = try await api.rejectAutofillRequest(
+                id: approval.id,
+                body: RejectFillBodyModel(reason: "Declined by operator on desktop", approvalSource: "desktop")
+            )
+            await refreshAutofillVault()
+            banner = Banner(level: .info, text: "Declined fill request for \(approval.presetLabel).")
+        } catch {
+            report(error, doing: "reject fill")
         }
     }
 

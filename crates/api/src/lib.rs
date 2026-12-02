@@ -8,6 +8,7 @@ pub mod agent_memory;
 pub mod appearance;
 pub mod archives;
 pub mod auth;
+pub mod autofill;
 pub mod batches;
 pub mod cloud_sync;
 pub mod cookies;
@@ -17,6 +18,7 @@ pub mod launch;
 pub mod mcp;
 pub mod panel;
 pub mod playbooks;
+pub mod practice;
 pub mod proofs;
 pub mod schedule;
 pub mod service;
@@ -37,6 +39,11 @@ pub use agent_memory::{
     AgentMemorySyncResult, ClearAgentMemoryInput, CreateAgentMemoryInput, MemoryCloudProvider,
 };
 pub use archives::{ArchiveExport, ArchiveInspectView, ArchiveOpError, ArchivePathBody};
+pub use autofill::{
+    ApproveFillBody, AutofillCoordinator, AutofillGuardrail, AutofillPresetInput,
+    AutofillPresetView, ExecuteFillResult, PendingFillApprovalView, ProposedFillField,
+    RedactionShield, RejectFillBody, RequestFillApprovalBody,
+};
 pub use batches::{
     BatchCoordinator, BatchEvent, BatchPartitionView, BatchSpec, BatchView, BatchWorkload,
     PartitionState,

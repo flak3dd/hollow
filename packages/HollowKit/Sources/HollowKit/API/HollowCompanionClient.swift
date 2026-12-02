@@ -217,6 +217,42 @@ public struct HollowCompanionClient: Sendable {
 
     // MARK: - Transport Helpers
 
+    // MARK: - Blind-Handle Encrypted Autofill Vault
+
+    public func listAutofillPresets() async throws -> [HollowAutofillPreset] {
+        try await send(path: "/autofill/presets", method: "GET")
+    }
+
+    public func listPendingFillApprovals() async throws -> [HollowPendingFillApproval] {
+        try await send(path: "/autofill/approvals", method: "GET")
+    }
+
+    public func approveFill(
+        approvalId: String,
+        body: HollowApproveFillRequest
+    ) async throws -> HollowExecuteFillResult {
+        try await send(
+            path: "/autofill/approvals/\(approvalId)/approve",
+            method: "POST",
+            body: try encoder.encode(body)
+        )
+    }
+
+    public func rejectFill(
+        approvalId: String,
+        body: HollowRejectFillRequest = HollowRejectFillRequest()
+    ) async throws -> HollowAutofillReceipt {
+        try await send(
+            path: "/autofill/approvals/\(approvalId)/reject",
+            method: "POST",
+            body: try encoder.encode(body)
+        )
+    }
+
+    public func listAutofillReceipts(limit: Int = 25) async throws -> [HollowAutofillReceipt] {
+        try await send(path: "/autofill/receipts?limit=\(limit)", method: "GET")
+    }
+
     private func send<T: Decodable>(
         path: String,
         method: String,

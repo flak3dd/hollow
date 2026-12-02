@@ -684,6 +684,49 @@ struct APIClient: Sendable {
         _ = try await raw(path: "/vault/secrets/\(id)", method: "DELETE", body: nil)
     }
 
+    // MARK: - Blind-Handle Encrypted Autofill Vault
+
+    func listAutofillPresets(kind: String? = nil) async throws -> [AutofillPresetViewModel] {
+        let path = kind.map { "/autofill/presets?kind=\($0)" } ?? "/autofill/presets"
+        return try await send(path: path, method: "GET", body: Optional<Data>.none)
+    }
+
+    func createAutofillPreset(_ input: AutofillPresetInputModel) async throws -> AutofillPresetViewModel {
+        try await send(path: "/autofill/presets", method: "POST", body: try encoder.encode(input))
+    }
+
+    func updateAutofillPreset(id: String, input: AutofillPresetInputModel) async throws -> AutofillPresetViewModel {
+        try await send(path: "/autofill/presets/\(id)", method: "PUT", body: try encoder.encode(input))
+    }
+
+    func deleteAutofillPreset(id: String) async throws {
+        _ = try await raw(path: "/autofill/presets/\(id)", method: "DELETE", body: nil)
+    }
+
+    func listAutofillApprovals() async throws -> [PendingFillApprovalViewModel] {
+        try await send(path: "/autofill/approvals", method: "GET", body: Optional<Data>.none)
+    }
+
+    func approveAutofillRequest(id: String, body: ApproveFillBodyModel) async throws -> ExecuteFillResultModel {
+        try await send(
+            path: "/autofill/approvals/\(id)/approve",
+            method: "POST",
+            body: try encoder.encode(body)
+        )
+    }
+
+    func rejectAutofillRequest(id: String, body: RejectFillBodyModel) async throws -> AutofillReceiptViewModel {
+        try await send(
+            path: "/autofill/approvals/\(id)/reject",
+            method: "POST",
+            body: try encoder.encode(body)
+        )
+    }
+
+    func listAutofillReceipts(limit: Int = 50) async throws -> [AutofillReceiptViewModel] {
+        try await send(path: "/autofill/receipts?limit=\(limit)", method: "GET", body: Optional<Data>.none)
+    }
+
     func listBatches() async throws -> [BatchViewModel] {
         try await send(path: "/batches", method: "GET", body: Optional<Data>.none)
     }

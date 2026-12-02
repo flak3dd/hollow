@@ -416,6 +416,7 @@ pub(crate) struct TaskShared {
     pub(crate) spec_json: String,
     pub(crate) service: Option<Arc<Service>>,
     pub(crate) memory_coord: Option<Arc<crate::agent_memory::AgentMemoryCoordinator>>,
+    pub(crate) autofill: Option<Arc<crate::autofill::AutofillCoordinator>>,
     pub(crate) inner: Mutex<TaskInner>,
     pub(crate) cancelled: AtomicBool,
     pub(crate) yield_requested: AtomicBool,
@@ -487,6 +488,7 @@ impl TaskShared {
             spec_json: scrubbed_json,
             service,
             memory_coord,
+            autofill: None,
             inner: Mutex::new(TaskInner {
                 state: TaskState::Queued,
                 max_steps: spec.max_steps.unwrap_or(DEFAULT_MAX_STEPS),
@@ -516,6 +518,14 @@ impl TaskShared {
             events: tx,
             global_events,
         }
+    }
+
+    pub(crate) fn with_autofill(
+        mut self,
+        autofill: Arc<crate::autofill::AutofillCoordinator>,
+    ) -> Self {
+        self.autofill = Some(autofill);
+        self
     }
 
     /// Unified event emitter shared across per-task SSE, global `/agent/events`, UI clients, and MCP.

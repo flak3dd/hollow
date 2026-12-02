@@ -247,6 +247,20 @@ pub enum Decision {
         kind: String,
         reason: String,
     },
+    /// Requests per-fill human approval for an encrypted Saved Card, Personal
+    /// Detail Preset, Entity Pack, or Blind Document. The agent never sees raw
+    /// secrets and cannot submit checkout after a card fill.
+    RequestAutofill {
+        preset_alias: String,
+        #[serde(default)]
+        fields: Vec<crate::autofill::ProposedFillField>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        visible_total: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        currency: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thought: Option<String>,
+    },
     Done {
         #[serde(default)]
         result: String,
@@ -278,7 +292,8 @@ impl Decision {
             | Decision::UpdateWorkspace { thought, .. }
             | Decision::InvokePlaybook { thought, .. }
             | Decision::Extract { thought, .. }
-            | Decision::Screenshot { thought, .. } => {
+            | Decision::Screenshot { thought, .. }
+            | Decision::RequestAutofill { thought, .. } => {
                 thought.as_deref().map(str::trim).filter(|s| !s.is_empty())
             }
             Decision::RequestHuman { reason, .. } | Decision::Fail { reason } => {
@@ -311,6 +326,7 @@ impl Decision {
             Decision::Extract { .. } => "extract",
             Decision::Screenshot { .. } => "screenshot",
             Decision::RequestHuman { .. } => "request_human",
+            Decision::RequestAutofill { .. } => "request_autofill",
             Decision::Done { .. } => "done",
             Decision::Fail { .. } => "fail",
         }
@@ -383,6 +399,15 @@ impl Decision {
             }
             Decision::Screenshot { format, .. } => format!("screenshot ({format})"),
             Decision::RequestHuman { kind, .. } => format!("request_human ({kind})"),
+            Decision::RequestAutofill {
+                preset_alias,
+                fields,
+                ..
+            } => format!(
+                "request_autofill ({}, {} field(s))",
+                preview_body_snippet(preset_alias, 48),
+                fields.len()
+            ),
             Decision::Done { .. } => "done".into(),
             Decision::Fail { reason } => format!("fail {}", preview_body_snippet(reason, 120)),
         }
@@ -442,7 +467,8 @@ impl Decision {
             | Decision::UpdateWorkspace { thought, .. }
             | Decision::InvokePlaybook { thought, .. }
             | Decision::Extract { thought, .. }
-            | Decision::Screenshot { thought, .. } => thought.as_deref(),
+            | Decision::Screenshot { thought, .. }
+            | Decision::RequestAutofill { thought, .. } => thought.as_deref(),
             _ => None,
         }
     }
@@ -631,6 +657,19 @@ impl Decision {
                 }
                 cap(kind, 64, "kind")?;
                 cap(reason, 1024, "reason")
+            }
+            Decision::RequestAutofill {
+                preset_alias,
+                fields,
+                ..
+            } => {
+                if preset_alias.trim().is_empty() {
+                    return Err("request_autofill needs a preset_alias".into());
+                }
+                if fields.len() > 24 {
+                    return Err("request_autofill accepts at most 24 fields".into());
+                }
+                cap(preset_alias, 64, "preset_alias")
             }
             Decision::Done { result } => cap(result, 16_384, "result"),
             Decision::Fail { reason } => {

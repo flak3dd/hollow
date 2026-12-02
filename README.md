@@ -6,7 +6,7 @@ an environment consistency validator.
 Status: **Phases 0–8 complete as documented.** Profiles, persistence,
 archives, process supervision, CDP automation, per-profile proxying,
 encryption at rest (macOS keychain preferred when unlocked), validator CLI,
-threat ADR, cookie jar HTTP/MCP/Swift/e2e, identity/archives API+UI,
+threat ADR, cookie jar HTTP/MCP/Swift/e2e, identity                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             ssaaaaxz /archives API+UI,
 and five front ends over one service layer: loopback HTTP API, MCP stdio, HTML
 control panel, **HollowApp** (`apps/HollowApp`), and the thin `hollow` HTTP
 CLI. Coherent hardware, WebGL, and seeded noise overrides pair with the

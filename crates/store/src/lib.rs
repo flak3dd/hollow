@@ -10,6 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use time::OffsetDateTime;
 
+mod autofill;
 mod automation;
 mod cloud_crypto;
 mod cookies;
@@ -25,6 +26,10 @@ pub use cloud_crypto::{
     normalize_vault_secret_key, pbkdf2_hmac_sha256, DEFAULT_KDF_ITERATIONS,
 };
 
+pub use autofill::{
+    AutofillPresetKind, AutofillPresetMetadata, AutofillPresetRecord, AutofillReceiptRecord,
+    AutofillStore, SealedAutofillPayload,
+};
 pub use automation::{
     decode_totp_secret, generate_totp_at, is_ugc_or_multitenant_origin, normalize_strict_origin,
     now_rfc3339, sha256_bytes, sha256_hex, totp_from_key_bytes, validate_vault_alias, BatchStore,
@@ -401,6 +406,29 @@ pub fn rebind_master_key(
             }
         }
 
+        // Also clear unreadable encrypted autofill_presets rows under the new key.
+        let has_autofill: bool = conn
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'autofill_presets'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if has_autofill {
+            let mut astmt = conn.prepare("SELECT id FROM autofill_presets")?;
+            let preset_ids: Vec<String> = astmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<_, _>>()?;
+            drop(astmt);
+            let autofill_store = AutofillStore::new(&conn, new_secrets);
+            for pid in preset_ids {
+                if autofill_store.open_payload(&pid).is_err() {
+                    conn.execute("DELETE FROM autofill_presets WHERE id = ?1", [&pid])?;
+                    cleared_total += 1;
+                }
+            }
+        }
+
         write_key_proof(&conn, new_secrets)?;
         Ok(cleared_total)
     })();
@@ -713,7 +741,57 @@ const MIGRATIONS: &[Migration] = &[
     ),
     Migration::sql_only(12, "agent_memories", V12_AGENT_MEMORIES),
     Migration::sql_only(13, "profile_engine", V13_PROFILE_ENGINE),
+    Migration::sql_only(
+        14,
+        "autofill_vault_and_receipts",
+        V14_AUTOFILL_VAULT_AND_RECEIPTS,
+    ),
 ];
+
+/// v14 adds encrypted Saved Cards, Personal Detail Presets, Business/Tax Entity
+/// packs, Blind Document presets (`autofill_presets`), and immutable
+/// metadata-only Fill Audit Receipts (`autofill_receipts`).
+const V14_AUTOFILL_VAULT_AND_RECEIPTS: &str = r#"
+CREATE TABLE IF NOT EXISTS autofill_presets (
+    id              TEXT PRIMARY KEY NOT NULL,
+    kind            TEXT NOT NULL,
+    alias           TEXT NOT NULL UNIQUE,
+    label           TEXT NOT NULL,
+    tier            INTEGER NOT NULL DEFAULT 1,
+    profile_id      TEXT,
+    country_code    TEXT,
+    metadata_json   TEXT NOT NULL DEFAULT '{}',
+    sealed_payload  TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_autofill_presets_kind
+    ON autofill_presets(kind);
+CREATE INDEX IF NOT EXISTS idx_autofill_presets_profile
+    ON autofill_presets(profile_id);
+
+CREATE TABLE IF NOT EXISTS autofill_receipts (
+    id                 TEXT PRIMARY KEY NOT NULL,
+    task_id            TEXT,
+    profile_id         TEXT,
+    origin             TEXT NOT NULL,
+    preset_id          TEXT NOT NULL,
+    preset_alias       TEXT NOT NULL,
+    preset_kind        TEXT NOT NULL,
+    preset_label       TEXT NOT NULL,
+    fields_filled_json TEXT NOT NULL DEFAULT '[]',
+    approval_source    TEXT NOT NULL,
+    visible_total      TEXT,
+    status             TEXT NOT NULL DEFAULT 'filled',
+    submitted_by_human INTEGER NOT NULL DEFAULT 0,
+    created_at         TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_autofill_receipts_created
+    ON autofill_receipts(created_at DESC);
+"#;
 
 /// v13 persists the per-profile browser engine preference (`vendored` default,
 /// `hollow` opt-in for Hollow's native fingerprinting Chromium fork).

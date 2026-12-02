@@ -68,6 +68,8 @@ struct AppState {
     schedule_coordinator: Arc<crate::schedule::ScheduleCoordinator>,
     /// Optional zero-knowledge client-side encrypted Cloud Vault coordinator.
     cloud_sync: Arc<crate::cloud_sync::CloudSyncCoordinator>,
+    /// Blind-handle encrypted autofill coordinator (cards, personal presets, entities, docs).
+    autofill: Arc<crate::autofill::AutofillCoordinator>,
     /// Runtime HTTPS tunnel coordinator for remote iOS/iPadOS companion access.
     tunnel: Arc<crate::tunnel::TunnelCoordinator>,
 }
@@ -104,6 +106,7 @@ fn router_with_schedules(
     tunnel: Arc<crate::tunnel::TunnelCoordinator>,
 ) -> Router {
     let cloud_sync = agents.cloud_sync().clone();
+    let autofill = agents.autofill().clone();
     let state = AppState {
         rate_windows: Arc::new(std::sync::Mutex::new(HashMap::new())),
         service,
@@ -112,6 +115,7 @@ fn router_with_schedules(
         agents,
         schedule_coordinator,
         cloud_sync,
+        autofill,
         tunnel,
     };
     // Annotated so the middleware layer can see which state it will extract
@@ -138,6 +142,30 @@ fn router_with_schedules(
                 .put(update_vault_secret)
                 .delete(delete_vault_secret),
         )
+        .route(
+            "/autofill/presets",
+            get(list_autofill_presets).post(create_autofill_preset),
+        )
+        .route(
+            "/autofill/presets/{id}",
+            get(get_autofill_preset)
+                .put(update_autofill_preset)
+                .delete(delete_autofill_preset),
+        )
+        .route("/autofill/approvals", get(list_autofill_approvals))
+        .route(
+            "/autofill/approvals/request",
+            post(request_autofill_approval),
+        )
+        .route(
+            "/autofill/approvals/{id}/approve",
+            post(approve_autofill_request),
+        )
+        .route(
+            "/autofill/approvals/{id}/reject",
+            post(reject_autofill_request),
+        )
+        .route("/autofill/receipts", get(list_autofill_receipts))
         .route("/proxies", get(list_proxies).post(create_proxy))
         .route("/proxies/test", post(test_proxy_draft))
         .route("/proxies/probes", get(list_proxy_probes))
@@ -296,7 +324,18 @@ fn router_with_schedules(
             admit_host_only,
         ));
 
-    api.merge(panel).with_state(state)
+    // Strictly loopback-only offline practice sandbox (never reachable via HTTPS Tunnel).
+    let practice = Router::<AppState>::new()
+        .route("/practice/checkout", get(practice_checkout_page))
+        .route("/practice/card-frame", get(practice_card_frame_page))
+        .route("/practice/personal-form", get(practice_personal_form_page))
+        .route("/practice/kyc-upload", get(practice_kyc_upload_page))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            admit_loopback_only,
+        ));
+
+    api.merge(panel).merge(practice).with_state(state)
 }
 
 /// Rejects anything that is not a loopback request carrying the root token,
@@ -405,6 +444,16 @@ async fn authorize_scoped_request(
                 caps.manage_vault
             }
         }
+        ["autofill", "presets"] | ["autofill", "presets", _] => {
+            // Scoped clients (e.g. paired iPhone) may read blind summaries only;
+            // creating, editing, or deleting encrypted cards/presets requires root desktop token.
+            is_read && !restricted && caps.observe
+        }
+        ["autofill", "approvals"] | ["autofill", "receipts"] => is_read && caps.observe,
+        ["autofill", "approvals", _, "approve"] | ["autofill", "approvals", _, "reject"] => {
+            *method == Method::POST && caps.run_tasks
+        }
+        ["autofill", ..] => false,
         ["proxies", ..] => {
             if restricted {
                 return false;
@@ -414,6 +463,9 @@ async fn authorize_scoped_request(
             } else {
                 caps.manage_proxies
             }
+        }
+        ["archives", "inspect"] | ["archives", "import"] => {
+            !restricted && *method == Method::POST && caps.manage_profiles
         }
         ["cookies", "inspect"] => caps.manage_cookies || caps.observe,
         ["identities", ..] => {
@@ -476,6 +528,9 @@ async fn authorize_scoped_request(
                 ["coherence"] | ["coherence", "history"] => caps.fingerprint || caps.observe,
                 ["coherence", "fix"] => caps.manage_profiles || caps.fingerprint,
                 ["lifecycle"] => caps.manage_profiles,
+                ["cookies", "purge-waf"] => {
+                    caps.manage_cookies || caps.fingerprint || caps.manage_profiles
+                }
                 ["cookies", ..] => caps.manage_cookies,
                 ["export"] => caps.manage_profiles,
                 ["sessions"] => caps.observe || caps.session_act,
@@ -612,6 +667,54 @@ async fn admit_host_only(
         return (StatusCode::FORBIDDEN, "forbidden").into_response();
     }
     next.run(req).await
+}
+
+/// Strictly loopback-only gate for `/practice/*` so practice sandbox pages can
+/// NEVER be served over a remote HTTPS Tunnel or LAN companion host.
+async fn admit_loopback_only(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if let Err(e) = state.auth.authorize_host_headers(&headers) {
+        tracing::warn!(error = %e, "rejected a practice sandbox request");
+        return (StatusCode::FORBIDDEN, "forbidden").into_response();
+    }
+    let host_ok = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|h| {
+            let trimmed = h.trim().to_ascii_lowercase();
+            trimmed == "127.0.0.1"
+                || trimmed.starts_with("127.0.0.1:")
+                || trimmed == "localhost"
+                || trimmed.starts_with("localhost:")
+                || trimmed == "[::1]"
+                || trimmed.starts_with("[::1]:")
+        })
+        .unwrap_or(false);
+    if !host_ok {
+        tracing::warn!("rejected non-loopback request to /practice/*");
+        return (StatusCode::FORBIDDEN, "practice sandbox is loopback-only").into_response();
+    }
+    next.run(req).await
+}
+
+async fn practice_checkout_page() -> Response {
+    crate::practice::html_response(crate::practice::PRACTICE_CHECKOUT_HTML)
+}
+
+async fn practice_card_frame_page() -> Response {
+    crate::practice::html_response(crate::practice::PRACTICE_CARD_FRAME_HTML)
+}
+
+async fn practice_personal_form_page() -> Response {
+    crate::practice::html_response(crate::practice::PRACTICE_PERSONAL_FORM_HTML)
+}
+
+async fn practice_kyc_upload_page() -> Response {
+    crate::practice::html_response(crate::practice::PRACTICE_KYC_UPLOAD_HTML)
 }
 
 /// Serves the control panel shell without embedding `api.token`.
@@ -1838,6 +1941,170 @@ async fn delete_vault_secret(State(s): State<AppState>, Path(id): Path<String>) 
     }
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+struct AutofillListQuery {
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct AutofillReceiptsQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn list_autofill_presets(
+    State(s): State<AppState>,
+    Query(q): Query<AutofillListQuery>,
+) -> Response {
+    let kind = match q.kind.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        Some(raw) => match hollow_store::AutofillPresetKind::from_str_strict(raw) {
+            Ok(k) => Some(k),
+            Err(_) => {
+                return ApiError::BadRequest(format!(
+                    "unsupported preset kind {raw:?} (use card, personal, entity, or document)"
+                ))
+                .into_response()
+            }
+        },
+        None => None,
+    };
+    match s.service.list_autofill_presets(kind).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_autofill_preset(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.get_autofill_preset(&id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn create_autofill_preset(
+    State(s): State<AppState>,
+    Json(input): Json<crate::autofill::AutofillPresetInput>,
+) -> Response {
+    match s.service.create_autofill_preset(input).await {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn update_autofill_preset(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<crate::autofill::AutofillPresetInput>,
+) -> Response {
+    match s.service.update_autofill_preset(&id, input).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn delete_autofill_preset(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.delete_autofill_preset(&id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn list_autofill_approvals(State(s): State<AppState>) -> Response {
+    Json(s.autofill.list_pending()).into_response()
+}
+
+async fn request_autofill_approval(
+    State(s): State<AppState>,
+    Json(body): Json<crate::autofill::RequestFillApprovalBody>,
+) -> Response {
+    match s.autofill.request_approval(body).await {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn approve_autofill_request(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<crate::autofill::ApproveFillBody>,
+) -> Response {
+    match s.autofill.approve_and_execute(&id, body).await {
+        Ok(res) => {
+            if let Some(ref tid_str) = res.receipt.task_id {
+                if let Ok(uuid) = tid_str.parse::<uuid::Uuid>() {
+                    let tid = crate::TaskId::from(uuid);
+                    let note = if res.post_card_click_frozen {
+                        format!(
+                            "Approved blind fill of saved card {} (fields: {}). Hard non-submit freeze is ACTIVE — do NOT click Pay/Submit; inform the user that checkout is ready for their manual review and submission.",
+                            res.receipt.preset_label,
+                            res.fields_filled.join(", ")
+                        )
+                    } else {
+                        format!(
+                            "Approved blind fill of preset {} (fields: {}). Filled values are redacted in subsequent observations; continue the task without requesting raw details.",
+                            res.receipt.preset_label,
+                            res.fields_filled.join(", ")
+                        )
+                    };
+                    let _ = s
+                        .agents
+                        .resume(
+                            &tid,
+                            crate::ResumeTaskRequest {
+                                operator_note: Some(note),
+                            },
+                        )
+                        .await;
+                }
+            }
+            Json(res).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn reject_autofill_request(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<crate::autofill::RejectFillBody>,
+) -> Response {
+    match s.autofill.reject(&id, body).await {
+        Ok(receipt) => {
+            if let Some(ref tid_str) = receipt.task_id {
+                if let Ok(uuid) = tid_str.parse::<uuid::Uuid>() {
+                    let tid = crate::TaskId::from(uuid);
+                    let _ = s
+                        .agents
+                        .resume(
+                            &tid,
+                            crate::ResumeTaskRequest {
+                                operator_note: Some(format!(
+                                    "User rejected the requested autofill fill for {}. Do not retry filling it unless instructed.",
+                                    receipt.preset_label
+                                )),
+                            },
+                        )
+                        .await;
+                }
+            }
+            Json(receipt).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn list_autofill_receipts(
+    State(s): State<AppState>,
+    Query(q): Query<AutofillReceiptsQuery>,
+) -> Response {
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    match s.service.list_autofill_receipts(limit).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
 async fn sync_launcher_vault_aliases(service: &Service, launcher: &Launcher) {
     if let Ok(secrets) = service.list_vault_secrets().await {
         let aliases = secrets.into_iter().map(|s| s.alias).collect();
@@ -2124,7 +2391,7 @@ async fn pair_companion_device(
                 run_batches: true,
                 manage_profiles: true,
                 delete_profiles: false,
-                manage_proxies: false,
+                manage_proxies: true,
                 manage_cookies: false,
                 manage_vault: false,
                 fingerprint: true,
@@ -3182,6 +3449,8 @@ pub enum ServeError {
 mod agent_route_tests;
 #[cfg(test)]
 mod archive_route_tests;
+#[cfg(test)]
+mod autofill_route_tests;
 #[cfg(test)]
 mod companion_route_tests;
 #[cfg(test)]

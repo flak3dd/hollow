@@ -22,6 +22,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("sends live steer nudge, yield, and human_gate resume notes", TestLiveSteerAndHumanGate),
     ("mints iOS companion pairing QR URI", TestCompanionPairing),
     ("starts, inspects, and stops the HTTPS tunnel", TestHttpsTunnelLifecycle),
+    ("creates encrypted autofill presets and approves fills without leaking PAN", TestAutofillVaultAndApprovalFlow),
     ("streams multi-event SSE agent payloads cleanly", TestSseStreaming),
     ("provides curated recipes and Chrome 146 Windows blueprints", TestCatalogIntegrity),
     ("shows the default accent as Hollow blue with the shared colour", TestSkinAccents),
@@ -327,6 +328,105 @@ static Task TestCatalogIntegrity()
     Check(HollowCatalog.WindowsBlueprints.Count >= 4, "Windows hardware blueprints count");
     Check(HollowCatalog.WindowsBlueprints.All(b => b.UserAgent.Contains("Chrome/146")), "Chrome 146 UA parity");
     return Task.CompletedTask;
+}
+
+static async Task TestAutofillVaultAndApprovalFlow()
+{
+    var handler = new StubHandler(req =>
+    {
+        var path = req.RequestUri!.AbsolutePath;
+        if (path == "/autofill/presets" && req.Method == HttpMethod.Post)
+        {
+            return new HttpResponseMessage(HttpStatusCode.Created)
+            {
+                Content = new StringContent("""
+                {
+                  "id": "af-1",
+                  "kind": "card",
+                  "alias": "work_visa",
+                  "label": "Work Visa",
+                  "handle": "{{card:work_visa}}",
+                  "tier": 2,
+                  "country_code": "US",
+                  "metadata": {
+                    "card_brand": "Visa",
+                    "card_last4": "4242",
+                    "max_amount_cents": 15000,
+                    "masked_summary": "Visa •••• 4242 (12/30)"
+                  }
+                }
+                """)
+            };
+        }
+        if (path == "/autofill/approvals")
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                [
+                  {
+                    "id": "app-win-1",
+                    "nonce": "deadbeef1234",
+                    "preset_kind": "card",
+                    "preset_label": "Work Visa",
+                    "preset_summary": "Visa •••• 4242 (12/30)",
+                    "origin": "http://127.0.0.1:8787",
+                    "visible_total": "$49.00",
+                    "dom_form_hash": "hash123",
+                    "hard_blocked": false,
+                    "non_submit_enforced": true,
+                    "fields": [
+                      { "field_key": "card_number", "selected_by_default": true },
+                      { "field_key": "card_cvv", "selected_by_default": true }
+                    ],
+                    "guardrails": [
+                      { "severity": "ok", "message": "Within spend cap" }
+                    ]
+                  }
+                ]
+                """)
+            };
+        }
+        if (path == "/autofill/approvals/app-win-1/approve")
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                {
+                  "approval_id": "app-win-1",
+                  "status": "filled",
+                  "fields_filled": ["card_number", "card_cvv"],
+                  "cdp_injected_count": 2,
+                  "redaction_shield_active": true,
+                  "post_card_click_frozen": true
+                }
+                """)
+            };
+        }
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("[]") };
+    });
+
+    using var client = new HollowApiClient(8787, new string('e', 64), handler);
+    var created = await client.CreateAutofillPresetAsync(new JsonObject
+    {
+        ["kind"] = "card",
+        ["alias"] = "work_visa",
+        ["label"] = "Work Visa",
+        ["card_number"] = "4242424242424242"
+    });
+    Check(created.Handle == "{{card:work_visa}}" && created.MaxAmountCents == 15000, "created blind card summary");
+
+    var pending = await client.ListPendingFillApprovalsAsync();
+    Check(pending.Count == 1 && pending[0].NonSubmitEnforced && pending[0].DefaultFieldKeys.Count == 2, "pending approval decode");
+
+    var res = await client.ApproveFillAsync(
+        pending[0].Id,
+        pending[0].Nonce,
+        pending[0].DefaultFieldKeys,
+        pending[0].Origin,
+        pending[0].VisibleTotal,
+        pending[0].DomFormHash);
+    Check(res.Status == "filled" && res.PostCardClickFrozen && res.RedactionShieldActive && res.FieldCount == 2, "approved fill result");
 }
 
 static async Task Throws<T>(Func<Task> action) where T : Exception

@@ -44,6 +44,54 @@ public sealed record TunnelStatusSummary(
     IReadOnlyList<TunnelProviderInfo> AvailableProviders
 );
 
+public sealed record AutofillPresetSummary(
+    string Id,
+    string Kind,
+    string Alias,
+    string Label,
+    string Handle,
+    int Tier,
+    string? MaskedSummary,
+    ulong? MaxAmountCents,
+    string? CountryCode
+);
+
+public sealed record PendingFillApprovalSummary(
+    string Id,
+    string Nonce,
+    string PresetKind,
+    string PresetLabel,
+    string PresetSummary,
+    string Origin,
+    string? VisibleTotal,
+    string DomFormHash,
+    bool HardBlocked,
+    bool NonSubmitEnforced,
+    IReadOnlyList<string> DefaultFieldKeys,
+    IReadOnlyList<string> GuardrailMessages
+);
+
+public sealed record AutofillReceiptSummary(
+    string Id,
+    string Origin,
+    string PresetLabel,
+    string PresetKind,
+    string ApprovalSource,
+    string? VisibleTotal,
+    string Status,
+    int FieldCount,
+    bool SubmittedByHuman,
+    string CreatedAt
+);
+
+public sealed record ExecuteFillSummary(
+    string ApprovalId,
+    string Status,
+    int FieldCount,
+    bool RedactionShieldActive,
+    bool PostCardClickFrozen
+);
+
 public sealed record CoherenceGateSummary(
     string Id,
     string Name,
@@ -295,5 +343,112 @@ public static class HollowCatalog
         {
             return null;
         }
+    }
+
+    public static IReadOnlyList<AutofillPresetSummary> ParseAutofillPresets(JsonNode? node)
+    {
+        var list = new List<AutofillPresetSummary>();
+        if (node is not JsonArray arr) return list;
+        foreach (var obj in arr.OfType<JsonObject>())
+        {
+            var meta = obj["metadata"] as JsonObject;
+            ulong? cap = null;
+            if (meta?["max_amount_cents"] is JsonValue cv && cv.TryGetValue<ulong>(out var parsedCap))
+                cap = parsedCap;
+            list.Add(new AutofillPresetSummary(
+                Id: obj["id"]?.GetValue<string>() ?? "",
+                Kind: obj["kind"]?.GetValue<string>() ?? "",
+                Alias: obj["alias"]?.GetValue<string>() ?? "",
+                Label: obj["label"]?.GetValue<string>() ?? "",
+                Handle: obj["handle"]?.GetValue<string>() ?? "",
+                Tier: obj["tier"]?.GetValue<int>() ?? 1,
+                MaskedSummary: meta?["masked_summary"]?.GetValue<string>(),
+                MaxAmountCents: cap,
+                CountryCode: obj["country_code"]?.GetValue<string>()
+            ));
+        }
+        return list;
+    }
+
+    public static IReadOnlyList<PendingFillApprovalSummary> ParsePendingFillApprovals(JsonNode? node)
+    {
+        var list = new List<PendingFillApprovalSummary>();
+        if (node is not JsonArray arr) return list;
+        foreach (var obj in arr.OfType<JsonObject>())
+        {
+            var defaultFields = new List<string>();
+            if (obj["fields"] is JsonArray fields)
+            {
+                foreach (var f in fields.OfType<JsonObject>())
+                {
+                    if (f["selected_by_default"]?.GetValue<bool>() != false)
+                    {
+                        var fk = f["field_key"]?.GetValue<string>();
+                        if (!string.IsNullOrWhiteSpace(fk)) defaultFields.Add(fk);
+                    }
+                }
+            }
+            var guardrails = new List<string>();
+            if (obj["guardrails"] is JsonArray gs)
+            {
+                foreach (var g in gs.OfType<JsonObject>())
+                {
+                    var sev = g["severity"]?.GetValue<string>() ?? "ok";
+                    var msg = g["message"]?.GetValue<string>() ?? "";
+                    if (!string.IsNullOrWhiteSpace(msg)) guardrails.Add($"[{sev.ToUpperInvariant()}] {msg}");
+                }
+            }
+            list.Add(new PendingFillApprovalSummary(
+                Id: obj["id"]?.GetValue<string>() ?? "",
+                Nonce: obj["nonce"]?.GetValue<string>() ?? "",
+                PresetKind: obj["preset_kind"]?.GetValue<string>() ?? "",
+                PresetLabel: obj["preset_label"]?.GetValue<string>() ?? "",
+                PresetSummary: obj["preset_summary"]?.GetValue<string>() ?? "",
+                Origin: obj["origin"]?.GetValue<string>() ?? "",
+                VisibleTotal: obj["visible_total"]?.GetValue<string>(),
+                DomFormHash: obj["dom_form_hash"]?.GetValue<string>() ?? "",
+                HardBlocked: obj["hard_blocked"]?.GetValue<bool>() ?? false,
+                NonSubmitEnforced: obj["non_submit_enforced"]?.GetValue<bool>() ?? true,
+                DefaultFieldKeys: defaultFields,
+                GuardrailMessages: guardrails
+            ));
+        }
+        return list;
+    }
+
+    public static IReadOnlyList<AutofillReceiptSummary> ParseAutofillReceipts(JsonNode? node)
+    {
+        var list = new List<AutofillReceiptSummary>();
+        if (node is not JsonArray arr) return list;
+        foreach (var obj in arr.OfType<JsonObject>())
+        {
+            var fieldCount = (obj["fields_filled"] as JsonArray)?.Count ?? 0;
+            list.Add(new AutofillReceiptSummary(
+                Id: obj["id"]?.GetValue<string>() ?? "",
+                Origin: obj["origin"]?.GetValue<string>() ?? "",
+                PresetLabel: obj["preset_label"]?.GetValue<string>() ?? "",
+                PresetKind: obj["preset_kind"]?.GetValue<string>() ?? "",
+                ApprovalSource: obj["approval_source"]?.GetValue<string>() ?? "",
+                VisibleTotal: obj["visible_total"]?.GetValue<string>(),
+                Status: obj["status"]?.GetValue<string>() ?? "",
+                FieldCount: fieldCount,
+                SubmittedByHuman: obj["submitted_by_human"]?.GetValue<bool>() ?? false,
+                CreatedAt: obj["created_at"]?.GetValue<string>() ?? ""
+            ));
+        }
+        return list;
+    }
+
+    public static ExecuteFillSummary ParseExecuteFillResult(JsonNode? node)
+    {
+        if (node is not JsonObject obj)
+            throw new InvalidOperationException("Invalid execute fill result payload.");
+        return new ExecuteFillSummary(
+            ApprovalId: obj["approval_id"]?.GetValue<string>() ?? "",
+            Status: obj["status"]?.GetValue<string>() ?? "",
+            FieldCount: (obj["fields_filled"] as JsonArray)?.Count ?? 0,
+            RedactionShieldActive: obj["redaction_shield_active"]?.GetValue<bool>() ?? false,
+            PostCardClickFrozen: obj["post_card_click_frozen"]?.GetValue<bool>() ?? false
+        );
     }
 }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows;
@@ -63,6 +64,30 @@ public sealed class ManagementView : UserControl
     private readonly Button _cloudPullBtn = Button("Pull snapshot", "Pull and decrypt latest Cloud Vault snapshot");
     private readonly TextBlock _cloudStatus = Status();
 
+    // Encrypted Cards & Presets Autofill Vault
+    private readonly Button _autofillRefresh = Button("Refresh Cards & Presets", "Refresh encrypted cards, personal presets, pending fill approvals, and audit receipts");
+    private readonly ComboBox _autofillKind = Picker("Preset kind", "card", "personal", "entity");
+    private readonly TextBox _afAlias = new() { MinWidth = 180, Margin = new Thickness(0, 3, 0, 6) };
+    private readonly TextBox _afLabel = new() { MinWidth = 220, Margin = new Thickness(0, 3, 0, 6) };
+    private readonly PasswordBox _afCardNumber = new() { MinWidth = 240, Margin = new Thickness(0, 3, 0, 6) };
+    private readonly PasswordBox _afCardCvv = new() { MinWidth = 100, Margin = new Thickness(0, 3, 0, 6) };
+    private readonly TextBox _afCardExp = new() { MinWidth = 120, Margin = new Thickness(0, 3, 0, 6) };
+    private readonly TextBox _afCapUsd = new() { MinWidth = 140, Margin = new Thickness(0, 3, 0, 6) };
+    private readonly TextBox _afFullName = new() { MinWidth = 220, Margin = new Thickness(0, 3, 0, 6) };
+    private readonly TextBox _afEmail = new() { MinWidth = 240, Margin = new Thickness(0, 3, 0, 6) };
+    private readonly TextBox _afPhone = new() { MinWidth = 180, Margin = new Thickness(0, 3, 0, 6) };
+    private readonly TextBox _afAddress = new() { MinWidth = 280, Margin = new Thickness(0, 3, 0, 6) };
+    private readonly TextBox _afCityPostal = new() { MinWidth = 220, Margin = new Thickness(0, 3, 0, 6) };
+    private readonly PasswordBox _afTaxId = new() { MinWidth = 200, Margin = new Thickness(0, 3, 0, 6) };
+    private readonly Button _afSave = Button("Seal & Save Encrypted Preset", "Encrypt and store card, personal detail, or entity preset");
+    private readonly Button _afOpenCheckout = Button("Practice Checkout", "Open offline loopback practice checkout");
+    private readonly Button _afOpenPersonal = Button("Practice Personal Form", "Open offline loopback personal details form");
+    private readonly Button _afOpenKyc = Button("Practice KYC Upload", "Open offline loopback blind KYC upload sandbox");
+    private readonly TextBlock _autofillStatus = Status();
+    private readonly StackPanel _autofillApprovalsList = new();
+    private readonly StackPanel _autofillPresetsList = new();
+    private readonly StackPanel _autofillReceiptsList = new();
+
     private bool _profilesReady;
     private bool _changingProfile;
     private bool _profileChosenByUser;
@@ -126,8 +151,15 @@ public sealed class ManagementView : UserControl
         _cloudStatusBtn.Click += async (_, _) => await RefreshCloudSyncAsync();
         _cloudPushBtn.Click += async (_, _) => await PushCloudSyncAsync();
         _cloudPullBtn.Click += async (_, _) => await PullCloudSyncAsync();
+        SelectValue(_autofillKind, "card");
+        _autofillRefresh.Click += async (_, _) => await RefreshAutofillVaultAsync();
+        _afSave.Click += async (_, _) => await SaveAutofillPresetAsync();
+        _afOpenCheckout.Click += (_, _) => OpenPracticePath("/practice/checkout");
+        _afOpenPersonal.Click += (_, _) => OpenPracticePath("/practice/personal-form");
+        _afOpenKyc.Click += (_, _) => OpenPracticePath("/practice/kyc-upload");
 
         var tabs = new TabControl();
+        tabs.Items.Add(new TabItem { Header = "Cards & Presets", Content = Scroll(AutofillVaultContent()) });
         tabs.Items.Add(new TabItem { Header = "iOS Companion & Tokens", Content = Scroll(CompanionContent()) });
         tabs.Items.Add(new TabItem { Header = "Cloud Vault (E2EE)", Content = Scroll(CloudVaultContent()) });
         tabs.Items.Add(new TabItem { Header = "Archives", Content = Scroll(ArchivesContent()) });
@@ -526,6 +558,230 @@ public sealed class ManagementView : UserControl
         _cloudStatusBtn.IsEnabled = available;
         _cloudPushBtn.IsEnabled = available;
         _cloudPullBtn.IsEnabled = available;
+        _autofillRefresh.IsEnabled = available;
+        _afSave.IsEnabled = available;
+        _afOpenCheckout.IsEnabled = connected;
+        _afOpenPersonal.IsEnabled = connected;
+        _afOpenKyc.IsEnabled = connected;
+    }
+
+    private UIElement AutofillVaultContent()
+    {
+        var panel = ContentPanel();
+        panel.Children.Add(Paragraph("Cards & Personal Detail Presets (Encrypted Vault)", 20, true));
+        panel.Children.Add(Paragraph("Cards, personal detail presets, and business entities are sealed with XChaCha20-Poly1305. Agents only ever see a label, handle, and masked summary (last 4 digits). Every fill requires your explicit approval, and Hollow freezes clicks after card fills so orders are never submitted automatically."));
+
+        panel.Children.Add(Section("1. Pending Fill Approvals (Fill Only — Never Submits)", Stack(
+            Buttons(_autofillRefresh),
+            _autofillStatus,
+            _autofillApprovalsList)));
+
+        panel.Children.Add(Section("2. Add Encrypted Card, Personal Preset, or Business Entity", Stack(
+            Field("Preset type (card / personal / entity)", _autofillKind),
+            new Label { Content = "Alias (e.g. work_visa or home_shipping)", Target = _afAlias }, _afAlias,
+            new Label { Content = "Display label (e.g. Work Visa or Home Address)", Target = _afLabel }, _afLabel,
+            new Label { Content = "Card number (for Card presets — Luhn checked, sealed, never shown again)", Target = _afCardNumber }, _afCardNumber,
+            new Label { Content = "CVV (for Card presets)", Target = _afCardCvv }, _afCardCvv,
+            new Label { Content = "Card expiry MM/YYYY & optional per-fill USD cap (e.g. 12/2030)", Target = _afCardExp }, _afCardExp,
+            new Label { Content = "Per-fill spend cap USD (optional, e.g. 150.00)", Target = _afCapUsd }, _afCapUsd,
+            new Label { Content = "Full name / Legal entity name", Target = _afFullName }, _afFullName,
+            new Label { Content = "Email / Billing email", Target = _afEmail }, _afEmail,
+            new Label { Content = "Phone", Target = _afPhone }, _afPhone,
+            new Label { Content = "Street address", Target = _afAddress }, _afAddress,
+            new Label { Content = "City, Postal Code (e.g. San Francisco, 94107)", Target = _afCityPostal }, _afCityPostal,
+            new Label { Content = "Tax ID / ABN / EIN (for Entity presets)", Target = _afTaxId }, _afTaxId,
+            Buttons(_afSave))));
+
+        panel.Children.Add(Section("3. Saved Encrypted Presets (Blind Summaries Only)", _autofillPresetsList));
+
+        panel.Children.Add(Section("4. Offline Practice Sandbox (Loopback 127.0.0.1 Only)", Stack(
+            Paragraph("Verify card fills, total-change mutation abort, personal form filling, and KYC uploads safely on loopback without touching real checkout pages."),
+            Buttons(_afOpenCheckout, _afOpenPersonal, _afOpenKyc))));
+
+        panel.Children.Add(Section("5. Recent Fill Audit Receipts (Metadata Only)", _autofillReceiptsList));
+        return panel;
+    }
+
+    private void OpenPracticePath(string path)
+    {
+        if (_context.Api is null) return;
+        try
+        {
+            var url = new Uri(_context.Api.BaseUri, path).ToString();
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _autofillStatus.Text = $"Could not open practice sandbox: {ex.Message}";
+        }
+    }
+
+    private async Task RefreshAutofillVaultAsync()
+    {
+        await RunAsync(_autofillStatus, "Refreshing encrypted cards, presets, and approvals…", async api =>
+        {
+            var presets = await api.ListAutofillPresetsAsync();
+            var approvals = await api.ListPendingFillApprovalsAsync();
+            var receipts = await api.ListAutofillReceiptsAsync(15);
+            return (Presets: presets, Approvals: approvals, Receipts: receipts);
+        }, data =>
+        {
+            _autofillApprovalsList.Children.Clear();
+            if (data.Approvals.Count == 0)
+            {
+                _autofillApprovalsList.Children.Add(Paragraph("No pending fill approvals right now."));
+            }
+            else
+            {
+                foreach (var app in data.Approvals)
+                {
+                    var approveBtn = Button("Approve Fill Only (Never Submit)", $"Approve fill for {app.PresetLabel}");
+                    approveBtn.IsEnabled = !app.HardBlocked;
+                    approveBtn.Click += async (_, _) => await ApproveFillAsync(app);
+                    var rejectBtn = Button("Reject", $"Reject fill for {app.PresetLabel}");
+                    rejectBtn.Click += async (_, _) => await RejectFillAsync(app);
+                    var info = $"{app.PresetLabel} ({app.PresetSummary}) on {app.Origin}"
+                        + (string.IsNullOrWhiteSpace(app.VisibleTotal) ? "" : $" · Total {app.VisibleTotal}")
+                        + (app.GuardrailMessages.Count == 0 ? "" : "\n" + string.Join("\n", app.GuardrailMessages));
+                    _autofillApprovalsList.Children.Add(Stack(Paragraph(info, 13, true), Buttons(approveBtn, rejectBtn)));
+                }
+            }
+
+            _autofillPresetsList.Children.Clear();
+            if (data.Presets.Count == 0)
+            {
+                _autofillPresetsList.Children.Add(Paragraph("No encrypted cards or personal detail presets saved yet."));
+            }
+            else
+            {
+                foreach (var p in data.Presets)
+                {
+                    var delBtn = Button("Delete", $"Delete {p.Label}");
+                    delBtn.Click += async (_, _) => await DeleteAutofillPresetAsync(p.Id, p.Label);
+                    var capText = p.MaxAmountCents is ulong c ? $" · Cap ${(c / 100.0):0.00}" : "";
+                    _autofillPresetsList.Children.Add(Stack(
+                        Paragraph($"{p.Label} [{p.Kind.ToUpperInvariant()}] {p.Handle} · {p.MaskedSummary ?? "encrypted"}{capText}"),
+                        delBtn));
+                }
+            }
+
+            _autofillReceiptsList.Children.Clear();
+            if (data.Receipts.Count == 0)
+            {
+                _autofillReceiptsList.Children.Add(Paragraph("No fill receipts recorded yet."));
+            }
+            else
+            {
+                foreach (var r in data.Receipts)
+                {
+                    _autofillReceiptsList.Children.Add(Paragraph(
+                        $"[{r.Status.ToUpperInvariant()}] {r.PresetLabel} on {r.Origin} · {r.FieldCount} field(s) · via {r.ApprovalSource}"));
+                }
+            }
+
+            _autofillStatus.Text = $"Loaded {data.Presets.Count} encrypted preset(s), {data.Approvals.Count} pending approval(s), {data.Receipts.Count} receipt(s).";
+        });
+    }
+
+    private async Task SaveAutofillPresetAsync()
+    {
+        var kind = SelectedValue(_autofillKind) ?? "card";
+        var alias = _afAlias.Text.Trim();
+        var label = _afLabel.Text.Trim();
+        if (string.IsNullOrWhiteSpace(alias) || string.IsNullOrWhiteSpace(label))
+        {
+            _autofillStatus.Text = "Alias and label are required.";
+            return;
+        }
+        var body = new JsonObject
+        {
+            ["kind"] = kind,
+            ["alias"] = alias,
+            ["label"] = label
+        };
+        if (kind == "card")
+        {
+            body["card_number"] = _afCardNumber.Password;
+            if (!string.IsNullOrWhiteSpace(_afCardCvv.Password)) body["card_cvv"] = _afCardCvv.Password;
+            if (!string.IsNullOrWhiteSpace(_afFullName.Text)) body["cardholder_name"] = _afFullName.Text.Trim();
+            var expParts = _afCardExp.Text.Trim().Split('/');
+            if (expParts.Length == 2 && int.TryParse(expParts[0], out var mm) && int.TryParse(expParts[1], out var yyyy))
+            {
+                body["card_exp_month"] = mm;
+                body["card_exp_year"] = yyyy;
+            }
+            if (double.TryParse(_afCapUsd.Text.Trim(), out var capDollars) && capDollars > 0)
+                body["max_amount_cents"] = (ulong)Math.Round(capDollars * 100.0);
+        }
+        else if (kind == "personal")
+        {
+            if (!string.IsNullOrWhiteSpace(_afFullName.Text)) body["full_name"] = _afFullName.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(_afEmail.Text)) body["email"] = _afEmail.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(_afPhone.Text)) body["phone"] = _afPhone.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(_afAddress.Text)) body["address_line1"] = _afAddress.Text.Trim();
+            var cityZip = _afCityPostal.Text.Split(',', 2);
+            if (cityZip.Length >= 1 && !string.IsNullOrWhiteSpace(cityZip[0])) body["city"] = cityZip[0].Trim();
+            if (cityZip.Length == 2 && !string.IsNullOrWhiteSpace(cityZip[1])) body["postal_code"] = cityZip[1].Trim();
+        }
+        else if (kind == "entity")
+        {
+            if (!string.IsNullOrWhiteSpace(_afFullName.Text)) body["legal_name"] = _afFullName.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(_afTaxId.Password)) body["tax_id"] = _afTaxId.Password.Trim();
+            if (!string.IsNullOrWhiteSpace(_afEmail.Text)) body["billing_email"] = _afEmail.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(_afPhone.Text)) body["billing_phone"] = _afPhone.Text.Trim();
+        }
+
+        await RunAsync(_autofillStatus, "Sealing encrypted preset…", async api =>
+            await api.CreateAutofillPresetAsync(body),
+            async created =>
+            {
+                _afCardNumber.Clear();
+                _afCardCvv.Clear();
+                _afTaxId.Clear();
+                _afAlias.Clear();
+                _afLabel.Clear();
+                _autofillStatus.Text = $"Sealed encrypted preset {created.Handle} ({created.MaskedSummary ?? created.Label}).";
+                await RefreshAutofillVaultAsync();
+            }, mutation: true);
+    }
+
+    private async Task DeleteAutofillPresetAsync(string id, string label)
+    {
+        await RunAsync(_autofillStatus, $"Deleting {label}…", async api =>
+        {
+            await api.DeleteAutofillPresetAsync(id);
+            return true;
+        }, async _ =>
+        {
+            _autofillStatus.Text = $"Deleted encrypted preset {label}.";
+            await RefreshAutofillVaultAsync();
+        }, mutation: true);
+    }
+
+    private async Task ApproveFillAsync(PendingFillApprovalSummary app)
+    {
+        await RunAsync(_autofillStatus, $"Approving blind fill for {app.PresetLabel}…", async api =>
+            await api.ApproveFillAsync(app.Id, app.Nonce, app.DefaultFieldKeys, app.Origin, app.VisibleTotal, app.DomFormHash),
+            async res =>
+            {
+                _autofillStatus.Text = res.PostCardClickFrozen
+                    ? $"Filled {app.PresetLabel} ({res.FieldCount} field(s)). Non-submit freeze ACTIVE — review and click Pay yourself."
+                    : $"Filled {app.PresetLabel} ({res.FieldCount} field(s)) with Post-Fill Redaction active.";
+                await RefreshAutofillVaultAsync();
+            }, mutation: true);
+    }
+
+    private async Task RejectFillAsync(PendingFillApprovalSummary app)
+    {
+        await RunAsync(_autofillStatus, $"Declining fill for {app.PresetLabel}…", async api =>
+        {
+            await api.RejectFillAsync(app.Id, "Declined on Windows desktop");
+            return true;
+        }, async _ =>
+        {
+            _autofillStatus.Text = $"Declined fill request for {app.PresetLabel}.";
+            await RefreshAutofillVaultAsync();
+        }, mutation: true);
     }
 
     private UIElement CompanionContent()

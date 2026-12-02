@@ -2198,4 +2198,80 @@ struct WireContractTests {
         #expect(current >= 4_096)
     }
 
+    @Test("Autofill preset, approval, and execute fill result decode from server snake_case JSON")
+    func decodesAutofillVaultWireContract() throws {
+        let presetJSON = """
+        {
+          "id": "p-1",
+          "kind": "card",
+          "alias": "work_visa",
+          "label": "Work Visa",
+          "handle": "{{card:work_visa}}",
+          "tier": 2,
+          "country_code": "US",
+          "metadata": {
+            "card_brand": "Visa",
+            "card_last4": "4242",
+            "card_exp_month": 12,
+            "card_exp_year": 2030,
+            "max_amount_cents": 10000,
+            "allowed_currencies": ["USD"],
+            "allowed_merchants": ["127.0.0.1"],
+            "require_known_psp_iframe": true,
+            "masked_summary": "Visa •••• 4242 (12/30)",
+            "available_fields": ["card_number", "card_exp", "card_cvv"],
+            "allowed_origins": []
+          },
+          "created_at": "2026-12-02T00:00:00Z",
+          "updated_at": "2026-12-02T00:00:00Z"
+        }
+        """
+        let preset = try decoder.decode(AutofillPresetViewModel.self, from: Data(presetJSON.utf8))
+        #expect(preset.handle == "{{card:work_visa}}")
+        #expect(preset.metadata.cardLast4 == "4242")
+        #expect(preset.metadata.maxAmountCents == 10_000)
+
+        let approvalJSON = """
+        {
+          "id": "app-1",
+          "nonce": "deadbeef",
+          "preset_id": "p-1",
+          "preset_alias": "work_visa",
+          "preset_kind": "card",
+          "preset_label": "Work Visa",
+          "preset_summary": "Visa •••• 4242 (12/30)",
+          "tier": 2,
+          "origin": "http://127.0.0.1:8787",
+          "visible_total": "$49.00",
+          "currency": "USD",
+          "dom_form_hash": "abcd1234",
+          "fields": [
+            {
+              "field_key": "card_number",
+              "label": "Card number",
+              "selector": "input[name='cardNumber']",
+              "required": true,
+              "masked_preview": "•••• 4242",
+              "selected_by_default": true
+            }
+          ],
+          "guardrails": [
+            {
+              "code": "spend_cap_ok",
+              "severity": "ok",
+              "message": "Visible total is within cap."
+            }
+          ],
+          "hard_blocked": false,
+          "non_submit_enforced": true,
+          "created_at": "2026-12-02T00:00:00Z",
+          "expires_at": "2026-12-02T00:01:30Z"
+        }
+        """
+        let approval = try decoder.decode(PendingFillApprovalViewModel.self, from: Data(approvalJSON.utf8))
+        #expect(approval.nonSubmitEnforced)
+        #expect(!approval.hardBlocked)
+        #expect(approval.fields.first?.fieldKey == "card_number")
+    }
+
 }

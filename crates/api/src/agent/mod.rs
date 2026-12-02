@@ -170,6 +170,7 @@ pub struct AgentRunner {
     batches: Arc<crate::batches::BatchCoordinator>,
     memory_coord: Arc<crate::agent_memory::AgentMemoryCoordinator>,
     cloud_sync: Arc<crate::cloud_sync::CloudSyncCoordinator>,
+    autofill: Arc<crate::autofill::AutofillCoordinator>,
     global_events: tokio::sync::broadcast::Sender<TaskEvent>,
     active_tasks: Arc<AtomicUsize>,
     max_concurrent_tasks: AtomicUsize,
@@ -197,6 +198,12 @@ impl AgentRunner {
             service.clone(),
             root_buf.clone(),
         ));
+        let autofill = Arc::new(crate::autofill::AutofillCoordinator::new(
+            service.clone(),
+            launcher.clone(),
+            root_buf.clone(),
+            crate::autofill::RedactionShield::new(),
+        ));
         let (global_events, _) = tokio::sync::broadcast::channel(256);
         let svc_wake = service.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -213,6 +220,7 @@ impl AgentRunner {
             batches,
             memory_coord,
             cloud_sync,
+            autofill,
             global_events,
             active_tasks: Arc::new(AtomicUsize::new(0)),
             max_concurrent_tasks: AtomicUsize::new(DEFAULT_MAX_CONCURRENT_TASKS),
@@ -226,6 +234,10 @@ impl AgentRunner {
 
     pub fn cloud_sync(&self) -> &Arc<crate::cloud_sync::CloudSyncCoordinator> {
         &self.cloud_sync
+    }
+
+    pub fn autofill(&self) -> &Arc<crate::autofill::AutofillCoordinator> {
+        &self.autofill
     }
 
     /// Captures a real-time viewport frame and manoeuvre focus reticle for the
@@ -682,14 +694,17 @@ impl AgentRunner {
             }
         }
 
-        let shared = Arc::new(TaskShared::with_metadata(
-            profile_id,
-            batch_id,
-            &spec,
-            Some(self.service.clone()),
-            Some(self.memory_coord.clone()),
-            Some(self.global_events.clone()),
-        ));
+        let shared = Arc::new(
+            TaskShared::with_metadata(
+                profile_id,
+                batch_id,
+                &spec,
+                Some(self.service.clone()),
+                Some(self.memory_coord.clone()),
+                Some(self.global_events.clone()),
+            )
+            .with_autofill(self.autofill.clone()),
+        );
         {
             let inner = shared.inner.lock().await;
             let row = shared.to_stored_row(&inner);
@@ -1506,6 +1521,7 @@ pub(crate) fn decision_stall_signature(decision: &Decision) -> Option<String> {
         | Decision::CloseTab { .. }
         | Decision::UploadFile { .. }
         | Decision::RequestHuman { .. }
+        | Decision::RequestAutofill { .. }
         | Decision::Done { .. }
         | Decision::Fail { .. } => None,
     }
@@ -1778,6 +1794,12 @@ async fn drive_to_completion_with_usage<D: Decider>(
             }
         };
 
+        // Post-Fill Redaction Shield: scrub any blind-filled secrets (PAN, CVV,
+        // personal/entity values) from page text and input echoes BEFORE the LLM sees them.
+        if let Some(ref af) = shared.autofill {
+            af.shield().scrub_snapshot(&shared.profile_id, &mut page);
+        }
+
         let page_fp = page_dom_fingerprint(&page);
         let stall_banner = stall_tracker.observe_and_diagnose(page_fp);
 
@@ -1886,6 +1908,38 @@ async fn drive_to_completion_with_usage<D: Decider>(
 
         if let Some(ref stall_msg) = stall_banner {
             step_banners.push(stall_msg.clone());
+        }
+
+        // Blind-handle discovery: show ONLY label, handle, and masked summary (never raw secrets).
+        if let Some(ref svc) = shared.service {
+            if let Ok(presets) = svc.list_autofill_presets(None).await {
+                let applicable: Vec<_> = presets
+                    .into_iter()
+                    .filter(|p| p.profile_id.is_none() || p.profile_id == Some(shared.profile_id))
+                    .take(12)
+                    .collect();
+                if !applicable.is_empty() {
+                    let mut banner = String::from(
+                        "AVAILABLE ENCRYPTED AUTOFILL PRESETS (use request_autofill with preset_alias; never invent raw secrets):\n",
+                    );
+                    for p in &applicable {
+                        let summary = p
+                            .metadata
+                            .masked_summary
+                            .as_deref()
+                            .unwrap_or(p.label.as_str());
+                        banner.push_str(&format!(
+                            "  - alias={:?} handle={} kind={} label={:?} summary={:?}\n",
+                            p.alias,
+                            p.handle,
+                            p.kind.as_str(),
+                            p.label,
+                            summary
+                        ));
+                    }
+                    step_banners.push(banner);
+                }
+            }
         }
 
         if decider.supports_step_banners() {
@@ -2025,6 +2079,138 @@ async fn drive_to_completion_with_usage<D: Decider>(
             stall_tracker.reset();
             index += 1;
             continue;
+        }
+
+        if let Decision::RequestAutofill {
+            ref preset_alias,
+            ref fields,
+            ref visible_total,
+            ref currency,
+            ..
+        } = decision
+        {
+            let gate_url = page.url.clone();
+            let req_origin = current_origin.clone().unwrap_or_else(|| gate_url.clone());
+            let (outcome, gate_reason) = if let Some(ref af) = shared.autofill {
+                match af
+                    .request_approval(crate::autofill::RequestFillApprovalBody {
+                        preset_alias: preset_alias.clone(),
+                        origin: req_origin.clone(),
+                        profile_id: Some(shared.profile_id),
+                        task_id: Some(shared.id.to_string()),
+                        form_action: None,
+                        frame_origin: None,
+                        visible_total: visible_total.clone(),
+                        currency: currency.clone(),
+                        fields: fields.clone(),
+                    })
+                    .await
+                {
+                    Ok(pending) => (
+                        format!(
+                            "requested human fill approval {} for {} on {}",
+                            pending.id, pending.preset_label, pending.origin
+                        ),
+                        format!(
+                            "Approve encrypted fill [{}] for {} ({}) on {} — Hollow fills only and never submits automatically.",
+                            pending.id, pending.preset_label, pending.preset_summary, pending.origin
+                        ),
+                    ),
+                    Err(e) => (
+                        format!("autofill request rejected: {e}"),
+                        format!("Autofill preset {preset_alias:?} could not be staged: {e}"),
+                    ),
+                }
+            } else {
+                (
+                    format!("requested human fill approval for {preset_alias:?}"),
+                    format!(
+                        "Approve encrypted fill for {preset_alias:?} on {req_origin} — Hollow fills only and never submits automatically."
+                    ),
+                )
+            };
+            shared
+                .record(StepRecord {
+                    index,
+                    action: decision.clone(),
+                    outcome,
+                    duration_ms: Some(step_started_at.elapsed().as_millis() as u64),
+                    usage: step_usage,
+                    screenshot_data_url: step_screenshot,
+                })
+                .await;
+            driver
+                .notify_task_status(
+                    &shared.id,
+                    TaskState::AwaitingHuman,
+                    index,
+                    max_steps,
+                    &gate_reason,
+                    Some(("autofill_approval", &gate_reason)),
+                )
+                .await;
+            if let Some(term) = wait_at_human_gate(
+                shared,
+                spec,
+                "autofill_approval".into(),
+                gate_reason,
+                gate_url.clone(),
+            )
+            .await
+            {
+                return term;
+            }
+            verify_on_resume_from_url = Some(gate_url);
+            stall_tracker.reset();
+            index += 1;
+            continue;
+        }
+
+        // Hard Post-Card Non-Submit Click Freeze: once a Saved Card has been filled on
+        // this origin, structurally block clicks/Enter so the agent can NEVER submit an order.
+        if matches!(decision, Decision::Click { .. } | Decision::Press { .. }) {
+            if let Some(freeze_reason) = shared
+                .autofill
+                .as_ref()
+                .and_then(|af| af.shield().post_card_freeze_reason(&shared.profile_id, &page.url))
+            {
+                let gate_url = page.url.clone();
+                shared
+                    .record(StepRecord {
+                        index,
+                        action: decision.clone(),
+                        outcome: format!("blocked by post-card non-submit freeze: {freeze_reason}"),
+                        duration_ms: Some(step_started_at.elapsed().as_millis() as u64),
+                        usage: step_usage,
+                        screenshot_data_url: step_screenshot,
+                    })
+                    .await;
+                driver
+                    .notify_task_status(
+                        &shared.id,
+                        TaskState::AwaitingHuman,
+                        index,
+                        max_steps,
+                        &freeze_reason,
+                        Some(("post_card_non_submit_boundary", &freeze_reason)),
+                    )
+                    .await;
+                if let Some(term) = wait_at_human_gate(
+                    shared,
+                    spec,
+                    "post_card_non_submit_boundary".into(),
+                    freeze_reason,
+                    gate_url.clone(),
+                )
+                .await
+                {
+                    return term;
+                }
+                verify_on_resume_from_url = Some(gate_url);
+                stall_tracker.reset();
+                index += 1;
+                continue;
+            }
         }
 
         if let Decision::UpdateWorkspace {
@@ -2441,6 +2627,9 @@ async fn execute(
         },
         Decision::RequestHuman { kind, reason } => {
             format!("paused awaiting human ({kind}): {reason}")
+        }
+        Decision::RequestAutofill { preset_alias, .. } => {
+            format!("paused awaiting autofill approval for {preset_alias:?}")
         }
         Decision::Done { .. } => "task complete".into(),
         Decision::Fail { .. } => "task abandoned".into(),

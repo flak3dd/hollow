@@ -2243,6 +2243,174 @@ struct VaultSecretInputModel: Codable, Sendable {
     var apiToken: String? = nil
 }
 
+// MARK: - Blind-Handle Encrypted Autofill Vault (Cards, Personal Presets, Entities, Documents)
+
+struct AutofillPresetMetadataModel: Codable, Hashable, Sendable {
+    var cardBrand: String? = nil
+    var cardLast4: String? = nil
+    var cardExpMonth: Int? = nil
+    var cardExpYear: Int? = nil
+    var maxAmountCents: UInt64? = nil
+    var allowedCurrencies: [String] = []
+    var allowedMerchants: [String] = []
+    var requireKnownPspIframe: Bool = false
+    var maskedSummary: String? = nil
+    var availableFields: [String] = []
+    var allowedOrigins: [String] = []
+    var docFilename: String? = nil
+    var docMime: String? = nil
+    var docType: String? = nil
+    var docBytes: Int? = nil
+    var expiresAt: String? = nil
+}
+
+struct AutofillPresetViewModel: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let kind: String
+    let alias: String
+    let label: String
+    let handle: String
+    let tier: Int
+    var profileId: String? = nil
+    var countryCode: String? = nil
+    let metadata: AutofillPresetMetadataModel
+    let createdAt: String
+    let updatedAt: String
+}
+
+struct AutofillPresetInputModel: Codable, Sendable {
+    var kind: String
+    var alias: String
+    var label: String
+    var tier: Int? = nil
+    var profileId: String? = nil
+    var countryCode: String? = nil
+    var maxAmountCents: UInt64? = nil
+    var allowedCurrencies: [String] = []
+    var allowedMerchants: [String] = []
+    var requireKnownPspIframe: Bool? = nil
+    var allowedOrigins: [String] = []
+    // Card
+    var cardNumber: String? = nil
+    var cardCvv: String? = nil
+    var cardExpMonth: Int? = nil
+    var cardExpYear: Int? = nil
+    var cardholderName: String? = nil
+    var billingPostalCode: String? = nil
+    // Personal
+    var fullName: String? = nil
+    var firstName: String? = nil
+    var lastName: String? = nil
+    var email: String? = nil
+    var phone: String? = nil
+    var addressLine1: String? = nil
+    var addressLine2: String? = nil
+    var city: String? = nil
+    var state: String? = nil
+    var postalCode: String? = nil
+    var country: String? = nil
+    var dateOfBirth: String? = nil
+    var govIdNumber: String? = nil
+    var shippingNotes: String? = nil
+    // Business / Tax Entity
+    var legalName: String? = nil
+    var tradeName: String? = nil
+    var taxId: String? = nil
+    var billingEmail: String? = nil
+    var billingPhone: String? = nil
+    var iban: String? = nil
+    var bsbAccount: String? = nil
+    // Document
+    var docFilename: String? = nil
+    var docMime: String? = nil
+    var docType: String? = nil
+    var docBase64: String? = nil
+    var expiresAt: String? = nil
+}
+
+struct ProposedFillFieldModel: Codable, Hashable, Identifiable, Sendable {
+    var id: String { fieldKey }
+    let fieldKey: String
+    let label: String
+    var selector: String? = nil
+    let required: Bool
+    var maskedPreview: String? = nil
+    let selectedByDefault: Bool
+}
+
+struct AutofillGuardrailModel: Codable, Hashable, Identifiable, Sendable {
+    var id: String { code + message }
+    let code: String
+    let severity: String
+    let message: String
+}
+
+struct PendingFillApprovalViewModel: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let nonce: String
+    let presetId: String
+    let presetAlias: String
+    let presetKind: String
+    let presetLabel: String
+    let presetSummary: String
+    let tier: Int
+    var profileId: String? = nil
+    var taskId: String? = nil
+    let origin: String
+    var formAction: String? = nil
+    var frameOrigin: String? = nil
+    var visibleTotal: String? = nil
+    var currency: String? = nil
+    let domFormHash: String
+    let fields: [ProposedFillFieldModel]
+    let guardrails: [AutofillGuardrailModel]
+    let hardBlocked: Bool
+    let nonSubmitEnforced: Bool
+    let createdAt: String
+    let expiresAt: String
+}
+
+struct ApproveFillBodyModel: Codable, Sendable {
+    let nonce: String
+    var selectedFields: [String]? = nil
+    var currentOrigin: String? = nil
+    var currentVisibleTotal: String? = nil
+    var currentDomFormHash: String? = nil
+    var approvalSource: String = "desktop"
+}
+
+struct RejectFillBodyModel: Codable, Sendable {
+    var reason: String? = nil
+    var approvalSource: String = "desktop"
+}
+
+struct AutofillReceiptViewModel: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    var taskId: String? = nil
+    var profileId: String? = nil
+    let origin: String
+    let presetId: String
+    let presetAlias: String
+    let presetKind: String
+    let presetLabel: String
+    let fieldsFilled: [String]
+    let approvalSource: String
+    var visibleTotal: String? = nil
+    let status: String
+    let submittedByHuman: Bool
+    let createdAt: String
+}
+
+struct ExecuteFillResultModel: Codable, Sendable {
+    let approvalId: String
+    let status: String
+    let fieldsFilled: [String]
+    let cdpInjectedCount: Int
+    let redactionShieldActive: Bool
+    let postCardClickFrozen: Bool
+    let receipt: AutofillReceiptViewModel
+}
+
 /// Typed `{{param.x}}` slot on a Hybrid Playbook.
 struct PlaybookParameterModel: Codable, Hashable, Sendable {
     let name: String

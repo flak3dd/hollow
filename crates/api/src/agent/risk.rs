@@ -79,7 +79,9 @@ pub fn classify_sink_risk(
     taint_active: bool,
 ) -> SinkRiskTier {
     match decision {
-        Decision::UploadFile { .. } => SinkRiskTier::HighStakesCommit,
+        Decision::UploadFile { .. } | Decision::RequestAutofill { .. } => {
+            SinkRiskTier::HighStakesCommit
+        }
         Decision::Navigate { url, .. } | Decision::NewTab { url: Some(url), .. } => {
             if taint_active {
                 let cur_host = extract_host_lower(&page.url);

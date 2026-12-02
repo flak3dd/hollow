@@ -116,4 +116,52 @@ final class HollowKitTests: XCTestCase {
         XCTAssertEqual(client.endpointURL("/profiles").absoluteString, "https://amber-falcon-92.trycloudflare.com/profiles")
         XCTAssertEqual(client.endpointURL("agent/events").absoluteString, "https://amber-falcon-92.trycloudflare.com/agent/events")
     }
+
+    func testAutofillApprovalAndReceiptDecodeCleanly() throws {
+        let json = """
+        {
+          "id": "app-99",
+          "nonce": "cafebabe",
+          "preset_id": "preset-1",
+          "preset_alias": "work_visa",
+          "preset_kind": "card",
+          "preset_label": "Work Visa",
+          "preset_summary": "Visa •••• 4242 (12/30)",
+          "tier": 2,
+          "origin": "http://127.0.0.1:8787",
+          "visible_total": "$49.00",
+          "currency": "USD",
+          "dom_form_hash": "0123456789abcdef",
+          "fields": [
+            {
+              "field_key": "card_number",
+              "label": "Card number",
+              "selector": "input[name='cardNumber']",
+              "required": true,
+              "masked_preview": "•••• 4242",
+              "selected_by_default": true
+            }
+          ],
+          "guardrails": [
+            {
+              "code": "spend_cap_ok",
+              "severity": "ok",
+              "message": "Within spend cap"
+            }
+          ],
+          "hard_blocked": false,
+          "non_submit_enforced": true,
+          "created_at": "2026-12-02T00:00:00Z",
+          "expires_at": "2026-12-02T00:01:30Z"
+        }
+        """
+        let approval = try HollowWireCoding.makeDecoder().decode(
+            HollowPendingFillApproval.self,
+            from: Data(json.utf8)
+        )
+        XCTAssertEqual(approval.presetLabel, "Work Visa")
+        XCTAssertTrue(approval.nonSubmitEnforced)
+        XCTAssertFalse(approval.hardBlocked)
+        XCTAssertEqual(approval.fields.first?.fieldKey, "card_number")
+    }
 }

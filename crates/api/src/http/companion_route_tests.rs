@@ -273,3 +273,84 @@ async fn https_tunnel_lifecycle_admits_scoped_host_autofills_pair_and_revokes_on
 
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn paired_iphone_can_manage_proxies_waf_purge_and_archives_but_cannot_delete_profiles_or_export_cookies()
+{
+    let (handle, root_token, _dir) = boot().await;
+    let addr = handle.local_addr();
+    let root_auth = format!("Bearer {root_token}");
+    let root_hdrs = [("Authorization", root_auth.as_str())];
+
+    let (st, pair_body) = post_json(
+        addr,
+        &root_hdrs,
+        "/companion/pair",
+        r#"{"device_name":"Hayden iPhone","host_name":"Studio Mac"}"#,
+    )
+    .await;
+    assert_eq!(st, 201, "pair: {pair_body}");
+    let comp_tok = serde_json::from_str::<serde_json::Value>(&pair_body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let comp_auth = format!("Bearer {comp_tok}");
+    let comp_hdrs = [("Authorization", comp_auth.as_str())];
+
+    // 1. Companion iPhone can create a profile and create a proxy in Library.
+    let (st, prof_body) = post_json(addr, &comp_hdrs, "/profiles", r#"{"name":"iOS Remote"}"#).await;
+    assert_eq!(st, 201, "create profile: {prof_body}");
+    let pid = serde_json::from_str::<serde_json::Value>(&prof_body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (st, prx_body) = post_json(
+        addr,
+        &comp_hdrs,
+        "/proxies",
+        r#"{"name":"NYC SOCKS","kind":"socks5","host":"127.0.0.1","port":1080,"socks_remote_dns":true}"#,
+    )
+    .await;
+    assert_eq!(st, 201, "create proxy: {prx_body}");
+
+    // 2. Companion iPhone can run WAF token purge on a stopped profile without exposing login cookies.
+    let (st, purge_body) = post_json(
+        addr,
+        &comp_hdrs,
+        &format!("/profiles/{pid}/cookies/purge-waf"),
+        "{}",
+    )
+    .await;
+    assert_eq!(st, 200, "purge waf: {purge_body}");
+
+    // 3. Companion iPhone is admitted to /archives/inspect (400/404 for bad path, NOT 403).
+    let (st, _) = post_json(
+        addr,
+        &comp_hdrs,
+        "/archives/inspect",
+        r#"{"path":"missing.zip"}"#,
+    )
+    .await;
+    assert_ne!(st, 403, "archives/inspect must be admitted for paired iPhone");
+
+    // 4. Companion iPhone is STILL strictly blocked (403) from deleting profiles or exporting raw cookies!
+    let client = reqwest::Client::new();
+    let del_res = client
+        .delete(format!("http://{addr}/profiles/{pid}"))
+        .header("Authorization", &comp_auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_res.status(), 403);
+
+    let export_cookies_res = client
+        .get(format!("http://{addr}/profiles/{pid}/cookies/export"))
+        .header("Authorization", &comp_auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(export_cookies_res.status(), 403);
+
+    handle.shutdown().await;
+}

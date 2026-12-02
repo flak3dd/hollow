@@ -1357,6 +1357,144 @@ impl Service {
             .map_err(ApiError::from)
     }
 
+    // ---- encrypted autofill presets (cards, personal, entity, document) & receipts ----
+
+    pub async fn list_autofill_presets(
+        &self,
+        kind: Option<hollow_store::AutofillPresetKind>,
+    ) -> Result<Vec<crate::autofill::AutofillPresetView>, ApiError> {
+        let conn = self.conn.lock().await;
+        let rows = hollow_store::AutofillStore::new(&conn, &self.secrets)
+            .list()
+            .map_err(ApiError::from)?;
+        Ok(rows
+            .into_iter()
+            .filter(|r| kind.is_none_or(|k| r.kind == k))
+            .map(crate::autofill::AutofillPresetView::from)
+            .collect())
+    }
+
+    pub async fn get_autofill_preset(
+        &self,
+        id: &str,
+    ) -> Result<crate::autofill::AutofillPresetView, ApiError> {
+        let conn = self.conn.lock().await;
+        let rec = hollow_store::AutofillStore::new(&conn, &self.secrets)
+            .get_by_id(id)
+            .map_err(ApiError::from)?;
+        Ok(crate::autofill::AutofillPresetView::from(rec))
+    }
+
+    pub async fn get_autofill_preset_by_alias(
+        &self,
+        alias: &str,
+    ) -> Result<hollow_store::AutofillPresetRecord, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::AutofillStore::new(&conn, &self.secrets)
+            .get_by_alias(alias)
+            .map_err(ApiError::from)
+    }
+
+    pub(crate) async fn open_autofill_payload(
+        &self,
+        id: &str,
+    ) -> Result<hollow_store::SealedAutofillPayload, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::AutofillStore::new(&conn, &self.secrets)
+            .open_payload(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn create_autofill_preset(
+        &self,
+        input: crate::autofill::AutofillPresetInput,
+    ) -> Result<crate::autofill::AutofillPresetView, ApiError> {
+        if let Some(pid) = input.profile_id {
+            let _ = self.get_profile(&pid).await?;
+        }
+        let (kind, tier, meta, payload) = crate::autofill::build_sealed_preset(&input, None)?;
+        let conn = self.conn.lock().await;
+        let store = hollow_store::AutofillStore::new(&conn, &self.secrets);
+        if store.get_by_alias(&input.alias).is_ok() {
+            return Err(ApiError::Conflict {
+                message: format!(
+                    "autofill preset with alias {:?} already exists",
+                    input.alias
+                ),
+                detail: None,
+            });
+        }
+        let rec = store
+            .create(
+                kind,
+                &input.alias,
+                &input.label,
+                tier,
+                input.profile_id,
+                input.country_code,
+                &meta,
+                &payload,
+            )
+            .map_err(ApiError::from)?;
+        Ok(crate::autofill::AutofillPresetView::from(rec))
+    }
+
+    pub async fn update_autofill_preset(
+        &self,
+        id: &str,
+        input: crate::autofill::AutofillPresetInput,
+    ) -> Result<crate::autofill::AutofillPresetView, ApiError> {
+        if let Some(pid) = input.profile_id {
+            let _ = self.get_profile(&pid).await?;
+        }
+        let conn = self.conn.lock().await;
+        let store = hollow_store::AutofillStore::new(&conn, &self.secrets);
+        let prev_rec = store.get_by_id(id).map_err(ApiError::from)?;
+        let prev_payload = store.open_payload(id).map_err(ApiError::from)?;
+        let (_, tier, meta, payload) =
+            crate::autofill::build_sealed_preset(&input, Some((&prev_rec, &prev_payload)))?;
+        let rec = store
+            .update(
+                id,
+                &input.alias,
+                &input.label,
+                tier,
+                input.profile_id,
+                input.country_code,
+                &meta,
+                Some(&payload),
+            )
+            .map_err(ApiError::from)?;
+        Ok(crate::autofill::AutofillPresetView::from(rec))
+    }
+
+    pub async fn delete_autofill_preset(&self, id: &str) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::AutofillStore::new(&conn, &self.secrets)
+            .delete(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn record_autofill_receipt(
+        &self,
+        receipt: &hollow_store::AutofillReceiptRecord,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::AutofillStore::new(&conn, &self.secrets)
+            .record_receipt(receipt)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_autofill_receipts(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<hollow_store::AutofillReceiptRecord>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::AutofillStore::new(&conn, &self.secrets)
+            .list_receipts(limit)
+            .map_err(ApiError::from)
+    }
+
     // ---- scoped automation tokens (Pillar 7) ----
 
     pub async fn mint_scoped_token(

@@ -74,6 +74,7 @@ Reply with exactly ONE action as JSON and nothing else:\n\
 {\"action\":\"wait\",\"kind\":\"network_idle\",\"timeout_ms\":3000,\"thought\":\"why\"}\n\
 {\"action\":\"update_workspace\",\"milestones\":[{\"label\":\"Compare flights\",\"done\":true}],\"entities\":[{\"key\":\"price\",\"value\":\"$420\",\"raw_quote\":\"Total $420\"}],\"thought\":\"why\"}\n\
 {\"action\":\"extract\",\"expression\":\"document.title\",\"thought\":\"why\"}\n\
+{\"action\":\"request_autofill\",\"preset_alias\":\"alias\",\"fields\":[{\"field_key\":\"email\",\"label\":\"Email\",\"selector\":\"input[name='email']\",\"required\":true}],\"visible_total\":\"$49.00\",\"currency\":\"USD\",\"thought\":\"ask human to approve encrypted fill\"}\n\
 {\"action\":\"request_human\",\"kind\":\"two_factor\",\"reason\":\"2FA or human verification required\"}\n\
 {\"action\":\"done\",\"result\":\"the final answer to the task\"}\n\
 {\"action\":\"fail\",\"reason\":\"why the task cannot be done\"}\n",
@@ -130,6 +131,7 @@ Reply with exactly ONE action as JSON and nothing else:\n\
 - When filling multiple non-password form inputs for the user to review, prefer `stage_fills` so translucent ghost-diffs appear (`Tab` applies, `⌘Z` undoes).\n\
 - When tracking multi-step comparisons or extracted facts, use `update_workspace` and include an exact `raw_quote` from the current page text.\n\
 - When AVAILABLE VAULT HANDLES are listed for the current origin, pass the literal handle string (e.g. `{{secret:github.password}}` or `{{secret:github.totp}}`) as the `value` of `fill`. Never invent or guess credentials.\n\
+- When AVAILABLE ENCRYPTED AUTOFILL PRESETS are listed (saved cards, personal detail presets, business entities, or blind documents), NEVER invent or ask for raw PANs, CVVs, addresses, or tax IDs. Emit `request_autofill` with the preset alias and target CSS selectors so the user can approve each fill. After a saved card is filled, NEVER click Pay/Submit — Hollow freezes submission so the user places the order themselves.\n\
 - Never attempt to solve or bypass a CAPTCHA or human-verification challenge; emit `request_human` immediately so the operator can handle it directly.\n\
 - `extract` runs one JavaScript expression in an isolated context and shows you its value in the next step's history.\n\
 - Choose `done` as soon as the task is complete, with a concise result answering the task. Choose `fail` only when it genuinely cannot be done.\n\

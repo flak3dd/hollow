@@ -1,0 +1,1924 @@
+//! Blind-Handle Encrypted Autofill Engine:
+//! - Saved Cards (`{{card:<alias>}}`), Personal Detail Presets (`{{preset:<alias>}}`),
+//!   Business/Tax Entity Packs (`{{entity:<alias>}}`), and Blind Document Presets (`{{doc:<alias>}}`)
+//! - Per-fill human approval queue with single-use 90-second `(origin, dom_form_hash)` nonces
+//!   for desktop AND remote iPhone Face ID approval over HTTPS Tunnel
+//! - Card spend-cap, currency, merchant, PCI PSP iframe, and geo-country coherence guardrails
+//! - Post-Fill Redaction Shield (scrubs blind-filled secrets from subsequent DOM/LLM snapshots)
+//! - Hard Post-Card Non-Submit Click Freeze (agent can NEVER submit an order after filling a card)
+//! - Immutable metadata-only Fill Audit Receipts
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hollow_cdp::PageSnapshot;
+use hollow_core::ProfileId;
+use hollow_store::{
+    now_rfc3339, sha256_hex, AutofillPresetKind, AutofillPresetMetadata, AutofillPresetRecord,
+    AutofillReceiptRecord, SealedAutofillPayload,
+};
+use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
+use uuid::Uuid;
+
+use crate::launch::Launcher;
+use crate::service::{ApiError, Service};
+
+const APPROVAL_TTL: Duration = Duration::from_secs(90);
+const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Recognized PCI-DSS hosted payment iframe hosts (+ loopback for local practice sandbox).
+const KNOWN_PCI_PSP_HOSTS: &[&str] = &[
+    "js.stripe.com",
+    "checkout.stripe.com",
+    "elements.stripe.com",
+    "checkoutshopper-live.adyen.com",
+    "checkoutshopper-test.adyen.com",
+    "assets.braintreegateway.com",
+    "pci-connect.squareup.com",
+    "web.squarecdn.com",
+    "checkout.pci.shopifyinc.com",
+    "pay.shopify.com",
+    "www.paypal.com",
+    "www.sandbox.paypal.com",
+    "127.0.0.1",
+    "localhost",
+];
+
+// ---------------------------------------------------------------------------
+// Wire DTOs
+// ---------------------------------------------------------------------------
+
+/// Write-only creation / update input for an encrypted autofill preset.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AutofillPresetInput {
+    pub kind: String,
+    pub alias: String,
+    pub label: String,
+    #[serde(default)]
+    pub tier: Option<u8>,
+    #[serde(default)]
+    pub profile_id: Option<ProfileId>,
+    #[serde(default)]
+    pub country_code: Option<String>,
+    // Policy & guardrails
+    #[serde(default)]
+    pub max_amount_cents: Option<u64>,
+    #[serde(default)]
+    pub allowed_currencies: Vec<String>,
+    #[serde(default)]
+    pub allowed_merchants: Vec<String>,
+    #[serde(default)]
+    pub require_known_psp_iframe: Option<bool>,
+    #[serde(default)]
+    pub allowed_origins: Vec<String>,
+    // Card fields (write-only)
+    #[serde(default)]
+    pub card_number: Option<String>,
+    #[serde(default)]
+    pub card_cvv: Option<String>,
+    #[serde(default)]
+    pub card_exp_month: Option<u8>,
+    #[serde(default)]
+    pub card_exp_year: Option<u16>,
+    #[serde(default)]
+    pub cardholder_name: Option<String>,
+    #[serde(default)]
+    pub billing_postal_code: Option<String>,
+    // Personal fields (write-only)
+    #[serde(default)]
+    pub full_name: Option<String>,
+    #[serde(default)]
+    pub first_name: Option<String>,
+    #[serde(default)]
+    pub last_name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub address_line1: Option<String>,
+    #[serde(default)]
+    pub address_line2: Option<String>,
+    #[serde(default)]
+    pub city: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub postal_code: Option<String>,
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub date_of_birth: Option<String>,
+    #[serde(default)]
+    pub gov_id_number: Option<String>,
+    #[serde(default)]
+    pub shipping_notes: Option<String>,
+    // Business/Tax entity fields (write-only)
+    #[serde(default)]
+    pub legal_name: Option<String>,
+    #[serde(default)]
+    pub trade_name: Option<String>,
+    #[serde(default)]
+    pub tax_id: Option<String>,
+    #[serde(default)]
+    pub billing_email: Option<String>,
+    #[serde(default)]
+    pub billing_phone: Option<String>,
+    #[serde(default)]
+    pub iban: Option<String>,
+    #[serde(default)]
+    pub bsb_account: Option<String>,
+    // Document fields (write-only)
+    #[serde(default)]
+    pub doc_filename: Option<String>,
+    #[serde(default)]
+    pub doc_mime: Option<String>,
+    #[serde(default)]
+    pub doc_type: Option<String>,
+    #[serde(default)]
+    pub doc_base64: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+/// Public blind summary returned to desktop, iOS, and LLM prompts.
+/// Never contains raw card numbers, CVVs, addresses, tax IDs, or document bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutofillPresetView {
+    pub id: String,
+    pub kind: AutofillPresetKind,
+    pub alias: String,
+    pub label: String,
+    pub handle: String,
+    pub tier: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<ProfileId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country_code: Option<String>,
+    pub metadata: AutofillPresetMetadata,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<AutofillPresetRecord> for AutofillPresetView {
+    fn from(r: AutofillPresetRecord) -> Self {
+        let prefix = match r.kind {
+            AutofillPresetKind::Card => "card",
+            AutofillPresetKind::Personal => "preset",
+            AutofillPresetKind::Entity => "entity",
+            AutofillPresetKind::Document => "doc",
+        };
+        let handle = format!("{{{{{prefix}:{}}}}}", r.alias);
+        Self {
+            id: r.id,
+            kind: r.kind,
+            alias: r.alias,
+            label: r.label,
+            handle,
+            tier: r.tier,
+            profile_id: r.profile_id,
+            country_code: r.country_code,
+            metadata: r.metadata,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
+    }
+}
+
+/// One target field proposed for blind injection inside a fill approval request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ProposedFillField {
+    /// Logical preset key (e.g. `card_number`, `email`, `address_line1`, `document`).
+    pub field_key: String,
+    /// Human-readable label shown in the approval sheet.
+    #[serde(default)]
+    pub label: String,
+    /// Optional DOM ref (`e7`) or CSS selector (`input[name='email']`) for live CDP fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    /// Whether the form marks this input as required (drives minimum-necessary default projection).
+    #[serde(default = "default_true")]
+    pub required: bool,
+    /// Masked preview shown to the operator (e.g. `•••• 4242`, `a***@example.com`). Never raw PII.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masked_preview: Option<String>,
+    /// Default checkbox state in the approval prompt.
+    #[serde(default = "default_true")]
+    pub selected_by_default: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutofillGuardrail {
+    pub code: String,
+    /// `"ok"`, `"warning"`, or `"block"`.
+    pub severity: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RequestFillApprovalBody {
+    pub preset_alias: String,
+    pub origin: String,
+    #[serde(default)]
+    pub profile_id: Option<ProfileId>,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub form_action: Option<String>,
+    #[serde(default)]
+    pub frame_origin: Option<String>,
+    #[serde(default)]
+    pub visible_total: Option<String>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<ProposedFillField>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingFillApprovalView {
+    pub id: String,
+    pub nonce: String,
+    pub preset_id: String,
+    pub preset_alias: String,
+    pub preset_kind: AutofillPresetKind,
+    pub preset_label: String,
+    pub preset_summary: String,
+    pub tier: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<ProfileId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_total: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    pub dom_form_hash: String,
+    pub fields: Vec<ProposedFillField>,
+    pub guardrails: Vec<AutofillGuardrail>,
+    pub hard_blocked: bool,
+    pub non_submit_enforced: bool,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ApproveFillBody {
+    pub nonce: String,
+    /// Optional subset of `field_key`s checked by the user in the approval modal.
+    #[serde(default)]
+    pub selected_fields: Option<Vec<String>>,
+    /// `"macos_desktop"`, `"windows_desktop"`, `"ios_face_id"`, `"web_panel"`, or `"api"`.
+    #[serde(default = "default_approval_source")]
+    pub approval_source: String,
+    /// Optional current origin/total for explicit drift verification before injecting.
+    #[serde(default)]
+    pub current_origin: Option<String>,
+    #[serde(default)]
+    pub current_visible_total: Option<String>,
+    #[serde(default)]
+    pub current_dom_form_hash: Option<String>,
+}
+
+fn default_approval_source() -> String {
+    "desktop".into()
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RejectFillBody {
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default = "default_approval_source")]
+    pub approval_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecuteFillResult {
+    pub approval_id: String,
+    pub status: String,
+    pub fields_filled: Vec<String>,
+    pub cdp_injected_count: usize,
+    pub redaction_shield_active: bool,
+    pub post_card_click_frozen: bool,
+    pub receipt: AutofillReceiptRecord,
+}
+
+// ---------------------------------------------------------------------------
+// Input Normalization, Sealing & Blind Masking
+// ---------------------------------------------------------------------------
+
+pub fn build_sealed_preset(
+    input: &AutofillPresetInput,
+    existing: Option<(&AutofillPresetRecord, &SealedAutofillPayload)>,
+) -> Result<(AutofillPresetKind, u8, AutofillPresetMetadata, SealedAutofillPayload), ApiError> {
+    let kind = if let Some((rec, _)) = existing {
+        rec.kind
+    } else {
+        AutofillPresetKind::from_str_strict(&input.kind)
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?
+    };
+    let tier = input
+        .tier
+        .unwrap_or_else(|| kind.default_tier())
+        .min(2);
+
+    let allowed_origins = input
+        .allowed_origins
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+
+    match kind {
+        AutofillPresetKind::Card => {
+            let prev = match existing {
+                Some((_, SealedAutofillPayload::Card { number, cvv, exp_month, exp_year, cardholder_name, billing_postal_code })) => {
+                    Some((number, cvv, *exp_month, *exp_year, cardholder_name, billing_postal_code))
+                }
+                _ => None,
+            };
+            let raw_num = input
+                .card_number
+                .as_deref()
+                .map(digits_only)
+                .filter(|d| !d.is_empty())
+                .or_else(|| prev.map(|p| p.0.clone()))
+                .ok_or_else(|| ApiError::BadRequest("card_number is required".into()))?;
+            if !(12..=19).contains(&raw_num.len()) {
+                return Err(ApiError::BadRequest(
+                    "card_number must contain 12 to 19 digits".into(),
+                ));
+            }
+            if !luhn_valid(&raw_num) {
+                return Err(ApiError::BadRequest(
+                    "card_number failed Luhn check digit validation".into(),
+                ));
+            }
+            let exp_month = input
+                .card_exp_month
+                .or_else(|| prev.map(|p| p.2))
+                .ok_or_else(|| ApiError::BadRequest("card_exp_month is required".into()))?;
+            if !(1..=12).contains(&exp_month) {
+                return Err(ApiError::BadRequest("card_exp_month must be 1..=12".into()));
+            }
+            let exp_year = input
+                .card_exp_year
+                .or_else(|| prev.map(|p| p.3))
+                .ok_or_else(|| ApiError::BadRequest("card_exp_year is required".into()))?;
+            if !(2024..=2099).contains(&exp_year) {
+                return Err(ApiError::BadRequest(
+                    "card_exp_year must be a 4-digit year (2024..=2099)".into(),
+                ));
+            }
+            let cardholder_name = clean_opt(input.cardholder_name.as_deref())
+                .or_else(|| prev.map(|p| p.4.clone()))
+                .ok_or_else(|| ApiError::BadRequest("cardholder_name is required".into()))?;
+            let cvv = input
+                .card_cvv
+                .as_deref()
+                .map(digits_only)
+                .filter(|d| !d.is_empty())
+                .or_else(|| prev.and_then(|p| p.1.clone()));
+            if let Some(ref c) = cvv {
+                if !(3..=4).contains(&c.len()) {
+                    return Err(ApiError::BadRequest("card_cvv must be 3 or 4 digits".into()));
+                }
+            }
+            let billing_postal_code = clean_opt(input.billing_postal_code.as_deref())
+                .or_else(|| prev.and_then(|p| p.5.clone()));
+
+            let brand = detect_card_brand(&raw_num).to_string();
+            let last4 = raw_num[raw_num.len() - 4..].to_string();
+            let mut available = vec![
+                "card_number".to_string(),
+                "card_exp_month".to_string(),
+                "card_exp_year".to_string(),
+                "cardholder_name".to_string(),
+            ];
+            if cvv.is_some() {
+                available.push("card_cvv".to_string());
+            }
+            if billing_postal_code.is_some() {
+                available.push("billing_postal_code".to_string());
+            }
+
+            let meta = AutofillPresetMetadata {
+                card_brand: Some(brand.clone()),
+                last4: Some(last4.clone()),
+                exp_month: Some(exp_month),
+                exp_year: Some(exp_year),
+                max_amount_cents: input.max_amount_cents,
+                allowed_currencies: input
+                    .allowed_currencies
+                    .iter()
+                    .map(|c| c.trim().to_ascii_uppercase())
+                    .filter(|c| !c.is_empty())
+                    .collect(),
+                allowed_merchants: input
+                    .allowed_merchants
+                    .iter()
+                    .map(|m| m.trim().to_ascii_lowercase())
+                    .filter(|m| !m.is_empty())
+                    .collect(),
+                require_known_psp_iframe: input.require_known_psp_iframe.unwrap_or(true),
+                allowed_origins,
+                masked_summary: Some(format!("{brand} •••• {last4} ({exp_month:02}/{exp_year})")),
+                available_fields: available,
+                ..Default::default()
+            };
+            let payload = SealedAutofillPayload::Card {
+                number: raw_num,
+                cvv,
+                exp_month,
+                exp_year,
+                cardholder_name,
+                billing_postal_code,
+            };
+            // Cards are always Tier 2 (financial).
+            Ok((kind, 2, meta, payload))
+        }
+        AutofillPresetKind::Personal => {
+            let full_name = clean_opt(input.full_name.as_deref()).or_else(|| {
+                match (
+                    clean_opt(input.first_name.as_deref()),
+                    clean_opt(input.last_name.as_deref()),
+                ) {
+                    (Some(f), Some(l)) => Some(format!("{f} {l}")),
+                    (Some(f), None) => Some(f),
+                    (None, Some(l)) => Some(l),
+                    (None, None) => None,
+                }
+            });
+            let first_name = clean_opt(input.first_name.as_deref()).or_else(|| {
+                full_name
+                    .as_deref()
+                    .and_then(|n| n.split_whitespace().next())
+                    .map(str::to_string)
+            });
+            let last_name = clean_opt(input.last_name.as_deref()).or_else(|| {
+                full_name
+                    .as_deref()
+                    .and_then(|n| n.split_whitespace().skip(1).last())
+                    .map(str::to_string)
+            });
+            let email = clean_opt(input.email.as_deref());
+            let phone = clean_opt(input.phone.as_deref());
+            let address_line1 = clean_opt(input.address_line1.as_deref());
+            let address_line2 = clean_opt(input.address_line2.as_deref());
+            let city = clean_opt(input.city.as_deref());
+            let state = clean_opt(input.state.as_deref());
+            let postal_code = clean_opt(input.postal_code.as_deref());
+            let country = clean_opt(input.country.as_deref());
+            let date_of_birth = clean_opt(input.date_of_birth.as_deref());
+            let gov_id_number = clean_opt(input.gov_id_number.as_deref());
+            let shipping_notes = clean_opt(input.shipping_notes.as_deref());
+
+            let mut available = Vec::new();
+            for (k, present) in [
+                ("full_name", full_name.is_some()),
+                ("first_name", first_name.is_some()),
+                ("last_name", last_name.is_some()),
+                ("email", email.is_some()),
+                ("phone", phone.is_some()),
+                ("address_line1", address_line1.is_some()),
+                ("address_line2", address_line2.is_some()),
+                ("city", city.is_some()),
+                ("state", state.is_some()),
+                ("postal_code", postal_code.is_some()),
+                ("country", country.is_some()),
+                ("date_of_birth", date_of_birth.is_some()),
+                ("gov_id_number", gov_id_number.is_some()),
+                ("shipping_notes", shipping_notes.is_some()),
+            ] {
+                if present {
+                    available.push(k.to_string());
+                }
+            }
+            if available.is_empty() {
+                return Err(ApiError::BadRequest(
+                    "personal preset must provide at least one field".into(),
+                ));
+            }
+            let summary_parts: Vec<String> = [
+                full_name.as_deref().map(mask_name),
+                email.as_deref().map(mask_email),
+                city.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let has_gov_id = gov_id_number.is_some() || date_of_birth.is_some();
+            let effective_tier = if has_gov_id { tier.max(2) } else { tier };
+
+            let meta = AutofillPresetMetadata {
+                allowed_origins,
+                masked_summary: Some(if summary_parts.is_empty() {
+                    format!("{} fields", available.len())
+                } else {
+                    summary_parts.join(" · ")
+                }),
+                available_fields: available,
+                has_gov_id,
+                ..Default::default()
+            };
+            let payload = SealedAutofillPayload::Personal {
+                full_name,
+                first_name,
+                last_name,
+                email,
+                phone,
+                address_line1,
+                address_line2,
+                city,
+                state,
+                postal_code,
+                country,
+                date_of_birth,
+                gov_id_number,
+                shipping_notes,
+            };
+            Ok((kind, effective_tier, meta, payload))
+        }
+        AutofillPresetKind::Entity => {
+            let legal_name = clean_opt(input.legal_name.as_deref())
+                .ok_or_else(|| ApiError::BadRequest("legal_name is required for entity preset".into()))?;
+            let trade_name = clean_opt(input.trade_name.as_deref());
+            let tax_id = clean_opt(input.tax_id.as_deref());
+            let billing_email = clean_opt(input.billing_email.as_deref()).or_else(|| clean_opt(input.email.as_deref()));
+            let billing_phone = clean_opt(input.billing_phone.as_deref()).or_else(|| clean_opt(input.phone.as_deref()));
+            let address_line1 = clean_opt(input.address_line1.as_deref());
+            let address_line2 = clean_opt(input.address_line2.as_deref());
+            let city = clean_opt(input.city.as_deref());
+            let state = clean_opt(input.state.as_deref());
+            let postal_code = clean_opt(input.postal_code.as_deref());
+            let country = clean_opt(input.country.as_deref());
+            let iban = clean_opt(input.iban.as_deref());
+            let bsb_account = clean_opt(input.bsb_account.as_deref());
+
+            let mut available = vec!["legal_name".to_string()];
+            for (k, present) in [
+                ("trade_name", trade_name.is_some()),
+                ("tax_id", tax_id.is_some()),
+                ("billing_email", billing_email.is_some()),
+                ("billing_phone", billing_phone.is_some()),
+                ("address_line1", address_line1.is_some()),
+                ("address_line2", address_line2.is_some()),
+                ("city", city.is_some()),
+                ("state", state.is_some()),
+                ("postal_code", postal_code.is_some()),
+                ("country", country.is_some()),
+                ("iban", iban.is_some()),
+                ("bsb_account", bsb_account.is_some()),
+            ] {
+                if present {
+                    available.push(k.to_string());
+                }
+            }
+            let last4 = iban
+                .as_deref()
+                .or(tax_id.as_deref())
+                .map(mask_last4);
+            let effective_tier = if iban.is_some() || tax_id.is_some() {
+                2
+            } else {
+                tier
+            };
+            let meta = AutofillPresetMetadata {
+                last4: last4.clone(),
+                allowed_origins,
+                masked_summary: Some(match last4 {
+                    Some(ref l4) => format!("{legal_name} · •••• {l4}"),
+                    None => legal_name.clone(),
+                }),
+                available_fields: available,
+                ..Default::default()
+            };
+            let payload = SealedAutofillPayload::Entity {
+                legal_name,
+                trade_name,
+                tax_id,
+                billing_email,
+                billing_phone,
+                address_line1,
+                address_line2,
+                city,
+                state,
+                postal_code,
+                country,
+                iban,
+                bsb_account,
+            };
+            Ok((kind, effective_tier, meta, payload))
+        }
+        AutofillPresetKind::Document => {
+            let filename = clean_opt(input.doc_filename.as_deref())
+                .ok_or_else(|| ApiError::BadRequest("doc_filename is required".into()))?;
+            if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+                return Err(ApiError::BadRequest(
+                    "doc_filename must be a plain filename without path separators".into(),
+                ));
+            }
+            let mime_type = clean_opt(input.doc_mime.as_deref())
+                .unwrap_or_else(|| "application/pdf".into());
+            let doc_type = clean_opt(input.doc_type.as_deref())
+                .unwrap_or_else(|| "document".into());
+            let content_base64 = clean_opt(input.doc_base64.as_deref())
+                .ok_or_else(|| ApiError::BadRequest("doc_base64 is required".into()))?;
+            let decoded = decode_standard_base64(&content_base64)
+                .map_err(|e| ApiError::BadRequest(format!("invalid doc_base64: {e}")))?;
+            if decoded.is_empty() || decoded.len() > MAX_DOCUMENT_BYTES {
+                return Err(ApiError::BadRequest(format!(
+                    "document size must be 1..={MAX_DOCUMENT_BYTES} bytes"
+                )));
+            }
+            let meta = AutofillPresetMetadata {
+                allowed_origins,
+                masked_summary: Some(format!("{filename} ({doc_type}, {} KB)", decoded.len().div_ceil(1024))),
+                available_fields: vec!["document".into()],
+                doc_filename: Some(filename.clone()),
+                doc_mime: Some(mime_type.clone()),
+                doc_type: Some(doc_type.clone()),
+                doc_bytes: Some(decoded.len()),
+                expires_at: clean_opt(input.expires_at.as_deref()),
+                ..Default::default()
+            };
+            let payload = SealedAutofillPayload::Document {
+                filename,
+                mime_type,
+                doc_type,
+                content_base64,
+            };
+            Ok((kind, 2, meta, payload))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Post-Fill Redaction Shield & Hard Post-Card Non-Submit Click Freeze
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct ShieldEntry {
+    raw_secret: String,
+    opaque_token: String,
+}
+
+#[derive(Debug, Default)]
+struct ProfileShieldState {
+    entries: Vec<ShieldEntry>,
+    /// Origins on which a Card / Tier-2 financial preset was injected.
+    /// While frozen, the agent is hard-blocked from clicking Pay / Submit.
+    frozen_card_origins: HashMap<String, String>,
+}
+
+/// Shared post-fill redaction & non-submit click freeze state across the runner.
+#[derive(Clone, Default)]
+pub struct RedactionShield {
+    by_profile: Arc<Mutex<HashMap<ProfileId, ProfileShieldState>>>,
+}
+
+impl RedactionShield {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers blind-filled secret values for scrubbing from subsequent DOM/LLM
+    /// observations, and activates the hard post-card non-submit freeze for card fills.
+    pub fn record_fill(
+        &self,
+        profile_id: Option<ProfileId>,
+        origin: &str,
+        preset_alias: &str,
+        kind: AutofillPresetKind,
+        filled_values: &[(String, String)],
+    ) {
+        let Some(pid) = profile_id else { return };
+        let mut guard = self.by_profile.lock().unwrap_or_else(|e| e.into_inner());
+        let state = guard.entry(pid).or_default();
+        let prefix = match kind {
+            AutofillPresetKind::Card => "card",
+            AutofillPresetKind::Personal => "preset",
+            AutofillPresetKind::Entity => "entity",
+            AutofillPresetKind::Document => "doc",
+        };
+        for (field_key, raw) in filled_values {
+            let trimmed = raw.trim();
+            // Skip tiny tokens (e.g. "12" month) that would over-redact benign UI text.
+            if trimmed.len() < 4 {
+                continue;
+            }
+            let opaque = format!("[REDACTED:{{{{{prefix}:{preset_alias}.{field_key}}}}}]");
+            state.entries.push(ShieldEntry {
+                raw_secret: trimmed.to_string(),
+                opaque_token: opaque.clone(),
+            });
+            // Also redact spaced/grouped PAN representations (e.g. "4242 4242 4242 4242").
+            if field_key == "card_number" && trimmed.len() >= 12 {
+                let grouped = trimmed
+                    .as_bytes()
+                    .chunks(4)
+                    .map(|c| std::str::from_utf8(c).unwrap_or(""))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                state.entries.push(ShieldEntry {
+                    raw_secret: grouped,
+                    opaque_token: opaque.clone(),
+                });
+                let dashed = trimmed
+                    .as_bytes()
+                    .chunks(4)
+                    .map(|c| std::str::from_utf8(c).unwrap_or(""))
+                    .collect::<Vec<_>>()
+                    .join("-");
+                state.entries.push(ShieldEntry {
+                    raw_secret: dashed,
+                    opaque_token: opaque,
+                });
+            }
+        }
+        if kind == AutofillPresetKind::Card {
+            let host = extract_origin_host(origin).unwrap_or_else(|| origin.to_ascii_lowercase());
+            state.frozen_card_origins.insert(
+                host,
+                format!(
+                    "Saved card {{{{card:{preset_alias}}}}} was filled on {origin}. Hollow never submits orders automatically — please review the checkout and click Pay yourself."
+                ),
+            );
+        }
+    }
+
+    /// Scrubs any blind-filled secret values from text before it enters an LLM prompt or log.
+    pub fn scrub_text(&self, profile_id: &ProfileId, input: &str) -> String {
+        let entries = {
+            let guard = self.by_profile.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(state) = guard.get(profile_id) else {
+                return input.to_string();
+            };
+            state.entries.clone()
+        };
+        let mut out = input.to_string();
+        for e in &entries {
+            if out.contains(&e.raw_secret) {
+                out = out.replace(&e.raw_secret, &e.opaque_token);
+            }
+        }
+        out
+    }
+
+    /// Scrubs a live [`PageSnapshot`] in place so subsequent agent turns never see
+    /// plaintext card PANs, CVVs, or blind-filled personal details.
+    pub fn scrub_snapshot(&self, profile_id: &ProfileId, snap: &mut PageSnapshot) {
+        let has_entries = {
+            let guard = self.by_profile.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .get(profile_id)
+                .is_some_and(|s| !s.entries.is_empty())
+        };
+        if !has_entries {
+            return;
+        }
+        snap.text = self.scrub_text(profile_id, &snap.text);
+        for el in &mut snap.elements {
+            if let Some(ref val) = el.value {
+                let scrubbed = self.scrub_text(profile_id, val);
+                el.value = Some(scrubbed);
+            }
+            if !el.name.is_empty() {
+                el.name = self.scrub_text(profile_id, &el.name);
+            }
+        }
+    }
+
+    /// Returns `Some(reason)` when a Saved Card has been filled on the active origin,
+    /// enforcing a hard non-submit click freeze until the human completes checkout.
+    pub fn post_card_freeze_reason(&self, profile_id: &ProfileId, current_url: &str) -> Option<String> {
+        let host = extract_origin_host(current_url)?;
+        let guard = self.by_profile.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(profile_id)
+            .and_then(|s| s.frozen_card_origins.get(&host))
+            .cloned()
+    }
+
+    pub fn clear_profile(&self, profile_id: &ProfileId) {
+        let mut guard = self.by_profile.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(profile_id);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pending Fill Approval Coordinator
+// ---------------------------------------------------------------------------
+
+struct PendingApprovalEntry {
+    view: PendingFillApprovalView,
+    created_instant: Instant,
+    consumed: bool,
+}
+
+pub struct AutofillCoordinator {
+    service: Arc<Service>,
+    launcher: Arc<Launcher>,
+    data_root: PathBuf,
+    shield: RedactionShield,
+    pending: Mutex<HashMap<String, PendingApprovalEntry>>,
+}
+
+impl AutofillCoordinator {
+    pub fn new(
+        service: Arc<Service>,
+        launcher: Arc<Launcher>,
+        data_root: PathBuf,
+        shield: RedactionShield,
+    ) -> Self {
+        Self {
+            service,
+            launcher,
+            data_root,
+            shield,
+            pending: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn shield(&self) -> &RedactionShield {
+        &self.shield
+    }
+
+    /// Lists all active (unconsumed, unexpired) fill approval requests.
+    pub fn list_pending(&self) -> Vec<PendingFillApprovalView> {
+        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, e| !e.consumed && e.created_instant.elapsed() <= APPROVAL_TTL);
+        let mut out: Vec<_> = guard.values().map(|e| e.view.clone()).collect();
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        out
+    }
+
+    /// Creates a new pending fill approval request with deterministic `(origin, dom_form_hash)`
+    /// binding, policy guardrail checks, and a 90-second single-use approval nonce.
+    pub async fn request_approval(
+        &self,
+        req: RequestFillApprovalBody,
+    ) -> Result<PendingFillApprovalView, ApiError> {
+        let origin = req.origin.trim().to_string();
+        if origin.is_empty() {
+            return Err(ApiError::BadRequest("origin must not be empty".into()));
+        }
+        let preset = self
+            .service
+            .get_autofill_preset_by_alias(&req.preset_alias)
+            .await?;
+
+        // Build field list with minimum-necessary defaults (Tier 1 defaults to required fields).
+        let fields = build_proposed_fields(&preset, req.fields);
+        if fields.is_empty() {
+            return Err(ApiError::BadRequest(
+                "preset has no applicable fields to fill".into(),
+            ));
+        }
+
+        // Evaluate profile lock, geo-country coherence, spend cap, currency, merchant, and PSP iframe.
+        let mut guardrails = Vec::new();
+        let mut hard_blocked = false;
+
+        if let Some(locked_pid) = preset.profile_id {
+            match req.profile_id {
+                Some(pid) if pid == locked_pid => {
+                    guardrails.push(AutofillGuardrail {
+                        code: "profile_lock_ok".into(),
+                        severity: "ok".into(),
+                        message: "Preset matches its locked Hollow profile.".into(),
+                    });
+                }
+                _ => {
+                    hard_blocked = true;
+                    guardrails.push(AutofillGuardrail {
+                        code: "profile_lock_mismatch".into(),
+                        severity: "block".into(),
+                        message: format!(
+                            "Preset {:?} is locked to profile {locked_pid} and cannot be filled in another profile.",
+                            preset.alias
+                        ),
+                    });
+                }
+            }
+        }
+
+        // Geo-country coherence check when profile has an attached proxy/identity country.
+        if let (Some(pid), Some(ref preset_cc)) = (req.profile_id, &preset.country_code) {
+            if let Ok(Some(proxy)) = self.service.profile_proxy(&pid).await {
+                if let Some(ref proxy_cc) = proxy.expected_country {
+                    if !proxy_cc.eq_ignore_ascii_case(preset_cc) {
+                        guardrails.push(AutofillGuardrail {
+                            code: "geo_country_mismatch".into(),
+                            severity: "warning".into(),
+                            message: format!(
+                                "Preset country ({preset_cc}) differs from profile proxy exit country ({proxy_cc})."
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Card-specific guardrails: spend cap, currency, merchant allowlist, known PCI PSP iframe.
+        if preset.kind == AutofillPresetKind::Card {
+            let origin_host = extract_origin_host(&origin).unwrap_or_default();
+            if !preset.metadata.allowed_merchants.is_empty() {
+                let matched = preset.metadata.allowed_merchants.iter().any(|m| {
+                    origin_host == *m || origin_host.ends_with(&format!(".{m}"))
+                });
+                if !matched {
+                    hard_blocked = true;
+                    guardrails.push(AutofillGuardrail {
+                        code: "merchant_not_allowed".into(),
+                        severity: "block".into(),
+                        message: format!(
+                            "Origin {origin_host:?} is not in this card's allowed merchants list."
+                        ),
+                    });
+                }
+            }
+            if let Some(ref curr_raw) = req.currency {
+                let curr = curr_raw.trim().to_ascii_uppercase();
+                if !curr.is_empty()
+                    && !preset.metadata.allowed_currencies.is_empty()
+                    && !preset
+                        .metadata
+                        .allowed_currencies
+                        .iter()
+                        .any(|c| c.eq_ignore_ascii_case(&curr))
+                {
+                    hard_blocked = true;
+                    guardrails.push(AutofillGuardrail {
+                        code: "currency_not_allowed".into(),
+                        severity: "block".into(),
+                        message: format!(
+                            "Checkout currency {curr} is not permitted by this card preset."
+                        ),
+                    });
+                }
+            }
+            if let (Some(cap), Some(ref total_str)) =
+                (preset.metadata.max_amount_cents, &req.visible_total)
+            {
+                if let Some(parsed_cents) = parse_amount_cents(total_str) {
+                    if parsed_cents > cap {
+                        hard_blocked = true;
+                        guardrails.push(AutofillGuardrail {
+                            code: "spend_cap_exceeded".into(),
+                            severity: "block".into(),
+                            message: format!(
+                                "Visible checkout total ({total_str}) exceeds this card's per-fill cap ({:.2}).",
+                                cap as f64 / 100.0
+                            ),
+                        });
+                    } else {
+                        guardrails.push(AutofillGuardrail {
+                            code: "spend_cap_ok".into(),
+                            severity: "ok".into(),
+                            message: format!(
+                                "Visible total ({total_str}) is within per-fill cap ({:.2}).",
+                                cap as f64 / 100.0
+                            ),
+                        });
+                    }
+                }
+            }
+            if preset.metadata.require_known_psp_iframe {
+                if let Some(ref frame_orig) = req.frame_origin {
+                    let fhost = extract_origin_host(frame_orig).unwrap_or_default();
+                    let same_origin = fhost == origin_host && !fhost.is_empty();
+                    let known_psp = KNOWN_PCI_PSP_HOSTS
+                        .iter()
+                        .any(|h| fhost == *h || fhost.ends_with(&format!(".{h}")));
+                    if !same_origin && !known_psp {
+                        guardrails.push(AutofillGuardrail {
+                            code: "unrecognized_payment_iframe".into(),
+                            severity: "warning".into(),
+                            message: format!(
+                                "Card frame host {fhost:?} is not a recognized PCI processor or same-origin host."
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+
+        let dom_form_hash = compute_dom_form_hash(
+            &origin,
+            req.form_action.as_deref(),
+            &fields,
+            req.visible_total.as_deref(),
+            req.currency.as_deref(),
+        );
+        let id = Uuid::new_v4().to_string();
+        let nonce = hollow_store::MasterKey::generate().to_hex();
+        let now_dt = time::OffsetDateTime::now_utc();
+        let created_at = now_dt
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| now_rfc3339());
+        let expires_at = (now_dt + time::Duration::seconds(APPROVAL_TTL.as_secs() as i64))
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| created_at.clone());
+
+        let preset_summary = preset
+            .metadata
+            .masked_summary
+            .clone()
+            .unwrap_or_else(|| preset.label.clone());
+
+        let view = PendingFillApprovalView {
+            id: id.clone(),
+            nonce,
+            preset_id: preset.id,
+            preset_alias: preset.alias,
+            preset_kind: preset.kind,
+            preset_label: preset.label,
+            preset_summary,
+            tier: preset.tier,
+            profile_id: req.profile_id,
+            task_id: req.task_id,
+            origin,
+            form_action: req.form_action,
+            frame_origin: req.frame_origin,
+            visible_total: req.visible_total,
+            currency: req.currency,
+            dom_form_hash,
+            fields,
+            guardrails,
+            hard_blocked,
+            non_submit_enforced: true,
+            created_at,
+            expires_at,
+        };
+
+        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, e| !e.consumed && e.created_instant.elapsed() <= APPROVAL_TTL);
+        guard.insert(
+            id,
+            PendingApprovalEntry {
+                view: view.clone(),
+                created_instant: Instant::now(),
+                consumed: false,
+            },
+        );
+        Ok(view)
+    }
+
+    /// Consumes a single-use approval nonce, verifies origin & total immutability,
+    /// decrypts ONLY the checked fields, injects via CDP (if browser running),
+    /// activates Post-Fill Redaction Shield + Hard Post-Card Click Freeze, and
+    /// writes an immutable metadata-only Fill Receipt.
+    pub async fn approve_and_execute(
+        &self,
+        approval_id: &str,
+        body: ApproveFillBody,
+    ) -> Result<ExecuteFillResult, ApiError> {
+        let entry_view = {
+            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard
+                .get_mut(approval_id)
+                .ok_or_else(|| ApiError::NotFound(format!("fill approval {approval_id}")))?;
+            if entry.consumed {
+                return Err(ApiError::Conflict {
+                    message: "fill approval nonce was already consumed (replay rejected)".into(),
+                    detail: None,
+                });
+            }
+            if entry.created_instant.elapsed() > APPROVAL_TTL {
+                entry.consumed = true;
+                return Err(ApiError::Conflict {
+                    message: "fill approval expired after 90 seconds; request a fresh fill prompt"
+                        .into(),
+                    detail: None,
+                });
+            }
+            let nonce_ok: bool = entry
+                .view
+                .nonce
+                .as_bytes()
+                .ct_eq(body.nonce.trim().as_bytes())
+                .into();
+            if !nonce_ok {
+                return Err(ApiError::BadRequest(
+                    "invalid single-use approval nonce".into(),
+                ));
+            }
+            if entry.view.hard_blocked {
+                return Err(ApiError::Conflict {
+                    message: "fill is hard-blocked by card/profile policy guardrails".into(),
+                    detail: None,
+                });
+            }
+            // Mark consumed atomically BEFORE decrypting or injecting.
+            entry.consumed = true;
+            entry.view.clone()
+        };
+
+        // Verify form/origin/total did not mutate between prompt and approval!
+        let origin_drifted = body
+            .current_origin
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|cur| !cur.eq_ignore_ascii_case(&entry_view.origin));
+        let total_drifted = match (
+            entry_view.visible_total.as_deref().map(str::trim),
+            body.current_visible_total.as_deref().map(str::trim),
+        ) {
+            (Some(exp), Some(cur)) if !cur.is_empty() => exp != cur,
+            _ => false,
+        };
+        let hash_drifted = body
+            .current_dom_form_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|cur| cur != entry_view.dom_form_hash);
+
+        if origin_drifted || total_drifted || hash_drifted {
+            let receipt = AutofillReceiptRecord {
+                id: Uuid::new_v4().to_string(),
+                task_id: entry_view.task_id.clone(),
+                profile_id: entry_view.profile_id,
+                origin: entry_view.origin.clone(),
+                preset_id: entry_view.preset_id.clone(),
+                preset_alias: entry_view.preset_alias.clone(),
+                preset_kind: entry_view.preset_kind,
+                preset_label: entry_view.preset_label.clone(),
+                fields_filled: Vec::new(),
+                approval_source: body.approval_source.clone(),
+                visible_total: body
+                    .current_visible_total
+                    .clone()
+                    .or_else(|| entry_view.visible_total.clone()),
+                status: "aborted_mutated".into(),
+                submitted_by_human: false,
+                created_at: now_rfc3339(),
+            };
+            let _ = self.service.record_autofill_receipt(&receipt).await;
+            return Err(ApiError::Conflict {
+                message:
+                    "fill aborted: target origin, checkout total, or form hash mutated before injection"
+                        .into(),
+                detail: None,
+            });
+        }
+
+        // Determine the exact subset of fields the user checked.
+        let allowed_keys: HashSet<String> = match body.selected_fields {
+            Some(ref chosen) => chosen.iter().map(|s| s.trim().to_string()).collect(),
+            None => entry_view
+                .fields
+                .iter()
+                .filter(|f| f.selected_by_default)
+                .map(|f| f.field_key.clone())
+                .collect(),
+        };
+        if allowed_keys.is_empty() {
+            return Err(ApiError::BadRequest(
+                "select at least one field to fill".into(),
+            ));
+        }
+
+        // Decrypt sealed preset ONLY now, after nonce + drift verification succeeded.
+        let payload = self
+            .service
+            .open_autofill_payload(&entry_view.preset_id)
+            .await?;
+
+        let field_map = extract_decrypted_fields(&payload);
+        let mut to_inject: Vec<(ProposedFillField, String)> = Vec::new();
+        for f in &entry_view.fields {
+            if !allowed_keys.contains(&f.field_key) {
+                continue;
+            }
+            if let Some(val) = field_map.get(&f.field_key) {
+                to_inject.push((f.clone(), val.clone()));
+            }
+        }
+        if to_inject.is_empty() {
+            return Err(ApiError::BadRequest(
+                "none of the selected fields are present in the encrypted preset".into(),
+            ));
+        }
+
+        // Perform live CDP injection when a running profile browser with selectors is attached.
+        let mut cdp_injected_count = 0usize;
+        if let Some(pid) = entry_view.profile_id {
+            if let Some(debug_port) = self.launcher.debug_port(&pid).await {
+                if let Ok(targets) = hollow_cdp::list_targets(debug_port).await {
+                    if let Ok(target) = hollow_cdp::preferred_page(&targets) {
+                        // Live browser origin check: refuse if active browser navigated elsewhere!
+                        if let (Some(expected_host), Some(live_host)) = (
+                            extract_origin_host(&entry_view.origin),
+                            extract_origin_host(&target.info.url),
+                        ) {
+                            if expected_host != live_host {
+                                return Err(ApiError::Conflict {
+                                    message: format!(
+                                        "fill aborted: live browser tab navigated to {live_host:?} (expected {expected_host:?})"
+                                    ),
+                                    detail: None,
+                                });
+                            }
+                        }
+                        if let Ok(client) = hollow_cdp::CdpClient::connect_with_timeout(
+                            &target.ws_url,
+                            Duration::from_secs(8),
+                        )
+                        .await
+                        {
+                            cdp_injected_count = self
+                                .inject_via_cdp(&client, &payload, &to_inject)
+                                .await;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Register filled values with Post-Fill Redaction Shield + Hard Post-Card Click Freeze.
+        let shield_pairs: Vec<(String, String)> = to_inject
+            .iter()
+            .filter(|(f, _)| f.field_key != "document")
+            .map(|(f, v)| (f.field_key.clone(), v.clone()))
+            .collect();
+        self.shield.record_fill(
+            entry_view.profile_id,
+            &entry_view.origin,
+            &entry_view.preset_alias,
+            entry_view.preset_kind,
+            &shield_pairs,
+        );
+
+        let fields_filled: Vec<String> = to_inject
+            .iter()
+            .map(|(f, _)| f.field_key.clone())
+            .collect();
+
+        // Persist immutable metadata-only Fill Audit Receipt (ZERO raw PII/PAN!).
+        let receipt = AutofillReceiptRecord {
+            id: Uuid::new_v4().to_string(),
+            task_id: entry_view.task_id.clone(),
+            profile_id: entry_view.profile_id,
+            origin: entry_view.origin.clone(),
+            preset_id: entry_view.preset_id.clone(),
+            preset_alias: entry_view.preset_alias.clone(),
+            preset_kind: entry_view.preset_kind,
+            preset_label: entry_view.preset_label.clone(),
+            fields_filled: fields_filled.clone(),
+            approval_source: body.approval_source,
+            visible_total: entry_view.visible_total.clone(),
+            status: "filled".into(),
+            submitted_by_human: false,
+            created_at: now_rfc3339(),
+        };
+        self.service.record_autofill_receipt(&receipt).await?;
+
+        Ok(ExecuteFillResult {
+            approval_id: approval_id.to_string(),
+            status: "filled".into(),
+            fields_filled,
+            cdp_injected_count,
+            redaction_shield_active: true,
+            post_card_click_frozen: entry_view.preset_kind == AutofillPresetKind::Card,
+            receipt,
+        })
+    }
+
+    pub async fn reject(
+        &self,
+        approval_id: &str,
+        body: RejectFillBody,
+    ) -> Result<AutofillReceiptRecord, ApiError> {
+        let entry_view = {
+            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard
+                .get_mut(approval_id)
+                .ok_or_else(|| ApiError::NotFound(format!("fill approval {approval_id}")))?;
+            if entry.consumed {
+                return Err(ApiError::Conflict {
+                    message: "fill approval already finalized".into(),
+                    detail: None,
+                });
+            }
+            entry.consumed = true;
+            entry.view.clone()
+        };
+
+        let receipt = AutofillReceiptRecord {
+            id: Uuid::new_v4().to_string(),
+            task_id: entry_view.task_id,
+            profile_id: entry_view.profile_id,
+            origin: entry_view.origin,
+            preset_id: entry_view.preset_id,
+            preset_alias: entry_view.preset_alias,
+            preset_kind: entry_view.preset_kind,
+            preset_label: entry_view.preset_label,
+            fields_filled: Vec::new(),
+            approval_source: body.approval_source,
+            visible_total: entry_view.visible_total,
+            status: "rejected".into(),
+            submitted_by_human: false,
+            created_at: now_rfc3339(),
+        };
+        self.service.record_autofill_receipt(&receipt).await?;
+        Ok(receipt)
+    }
+
+    async fn inject_via_cdp(
+        &self,
+        client: &hollow_cdp::CdpClient,
+        payload: &SealedAutofillPayload,
+        items: &[(ProposedFillField, String)],
+    ) -> usize {
+        let mut injected = 0usize;
+        for (field, value) in items {
+            let Some(ref selector) = field.selector else {
+                continue;
+            };
+            if field.field_key == "document" {
+                if let SealedAutofillPayload::Document {
+                    filename,
+                    content_base64,
+                    ..
+                } = payload
+                {
+                    if let Ok(bytes) = decode_standard_base64(content_base64) {
+                        if let Ok(tmp_path) = write_ephemeral_doc(&self.data_root, filename, &bytes)
+                        {
+                            let path_str = tmp_path.to_string_lossy().to_string();
+                            let ok = attach_file_via_css_selector(client, selector, &path_str).await;
+                            // Immediately zero and unlink the ephemeral temp file.
+                            shred_file(&tmp_path);
+                            if ok {
+                                injected += 1;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            // Inject text into input via CDP without clicking Submit or pressing Enter.
+            if client
+                .type_text(
+                    &hollow_cdp::Locator::css(selector.clone()),
+                    value,
+                    &hollow_cdp::TypeOptions::default(),
+                )
+                .await
+                .is_ok()
+                || fill_in_accessible_iframe(client, selector, value).await
+            {
+                injected += 1;
+            }
+        }
+        injected
+    }
+}
+
+async fn attach_file_via_css_selector(
+    client: &hollow_cdp::CdpClient,
+    selector: &str,
+    file_path: &str,
+) -> bool {
+    if client.send("DOM.enable", serde_json::json!({})).await.is_err() {
+        return false;
+    }
+    let Ok(doc) = client
+        .send("DOM.getDocument", serde_json::json!({ "depth": 1 }))
+        .await
+    else {
+        return false;
+    };
+    let Some(root_node_id) = doc
+        .get("root")
+        .and_then(|r| r.get("nodeId"))
+        .and_then(|v| v.as_i64())
+    else {
+        return false;
+    };
+    let Ok(found) = client
+        .send(
+            "DOM.querySelector",
+            serde_json::json!({ "nodeId": root_node_id, "selector": selector }),
+        )
+        .await
+    else {
+        return false;
+    };
+    let Some(node_id) = found.get("nodeId").and_then(|v| v.as_i64()).filter(|n| *n > 0) else {
+        return false;
+    };
+    client
+        .send(
+            "DOM.setFileInputFiles",
+            serde_json::json!({ "nodeId": node_id, "files": [file_path] }),
+        )
+        .await
+        .is_ok()
+}
+
+async fn fill_in_accessible_iframe(
+    client: &hollow_cdp::CdpClient,
+    selector: &str,
+    value: &str,
+) -> bool {
+    let sel_lit = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".into());
+    let val_lit = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into());
+    let js = format!(
+        r#"(() => {{
+            const sel = {sel_lit};
+            const val = {val_lit};
+            const frames = Array.from(document.querySelectorAll('iframe'));
+            for (const f of frames) {{
+                try {{
+                    const doc = f.contentDocument;
+                    if (!doc) continue;
+                    const el = doc.querySelector(sel);
+                    if (!el) continue;
+                    el.focus();
+                    const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+                    if (proto && proto.set) proto.set.call(el, val);
+                    else el.value = val;
+                    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                    return true;
+                }} catch (_) {{}}
+            }}
+            return false;
+        }})()"#
+    );
+    client
+        .send(
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": js, "returnByValue": true }),
+        )
+        .await
+        .ok()
+        .and_then(|v| v.get("result")?.get("value")?.as_bool())
+        .unwrap_or(false)
+}
+
+// ---------------------------------------------------------------------------
+// Helpers (Luhn, Brand Detection, Masking, Hashing, Shredding)
+// ---------------------------------------------------------------------------
+
+fn build_proposed_fields(
+    preset: &AutofillPresetRecord,
+    requested: Vec<ProposedFillField>,
+) -> Vec<ProposedFillField> {
+    if !requested.is_empty() {
+        return requested
+            .into_iter()
+            .map(|mut f| {
+                if f.label.trim().is_empty() {
+                    f.label = human_field_label(&f.field_key).to_string();
+                }
+                if f.masked_preview.is_none() {
+                    f.masked_preview = masked_preview_for_key(preset, &f.field_key);
+                }
+                // Minimum-necessary default: Tier 1 presets pre-select required fields only.
+                if preset.tier <= 1 {
+                    f.selected_by_default = f.required;
+                }
+                f
+            })
+            .collect();
+    }
+    preset
+        .metadata
+        .available_fields
+        .iter()
+        .map(|key| {
+            let is_optional_sensitive = matches!(
+                key.as_str(),
+                "date_of_birth" | "gov_id_number" | "shipping_notes" | "address_line2"
+            );
+            ProposedFillField {
+                field_key: key.clone(),
+                label: human_field_label(key).to_string(),
+                selector: None,
+                required: !is_optional_sensitive,
+                masked_preview: masked_preview_for_key(preset, key),
+                selected_by_default: preset.kind == AutofillPresetKind::Card
+                    || !is_optional_sensitive,
+            }
+        })
+        .collect()
+}
+
+fn masked_preview_for_key(preset: &AutofillPresetRecord, key: &str) -> Option<String> {
+    match key {
+        "card_number" => preset
+            .metadata
+            .last4
+            .as_ref()
+            .map(|l4| format!("•••• •••• •••• {l4}")),
+        "card_cvv" => Some("•••".into()),
+        "card_exp_month" => preset.metadata.exp_month.map(|m| format!("{m:02}")),
+        "card_exp_year" => preset.metadata.exp_year.map(|y| y.to_string()),
+        "document" => preset.metadata.doc_filename.clone(),
+        _ => Some("Encrypted (blind)".into()),
+    }
+}
+
+fn human_field_label(key: &str) -> &'static str {
+    match key {
+        "card_number" => "Card number",
+        "card_cvv" => "Security code (CVV)",
+        "card_exp_month" => "Expiry month",
+        "card_exp_year" => "Expiry year",
+        "cardholder_name" => "Cardholder name",
+        "billing_postal_code" => "Billing postal code",
+        "full_name" => "Full name",
+        "first_name" => "First name",
+        "last_name" => "Last name",
+        "email" => "Email address",
+        "phone" => "Phone number",
+        "address_line1" => "Street address",
+        "address_line2" => "Address line 2",
+        "city" => "City",
+        "state" => "State / Region",
+        "postal_code" => "Postal / ZIP code",
+        "country" => "Country",
+        "date_of_birth" => "Date of birth",
+        "gov_id_number" => "Government ID",
+        "shipping_notes" => "Shipping notes",
+        "legal_name" => "Legal entity name",
+        "trade_name" => "Trading name",
+        "tax_id" => "Tax / VAT / ABN ID",
+        "billing_email" => "Billing email",
+        "billing_phone" => "Billing phone",
+        "iban" => "IBAN",
+        "bsb_account" => "BSB / Account",
+        "document" => "Encrypted file attachment",
+        _ => "Preset field",
+    }
+}
+
+fn extract_decrypted_fields(payload: &SealedAutofillPayload) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    match payload {
+        SealedAutofillPayload::Card {
+            number,
+            cvv,
+            exp_month,
+            exp_year,
+            cardholder_name,
+            billing_postal_code,
+        } => {
+            map.insert("card_number".into(), number.clone());
+            map.insert("card_exp_month".into(), format!("{exp_month:02}"));
+            map.insert("card_exp_year".into(), exp_year.to_string());
+            map.insert("card_exp".into(), format!("{exp_month:02}/{}", exp_year % 100));
+            map.insert("cardholder_name".into(), cardholder_name.clone());
+            if let Some(c) = cvv {
+                map.insert("card_cvv".into(), c.clone());
+            }
+            if let Some(p) = billing_postal_code {
+                map.insert("billing_postal_code".into(), p.clone());
+            }
+        }
+        SealedAutofillPayload::Personal {
+            full_name,
+            first_name,
+            last_name,
+            email,
+            phone,
+            address_line1,
+            address_line2,
+            city,
+            state,
+            postal_code,
+            country,
+            date_of_birth,
+            gov_id_number,
+            shipping_notes,
+        } => {
+            for (k, v) in [
+                ("full_name", full_name),
+                ("first_name", first_name),
+                ("last_name", last_name),
+                ("email", email),
+                ("phone", phone),
+                ("address_line1", address_line1),
+                ("address_line2", address_line2),
+                ("city", city),
+                ("state", state),
+                ("postal_code", postal_code),
+                ("country", country),
+                ("date_of_birth", date_of_birth),
+                ("gov_id_number", gov_id_number),
+                ("shipping_notes", shipping_notes),
+            ] {
+                if let Some(val) = v {
+                    map.insert(k.into(), val.clone());
+                }
+            }
+        }
+        SealedAutofillPayload::Entity {
+            legal_name,
+            trade_name,
+            tax_id,
+            billing_email,
+            billing_phone,
+            address_line1,
+            address_line2,
+            city,
+            state,
+            postal_code,
+            country,
+            iban,
+            bsb_account,
+        } => {
+            map.insert("legal_name".into(), legal_name.clone());
+            for (k, v) in [
+                ("trade_name", trade_name),
+                ("tax_id", tax_id),
+                ("billing_email", billing_email),
+                ("billing_phone", billing_phone),
+                ("address_line1", address_line1),
+                ("address_line2", address_line2),
+                ("city", city),
+                ("state", state),
+                ("postal_code", postal_code),
+                ("country", country),
+                ("iban", iban),
+                ("bsb_account", bsb_account),
+            ] {
+                if let Some(val) = v {
+                    map.insert(k.into(), val.clone());
+                }
+            }
+        }
+        SealedAutofillPayload::Document { filename, .. } => {
+            map.insert("document".into(), filename.clone());
+        }
+    }
+    map
+}
+
+pub fn compute_dom_form_hash(
+    origin: &str,
+    form_action: Option<&str>,
+    fields: &[ProposedFillField],
+    visible_total: Option<&str>,
+    currency: Option<&str>,
+) -> String {
+    let mut keys: Vec<String> = fields
+        .iter()
+        .map(|f| {
+            format!(
+                "{}:{}",
+                f.field_key,
+                f.selector.as_deref().unwrap_or("")
+            )
+        })
+        .collect();
+    keys.sort();
+    let canonical = format!(
+        "{}|{}|{}|{}|{}",
+        origin.trim().to_ascii_lowercase(),
+        form_action.unwrap_or("").trim().to_ascii_lowercase(),
+        keys.join(","),
+        visible_total.unwrap_or("").trim(),
+        currency.unwrap_or("").trim().to_ascii_uppercase(),
+    );
+    sha256_hex(canonical.as_bytes())
+}
+
+pub fn parse_amount_cents(raw: &str) -> Option<u64> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let val: f64 = cleaned.parse().ok()?;
+    if !val.is_finite() || val < 0.0 {
+        return None;
+    }
+    Some((val * 100.0).round() as u64)
+}
+
+pub fn detect_card_brand(digits: &str) -> &'static str {
+    if digits.starts_with('4') {
+        "Visa"
+    } else if digits.starts_with("34") || digits.starts_with("37") {
+        "Amex"
+    } else if (51..=55).any(|p| digits.starts_with(&p.to_string()))
+        || digits
+            .get(..4)
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_some_and(|n| (2221..=2720).contains(&n))
+    {
+        "Mastercard"
+    } else if digits.starts_with("6011") || digits.starts_with("65") {
+        "Discover"
+    } else {
+        "Card"
+    }
+}
+
+pub fn luhn_valid(digits: &str) -> bool {
+    if digits.len() < 12 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let mut sum = 0u32;
+    let mut double = false;
+    for b in digits.bytes().rev() {
+        let mut d = u32::from(b - b'0');
+        if double {
+            d *= 2;
+            if d > 9 {
+                d -= 9;
+            }
+        }
+        sum += d;
+        double = !double;
+    }
+    sum % 10 == 0
+}
+
+fn digits_only(raw: &str) -> String {
+    raw.chars().filter(|c| c.is_ascii_digit()).collect()
+}
+
+fn clean_opt(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn mask_name(name: &str) -> String {
+    name.split_whitespace()
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) if part.chars().count() > 1 => format!("{first}***"),
+                Some(first) => first.to_string(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn mask_email(email: &str) -> String {
+    match email.split_once('@') {
+        Some((local, domain)) => {
+            let first = local.chars().next().unwrap_or('*');
+            format!("{first}***@{domain}")
+        }
+        None => "***".into(),
+    }
+}
+
+fn mask_last4(raw: &str) -> String {
+    let clean: String = raw.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if clean.len() <= 4 {
+        clean
+    } else {
+        clean[clean.len() - 4..].to_string()
+    }
+}
+
+fn extract_origin_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let after = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = after.split(&['/', '?', '#'][..]).next()?.trim();
+    let host_port = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let lower = host.trim().to_ascii_lowercase();
+    (!lower.is_empty()).then_some(lower)
+}
+
+fn write_ephemeral_doc(data_root: &std::path::Path, filename: &str, bytes: &[u8]) -> Result<PathBuf, std::io::Error> {
+    let dir = data_root.join("autofill-tmp");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}-{}", Uuid::new_v4(), filename));
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        f.write_all(bytes)?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&path, bytes)?;
+    }
+    Ok(path)
+}
+
+fn shred_file(path: &std::path::Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let len = meta.len() as usize;
+        if len > 0 {
+            let zeros = vec![0u8; len.min(1024 * 1024)];
+            let _ = std::fs::write(path, zeros);
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+fn decode_standard_base64(input: &str) -> Result<Vec<u8>, &'static str> {
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if cleaned.len() % 4 != 0 {
+        return Err("base64 length must be a multiple of 4");
+    }
+    let mut out = Vec::with_capacity(cleaned.len() / 4 * 3);
+    for chunk in cleaned.chunks(4) {
+        let mut vals = [0u32; 4];
+        let mut pad = 0usize;
+        for (i, &b) in chunk.iter().enumerate() {
+            vals[i] = match b {
+                b'A'..=b'Z' => u32::from(b - b'A'),
+                b'a'..=b'z' => u32::from(b - b'a') + 26,
+                b'0'..=b'9' => u32::from(b - b'0') + 52,
+                b'+' => 62,
+                b'/' => 63,
+                b'=' => {
+                    pad += 1;
+                    0
+                }
+                _ => return Err("invalid base64 character"),
+            };
+        }
+        let triple = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3];
+        out.push(((triple >> 16) & 0xFF) as u8);
+        if pad < 2 {
+            out.push(((triple >> 8) & 0xFF) as u8);
+        }
+        if pad < 1 {
+            out.push((triple & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_luhn_brand_and_redaction_shield_work() {
+        assert!(luhn_valid("4242424242424242"));
+        assert!(!luhn_valid("4242424242424243"));
+        assert_eq!(detect_card_brand("4242424242424242"), "Visa");
+        assert_eq!(detect_card_brand("5555555555554444"), "Mastercard");
+        assert_eq!(detect_card_brand("378282246310005"), "Amex");
+        assert_eq!(parse_amount_cents("USD $49.95"), Some(4995));
+
+        let shield = RedactionShield::new();
+        let pid = ProfileId::new();
+        shield.record_fill(
+            Some(pid),
+            "https://shop.example/checkout",
+            "visa_biz",
+            AutofillPresetKind::Card,
+            &[("card_number".into(), "4242424242424242".into())],
+        );
+
+        let scrubbed = shield.scrub_text(&pid, "Review card 4242 4242 4242 4242 before paying");
+        assert!(!scrubbed.contains("4242 4242"));
+        assert!(scrubbed.contains("[REDACTED:{{card:visa_biz.card_number}}]"));
+
+        // Hard post-card non-submit click freeze active on shop.example, not elsewhere.
+        assert!(shield
+            .post_card_freeze_reason(&pid, "https://shop.example/checkout/pay")
+            .is_some());
+        assert!(shield
+            .post_card_freeze_reason(&pid, "https://other.example/")
+            .is_none());
+    }
+}
