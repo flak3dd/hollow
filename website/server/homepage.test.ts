@@ -39,24 +39,24 @@ describe("homepage release information", () => {
     expect(markup).toContain("/manus-storage/screen-workspace-light.webp");
     expect(markup).toContain("/manus-storage/screen-profile-browser.webp");
     expect(markup).toContain("/manus-storage/hollow-agent-demo.mp4");
-    expect(markup).toContain("E-Commerce Checkout Guard");
-    expect(markup).toContain("Client Portal Login &amp; 2FA");
-    expect(markup).toContain("Monthly Invoice Collection");
-    expect(markup).toContain("Multi-Region Storefront QA");
+    expect(markup).toContain("Checkout Autofill");
+    expect(markup).toContain("Sign-In &amp; 2FA");
+    expect(markup).toContain("Downloading Invoices");
+    expect(markup).toContain("Multi-Country Store Check");
     expect(markup).toContain("70 Native MCP Tools");
     expect(markup).toContain("Contents/Resources/hollow-mcp");
-    expect(markup).toContain("Hardware &amp; WebGL Footprint Studio");
-    expect(markup).toContain("Hollow Fork (Native)");
-    expect(markup).toContain("48 Chrome 146 Blueprints");
-    expect(markup).toContain("Local &amp; Hosted Model Hub");
-    expect(markup).toContain("GET /agent/config/health");
-    expect(markup).toContain("step_started");
-    expect(markup).toContain("4-Pillar, 10-Gate Coherence Audit");
-    expect(markup).toContain("Selective WAF Purge");
-    expect(markup).toContain("Portable archives.");
-    expect(markup).toContain("Origin-pinned Vault.");
-    expect(markup).toContain("Filtered Network Tap");
-    expect(markup).toContain("Self-Healing Hybrid Playbooks");
+    expect(markup).toContain(
+      "Device presets, custom hardware, and Hollow Engine."
+    );
+    expect(markup).toContain("Hollow Engine (Optional)");
+    expect(markup).toContain("48 Chrome 146 Presets");
+    expect(markup).toContain("Local &amp; Cloud AI Models");
+    expect(markup).toContain("1-Click Connection Test");
+    expect(markup).toContain("Pre-launch checks, one-click fixes");
+    expect(markup).toContain("Portable backups.");
+    expect(markup).toContain("Encrypted Vault &amp; Wallet.");
+    expect(markup).toContain("Browser Sessions &amp; Network View");
+    expect(markup).toContain("Saved Workflows &amp; Batch Runs");
     expect(markup).not.toContain("COMPLETE ANTI-DETECT BROWSER");
     expect(markup).not.toContain("68 Native MCP Tools");
     expect(markup).not.toContain("Chrome 157");
@@ -96,21 +96,21 @@ describe("homepage release information", () => {
       "Agents &amp; secrets",
       "Automation",
       "Separate profiles.",
-      "48 Chrome 146 blueprints.",
+      "48 Chrome 146 presets.",
       "Hollow Engine &amp; signals.",
-      "Cookie Studio.",
-      "Coherence &amp; WAF purge.",
-      "Geo identities.",
+      "Cookie manager.",
+      "Health checks &amp; cleanup.",
+      "Locations &amp; timezones.",
       "Proxy route locks.",
-      "Portable archives.",
-      "Origin-pinned Vault.",
-      "Adaptive agent &amp; guardrails.",
-      "Sessions &amp; Playbooks.",
-      "70 MCP tools &amp; Fleets.",
-      "DEVICE BLUEPRINTS",
-      "HOLLOW ENGINE FORK",
-      "DETERMINISTIC ENTROPY",
-      "SECRET VAULT, MEMORY &amp; GUARDRAILS",
+      "Portable backups.",
+      "Encrypted Vault &amp; Wallet.",
+      "Guided agent &amp; limits.",
+      "Sessions &amp; Workflows.",
+      "70 MCP tools &amp; Batches.",
+      "DEVICE PRESETS",
+      "HOLLOW ENGINE",
+      "CONSISTENT NOISE",
+      "PASSWORDS &amp; SAFETY LIMITS",
     ]) {
       expect(section).toContain(title);
     }
@@ -130,21 +130,21 @@ describe("homepage release information", () => {
     expect(automationSection).toContain("AGENT WORKSPACE, MODELS &amp; WALLET");
     expect(automationSection).toContain("Live agent control, model hub");
     expect(automationSection).toContain("auto-spotlight-stack");
-    expect(automationSection).toContain("Saved Cards &amp; Presets");
-    expect(automationSection).toContain("Per-Fill Approval");
-    expect(automationSection).toContain("Post-Card Freeze");
+    expect(automationSection).toContain("Saved Cards &amp; Addresses");
+    expect(automationSection).toContain("Approve Every Fill");
+    expect(automationSection).toContain("Never Auto-Submits Payment");
     expect(automationSection).toContain(
-      "Built-In Local Profile Agent &amp; Live SSE"
+      "Built-In Profile Agent you can watch and guide live"
     );
     expect(automationSection).toContain(
       "/manus-storage/screen-profile-agent.webp"
     );
     expect(automationSection).toContain(
-      "Multi-Provider Model Hub &amp; Health Probe"
+      "Use your own local or cloud AI models"
     );
     expect(automationSection).toContain("/manus-storage/screen-model-hub.webp");
     expect(automationSection).toContain(
-      "Saved Cards, Personal Details &amp; Per-Fill Approval"
+      "Saved cards and addresses, filled only when you say yes"
     );
     expect(automationSection).toContain(
       "/manus-storage/screen-autofill-vault.webp"
@@ -160,7 +160,7 @@ describe("homepage release information", () => {
       "PROFILE ISOLATION, SIGNAL ALIGNMENT &amp; AI AUTOMATION"
     );
     const liveAgentIdx = markup.indexOf(
-      "Built-In Local Profile Agent &amp; Live SSE"
+      "Built-In Profile Agent you can watch and guide live"
     );
     expect(automationIdx).toBeGreaterThan(-1);
     expect(signalStripIdx).toBeGreaterThan(automationIdx);

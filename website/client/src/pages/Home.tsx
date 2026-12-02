@@ -48,7 +48,7 @@ const DOWNLOADS = {
     filename: "Hollow-macOS.dmg",
     label: "Download for macOS",
     subtitle:
-      "For Macs with Apple silicon (M1 or later). Sign in with your billing email and the Access Key received after purchase.",
+      "For Macs with Apple silicon (M1 or later). After installing, sign in with your billing email and the Access Key from your receipt.",
     packageLabel: "Hollow.app (.dmg), Apple silicon",
   },
   Windows: {
@@ -56,15 +56,15 @@ const DOWNLOADS = {
     filename: null,
     label: "Windows: coming later",
     subtitle:
-      "The Windows version isn’t ready yet. There’s nothing to download for Windows today.",
+      "The Windows app isn’t out yet, so there is nothing to download for Windows today.",
     packageLabel: "Not available yet",
   },
 } as const;
 
 const GATEKEEPER_STEPS = [
-  "Open Hollow-macOS.dmg and drag Hollow.app to Applications.",
+  "Open Hollow-macOS.dmg and drag Hollow.app into Applications.",
   "Control-click Hollow.app and choose Open.",
-  "If macOS still blocks it, open System Settings → Privacy & Security and click Open Anyway.",
+  "If macOS still blocks it, go to System Settings → Privacy & Security and click Open Anyway.",
 ];
 
 const gallery = [
@@ -72,56 +72,56 @@ const gallery = [
     id: "workspace",
     number: "01",
     name: "Workspace",
-    title: "Calm, spacious, and live.",
+    title: "Everything in one clean window.",
     description:
-      "A two-region macOS workspace with a quiet profile rail, unobstructed browser canvas, and inline adaptive agent composer—available in Midnight Atlas Dark and Pearl Alabaster Light.",
+      "Your profiles sit on the left, the live browser sits in the middle, and the built-in AI assistant stays out of the way until you need it—in dark or light mode.",
     image: "/manus-storage/screen-workspace-light.webp",
-    alt: "Hollow's macOS Pearl Alabaster light-mode workspace showing a live Berlin Research session with Chrome 146 fingerprint parity",
-    label: "MACOS WORKSPACE · PEARL ALABASTER LIGHT",
+    alt: "Hollow on macOS in light mode showing a live browser profile",
+    label: "MACOS WORKSPACE · LIGHT MODE",
     badge: "MACOS LIGHT",
-    disclaimer: "macOS Hollow Calm light mode · offline preview capture",
+    disclaimer: "macOS app screenshot using sample data",
     isLight: true,
   },
   {
     id: "fleet",
     number: "02",
-    name: "Fleet Overview",
-    title: "Every profile, its route, and its health at a glance.",
+    name: "All Profiles",
+    title: "See every profile, its proxy, and its status at a glance.",
     description:
-      "Scan running profiles, filter by OS or health status, trigger one-click Auto-fix on drifted profiles, and launch or stop sessions without leaving the fleet canvas.",
+      "Check which profiles are running, filter by folder, tag, OS, or health status, fix setup mismatches in one click, and start or stop browsers from one screen.",
     image: "/manus-storage/screen-fleet-dark.webp",
-    alt: "Hollow's macOS dark-mode fleet overview showing four isolated profiles with live status dots and one-click Auto-fix",
-    label: "ALL PROFILES FLEET · MIDNIGHT ATLAS DARK",
+    alt: "Hollow on macOS in dark mode showing four separate browser profiles",
+    label: "ALL PROFILES · DARK MODE",
     badge: "MACOS DARK",
-    disclaimer: "macOS Hollow Calm dark mode · offline preview capture",
+    disclaimer: "macOS app screenshot using sample data",
     isLight: false,
   },
   {
     id: "profile",
     number: "03",
     name: "New Profile",
-    title: "Set the stage in three steps.",
+    title: "Create a new profile in three quick steps.",
     description:
-      "Press ⌘N to pair an OS hardware blueprint, proxy and geo route, and agent presence mode (Whisper, Co-Pilot, or Cockpit) in one guided composer.",
+      "Press ⌘N to pick a device preset, attach a proxy and location, and choose how hands-on you want the built-in AI assistant to be.",
     image: "/manus-storage/screen-create-profile-calm.webp",
-    alt: "Hollow's macOS guided New Browser Profile composer with OS blueprint picker, proxy route, and agent presence controls",
-    label: "GUIDED PROFILE COMPOSER · ⌘N",
-    badge: "⌘N COMPOSER",
-    disclaimer: "macOS Hollow Calm dark mode · offline preview capture",
+    alt: "Hollow's New Profile window on macOS with device, proxy, and assistant options",
+    label: "NEW PROFILE · ⌘N",
+    badge: "⌘N NEW",
+    disclaimer: "macOS app screenshot using sample data",
     isLight: false,
   },
   {
     id: "command-palette",
     number: "04",
     name: "Quick Jump (⌘K)",
-    title: "Keyboard-first profile control.",
+    title: "Switch profiles without touching the mouse.",
     description:
-      "Summon the universal ⌘K command palette from anywhere to jump between profiles, open Route, Device, Health, or Agent settings, or launch and stop sessions instantly.",
+      "Press ⌘K from anywhere to jump to another profile, open its proxy, device, health, or agent settings, or start and stop a browser right away.",
     image: "/manus-storage/screen-command-palette.webp",
-    alt: "Hollow's macOS universal Command-K quick jump palette over an active browser session",
-    label: "UNIVERSAL QUICK JUMP · ⌘K",
-    badge: "⌘K PALETTE",
-    disclaimer: "macOS Hollow Calm dark mode · offline preview capture",
+    alt: "Hollow's Command-K quick jump menu on macOS",
+    label: "QUICK JUMP · ⌘K",
+    badge: "⌘K MENU",
+    disclaimer: "macOS app screenshot using sample data",
     isLight: false,
   },
 ];
@@ -131,69 +131,64 @@ const profileSettingScreens = [
     id: "browser",
     number: "01",
     name: "Device & Engine",
-    title: "Hardware & WebGL Footprint Studio + Hollow Engine.",
+    title: "Device presets, custom hardware, and Hollow Engine.",
     description:
-      "Pick a real-device footprint, edit WebGL and hardware fields directly, or switch per profile between Standard Chromium and the opt-in Hollow Engine fork.",
+      "Start from a real device preset, edit graphics and hardware values yourself, or switch any profile between standard Chromium and the optional Hollow Engine build.",
     image: "/manus-storage/screen-profile-browser.webp",
-    alt: "Hollow macOS Profile Settings Device tab showing 48 Chrome 146 blueprints, Browser engine selector, and editable Advanced hardware and WebGL controls",
-    label: "PROFILE SETTINGS → DEVICE · OFFLINE PREVIEW CAPTURE",
+    alt: "Hollow Profile Settings Device tab showing 48 Chrome 146 presets and hardware controls",
+    label: "PROFILE SETTINGS → DEVICE",
     chips: [
-      "48 Chrome 146 Blueprints",
-      "Hollow Fork (Native)",
+      "48 Chrome 146 Presets",
+      "Hollow Engine (Optional)",
       "Editable WebGL & Hardware",
-      "64-bit Noise Seed",
+      "Consistent Noise Seed",
     ],
   },
   {
     id: "overview",
     number: "02",
     name: "Route & Proxy",
-    title: "Network route lock & geo identity attachments.",
+    title: "Dedicated proxies and matching locations.",
     description:
-      "Bind a dedicated proxy with Require proxy fail-closed protection, auto-purge stale WAF cookies on IP rotation, and sync locale to your exit country.",
+      "Lock a profile to its own proxy so it never connects over your home IP by accident, clear old challenge cookies when an IP changes, and match timezone and language to the proxy's country.",
     image: "/manus-storage/screen-profile-overview.webp",
-    alt: "Hollow macOS Profile Settings Route tab showing Berlin Residential proxy lock, Require proxy toggle, WAF purge on IP change, and Europe/Berlin geo identity",
-    label: "PROFILE SETTINGS → ROUTE · OFFLINE PREVIEW CAPTURE",
+    alt: "Hollow Profile Settings Route tab showing proxy lock and Berlin location settings",
+    label: "PROFILE SETTINGS → ROUTE",
     chips: [
-      "HTTP CONNECT / SOCKS5h",
-      "Verified Egress IP",
+      "HTTP & SOCKS5 Proxies",
+      "Verified Exit IP",
       "Require Proxy Lock",
-      "Geo Identity Sync",
+      "Timezone & Language Sync",
     ],
   },
   {
     id: "fingerprint",
     number: "03",
     name: "Health & Auto-fix",
-    title: "4-Pillar, 10-Gate Coherence Audit, Auto-fix & 27-Check Inspector.",
+    title: "Catch setup mismatches before you open a site.",
     description:
-      "Spot configuration drift before launch, resolve mismatches with one-click Auto-fix, clear stale WAF tokens without losing logins, and inspect live signals.",
+      "Run a quick pre-launch check to spot mismatched timezones, proxies, or browser settings, fix common issues in one click, and clear old bot-check cookies without signing yourself out.",
     image: "/manus-storage/screen-profile-fingerprint.webp",
-    alt: "Hollow macOS Profile Settings Health tab catching three mismatches at 14/100 with one-click Auto-fix Issues and selective WAF cookie purge",
-    label: "PROFILE SETTINGS → HEALTH · OFFLINE PREVIEW CAPTURE",
+    alt: "Hollow Profile Settings Health tab showing setup checks and one-click Auto-fix",
+    label: "PROFILE SETTINGS → HEALTH",
     chips: [
-      "4-Pillar · 10-Gate Audit",
+      "Pre-Launch Health Check",
       "1-Click Auto-fix",
-      "Selective WAF Purge",
-      "27 Live CDP Checks",
+      "Keep Login Cookies",
+      "27 Live Browser Checks",
     ],
   },
   {
     id: "agent-drawer",
     number: "04",
     name: "Agent & Memory",
-    title: "Per-profile autonomy, overlay presence & Memory Cloud.",
+    title: "Control how the AI assistant works in each profile.",
     description:
-      "Set autonomy level, browser overlay mode, active model endpoint, typing realism, Saved Playbooks, and origin-scoped memory without leaving the canvas.",
+      "Choose when the assistant should ask before acting, pick which local or cloud AI model it uses, replay saved workflows, and review notes saved for each site.",
     image: "/manus-storage/screen-profile-agent-drawer.webp",
-    alt: "Hollow macOS Profile Settings Agent tab showing three-state autonomy, browser overlay selector, model endpoint picker, and Memory Cloud disclosure",
-    label: "PROFILE SETTINGS → AGENT · OFFLINE PREVIEW CAPTURE",
-    chips: [
-      "3-State Autonomy",
-      "Whisper / Co-Pilot / Cockpit",
-      "Origin Memory Recall",
-      "Saved Playbooks",
-    ],
+    alt: "Hollow Profile Settings Agent tab showing approval settings, model picker, and saved workflows",
+    label: "PROFILE SETTINGS → AGENT",
+    chips: ["Approval Rules", "Model Picker", "Site Notes", "Saved Workflows"],
   },
 ];
 
@@ -201,141 +196,136 @@ const profileSettingSpecs = [
   {
     id: "device-blueprints",
     number: "01",
-    shortName: "Device blueprints",
+    shortName: "Device presets",
     relatedControlIndex: 1,
     icon: Cpu,
-    kicker: "DEVICE BLUEPRINTS",
-    title: "48 Chrome 146 blueprints & 30 crowd-blending presets",
-    text: "Pick across 48 curated Chrome 146 blueprints (15 macOS M1–M4 Pro/Max, 15 Windows RTX/RX/Intel, 15 Android Pixel/Galaxy/OnePlus/Xiaomi, 3 Linux Mesa) plus 30 crowd-blending presets (78 total), or edit hardwareConcurrency (1–128), deviceMemory, PCI-ID WebGL vendor/renderer, and viewport dimensions directly in Hollow.app or the localhost panel.",
+    kicker: "DEVICE PRESETS",
+    title: "48 Chrome 146 presets plus manual hardware controls",
+    text: "Pick from 48 ready-made Chrome 146 setups across Mac, Windows, Android, and Linux (plus 30 common everyday configs), or set CPU cores, memory, WebGL graphics strings, and screen size yourself.",
     tags: [
-      "48 Chrome 146 Blueprints",
-      "30 Crowd Presets",
-      "Editable WebGL & Hardware",
-      "200–16384 px",
+      "48 Chrome 146 Presets",
+      "Mac · Win · Android · Linux",
+      "Custom WebGL & CPU/RAM",
+      "Custom Screen Size",
     ],
   },
   {
     id: "hollow-engine-fork",
     number: "02",
-    shortName: "Hollow Engine fork",
+    shortName: "Hollow Engine",
     relatedControlIndex: 1,
     icon: Layers3,
-    kicker: "HOLLOW ENGINE FORK",
-    title: "Opt-in Native Chromium 146 startup fingerprinting",
-    text: "Choose Standard (Vendored) Chromium or opt in per profile to the Hollow Engine Chromium 146 fork. Hollow writes a versioned fingerprint.json contract (0600 atomic write) passed via --hollow-fingerprint=<path> so User-Agent + Client Hints, navigator hardware, timezone/locale, WebGL GPUInfo, and seeded noise PRNG apply natively before any page script executes—backed by a golden-vector parity suite.",
+    kicker: "HOLLOW ENGINE",
+    title: "Optional Chromium 146 build with startup-level settings",
+    text: "Run profiles on standard Chromium or switch on the Hollow Engine Chromium 146 build. Hollow passes the profile's user-agent, hardware, timezone, language, WebGL, and noise settings at browser startup so they are in place before any webpage script runs.",
     tags: [
-      "Chromium 146 Fork",
-      "--hollow-fingerprint",
-      "Native Startup Overrides",
-      "Parity Verified",
+      "Chromium 146 Build",
+      "Applied at Startup",
+      "Per-Profile Choice",
+      "Tested for Consistency",
     ],
   },
   {
     id: "deterministic-entropy",
     number: "03",
-    shortName: "Deterministic entropy",
+    shortName: "Consistent noise",
     relatedControlIndex: 1,
     icon: Fingerprint,
-    kicker: "DETERMINISTIC ENTROPY",
-    title: "64-bit noise seeds, WebGL isolation & native cloaking",
-    text: "Each profile carries a repeatable 64-bit noiseSeed driving optional Canvas 2D, AudioContext, DOM ClientRects, and MediaDevices controls—applied consistently across main documents, iframes, and Web Workers with WebGL canvas isolation so 2D perturbations never corrupt WebGL outputs.",
-    tags: [
-      "Canvas 2D Isolation",
-      "AudioContext",
-      "ClientRects",
-      "Workers & Iframes",
-    ],
+    kicker: "CONSISTENT NOISE",
+    title: "Repeatable Canvas, audio, and layout noise per profile",
+    text: "Each profile has its own saved 64-bit seed for optional Canvas, audio, page-layout, and media-device noise. That keeps readings steady for the same profile across tabs, iframes, and workers without messing up WebGL graphics.",
+    tags: ["Canvas 2D", "Audio", "Page Layout", "Tabs, Iframes & Workers"],
   },
   {
     id: "identity-consistency",
     number: "04",
-    shortName: "Identity consistency",
+    shortName: "Matching browser details",
     relatedControlIndex: 1,
     icon: UserRound,
-    kicker: "IDENTITY CONSISTENCY",
-    title: "Navigator, JS font, keyboard & Client Hints alignment",
-    text: "Align high-entropy Sec-CH-UA headers, Navigator properties, OS-matched JS font probe allowlists, and a 48-key Keyboard.getLayoutMap surface alongside Chrome 146 blueprints, with automatic warnings if your User-Agent conflicts with an attached Geo Identity.",
+    kicker: "BROWSER DETAILS",
+    title: "Keep user-agent, fonts, keyboard, and headers lined up",
+    text: "Match Client Hints headers, Navigator fields, font lists, and keyboard layouts to the operating system your profile claims to use—with a plain warning if your user-agent doesn't match your chosen location.",
     tags: [
-      "Sec-CH-UA",
-      "JS Font Allowlist",
-      "Keyboard Layout Map",
-      "OS Mismatch Alerts",
+      "Client Hints",
+      "OS Font Lists",
+      "Keyboard Layout",
+      "Mismatch Warnings",
     ],
   },
   {
     id: "network-isolation",
     number: "05",
-    shortName: "Network isolation",
+    shortName: "Proxy protection",
     relatedControlIndex: 2,
     icon: ShieldCheck,
-    kicker: "NETWORK ISOLATION",
-    title: "Proxy route lock, verified egress IP & leak suppression",
-    text: "Route profiles through HTTP CONNECT or SOCKS5h (remote DNS) with XChaCha20-Poly1305 encrypted credentials and fast retry on transient rotating-proxy drops. Launch persists the verified egress IP onto the profile, enforces Require proxy locks, and suppresses non-proxied WebRTC UDP & QUIC.",
+    kicker: "PROXY PROTECTION",
+    title: "Per-profile proxies, exit IP checks, and WebRTC leak blocking",
+    text: "Connect each profile through HTTP or SOCKS5 proxies with passwords encrypted on your Mac. Hollow checks the exit IP on launch, blocks the browser from opening if a required proxy is down, and turns off non-proxied WebRTC UDP traffic.",
     tags: [
-      "Verified Egress IP",
-      "SOCKS5h",
-      "XChaCha20-Poly1305",
-      "No WebRTC UDP",
+      "Exit IP Check",
+      "HTTP & SOCKS5",
+      "Encrypted Passwords",
+      "WebRTC Leak Protection",
     ],
   },
   {
     id: "locale-geolocation",
     number: "06",
-    shortName: "Locale & geolocation",
+    shortName: "Location & timezone",
     relatedControlIndex: 2,
     icon: Globe2,
-    kicker: "LOCALE & GEOLOCATION",
-    title: "Reusable Geo Identities & country sync",
-    text: "Bundle IANA timezone, Accept-Language, GPS latitude/longitude/accuracy, and claimed OS into reusable Geo Identities. Toggle Sync timezone & language to proxy to keep locale signals aligned with verified egress IP checks.",
-    tags: ["IANA Timezone", "GPS Coordinates", "Egress Verify"],
+    kicker: "LOCATION & TIMEZONE",
+    title: "Reusable locations that match your proxy country",
+    text: "Save timezone, browser language, GPS coordinates, and operating system as reusable locations. Turn on automatic proxy sync to keep a profile's timezone and language matched to where its proxy exits.",
+    tags: ["Timezone", "GPS Coordinates", "Language Match"],
   },
   {
     id: "session-persistence",
     number: "07",
-    shortName: "Session persistence",
+    shortName: "Cookie manager",
     relatedControlIndex: 3,
     icon: Cookie,
-    kicker: "SESSION PERSISTENCE",
-    title: "Encrypted Cookie Studio & offline staging",
-    text: "Import or export Netscape cookies.txt and JSON cookie jars. Imports on stopped profiles are stored in crash-safe encrypted offline staging and hydrated via CDP before homepage navigation; running profiles support live search, delete, and clear.",
-    tags: ["Netscape / JSON", "Offline Staging", "CDP Hydration"],
+    kicker: "COOKIES & LOGINS",
+    title: "Import, search, clean up, and export cookies",
+    text: "Bring in or export cookies in Netscape or JSON format. If you import cookies while a profile is closed, Hollow stores them encrypted and loads them before your homepage opens; while it's running, you can search or delete cookies live.",
+    tags: ["Netscape & JSON", "Encrypted When Closed", "Live Search & Delete"],
   },
   {
     id: "coherence-hygiene",
     number: "08",
-    shortName: "Coherence & hygiene",
+    shortName: "Health checks",
     relatedControlIndex: 3,
     icon: ScanSearch,
-    kicker: "COHERENCE & HYGIENE",
-    title: "4-Pillar, 10-Gate Coherence Audit, Auto-fix & WAF purge",
-    text: "Score every profile across IP/Network, Transport Wire, Browser/Hardware, and Storage Maturity—offline or live via CDP—with one-click Auto-fix Issues. Detect cross-profile IP collisions, audit cookie-jar age and maturity, and selectively purge stale Cloudflare/DataDome/Akamai WAF clearance tokens while keeping real login cookies intact.",
-    tags: ["4-Pillar · 10-Gate", "1-Click Auto-fix", "Selective WAF Purge"],
+    kicker: "HEALTH CHECKS",
+    title: "Pre-launch checks, one-click fixes, and safe cookie cleanup",
+    text: "Check a profile's proxy, browser headers, hardware settings, and cookies before or during a session. Fix mismatches in one click, spot two profiles sharing the same IP, and clear old Cloudflare, DataDome, or Akamai challenge cookies while keeping your logins.",
+    tags: ["Pre-Launch Check", "1-Click Auto-fix", "Keep Logins Intact"],
   },
   {
     id: "portable-archives",
     number: "09",
-    shortName: "Portable archives",
+    shortName: "Profile backups",
     relatedControlIndex: 0,
     icon: Archive,
-    kicker: "PORTABLE ARCHIVES",
-    title: "Encrypted profile export, inspect & import",
-    text: "Package any stopped profile—including browser settings, 64-bit entropy seed, geo identity, staged cookies, and Require proxy route locks—into a portable archive. Inspect its manifest before importing cleanly as a new profile on another workstation.",
-    tags: ["Export Archive", "Manifest Inspect", "Preserves Route Lock"],
+    kicker: "PROFILE BACKUPS",
+    title: "Export and move profiles between Macs",
+    text: "Save any closed profile—including its settings, noise seed, location, imported cookies, and proxy lock—into a single archive file. Preview what's inside before importing it on another Mac.",
+    tags: ["Export File", "Preview Contents", "Keeps Proxy Lock"],
   },
   {
     id: "secret-vault-network-tap",
     number: "10",
-    shortName: "Vault & Guardrails",
+    shortName: "Passwords & limits",
     relatedControlIndex: 4,
     icon: KeyRound,
-    kicker: "SECRET VAULT, MEMORY & GUARDRAILS",
-    title: "Origin-pinned Vault, TOTP, Stall Recovery & Budget Guards",
-    text: "Store encrypted usernames, passwords, TOTP secrets, and bearer tokens bound to allowed origins ({{secret:alias}}) with cross-origin taint locks so models never see plaintext secrets. Pair Filtered Network Taps with Stall & 2-step cycle detection, origin-cached SQLite memory recall, endpoint capability memoization, and per-task token/USD budget circuit breakers.",
+    kicker: "PASSWORDS & SAFETY LIMITS",
+    title: "Saved logins, 2FA codes, loop protection, and spend caps",
+    text: "Store usernames, passwords, 2FA secrets, and API tokens encrypted on your Mac and tied to specific websites, so AI models never see your real passwords. Add per-task token or dollar limits, and let Hollow stop an agent automatically if it repeats itself.",
     tags: [
-      "Origin-Pinned Vault",
-      "Stall & Cycle Recovery",
-      "Token & USD Budgets",
-      "Filtered Network Tap",
+      "Site-Locked Passwords",
+      "Loop Protection",
+      "Token & Dollar Limits",
+      "Network Inspector",
     ],
   },
 ];
@@ -344,80 +334,80 @@ const automationScreens = [
   {
     id: "agent-walkthrough",
     number: "01",
-    name: "E-Commerce Checkout Guard",
-    title: "Fill saved presets & cards with approval — never auto-submit.",
+    name: "Checkout Autofill",
+    title: "Fill addresses and cards with your approval—never auto-buy.",
     description:
-      "Berlin Buyer · Win11 (DE Residential · RTX 3060) applies promo SPRING15 (-€32.85), fills shipping from Personal Details preset {{preset:berlin_home}} and payment from Saved Card {{card:visa_4821}} (model sees only label + last 4) after per-fill approval on Mac or iPhone Face ID, then locks in Post-Card Freeze so you submit Pay €186.15 manually.",
+      "Watch an agent apply a discount code, fill in a saved shipping address and card (seeing only the card nickname and last four digits) after you approve on your Mac or with Face ID on your iPhone, and then stop so you click Pay yourself.",
     video: "/manus-storage/hollow-agent-demo.mp4",
     captions: "/captions/hollow-agent-demo.en.vtt",
     poster: "/manus-storage/hollow-agent-demo-poster.webp",
     image: "/manus-storage/hollow-agent-demo-poster.webp",
-    alt: "Split-screen walkthrough of Hollow automating an EU e-commerce checkout with Personal Details presets, Saved Card per-fill approval, and Post-Card Freeze before manual payment",
-    label: "E-COMMERCE CHECKOUT · 16S SPLIT-SCREEN WALKTHROUGH",
+    alt: "Video walkthrough of Hollow filling a checkout form with saved details and card approval without submitting payment",
+    label: "CHECKOUT AUTOFILL · 16S DEMO",
     chips: [
-      "Saved Cards & Presets",
-      "Per-Fill Approval",
-      "Post-Card Freeze",
+      "Saved Cards & Addresses",
+      "Approve Every Fill",
+      "Stops Before Paying",
       "iPhone Face ID",
     ],
   },
   {
     id: "login-automation",
     number: "02",
-    name: "Client Portal Login & 2FA",
-    title: "Vault-backed seller console sign-in with human 2FA handoff.",
+    name: "Sign-In & 2FA",
+    title: "Sign in with saved passwords and pause for 2FA.",
     description:
-      "Tokyo Storefront · macOS (JP Fiber · Apple M3 · Hollow Engine) signs into an APAC seller console using origin-pinned @vault:kanto_ops credentials injected locally by hollow-api, pauses cleanly in awaiting_human for a 6-digit authenticator code, then resumes to verify live payouts and seal 18 isolated session cookies.",
+      "See a profile sign into a seller dashboard using encrypted saved credentials without exposing the password to the AI model, pause for you to enter a 6-digit 2FA code, and keep the session signed in for next time.",
     video: "/manus-storage/hollow-login-demo.mp4",
     captions: "/captions/hollow-login-demo.en.vtt",
     poster: "/manus-storage/hollow-login-demo-poster.webp",
     image: "/manus-storage/hollow-login-demo-poster.webp",
-    alt: "Split-screen walkthrough of Hollow signing into an APAC seller console with origin-pinned Vault secrets, pausing for 6-digit 2FA handoff, and persisting 18 isolated cookies",
-    label: "PORTAL LOGIN & 2FA · 16S SPLIT-SCREEN WALKTHROUGH",
+    alt: "Video walkthrough of Hollow signing into a portal with saved credentials and pausing for a 2FA code",
+    label: "SIGN-IN & 2FA · 16S DEMO",
     chips: [
-      "Origin-Pinned Vault",
-      "Human 2FA Resume",
+      "Hidden Passwords",
+      "Pauses for 2FA",
       "Hollow Engine",
-      "18 Isolated Cookies",
+      "Keeps You Signed In",
     ],
   },
   {
     id: "profile-agent",
     number: "03",
-    name: "Monthly Invoice Collection",
-    title: "Download billing PDFs, steer mid-run, and export a JSON ledger.",
+    name: "Downloading Invoices",
+    title: "Download monthly PDFs, guide the agent live, and export a summary.",
     description:
-      "Finance Ops · macOS (Apple M4 Pro) opens CloudStack Billing, filters Q4 2026 statements, downloads all 4 monthly PDF invoices sequentially, takes a mid-run Live Steer note to include the corporate tax ID without restarting, and passes the upfront result_json proof ($4,820.00) with one-click Copy, Edit, and Re-run.",
+      "Watch a profile open a billing portal, download four monthly PDF invoices, take a quick mid-run note from you to include your tax ID without starting over, and export a clean JSON summary.",
     video: "/manus-storage/hollow-profile-agent-demo.mp4",
     captions: "/captions/hollow-profile-agent-demo.en.vtt",
     poster: "/manus-storage/hollow-profile-agent-demo-poster.webp",
     image: "/manus-storage/hollow-profile-agent-demo-poster.webp",
-    alt: "Split-screen walkthrough of Hollow collecting four monthly PDF invoices from a SaaS billing portal, applying a Live Steer instruction, and outputting a verified JSON ledger",
-    label: "FINANCE OPS · 16S SPLIT-SCREEN WALKTHROUGH",
+    alt: "Video walkthrough of Hollow downloading four monthly PDF invoices and exporting a clean summary",
+    label: "INVOICE DOWNLOADS · 16S DEMO",
     chips: [
       "4 PDF Invoices",
-      "Mid-Run Live Steer",
-      "result_json Proof",
-      "Copy / Edit / Re-run",
+      "Guide Mid-Run",
+      "Verified Totals",
+      "Copy · Edit · Re-run",
     ],
   },
   {
     id: "agents-hub",
     number: "04",
-    name: "Multi-Region Storefront QA",
-    title: "Probe model health and verify GBP, EUR & JPY checkouts at once.",
+    name: "Multi-Country Store Check",
+    title: "Check UK, German, and Japanese storefronts at the same time.",
     description:
-      "Agents Studio probes a local Ollama model (GET /agent/config/health -> OK · 42 ms, $0.25 cap, 70 MCP tools) and dispatches London Mobile (Pixel 9 · £149), Berlin Research (Win11 RTX 3060 · €169), and Tokyo Storefront (macOS M3 · ¥26,800) concurrently to verify currencies, VAT/tax notices, and locales in 11.4 seconds with zero regressions.",
+      "See Hollow test a local Ollama model in one click, then open London, Berlin, and Tokyo profiles side by side to check local prices, taxes, and languages in seconds.",
     video: "/manus-storage/hollow-model-hub-demo.mp4",
     captions: "/captions/hollow-model-hub-demo.en.vtt",
     poster: "/manus-storage/hollow-model-hub-demo-poster.webp",
     image: "/manus-storage/hollow-model-hub-demo-poster.webp",
-    alt: "Split-screen walkthrough of Agents Studio probing local Ollama health (OK 42 ms) and running a 3-profile Fleet Batch verifying GBP, EUR, and JPY checkout pages simultaneously",
-    label: "FLEET BATCH QA · 16S SPLIT-SCREEN WALKTHROUGH",
+    alt: "Video walkthrough of Hollow checking model connection health and testing UK, German, and Japanese storefronts at once",
+    label: "MULTI-PROFILE CHECK · 16S DEMO",
     chips: [
-      "Health Probe · 42 ms",
-      "3-Profile Fleet Batch",
-      "GB · DE · JP Parity",
+      "1-Click Model Test",
+      "3 Profiles at Once",
+      "UK · DE · JP Checks",
       "Local Ollama ($0.00)",
     ],
   },
@@ -428,66 +418,66 @@ const automationSpotlights = [
     id: "profile-agent-sse",
     n: "01",
     icon: Bot,
-    eyebrow: "01 · LIVE PROFILE AGENT",
-    title: "Built-In Local Profile Agent & Live SSE",
-    text: "Run multi-step browser tasks from a text snapshot of the page inside any isolated profile while watching live step_started and task_finished SSE events stream in real time. Steer the next action mid-flight, pause or take over manually, and copy, edit, or re-run finished steps with automatic stall and cycle recovery.",
+    eyebrow: "01 · BUILT-IN AGENT",
+    title: "Built-In Profile Agent you can watch and guide live",
+    text: "Run multi-step tasks inside any browser profile and watch each step happen in real time. Send a quick note mid-run to adjust course, pause to take over the mouse yourself, or copy and re-run finished tasks.",
     chips: [
-      "Live Steer",
-      "SSE Stream",
-      "Stall & Cycle Recovery",
+      "Guide Mid-Run",
+      "Pause & Take Over",
+      "Loop Protection",
       "Copy · Edit · Re-run",
     ],
     chromeLabel: "HOLLOW · BERLIN RESEARCH · LIVE AGENT",
     image: "/manus-storage/screen-profile-agent.webp",
     width: 2160,
     height: 1350,
-    alt: "HollowApp macOS example showing the Built-In Local Profile Agent running inside the Berlin Research profile with a live verification reticle, Steer next step input, Pause and Stop controls, and Step 2 SSE trace",
+    alt: "Hollow on macOS showing the built-in Profile Agent running live with Pause, Take over, and Steer controls",
     caption:
-      "Berlin Research · Windows 11 · RTX 3060 — live SSE trace, verification reticle, and mid-run Steer controls.",
+      "Watch every step live, send instructions mid-run, or pause and take over the browser yourself.",
     reversed: false,
   },
   {
     id: "model-hub-health",
     n: "02",
     icon: Activity,
-    eyebrow: "02 · MODEL HUB & PROBE",
-    title: "Multi-Provider Model Hub & Health Probe",
-    text: "Wire local Ollama, LM Studio, or vLLM endpoints alongside OpenRouter and OpenAI in one workspace. Switch active models inline, verify reachability and latency in one click via GET /agent/config/health, and enforce per-task token and USD budget caps before a run starts.",
+    eyebrow: "02 · LOCAL & CLOUD AI MODELS",
+    title: "Use your own local or cloud AI models",
+    text: "Connect free local models through Ollama, LM Studio, or vLLM alongside OpenRouter and OpenAI. Switch models anytime, test the connection in one click, and set token or dollar limits before starting a task.",
     chips: [
       "Ollama · LM Studio · vLLM",
       "OpenRouter · OpenAI",
-      "GET /agent/config/health",
-      "Per-Task USD Caps",
+      "1-Click Connection Test",
+      "Per-Task Spend Caps",
     ],
-    chromeLabel: "HOLLOW · AGENTS STUDIO · PROVIDERS & HEALTH",
+    chromeLabel: "HOLLOW · AI MODELS & SPEND LIMITS",
     image: "/manus-storage/screen-model-hub.webp",
     width: 2360,
     height: 1656,
-    alt: "HollowApp macOS example showing the Multi-Provider Model Hub with Local Ollama active, OpenRouter Sonnet and OpenAI GPT-4.1 saved endpoints, token and USD budget settings, and a green OK 42 ms Test active health probe result",
+    alt: "Hollow on macOS showing local Ollama, OpenRouter, and OpenAI model settings with a 42 ms connection check",
     caption:
-      "Agents Studio — active local model, saved cloud fallbacks, context/cost controls, and a live OK · 42 ms health probe.",
+      "Use local models on your Mac or cloud APIs, test reachability in one click, and cap spend per task.",
     reversed: true,
   },
   {
     id: "autofill-vault-wallet",
     n: "03",
     icon: CreditCard,
-    eyebrow: "03 · ENCRYPTED WALLET & PRESETS",
-    title: "Saved Cards, Personal Details & Per-Fill Approval",
-    text: "Store payment cards ({{card:…}}) alongside reusable personal detail presets ({{preset:…}} — name, email, phone, and shipping or billing addresses) in one XChaCha20-Poly1305 encrypted local wallet. Agents only ever see a card’s label and last four digits; every form or checkout fill requires your explicit per-fill approval with spend caps and field checkboxes, and Post-Card Freeze guarantees the agent never submits an order on its own.",
+    eyebrow: "03 · ENCRYPTED AUTOFILL WALLET",
+    title: "Saved cards and addresses, filled only when you say yes",
+    text: "Keep payment cards and address presets encrypted on your Mac with XChaCha20-Poly1305. AI agents only ever see a card's nickname and last four digits, every fill asks for your approval (with optional spend limits), and Hollow stops before submitting payment so you stay in charge.",
     chips: [
-      "Saved Cards (Last 4 Only)",
-      "Personal Detail Presets",
-      "Per-Fill Approval",
-      "Post-Card Freeze",
+      "Cards Show Last 4 Only",
+      "Saved Address Presets",
+      "Approve Every Fill",
+      "Never Auto-Submits Payment",
     ],
-    chromeLabel: "HOLLOW · SETTINGS · AUTOFILL VAULT & WALLET",
+    chromeLabel: "HOLLOW · SETTINGS · AUTOFILL WALLET",
     image: "/manus-storage/screen-autofill-vault.webp",
     width: 2280,
     height: 1760,
-    alt: "HollowApp macOS example showing Settings Autofill Vault & Wallet with Pending Fill Approvals (Personal Visa •••• 4821, TOTAL €186.15, Approve Fill Only Never Submit), Saved Cards and Personal Details tabs, spend caps, Offline Practice Sandbox, and metadata-only fill receipts",
+    alt: "Hollow on macOS showing the encrypted Autofill Wallet with per-fill card approval and saved addresses",
     caption:
-      "Encrypted Autofill Vault — Pending per-fill card approval (FILL ONLY · NEVER SUBMITS), Saved Cards & Personal Details presets, spend caps, and metadata-only audit receipts.",
+      "Approve every card or address fill on your Mac or iPhone—Hollow fills the fields and leaves the final Pay button to you.",
     reversed: false,
   },
 ];
@@ -496,38 +486,38 @@ const automationLayers = [
   {
     n: "01",
     icon: Bot,
-    title: "Adaptive Profile Agent",
-    text: "Run multi-step browser tasks inside any profile with Live Steer, step_started/task_finished SSE streaming, automatic stall recovery, and selectable Copy / Edit / Re-run results.",
+    title: "Built-In Profile Agent",
+    text: "Give plain-English instructions inside any profile, watch every step live, pause to step in yourself, or re-run finished tasks.",
   },
   {
     n: "02",
     icon: Activity,
-    title: "Local & Hosted Model Hub",
-    text: "Connect Ollama, LM Studio, or vLLM alongside OpenRouter and OpenAI—with one-click GET /agent/config/health checks and per-task token and USD budget limits.",
+    title: "Local & Cloud AI Models",
+    text: "Use Ollama, LM Studio, or vLLM on your Mac, or connect OpenRouter and OpenAI with encrypted API keys and per-task spend limits.",
   },
   {
     n: "03",
     icon: Workflow,
     title: "70 Native MCP Tools",
-    text: "Connect Claude Desktop, Cursor, or Codex over stdio (hollow-mcp) to manage profiles, proxies, cookies, audits, Vault secrets, and live browser tabs.",
+    text: "Connect Claude Desktop, Cursor, or Codex in one click to manage profiles, proxies, cookies, health checks, and browser tabs.",
   },
   {
     n: "04",
     icon: Radio,
-    title: "CDP Sessions & Filtered Network Tap",
-    text: "Drive pages imperatively using DOM refs and 14 typed browser actions, and capture filtered JSON/HTTP responses with automatic header redaction.",
+    title: "Browser Sessions & Network View",
+    text: "Control tabs step by step (click, type, select, upload, screenshot) and inspect JSON/HTTP responses with auth headers automatically hidden.",
   },
   {
     n: "05",
     icon: Layers3,
-    title: "Self-Healing Hybrid Playbooks & Fleets",
-    text: "Record live steps into reusable playbooks with quarantined selector repairs, and run parallel workloads across profiles with Fleet Batches.",
+    title: "Saved Workflows & Batch Runs",
+    text: "Record browser steps once to replay later, review suggested selector fixes before keeping them, and run tasks across several profiles at once.",
   },
   {
     n: "06",
     icon: TerminalSquare,
-    title: "Local API, Vault & Web Panel",
-    text: "Automate via 127.0.0.1:8787 with profile-scoped bearer tokens (hlw_tok_…), origin-pinned Vault secrets, and the built-in localhost control panel.",
+    title: "Local REST API & Web Panel",
+    text: "Script everything over http://127.0.0.1:8787 with profile-scoped tokens, encrypted passwords, and a built-in localhost control panel.",
   },
 ];
 
@@ -545,18 +535,19 @@ const capabilityGroups = [
     n: "01",
     icon: Layers3,
     title: "Profiles",
-    summary: "Keep every identity in its own space, and take it with you.",
+    summary:
+      "Give every account its own separate browser, folders, and backups.",
     relatedSpecIndices: [8],
     items: [
       {
         icon: Layers3,
         title: "Separate profiles.",
-        text: "Dedicated browser data directory, color badge, and window geometry per identity—switchable via the rail or ⌘K.",
+        text: "Each profile gets its own browser folder, cookies, colour tag, folders, and window size—easy to switch from the sidebar or ⌘K.",
       },
       {
         icon: Archive,
-        title: "Portable archives.",
-        text: "Export stopped profiles to encrypted archives, inspect manifests, and move setups cleanly between Macs.",
+        title: "Portable backups.",
+        text: "Export any closed profile to a single file, check what's inside, and move it cleanly to another Mac.",
       },
     ],
   },
@@ -565,18 +556,18 @@ const capabilityGroups = [
     icon: Cpu,
     title: "Browser signals",
     summary:
-      "Start from realistic device footprints and keep every signal consistent.",
+      "Start from realistic device setups and keep every browser detail consistent.",
     relatedSpecIndices: [0, 1, 2, 3],
     items: [
       {
         icon: Cpu,
-        title: "48 Chrome 146 blueprints.",
-        text: "Curated macOS, Windows, Android, and Linux device templates plus direct WebGL, CPU, RAM, and screen editing.",
+        title: "48 Chrome 146 presets.",
+        text: "Ready-made Mac, Windows, Android, and Linux device templates, plus manual controls for WebGL, CPU, memory, and screen size.",
       },
       {
         icon: Fingerprint,
         title: "Hollow Engine & signals.",
-        text: "Coordinated Navigator, fonts, keyboard layout, and noise seeds—with an opt-in native Chromium 146 fork.",
+        text: "Matching headers, fonts, keyboard layout, and repeatable noise—plus an optional Chromium 146 build.",
       },
     ],
   },
@@ -585,18 +576,18 @@ const capabilityGroups = [
     icon: Cable,
     title: "Network & location",
     summary:
-      "Route each profile through its own proxy and match where it claims to be.",
+      "Give each profile its own proxy and match its timezone and language.",
     relatedSpecIndices: [4, 5],
     items: [
       {
         icon: Cable,
         title: "Proxy route locks.",
-        text: "Fail-closed proxy enforcement with encrypted credentials, egress verification, and WebRTC leak suppression.",
+        text: "Block traffic if a profile's proxy is offline, check the exit IP on launch, and prevent WebRTC IP leaks.",
       },
       {
         icon: Globe2,
-        title: "Geo identities.",
-        text: "Reusable timezone, language, and GPS presets that can stay synced to your verified exit country.",
+        title: "Locations & timezones.",
+        text: "Save timezone, language, and GPS presets—or let Hollow match them automatically to your proxy's country.",
       },
     ],
   },
@@ -604,18 +595,18 @@ const capabilityGroups = [
     n: "04",
     icon: Cookie,
     title: "Cookies & checks",
-    summary: "Manage what a profile remembers and verify it before launch.",
+    summary: "Manage saved logins and check your setup before opening a site.",
     relatedSpecIndices: [6, 7],
     items: [
       {
         icon: Cookie,
-        title: "Cookie Studio.",
-        text: "Live cookie search and cleanup plus encrypted offline staging for Netscape and JSON jars.",
+        title: "Cookie manager.",
+        text: "Search and clean up cookies in a running browser, or import Netscape and JSON cookie files while a profile is closed.",
       },
       {
         icon: ScanSearch,
-        title: "Coherence & WAF purge.",
-        text: "Pre-flight audits with one-click Auto-fix, IP collision detection, and login-safe WAF token clearing.",
+        title: "Health checks & cleanup.",
+        text: "Spot setup mistakes with one-click Auto-fix, catch shared IPs across profiles, and clear old bot-check cookies without losing logins.",
       },
     ],
   },
@@ -624,18 +615,18 @@ const capabilityGroups = [
     icon: Activity,
     title: "Agents & secrets",
     summary:
-      "Let local agents work in a profile with clear confirmations and blind credentials.",
+      "Let AI assistants help inside a profile without ever seeing your passwords.",
     relatedSpecIndices: [9],
     items: [
       {
         icon: Activity,
-        title: "Adaptive agent & guardrails.",
-        text: "Inline model switching, mid-run steering, stall recovery, health probes, and per-task budget caps.",
+        title: "Guided agent & limits.",
+        text: "Pause or take over anytime, approve sensitive actions before they happen, and cap tokens or spend per task.",
       },
       {
         icon: KeyRound,
-        title: "Origin-pinned Vault.",
-        text: "Encrypted logins, TOTP secrets, and tokens injected locally on matching origins—never exposed to LLMs.",
+        title: "Encrypted Vault & Wallet.",
+        text: "Saved logins, 2FA codes, and cards stay encrypted on your Mac and fill directly into matching sites—never sent to AI models.",
       },
     ],
   },
@@ -644,18 +635,18 @@ const capabilityGroups = [
     icon: Radio,
     title: "Automation",
     summary:
-      "Script, record, and scale browser work from the tools you already use.",
+      "Connect your favourite coding tools or replay workflows across profiles.",
     relatedSpecIndices: [9],
     items: [
       {
         icon: Radio,
-        title: "Sessions & Playbooks.",
-        text: "Imperative CDP sessions, filtered HTTP taps, and record-and-replay playbooks with quarantined selector repairs.",
+        title: "Sessions & Workflows.",
+        text: "Drive tabs step by step, record reusable workflows, and inspect filtered network responses.",
       },
       {
         icon: TerminalSquare,
-        title: "70 MCP tools & Fleets.",
-        text: "Native stdio MCP server for coding agents, parallel Fleet Batches, and scoped loopback API tokens.",
+        title: "70 MCP tools & Batches.",
+        text: "Connect Claude Desktop, Cursor, or Codex over MCP, run batch jobs across profiles, or call the local API.",
       },
     ],
   },
@@ -664,27 +655,27 @@ const capabilityGroups = [
 const faqs = [
   {
     q: "Which Macs are supported?",
-    a: "Hollow ships as an Apple silicon (M1 or later) macOS disk image (Hollow-macOS.dmg). No separate Intel build is listed, and Windows is planned for a future release.",
+    a: "Hollow runs on Macs with Apple silicon (M1, M2, M3, M4, or newer) running macOS 14 or later. Intel Macs aren't supported, and a Windows version is planned for later.",
   },
   {
-    q: "What stays local vs. what leaves my Mac?",
-    a: "Profiles, browser data directories, cookies, Secret Vault entries, and the loopback API (127.0.0.1:8787) stay strictly local. Only Stripe billing, license verification, and any hosted LLM provider you choose to configure communicate externally.",
+    q: "What stays on my Mac vs. what goes online?",
+    a: "Your profiles, browser folders, cookies, saved passwords, cards, and local API (127.0.0.1:8787) stay on your Mac. The app only connects out for websites you open, proxies you attach, license/trial checks, Stripe billing, and any cloud AI provider you choose to set up.",
   },
   {
-    q: "Which AI models can I bring?",
-    a: "Connect any OpenAI-compatible server—local Ollama, LM Studio, or vLLM over loopback, or hosted OpenRouter and OpenAI—with write-only stored keys and optional per-task token and USD budget limits.",
+    q: "Which AI models can I use?",
+    a: "Any OpenAI-compatible model works. You can run free local models on your Mac with Ollama, LM Studio, or vLLM, or connect cloud APIs like OpenRouter and OpenAI with encrypted keys and optional spend limits.",
   },
   {
-    q: "How do subscriptions, Access Keys, and cancellation work?",
-    a: "Subscriptions are billed monthly via Stripe Checkout with applicable tax calculated automatically. Your Access Key is issued immediately on confirmation, and you can manage invoices or cancel anytime through the Stripe Billing Portal.",
+    q: "How do billing, Access Keys, and cancellation work?",
+    a: "Subscriptions are US$9.99 a month through Stripe Checkout (plus any local tax calculated at checkout). You get your Access Key right after payment, and you can view invoices or cancel anytime in the Stripe Billing Portal.",
   },
   {
-    q: "Can I migrate existing cookies or move profiles to another Mac?",
-    a: "Yes. Import Netscape or JSON cookie jars into running or stopped profiles, and export any stopped profile as a portable encrypted archive to inspect and import on another workstation.",
+    q: "Can I import cookies or move profiles to another Mac?",
+    a: "Yes. You can import Netscape or JSON cookie files into open or closed profiles, and export any closed profile as a backup file to move it to another Mac.",
   },
   {
-    q: "What do the screenshots and walkthroughs show?",
-    a: "Captures of the macOS Hollow interface rendered with an offline preview model to illustrate real workflows without exposing live credentials or production accounts.",
+    q: "Are the screenshots on this site from the real app?",
+    a: "Yes. Every screenshot and video is recorded from the Hollow Mac app using sample data, so no real accounts or passwords are shown.",
   },
 ];
 
@@ -826,15 +817,15 @@ function UnifiedProductTour({
               <span className="eyebrow-dot" /> INSIDE HOLLOW
             </span>
             <h2>
-              Isolated profiles.
+              Separate profiles.
               <br />
-              <span>Verified before launch.</span>
+              <span>Checked before you browse.</span>
             </h2>
           </div>
           <p>
-            Manage your profile fleet, lock proxies, tune Chrome 146 hardware or
-            the Hollow Engine fork, and run pre-flight coherence audits from one
-            native macOS workspace.
+            Organise your browser profiles, attach a proxy to each one, pick a
+            Chrome 146 device preset or the Hollow Engine build, and run a quick
+            health check before you open a site.
           </p>
         </div>
 
@@ -1025,7 +1016,7 @@ function UnifiedProductTour({
                   ))}
                 </div>
                 <span className="gallery-disclaimer">
-                  macOS HollowApp · real UI rendered with offline preview data
+                  macOS app screenshot using sample data
                 </span>
               </div>
             </div>
@@ -1151,7 +1142,7 @@ function ProfileInfoContainer() {
           <div>
             <span className="eyebrow">
               <span className="eyebrow-dot" />{" "}
-              {isControls ? "COHERENCE, MADE VISIBLE" : "TECHNICAL DETAILS"}
+              {isControls ? "WHAT YOU CONTROL" : "TECHNICAL DETAILS"}
             </span>
             <h2>
               {isControls ? (
@@ -1162,17 +1153,17 @@ function ProfileInfoContainer() {
                 </>
               ) : (
                 <>
-                  Under the hood of
+                  How each profile
                   <br />
-                  <span>every browser profile.</span>
+                  <span>works under the hood.</span>
                 </>
               )}
             </h2>
           </div>
           <p>
             {isControls
-              ? "Switch between a plain-English overview of your controls and the ten technical layers underneath every profile."
-              : "Exact parameters, storage formats, and verification boundaries for every layer of a Hollow profile."}
+              ? "Start with a clear overview of what you can set per profile, or switch tabs to see the technical details."
+              : "A closer look at how Hollow handles device presets, proxies, cookies, and safety limits."}
           </p>
         </div>
 
@@ -1545,10 +1536,10 @@ function ProfileInfoContainer() {
 
         <div className="cap-foot">
           <span>
-            <Sparkles size={16} /> Diagnostic tools, not a guarantee of evasion
-            or anonymity.
+            <Sparkles size={16} /> Built to help you check your setup—not a
+            promise of anonymity or undetectable browsing.
           </span>
-          <span>MADE FOR THE WAY YOU WORK</span>
+          <span>MADE FOR EVERYDAY USE</span>
         </div>
       </div>
     </section>
@@ -1634,8 +1625,9 @@ function UnifiedAutomationStudio({
             </h2>
           </div>
           <p>
-            Automate inside the same isolated profiles you inspect by hand—watch
-            live agent runs or connect Claude, Cursor, and Codex over stdio MCP.
+            Let AI work inside the exact same browser profiles you use by
+            hand—either with the built-in assistant or from Claude, Cursor, and
+            Codex over MCP.
           </p>
         </div>
 
@@ -1737,7 +1729,7 @@ function UnifiedAutomationStudio({
                   ))}
                 </div>
                 <span className="gallery-disclaimer">
-                  macOS HollowApp · real UI rendered with offline preview data
+                  macOS app screenshot using sample data
                 </span>
               </div>
             </div>
@@ -1770,13 +1762,13 @@ function UnifiedAutomationStudio({
             <div className="code-strip studio-code-strip">
               <div className="code-strip-copy">
                 <span className="eyebrow">
-                  <span className="eyebrow-dot" /> MCP &amp; LOOPBACK QUICKSTART
+                  <span className="eyebrow-dot" /> MCP &amp; LOCAL API SETUP
                 </span>
                 <h3>Connect Claude Desktop, Cursor, or Codex in seconds.</h3>
                 <p>
-                  Point any MCP client at <code>hollow-mcp</code> for 70 native
-                  tools over stdio, or call <code>http://127.0.0.1:8787</code>{" "}
-                  with profile-scoped bearer tokens (<code>hlw_tok_…</code>).
+                  Add <code>hollow-mcp</code> to your MCP client for 70 built-in
+                  tools, or call <code>http://127.0.0.1:8787</code> directly
+                  with per-profile API tokens (<code>hlw_tok_…</code>).
                 </p>
               </div>
               <div
@@ -1835,10 +1827,9 @@ function AgentSpotlights() {
             </h2>
           </div>
           <p>
-            Steer running profile tasks over live SSE, probe local and cloud
-            model endpoints in one click, and fill forms or checkouts with
-            encrypted saved cards and personal detail presets only after you
-            approve each fill.
+            Watch and guide tasks as they run, test local or cloud AI models in
+            one click, and fill saved cards or addresses only when you approve
+            them.
           </p>
         </div>
 
@@ -1877,7 +1868,7 @@ function AgentSpotlights() {
                     ))}
                   </div>
                   <span className="gallery-disclaimer">
-                    macOS HollowApp · real UI rendered with offline preview data
+                    macOS app screenshot using sample data
                   </span>
                 </div>
 
@@ -1976,17 +1967,17 @@ function Availability() {
       <div className="section-wrap availability-inner">
         <div className="availability-copy">
           <span className="eyebrow">
-            <span className="eyebrow-dot" /> AVAILABILITY
+            <span className="eyebrow-dot" /> DOWNLOAD &amp; PRICING
           </span>
           <h2>
-            Ready for your
+            Get Hollow for
             <br />
-            <span>workspace.</span>
+            <span>your Mac.</span>
           </h2>
           <p>
-            One local-first macOS app—no cloud profile sync, no seat tiers, and
-            no per-profile fees. Subscribe to receive your Access Key
-            immediately, then download Hollow.app and activate locally.
+            Everything runs locally on your Mac—no cloud profile limits, no
+            per-seat tiers, and no extra charge per profile. Subscribe to get
+            your Access Key right away, then download Hollow.app and sign in.
           </p>
           <div className="availability-links">
             <a className="text-link bright" href="#questions">
@@ -2117,7 +2108,7 @@ function Home() {
           <div className="hero-inner section-wrap">
             <div className="hero-copy">
               <span className="eyebrow">
-                <span className="eyebrow-dot" /> ISOLATED BROWSER PROFILES FOR
+                <span className="eyebrow-dot" /> SEPARATE BROWSER PROFILES FOR
                 MAC
               </span>
               <h1>
@@ -2126,10 +2117,10 @@ function Home() {
                 <span>Your identity.</span>
               </h1>
               <p>
-                Keep separate browser profiles, each with its own fingerprint
-                settings, proxy and cookies, check them before you launch, and
-                let AI agents use them, all in one local-first workspace on your
-                Mac.
+                Run separate browser profiles on your Mac—each with its own
+                device settings, proxy, and cookies. Check your setup before you
+                open a site, and let AI assistants work inside the same profiles
+                when you want a hand.
               </p>
               <div className="hero-actions">
                 <a
@@ -2186,17 +2177,17 @@ function Home() {
             <div className="statement-bar">
               <div className="statement-bar-head">
                 <span className="eyebrow">
-                  <span className="eyebrow-dot" /> OUR POINT OF VIEW
+                  <span className="eyebrow-dot" /> STRAIGHT TALK
                 </span>
                 <h2>
-                  Control the signals. <span>Understand the limits.</span>
+                  Clear controls. <span>Honest limits.</span>
                 </h2>
               </div>
               <p>
-                Hollow puts granular profile-isolation controls and diagnostic
-                coherence checks in your hands. Configuring browser signals does
-                not guarantee anonymity or bypass of third-party detection;
-                verify each setup before relying on it.
+                Hollow helps you keep browser profiles separate and check your
+                settings before you browse. Changing browser signals does not
+                guarantee anonymity or bypass detection on other websites, so
+                always test your setup first.
               </p>
               <a href="#questions" className="text-link bright">
                 Read FAQ <ArrowUpRight size={16} />
@@ -2210,15 +2201,15 @@ function Home() {
             <div className="faq-head">
               <div>
                 <span className="eyebrow">
-                  <span className="eyebrow-dot" /> GOOD TO KNOW
+                  <span className="eyebrow-dot" /> COMMON QUESTIONS
                 </span>
                 <h2>
-                  A few things, <span>clearly.</span>
+                  Questions &amp; <span>answers.</span>
                 </h2>
               </div>
               <p className="faq-sub">
-                Practical answers on macOS compatibility, local privacy, models,
-                portability, and billing.
+                Plain answers about Mac support, privacy, AI models, moving
+                profiles, and billing.
               </p>
             </div>
             <div className="faq-grid">
@@ -2264,10 +2255,7 @@ function Home() {
           <div className="footer-top">
             <div>
               <Brand />
-              <p>
-                Local-first browser profile control &amp; AI automation for
-                macOS.
-              </p>
+              <p>Separate browser profiles and AI tools for your Mac.</p>
             </div>
             <div className="footer-links">
               <a href="#inside" onClick={() => setTourMode("workspace")}>

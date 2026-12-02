@@ -49,7 +49,7 @@ export const INDEXABLE_PATHS = ["/", "/terms", "/privacy", MAC_PATH] as const;
 
 const HOME_TITLE = "Hollow — Isolated Browser Profiles for macOS";
 const HOME_DESCRIPTION =
-  "Configure isolated browser profiles, Chrome 146 fingerprints, Hollow Engine, AI agents and 70 MCP tools on macOS.";
+  "Run separate browser profiles on your Mac with Chrome 146 presets, proxies, cookies, AI agents, and 70 MCP tools.";
 
 export const homepageJsonLd = {
   "@context": "https://schema.org",
@@ -88,9 +88,10 @@ const HOME_FALLBACK = `<main class="fallback">
         <a href="#inside">Hollow</a>
         <h1>Your browser. Your identity.</h1>
         <p>
-          Hollow brings isolated browser profiles, 48 Chrome 146 hardware
-          blueprints, an opt-in Hollow Engine fork, encrypted cookies, adaptive
-          AI agents and 70 MCP tools to macOS. Windows is coming later.
+          Hollow gives your Mac separate browser profiles—each with its own
+          Chrome 146 device preset, optional Hollow Engine build, proxy, and
+          encrypted cookies—plus a built-in AI assistant and 70 MCP tools.
+          Windows is coming later.
         </p>
         <nav>
           <a href="#inside">Inside Hollow</a> ·
@@ -103,41 +104,36 @@ const HOME_FALLBACK = `<main class="fallback">
           <h2>A closer look at Hollow for macOS</h2>
           <img
             src="/manus-storage/screen-workspace-light.webp"
-            alt="Hollow macOS Pearl Alabaster light-mode workspace overview in an offline test state"
+            alt="Hollow on macOS in light mode using sample data"
           />
           <p>
-            Actual macOS interface, captured with an offline test model.
+            Screenshots show the real Hollow Mac app using sample data.
           </p>
         </section>
         <section id="profile-settings">
           <h2>Profile settings</h2>
           <img
             src="/manus-storage/screen-profile-browser.webp"
-            alt="Hollow macOS Profile Settings Device tab showing 48 Chrome 146 blueprints and Browser engine selector"
+            alt="Hollow Profile Settings Device tab showing 48 Chrome 146 presets and hardware controls"
           />
           <p>
-            Configure 48 Chrome 146 device blueprints, opt-in Hollow Engine
-            native startup fingerprinting, editable CPU cores, RAM, WebGL
-            vendor/renderer, 64-bit noise seeds for Canvas, AudioContext,
-            ClientRects and MediaDevices, User-Agent with Sec-CH-UA alignment,
-            HTTP CONNECT/SOCKS5h proxy route locks, Geo Identities, encrypted
-            offline cookie staging, 4-Pillar 10-Gate Coherence Audits with
-            1-click Auto-fix, and a 27-check live Fingerprint Inspector.
+            Pick from 48 Chrome 146 device presets or the optional Hollow Engine
+            build, adjust CPU, memory, WebGL, and user-agent settings, lock a
+            proxy to each profile, import encrypted cookies, and run a quick
+            health check before you browse.
           </p>
         </section>
         <section id="automation">
           <h2>Built-in AI agents, MCP &amp; local API</h2>
           <img
             src="/manus-storage/screen-profile-agent.webp"
-            alt="Hollow macOS adaptive Profile Agent running hands-free with live Steer controls"
+            alt="Hollow macOS Profile Agent running live"
           />
           <p>
-            Run multi-step browser tasks inside any profile with local
-            Ollama/vLLM/LM Studio or hosted OpenRouter/OpenAI models,
-            Stall &amp; Cycle auto-recovery, and token/USD budget guards—connect
-            Claude Desktop, Cursor or Codex via 70 native stdio MCP tools
-            (hollow-mcp), or drive the loopback REST API (127.0.0.1:8787) with
-            Hybrid Playbooks and Fleet Batches.
+            Run multi-step tasks inside any profile using local models (Ollama,
+            vLLM, LM Studio) or cloud APIs (OpenRouter, OpenAI), connect Claude
+            Desktop, Cursor, or Codex with 70 MCP tools (hollow-mcp), or script
+            everything over the local API (127.0.0.1:8787).
           </p>
         </section>
         <section id="availability">
@@ -147,13 +143,12 @@ const HOME_FALLBACK = `<main class="fallback">
               >Download for macOS (.dmg)</a
             >: for Macs with Apple silicon (M1 or later). Control-click
             Hollow.app and choose Open on first launch, then sign in with your
-            billing email and Access Key received after purchase. Windows is
-            coming later.
+            billing email and Access Key. Windows is coming later.
           </p>
           <p>
-            Hollow is US$9.99 per month via Stripe Checkout (plus applicable tax
-            calculated at checkout), with an access key issued after payment
-            confirmation.
+            Hollow is US$9.99 a month through Stripe Checkout (plus any local
+            tax calculated at checkout), and you get your Access Key right after
+            payment.
           </p>
         </section>
         <footer>
@@ -258,16 +253,16 @@ const NOTFOUND_FALLBACK = `<main class="fallback">
 
 const MAC_TITLE = "Anti-detect browser for Mac | Hollow";
 const MAC_DESCRIPTION =
-  "Hollow is a local-first anti-detect browser for Apple silicon Macs on macOS 14 or later: unlimited isolated profiles, fingerprint and proxy controls, a built-in AI agent and 70 MCP tools, from US$9.99 a month.";
+  "Hollow is a Mac anti-detect browser for Apple silicon (macOS 14+): unlimited separate profiles on your disk, device and proxy controls, a built-in AI assistant, and 70 MCP tools, for US$9.99 a month.";
 
 const MAC_FALLBACK = `<main class="fallback">
         <p><a href="/">Hollow</a></p>
         <h1>Anti-detect browser for Mac</h1>
         <p>
-          Hollow is an anti-detect browser for Mac built as a
-          local-first Apple silicon app: unlimited isolated profiles with
-          fingerprint and proxy controls, an opt-in Hollow Engine fork, a
-          built-in AI agent, and 70 MCP tools, for US$9.99 a month.
+          Hollow is an anti-detect browser made for Apple silicon Macs:
+          unlimited separate profiles with device and proxy controls, an
+          optional Hollow Engine build, a built-in AI assistant, and 70 MCP
+          tools, for US$9.99 a month.
         </p>
         <p><a href="/downloads/Hollow-macOS.dmg">Download for macOS</a></p>
         <p><a href="/">Back to Hollow</a></p>

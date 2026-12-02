@@ -2,31 +2,31 @@
 export const MAC_FAQS: readonly { q: string; a: string }[] = [
   {
     q: "What is the best anti-detect browser for Mac?",
-    a: "For a local-first Apple silicon workspace with unlimited isolated profiles, fingerprint and proxy controls, a built-in AI agent and MCP tools, Hollow is the best fit, at US$9.99 a month. If you want a free 3-profile tier and cloud profiles, start with GoLogin. If you want a measured-fingerprint cloud suite and can pay from €10 a month with no free plan, look at Octo Browser. If you want a free tier plus Selenium, Puppeteer or Playwright automation on a paid plan, look at Dolphin Anty. If you want a free, local, open-source app, look at Donut.",
+    a: "If you want an Apple silicon Mac app that keeps profiles on your own disk—with unlimited profiles, device and proxy controls, a built-in AI assistant, and MCP tools for US$9.99 a month—Hollow is the best fit. If you want a free 3-profile plan and cloud profiles, start with GoLogin. If you want a cloud team browser starting at €10 a month with no free plan, look at Octo Browser. If you want a free plan plus Selenium, Puppeteer, or Playwright on paid tiers, look at Dolphin Anty. If you want a free, open-source local browser, look at Donut.",
   },
   {
     q: "Does Hollow work on Apple silicon, including M1, M2, M3 and M4?",
-    a: "Yes. The public download is an arm64-only app for Apple silicon (M1 or later) and requires macOS 14.0 or later. Hardware presets include macOS M1, M2, M3 and M4 Pro profiles. The disk image has no Intel (x86_64) slice and will not run on Intel Macs.",
+    a: "Yes. Hollow is built for Apple silicon Macs (M1, M2, M3, M4, and newer) running macOS 14.0 or later, and includes Mac M1–M4 Pro device presets. It does not support Intel Macs.",
   },
   {
     q: "How much does Hollow cost? Is there a free plan?",
-    a: "Hollow is US$9.99 per month via Stripe Checkout, plus applicable tax calculated at checkout, with unlimited profiles and no seat cap. An Access Key is issued after payment confirmation. There is no free plan or trial.",
+    a: "Hollow is US$9.99 a month through Stripe Checkout (plus any local tax calculated at checkout), with unlimited profiles and no per-seat limits. You get your Access Key right after payment. There is no free plan on the site.",
   },
   {
     q: "Can I use Hollow with Claude, Cursor or Codex, or with a local model?",
-    a: "Yes. Hollow exposes 70 native stdio MCP tools (`hollow-mcp`) for Claude Desktop, Cursor, Codex or a custom agent. It also includes a built-in Profile Agent that can use local Ollama, vLLM or LM Studio, or hosted OpenRouter or OpenAI. The loopback API is at `127.0.0.1:8787`.",
+    a: "Yes. Hollow includes 70 MCP tools (`hollow-mcp`) for Claude Desktop, Cursor, Codex, or your own scripts, plus a built-in Profile Agent that works with free local models (Ollama, vLLM, LM Studio) or cloud APIs (OpenRouter, OpenAI). The local API runs at `127.0.0.1:8787`.",
   },
   {
     q: "How do I download and open Hollow on macOS?",
-    a: "Download `Hollow-macOS.dmg` from the Hollow homepage, open the disk image, and drag `Hollow.app` to Applications. The current download is signed with an Apple Developer ID Application certificate. Open the app, then sign in with your billing email and Access Key.",
+    a: "Download `Hollow-macOS.dmg` from the Hollow homepage, open it, and drag `Hollow.app` into Applications. The installer is signed with an Apple Developer ID certificate. Open the app and sign in with your billing email and Access Key.",
   },
   {
     q: "Is there a Windows version? Does Hollow run on Intel Macs?",
-    a: "A Windows app is planned, but this site does not offer a Windows download today. This page is about the Mac download. The current Mac disk image is arm64-only and will not run on Intel Macs.",
+    a: "A Windows version is planned for later, so there is no Windows download today. The current Mac app is Apple silicon only and will not run on Intel Macs.",
   },
   {
     q: "Does Hollow guarantee anonymity, or that accounts will not be linked?",
-    a: "No. Hollow is designed for profile separation and configuration visibility. It does not guarantee anonymity or bypass of third-party detection. Always verify the behaviour of your own setup, including one dedicated proxy exit per profile if you are keeping accounts apart.",
+    a: "No. Hollow is built to keep profiles separate and make your settings easy to check. It does not guarantee anonymity or bypass of third-party detection. Always test your own setup—including using a dedicated proxy per profile when keeping accounts apart.",
   },
 ];
 
@@ -55,51 +55,51 @@ export const MAC_COMPARE_ROWS: readonly {
   {
     feature: "Native Apple silicon",
     cells: [
-      "Yes. The public download is an arm64-only app for Apple silicon, and requires macOS 14.0 or later. It has no Intel (x86_64) slice and will not run on Intel Macs.",
-      "Yes. Official support lists M-series, Mac Neo and Intel chips.",
-      "Yes. Official docs list compatibility with Apple M-series chips.",
-      "Yes. Official macOS download lists Intel and M-series, macOS 13 Ventura and later.",
-      "Yes. Official download is an Apple Silicon DMG (M1–M4 and newer). Intel Macs are listed as not supported.",
+      "Yes. Built for Apple silicon Macs on macOS 14.0 or later. Does not run on Intel Macs.",
+      "Yes. Official docs list M-series, Mac Neo, and Intel Macs.",
+      "Yes. Official docs list Apple M-series chip support.",
+      "Yes. Official macOS download supports Intel and M-series on macOS 13 Ventura and newer.",
+      "Yes. Official download is an Apple silicon DMG (M1–M4 and newer); Intel Macs are not supported.",
     ],
   },
   {
     feature: "Starting price",
     cells: [
-      "US$9.99 a month for unlimited profiles, plus tax calculated at Stripe Checkout.",
-      "US$9 a month for 10 profiles (Professional). US$4.50 a month when billed annually.",
-      "€10 a month for 3 profiles (Lite), excluding VAT.",
+      "US$9.99 a month for unlimited profiles, plus any local tax at Stripe Checkout.",
+      "US$9 a month for 10 profiles (Professional), or US$4.50 a month billed yearly.",
+      "€10 a month for 3 profiles (Lite), before VAT.",
       "From US$10 a month for 20 profiles (Starter).",
-      "Free for personal use, with unlimited local profiles. Paid plans start at US$29 a month (Solo).",
+      "Free for personal use with unlimited local profiles. Paid plans start at US$29 a month (Solo).",
     ],
   },
   {
     feature: "Free tier",
     cells: [
       "No",
-      "Yes. Forever Free: 3 profiles, no time limit, no credit card. New accounts also get a 7-day trial.",
-      "No free plan is published. Lite at €10 a month is the entry subscription.",
-      "Yes. Free plan: 3 profiles on an ongoing basis, with up to 20 profile creations a month.",
-      "Yes. Free plan: unlimited local profiles, no account and no card. Commercial use is a 2-week trial, then a paid plan.",
+      "Yes. Free forever for 3 profiles with no card required, plus a 7-day trial.",
+      "No free plan listed. Paid plans start at €10 a month (Lite).",
+      "Yes. Free for 3 saved profiles, with up to 20 new profiles created per month.",
+      "Yes. Free for personal use with no account or card; commercial use starts with a 2-week trial.",
     ],
   },
   {
     feature: "Built-in AI agent / MCP",
     cells: [
-      "Built-in Profile Agent (local Ollama, vLLM or LM Studio, or hosted OpenRouter, OpenAI and others) plus 70 native stdio MCP tools (`hollow-mcp`) for Claude Desktop, Cursor, Codex or a custom agent, and a local REST API at `127.0.0.1:8787`.",
-      "Official MCP server for profile, proxy and session management, plus an Agent Browser CLI. The MCP server does not itself click or fill pages. No built-in in-app agent is published.",
-      "REST API from the Base plan (€79 a month). No first-party MCP server or built-in AI agent was found on official Octo pages.",
-      "Scenario builder, plus Selenium, Puppeteer and Playwright, on paid plans. Official docs cover Dolphin MCP and connecting `chrome-devtools-mcp` to a profile. Automation is not available on the Free plan.",
-      "Local REST API and MCP tooling ship in the free app. Remote MCP is on paid plans from US$29 a month.",
+      "Built-in Profile Agent (Ollama, vLLM, LM Studio, OpenRouter, OpenAI, and more) plus 70 MCP tools (`hollow-mcp`) for Claude Desktop, Cursor, or Codex, and a local API at `127.0.0.1:8787`.",
+      "Official MCP server for managing profiles, proxies, and sessions, plus an Agent Browser CLI. No built-in in-app agent is listed.",
+      "REST API from the Base plan (€79 a month). No official MCP server or built-in AI agent was listed.",
+      "Scenario builder plus Selenium, Puppeteer, and Playwright on paid plans, with docs for Dolphin MCP and `chrome-devtools-mcp`. Not included on the Free plan.",
+      "Local REST API and MCP tools in the free app; remote MCP on paid plans from US$29 a month.",
     ],
   },
   {
     feature: "Local vs cloud profiles",
     cells: [
-      "Local-first. Profiles, cookies, fingerprints and proxy credentials stay on your Mac. Hollow does not publish cloud profile sync.",
-      "Cloud profiles, used from a local app, a web app and cloud launches.",
-      "Profile data is encrypted in Octo cloud storage and can be opened on multiple devices.",
-      "Free-plan profiles are stored locally. Paid plans add cloud synchronisation.",
-      "Profiles are stored on your disk. Cloud backups are optional and sit on paid plans.",
+      "Stored on your Mac. Profiles, cookies, device settings, and proxy passwords stay on your disk rather than syncing to a cloud server.",
+      "Cloud profiles that you can open from the desktop app, web app, or cloud browser.",
+      "Encrypted in Octo's cloud storage so you can open profiles on multiple computers.",
+      "Free-plan profiles stay on your computer; paid plans add cloud sync.",
+      "Stored on your disk, with optional cloud backups on paid plans.",
     ],
   },
 ];

@@ -310,9 +310,8 @@ export default function Orders() {
           Purchase history<span className="brand-dot">.</span>
         </h1>
         <p className="orders-lead">
-          Your confirmed Hollow subscription and Access Key appear here once
-          payment is verified by Stripe. A browser redirect alone is not payment
-          confirmation.
+          Once Stripe confirms your payment, your Access Key and order details
+          show up here.
         </p>
 
         {checkout === "cancelled" && (
@@ -490,9 +489,9 @@ export default function Orders() {
                       <p className="access-key-warning">
                         Open <strong>Hollow.app</strong> after installing and
                         sign in with your Stripe billing email and this Access
-                        Key. Save this key now—plaintext display expires 30
-                        minutes after checkout confirmation, and Hollow stores
-                        only a one-way cryptographic hash.
+                        Key. Save a copy now—for security, we only show the full
+                        key on this page for 30 minutes after checkout, and our
+                        server only keeps a one-way hash.
                       </p>
                     </>
                   ) : sessionStatus.keyStatus === "revoked" ? (
@@ -578,10 +577,10 @@ export default function Orders() {
                 <>
                   <h2>Subscribe or check your confirmation link</h2>
                   <p>
-                    Account sign-in is not enabled on this deployment yet. After
-                    subscribing via Stripe Checkout, Stripe redirects straight
-                    back here with your verified Access Key and Billing Portal
-                    controls, and emails your official receipt.
+                    Account sign-in is not enabled on this site yet. When you
+                    subscribe through Stripe Checkout, Stripe sends you right
+                    back here with your Access Key and Billing Portal link, and
+                    emails you a copy as well.
                   </p>
                   <div className="orders-actions">
                     <button
@@ -600,7 +599,7 @@ export default function Orders() {
                       download="Hollow-macOS.dmg"
                       className="button secondary"
                     >
-                      <Download size={16} /> Download macOS preview
+                      <Download size={16} /> Download for macOS
                     </a>
                   </div>
                   {checkoutError ? (

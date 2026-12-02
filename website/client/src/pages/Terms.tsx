@@ -65,11 +65,10 @@ export default function Terms() {
             Terms of Service<span className="brand-dot">.</span>
           </h1>
           <p className="legal-lead">
-            These Terms of Service (&ldquo;Terms&rdquo;) govern your access to{" "}
-            <a href="https://hollowbrowser.com">hollowbrowser.com</a>, software
-            downloads, subscriptions, and the Hollow desktop application for
-            macOS, with Windows coming later (collectively, the
-            &ldquo;Service&rdquo;).
+            These Terms of Service (&ldquo;Terms&rdquo;) cover your use of{" "}
+            <a href="https://hollowbrowser.com">hollowbrowser.com</a>, our
+            downloads, subscriptions, and the Hollow Mac app (Windows is coming
+            later). Together, we refer to these as the &ldquo;Service&rdquo;.
           </p>
           <div className="legal-meta">
             <span>
@@ -118,14 +117,12 @@ export default function Terms() {
               Description of the Service
             </h2>
             <p>
-              Hollow is a local-first desktop browser-profile workspace for
-              macOS (Windows is coming later). It enables users to create
-              isolated browser profiles with configurable user-agent, hardware,
-              WebGL, locale, geolocation, cookie, proxy routing, local API, MCP
-              (Model Context Protocol), and AI automation settings. All browser
-              profiles, session data, and encrypted proxy credentials are stored
-              locally on your machine unless you explicitly export or connect
-              them to a third-party service.
+              Hollow is a Mac app for running separate browser profiles (Windows
+              is coming later). Each profile can have its own user-agent,
+              hardware, WebGL, language, location, cookies, proxy, local API,
+              MCP tools, and AI assistant settings. Your browser profiles,
+              cookies, and encrypted proxy passwords stay on your own computer
+              unless you export them or connect them to a third-party service.
             </p>
           </section>
 
@@ -315,11 +312,11 @@ export default function Terms() {
               Intellectual Property
             </h2>
             <p>
-              The Service, including its software code, visual design, Midnight
-              Atlas interface, documentation, icons, and trademarks, is owned by
-              Hollow and its licensors and is protected by copyright and
-              intellectual property laws. Open-source components bundled with
-              Hollow remain subject to their respective open-source licenses.
+              The Service, including its software code, interface design,
+              documentation, icons, and trademarks, belongs to Hollow and its
+              licensors and is protected by copyright and intellectual property
+              laws. Open-source components included with Hollow remain under
+              their own open-source licenses.
             </p>
           </section>
 
@@ -430,8 +427,8 @@ export default function Terms() {
                 </span>
               </Link>
               <p>
-                Browser profile control &amp; AI automation for macOS. Windows
-                coming later.
+                Separate browser profiles and AI tools for macOS. Windows coming
+                later.
               </p>
             </div>
             <div className="footer-links">

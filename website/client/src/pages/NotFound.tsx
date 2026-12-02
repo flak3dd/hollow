@@ -26,7 +26,7 @@ export default function NotFound() {
             Back to Hollow
           </a>
           <a className="nf-hint" href="/">
-            hollow — browser profile control for macOS
+            hollow — separate browser profiles for macOS
           </a>
         </div>
       </main>

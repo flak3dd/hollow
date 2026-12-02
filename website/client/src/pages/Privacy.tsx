@@ -65,11 +65,11 @@ export default function Privacy() {
             Privacy Policy<span className="brand-dot">.</span>
           </h1>
           <p className="legal-lead">
-            Hollow is built around a strict local-first architecture. This
-            Privacy Policy explains what stays on your device, what limited
-            information is processed when you visit{" "}
-            <a href="https://hollowbrowser.com">hollowbrowser.com</a> or
-            purchase a subscription, and the rights you have over your data.
+            Hollow keeps your browser profiles on your own Mac. This Privacy
+            Policy explains what stays on your computer, what limited details we
+            handle when you visit{" "}
+            <a href="https://hollowbrowser.com">hollowbrowser.com</a> or buy a
+            subscription, and what choices you have over your data.
           </p>
           <div className="legal-meta">
             <span>
@@ -88,29 +88,30 @@ export default function Privacy() {
             <div>
               <strong>Zero cloud profile harvesting</strong>
               <p>
-                Browser profiles, browsing history, cookies, fingerprints, and
-                proxy credentials stay strictly on your local disk.
+                Your browser profiles, history, cookies, device settings, and
+                proxy passwords stay on your Mac—never uploaded to our servers.
               </p>
             </div>
           </div>
           <div className="legal-summary-item">
             <Shield size={16} />
             <div>
-              <strong>Encrypted local secrets</strong>
+              <strong>Encrypted saved secrets</strong>
               <p>
-                Proxy credentials and staged cookie jars are sealed locally with
-                XChaCha20-Poly1305 and OS Keychain / local master keys.
+                Proxy passwords, saved logins, cards, and closed-profile cookies
+                are encrypted on disk with XChaCha20-Poly1305 and your Mac
+                Keychain.
               </p>
             </div>
           </div>
           <div className="legal-summary-item">
             <FileText size={16} />
             <div>
-              <strong>Local-first app, measured website</strong>
+              <strong>Local Mac app, standard website</strong>
               <p>
-                Browser profiles stay on your device. The public website uses
-                Cloudflare for delivery and the Meta Pixel for ads measurement,
-                as described below.
+                Browser profiles stay on your computer. This website uses
+                Cloudflare for hosting and the Meta Pixel to measure ads, as
+                explained below.
               </p>
             </div>
           </div>
@@ -259,13 +260,12 @@ export default function Privacy() {
               </li>
               <li>
                 <strong>AI model providers (optional):</strong> If you run the
-                built-in Profile Agent with a cloud model provider (such as
-                OpenRouter, OpenAI, Anthropic, or Browser Use Cloud) using your
-                own API key, prompts, page snapshots, or screenshots needed for
-                the task are sent directly from your machine to that provider
-                under their privacy policy. If you choose a local runtime (such
-                as Ollama or LM Studio), inference remains local on your
-                machine;
+                built-in Profile Agent with a cloud AI provider (such as
+                OpenRouter or OpenAI) using your own API key, the task prompt
+                and a text snapshot of the page are sent directly from your Mac
+                to that provider under its privacy policy. Screenshots stay on
+                your Mac. If you use a local model (such as Ollama or LM
+                Studio), everything stays on your computer;
               </li>
               <li>
                 <strong>Browser engine downloads:</strong> Downloading a pinned
@@ -521,8 +521,8 @@ export default function Privacy() {
                 </span>
               </Link>
               <p>
-                Browser profile control &amp; AI automation for macOS. Windows
-                coming later.
+                Separate browser profiles and AI tools for macOS. Windows coming
+                later.
               </p>
             </div>
             <div className="footer-links">

@@ -176,8 +176,10 @@ summary:focus-visible {
   left: 10px;
   transform: translateY(-180%);
   z-index: 1000;
-  background: #fff;
-  color: #111;
+  background: rgba(255, 255, 255, 0.5);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #0b101d;
   padding: 12px;
 }
 
@@ -733,43 +735,43 @@ summary:focus-visible {
 .capabilities.capabilities-light {
   background: radial-gradient(
     ellipse 90% 65% at 50% 0%,
-    #f8fafd 0%,
-    #eef3fa 56%,
-    #e5ecf6 100%
+    rgba(248, 250, 253, 0.5) 0%,
+    rgba(238, 243, 250, 0.5) 56%,
+    rgba(229, 236, 246, 0.5) 100%
   );
-  color: var(--hollow-text-primary, #141a27);
-  border-top-color: rgba(20, 31, 51, 0.12);
-  border-bottom-color: rgba(20, 31, 51, 0.12);
+  color: #0b101d;
+  border-top-color: rgba(20, 31, 51, 0.18);
+  border-bottom-color: rgba(20, 31, 51, 0.18);
 }
 
 .capabilities.capabilities-light .eyebrow,
 .capabilities.capabilities-light .tiny-label {
-  color: #2c52bd;
+  color: #0e2f8a;
 }
 
 .capabilities.capabilities-light .eyebrow-dot {
-  background: #335dcc;
-  box-shadow: 0 0 12px rgba(51, 93, 204, 0.45);
+  background: #173db8;
+  box-shadow: 0 0 12px rgba(23, 61, 184, 0.45);
 }
 
 .capabilities.capabilities-light .cap-heading h2 {
-  color: #141a27;
+  color: #0b101d;
 }
 
 .capabilities.capabilities-light .cap-heading h2 span {
-  color: #335dcc;
+  color: #173db8;
 }
 
 .capabilities.capabilities-light .cap-heading > p {
-  color: #46556c;
+  color: #162033;
 }
 
 .capabilities.capabilities-light .cap-foot {
-  color: #46556c;
+  color: #162033;
 }
 
 .capabilities.capabilities-light .cap-foot svg {
-  color: #335dcc;
+  color: #173db8;
 }
 
 .cap-grid {
@@ -1314,187 +1316,193 @@ summary:focus-visible {
 
 /* Light container color theme when "Under the hood" tab is active */
 .capabilities-light .info-hub {
-  border-color: rgba(20, 31, 51, 0.14);
-  background: #ffffff;
-  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.1);
+  border-color: rgba(20, 31, 51, 0.18);
+  background: rgba(255, 255, 255, 0.5);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.14);
 }
 
 .capabilities-light .info-hub-topbar {
-  border-bottom-color: rgba(20, 31, 51, 0.1);
-  background: #f4f7fb;
+  border-bottom-color: rgba(20, 31, 51, 0.14);
+  background: rgba(244, 247, 251, 0.5);
 }
 
 .capabilities-light .frame-dots i {
-  background: #b8c3d7;
+  background: #64748b;
 }
 
 .capabilities-light .frame-dots i:first-child {
-  background: #335dcc;
+  background: #173db8;
 }
 
 .capabilities-light .info-hub-crumb {
-  color: #4b5b74;
+  color: #1e293b;
 }
 
 .capabilities-light .info-hub-modes {
-  border-color: rgba(20, 31, 51, 0.11);
-  background: #e7ecf4;
+  border-color: rgba(20, 31, 51, 0.16);
+  background: rgba(231, 236, 244, 0.5);
 }
 
 .capabilities-light .info-mode-btn {
-  color: #46556c;
+  color: #1e293b;
 }
 
 .capabilities-light .info-mode-btn:hover {
-  color: #141a27;
+  color: #0b101d;
 }
 
 .capabilities-light .info-mode-btn.active {
-  background: #ffffff;
-  color: #141a27;
+  background: rgba(255, 255, 255, 0.5);
+  color: #0b101d;
   box-shadow:
-    0 1px 3px rgba(15, 23, 42, 0.08),
-    inset 0 0 0 1px rgba(51, 93, 204, 0.24);
+    0 1px 3px rgba(15, 23, 42, 0.1),
+    inset 0 0 0 1px rgba(23, 61, 184, 0.32);
 }
 
 .capabilities-light .info-mode-count {
-  color: #55647b;
+  color: #1e293b;
 }
 
 .capabilities-light .info-mode-btn.active .info-mode-count {
-  color: #335dcc;
+  color: #173db8;
 }
 
 .capabilities-light .info-step-btn {
-  border-color: rgba(20, 31, 51, 0.16);
-  background: #ffffff;
-  color: #2c384e;
+  border-color: rgba(20, 31, 51, 0.2);
+  background: rgba(255, 255, 255, 0.5);
+  color: #0f172a;
 }
 
 .capabilities-light .info-step-btn:hover {
-  border-color: rgba(51, 93, 204, 0.45);
-  background: #eef3fd;
-  color: #141a27;
+  border-color: rgba(23, 61, 184, 0.5);
+  background: rgba(238, 243, 253, 0.5);
+  color: #0b101d;
 }
 
 .capabilities-light .info-step-counter {
-  color: #46556c;
+  color: #162033;
 }
 
 .capabilities-light .info-hub-rail {
-  border-right-color: rgba(20, 31, 51, 0.1);
-  border-bottom-color: rgba(20, 31, 51, 0.1);
-  background: #f4f7fb;
+  border-right-color: rgba(20, 31, 51, 0.14);
+  border-bottom-color: rgba(20, 31, 51, 0.14);
+  background: rgba(244, 247, 251, 0.5);
 }
 
 .capabilities-light .info-rail-item {
-  color: #46556c;
+  color: #162033;
 }
 
 .capabilities-light .info-rail-item:hover {
-  background: rgba(20, 31, 51, 0.045);
-  color: #141a27;
+  background: rgba(255, 255, 255, 0.32);
+  color: #0b101d;
 }
 
 .capabilities-light .info-rail-item.active {
-  background: #ffffff;
-  border-color: rgba(51, 93, 204, 0.3);
-  color: #141a27;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  background: rgba(255, 255, 255, 0.5);
+  border-color: rgba(23, 61, 184, 0.36);
+  color: #0b101d;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
 }
 
 .capabilities-light .info-rail-num,
 .capabilities-light .info-rail-icon {
-  color: #5c6c84;
+  color: #334155;
 }
 
 .capabilities-light .info-rail-item.active .info-rail-num,
 .capabilities-light .info-rail-item.active .info-rail-icon {
-  color: #335dcc;
+  color: #173db8;
 }
 
 .capabilities-light .info-hub-stage {
-  background: linear-gradient(180deg, #ffffff 0%, #f9fbfe 100%);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.5) 0%,
+    rgba(249, 251, 254, 0.5) 100%
+  );
 }
 
 .capabilities-light .info-stage-kicker {
-  border-bottom-color: rgba(20, 31, 51, 0.1);
-  color: #516179;
+  border-bottom-color: rgba(20, 31, 51, 0.14);
+  color: #1e293b;
 }
 
 .capabilities-light .cap-icon {
-  border-color: rgba(51, 93, 204, 0.28);
-  background: #eef3fd;
-  color: #335dcc;
+  border-color: rgba(23, 61, 184, 0.32);
+  background: rgba(238, 243, 253, 0.5);
+  color: #173db8;
 }
 
 .capabilities-light .number-mark {
-  color: #516179;
+  color: #1e293b;
 }
 
 .capabilities-light .info-hub .info-hub-spec-card h3,
 .capabilities-light .info-hub .info-hub-cap-card h3 {
-  color: #141a27;
+  color: #0b101d;
 }
 
 .capabilities-light .info-hub .info-hub-spec-card p,
 .capabilities-light .info-hub .info-hub-cap-card .cap-summary {
-  color: #3d4c63;
+  color: #162033;
 }
 
 .capabilities-light .spec-chip {
-  border-color: rgba(51, 93, 204, 0.22);
-  background: #eef3fd;
-  color: #2447a6;
+  border-color: rgba(23, 61, 184, 0.28);
+  background: rgba(238, 243, 253, 0.5);
+  color: #0e2f8a;
 }
 
 .capabilities-light .info-crosslinks {
-  border-top-color: rgba(20, 31, 51, 0.1);
+  border-top-color: rgba(20, 31, 51, 0.14);
 }
 
 .capabilities-light .info-jump-chip {
-  border-color: rgba(51, 93, 204, 0.24);
-  background: #f2f6ff;
-  color: #2447a6;
+  border-color: rgba(23, 61, 184, 0.28);
+  background: rgba(242, 246, 255, 0.5);
+  color: #0e2f8a;
 }
 
 .capabilities-light .info-jump-chip:hover {
-  border-color: rgba(51, 93, 204, 0.5);
-  background: #e3ecfe;
-  color: #141a27;
+  border-color: rgba(23, 61, 184, 0.55);
+  background: rgba(227, 236, 254, 0.5);
+  color: #0b101d;
 }
 
 .capabilities-light .info-hub-bottombar {
-  border-top-color: rgba(20, 31, 51, 0.1);
-  background: #f4f7fb;
+  border-top-color: rgba(20, 31, 51, 0.14);
+  background: rgba(244, 247, 251, 0.5);
 }
 
 .capabilities-light .info-hub-progress-track {
-  background: rgba(20, 31, 51, 0.12);
+  background: rgba(20, 31, 51, 0.16);
 }
 
 .capabilities-light .info-hub-progress-fill {
-  background: #335dcc;
+  background: #173db8;
 }
 
 .capabilities-light .info-hub-progress-label {
-  color: #46556c;
+  color: #162033;
 }
 
 .capabilities-light .info-hub-bottom-actions {
-  border-top-color: rgba(20, 31, 51, 0.1);
+  border-top-color: rgba(20, 31, 51, 0.14);
 }
 
 .capabilities-light .info-switch-link {
-  color: #2447a6;
+  color: #0e2f8a;
 }
 
 .capabilities-light .info-switch-link:hover {
-  color: #141a27;
+  color: #0b101d;
 }
 
 .capabilities-light button:focus-visible {
-  outline-color: #335dcc;
+  outline-color: #173db8;
 }
 
 @media (max-width: 960px) {
@@ -2845,7 +2853,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
 }
 
 .gallery-image.light-surface {
-  background: #eef1f7;
+  background: rgba(238, 241, 247, 0.5);
 }
 
 .chip-row {
@@ -3697,7 +3705,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
 }
 
 .stage-image-wrap.light-surface {
-  background: #eef1f7;
+  background: rgba(238, 241, 247, 0.5);
 }
 
 .stage-image-wrap img {
@@ -4118,230 +4126,230 @@ a.text-link:hover svg.lucide-arrow-down-right {
 .band-light {
   background: radial-gradient(
     ellipse 92% 68% at 50% 0%,
-    #f9fbfe 0%,
-    #eef3fa 58%,
-    #e5ecf6 100%
+    rgba(249, 251, 254, 0.5) 0%,
+    rgba(238, 243, 250, 0.5) 58%,
+    rgba(229, 236, 246, 0.5) 100%
   );
-  color: #141a27;
-  border-top: 1px solid rgba(20, 31, 51, 0.11);
-  border-bottom: 1px solid rgba(20, 31, 51, 0.11);
+  color: #0b101d;
+  border-top: 1px solid rgba(20, 31, 51, 0.18);
+  border-bottom: 1px solid rgba(20, 31, 51, 0.18);
 }
 
 .band-light .eyebrow,
 .band-light .tiny-label {
-  color: #2c52bd;
+  color: #0e2f8a;
 }
 
 .band-light .eyebrow-dot {
-  background: #335dcc;
-  box-shadow: 0 0 12px rgba(51, 93, 204, 0.35);
+  background: #173db8;
+  box-shadow: 0 0 12px rgba(23, 61, 184, 0.35);
 }
 
 .band-light h2,
 .band-light h3 {
-  color: #141a27;
+  color: #0b101d;
 }
 
 .band-light h2 span {
-  color: #335dcc;
+  color: #173db8;
 }
 
 .band-light .section-heading > p,
 .band-light .compact-heading > p,
 .band-light .availability-copy > p {
-  color: #46556c;
+  color: #162033;
 }
 
 .band-light .cap-icon {
-  border-color: rgba(51, 93, 204, 0.24);
-  background: #eef3fd;
-  color: #335dcc;
+  border-color: rgba(23, 61, 184, 0.28);
+  background: rgba(238, 243, 253, 0.5);
+  color: #173db8;
 }
 
 .band-light .spec-chip {
-  border-color: rgba(51, 93, 204, 0.22);
-  background: #eef3fd;
-  color: #2447a6;
+  border-color: rgba(23, 61, 184, 0.28);
+  background: rgba(238, 243, 253, 0.5);
+  color: #0e2f8a;
 }
 
 .band-light .gallery-disclaimer {
-  color: #5b6a82;
+  color: #1e293b;
 }
 
 .band-light .text-link,
 .band-light .text-link.bright {
-  color: #2447a6;
+  color: #0e2f8a;
 }
 
 .band-light .text-link:hover,
 .band-light .text-link.bright:hover {
-  color: #141a27;
+  color: #0b101d;
 }
 
 .band-light button:focus-visible,
 .band-light a:focus-visible,
 .band-light summary:focus-visible {
-  outline-color: #335dcc;
+  outline-color: #173db8;
 }
 
 /* Light Band: Product Tour Stage Hub */
 .band-light .stage-hub {
-  border-color: rgba(20, 31, 51, 0.14);
-  background: #ffffff;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  box-shadow: 0 24px 72px rgba(15, 23, 42, 0.09);
+  border-color: rgba(20, 31, 51, 0.18);
+  background: rgba(255, 255, 255, 0.5);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 24px 72px rgba(15, 23, 42, 0.14);
 }
 
 .band-light .stage-topbar {
-  border-bottom-color: rgba(20, 31, 51, 0.1);
-  background: #f4f7fb;
+  border-bottom-color: rgba(20, 31, 51, 0.14);
+  background: rgba(244, 247, 251, 0.5);
 }
 
 .band-light .stage-topbar .frame-dots i {
-  background: #b8c3d7;
+  background: #64748b;
 }
 
 .band-light .stage-topbar .frame-dots i:first-child {
-  background: #335dcc;
+  background: #173db8;
 }
 
 .band-light .info-hub-crumb {
-  color: #4b5b74;
+  color: #1e293b;
 }
 
 .band-light .info-hub-modes {
-  border-color: rgba(20, 31, 51, 0.11);
-  background: #e7ecf4;
+  border-color: rgba(20, 31, 51, 0.16);
+  background: rgba(231, 236, 244, 0.5);
 }
 
 .band-light .info-mode-btn {
-  color: #46556c;
+  color: #1e293b;
 }
 
 .band-light .info-mode-btn:hover {
-  color: #141a27;
+  color: #0b101d;
 }
 
 .band-light .info-mode-btn.active {
-  background: #ffffff;
-  color: #141a27;
+  background: rgba(255, 255, 255, 0.5);
+  color: #0b101d;
   box-shadow:
-    0 1px 3px rgba(15, 23, 42, 0.08),
-    inset 0 0 0 1px rgba(51, 93, 204, 0.24);
+    0 1px 3px rgba(15, 23, 42, 0.1),
+    inset 0 0 0 1px rgba(23, 61, 184, 0.32);
 }
 
 .band-light .info-mode-count {
-  color: #55647b;
+  color: #1e293b;
 }
 
 .band-light .info-mode-btn.active .info-mode-count {
-  color: #335dcc;
+  color: #173db8;
 }
 
 .band-light .info-step-btn {
-  border-color: rgba(20, 31, 51, 0.16);
-  background: #ffffff;
-  color: #2c384e;
+  border-color: rgba(20, 31, 51, 0.2);
+  background: rgba(255, 255, 255, 0.5);
+  color: #0f172a;
 }
 
 .band-light .info-step-btn:hover {
-  border-color: rgba(51, 93, 204, 0.45);
-  background: #eef3fd;
-  color: #141a27;
+  border-color: rgba(23, 61, 184, 0.5);
+  background: rgba(238, 243, 253, 0.5);
+  color: #0b101d;
 }
 
 .band-light .info-step-counter {
-  color: #46556c;
+  color: #162033;
 }
 
 .band-light .stage-rail {
-  border-right-color: rgba(20, 31, 51, 0.1);
-  border-bottom-color: rgba(20, 31, 51, 0.1);
-  background: #f8fafd;
+  border-right-color: rgba(20, 31, 51, 0.14);
+  border-bottom-color: rgba(20, 31, 51, 0.14);
+  background: rgba(248, 250, 253, 0.5);
 }
 
 .band-light .stage-tab {
-  color: #46556c;
+  color: #162033;
 }
 
 .band-light .stage-tab:hover {
-  background: rgba(20, 31, 51, 0.045);
-  color: #141a27;
+  background: rgba(255, 255, 255, 0.32);
+  color: #0b101d;
 }
 
 .band-light .stage-tab.active {
-  background: #ffffff;
-  border-color: rgba(51, 93, 204, 0.3);
-  color: #141a27;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  background: rgba(255, 255, 255, 0.5);
+  border-color: rgba(23, 61, 184, 0.36);
+  color: #0b101d;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
 }
 
 .band-light .stage-tab .tab-number,
 .band-light .stage-tab svg {
-  color: #6b7a93;
+  color: #334155;
 }
 
 .band-light .stage-tab.active .tab-number,
 .band-light .stage-tab.active svg {
-  color: #335dcc;
+  color: #173db8;
 }
 
 .band-light .stage-caption {
-  border-top-color: rgba(20, 31, 51, 0.1);
+  border-top-color: rgba(20, 31, 51, 0.14);
 }
 
 .band-light .stage-caption h3 {
-  color: #141a27;
+  color: #0b101d;
 }
 
 .band-light .stage-caption p {
-  color: #46556c;
+  color: #162033;
 }
 
 .band-light .stage-media {
-  background: #eef2f8;
+  background: rgba(238, 242, 248, 0.5);
 }
 
 .band-light .stage-media-foot {
-  border-top-color: rgba(20, 31, 51, 0.1);
-  background: #f4f7fb;
-  color: #516179;
+  border-top-color: rgba(20, 31, 51, 0.14);
+  background: rgba(244, 247, 251, 0.5);
+  color: #1e293b;
 }
 
 .band-light .info-switch-link {
-  color: #2447a6;
+  color: #0e2f8a;
 }
 
 .band-light .info-switch-link:hover {
-  color: #141a27;
+  color: #0b101d;
 }
 
 /* Light Band: Staggered Agent Workspace, Model Hub & Autofill Wallet */
 .band-light .auto-spotlight-row {
-  border-color: rgba(20, 31, 51, 0.13);
-  background: #ffffff;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  box-shadow: 0 20px 58px rgba(15, 23, 42, 0.08);
+  border-color: rgba(20, 31, 51, 0.18);
+  background: rgba(255, 255, 255, 0.5);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 20px 58px rgba(15, 23, 42, 0.14);
 }
 
 .band-light .auto-spotlight-copy h3 {
-  color: #141a27;
+  color: #0b101d;
 }
 
 .band-light .auto-spotlight-copy p {
-  color: #46556c;
+  color: #162033;
 }
 
 .band-light .auto-spotlight-media {
-  border-color: rgba(20, 31, 51, 0.18);
+  border-color: rgba(20, 31, 51, 0.22);
   background: var(--night-raised);
-  box-shadow: 0 22px 54px rgba(15, 23, 42, 0.22);
+  box-shadow: 0 22px 54px rgba(15, 23, 42, 0.26);
 }
 
 .band-light .auto-spotlight-media:hover {
-  border-color: rgba(51, 93, 204, 0.42);
+  border-color: rgba(23, 61, 184, 0.45);
 }
 
 .band-light .auto-spotlight-chrome {
@@ -4367,22 +4375,24 @@ a.text-link:hover svg.lucide-arrow-down-right {
 .availability.band-light {
   background: radial-gradient(
     ellipse 85% 65% at 75% 25%,
-    #ffffff 0%,
-    #eff4fb 56%,
-    #e4ecf6 100%
+    rgba(255, 255, 255, 0.5) 0%,
+    rgba(239, 244, 251, 0.5) 56%,
+    rgba(228, 236, 246, 0.5) 100%
   );
-  border-top: 1px solid rgba(20, 31, 51, 0.11);
-  border-bottom: 1px solid rgba(20, 31, 51, 0.11);
+  border-top: 1px solid rgba(20, 31, 51, 0.18);
+  border-bottom: 1px solid rgba(20, 31, 51, 0.18);
 }
 
 .availability.band-light .purchase-card {
-  background: #ffffff;
-  border-color: rgba(20, 31, 51, 0.14);
-  box-shadow: 0 26px 76px rgba(15, 23, 42, 0.11);
+  background: rgba(255, 255, 255, 0.5);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-color: rgba(20, 31, 51, 0.18);
+  box-shadow: 0 26px 76px rgba(15, 23, 42, 0.15);
 }
 
 .availability.band-light .purchase-status {
-  color: #2447a6;
+  color: #0e2f8a;
 }
 
 .availability.band-light .status-dot {
@@ -4391,66 +4401,66 @@ a.text-link:hover svg.lucide-arrow-down-right {
 }
 
 .availability.band-light .purchase-kicker {
-  color: #516179;
+  color: #1e293b;
 }
 
 .availability.band-light .purchase-card h3 {
-  color: #141a27;
+  color: #0b101d;
 }
 
 .availability.band-light .purchase-sub {
-  color: #46556c;
+  color: #162033;
 }
 
 .availability.band-light .purchase-divider {
-  border-top-color: rgba(20, 31, 51, 0.11);
+  border-top-color: rgba(20, 31, 51, 0.16);
 }
 
 .availability.band-light .purchase-line {
-  color: #55647b;
+  color: #1e293b;
 }
 
 .availability.band-light .purchase-line strong {
-  color: #141a27;
+  color: #0b101d;
 }
 
 .availability.band-light .button.primary {
-  background: #335dcc;
+  background: #173db8;
   color: #ffffff;
-  box-shadow: 0 10px 26px rgba(51, 93, 204, 0.24);
+  box-shadow: 0 10px 26px rgba(23, 61, 184, 0.26);
 }
 
 .availability.band-light .button.primary:hover {
-  background: #264ab3;
+  background: #123196;
 }
 
 .availability.band-light .button.secondary {
-  border-color: rgba(20, 31, 51, 0.18);
-  background: #f4f7fb;
-  color: #141a27;
+  border-color: rgba(20, 31, 51, 0.22);
+  background: rgba(244, 247, 251, 0.5);
+  color: #0b101d;
 }
 
 .availability.band-light .button.secondary:hover {
-  background: #e7eef9;
-  border-color: rgba(51, 93, 204, 0.36);
+  background: rgba(231, 238, 249, 0.5);
+  border-color: rgba(23, 61, 184, 0.42);
 }
 
 .availability.band-light .purchase-note {
-  color: #55647b;
+  color: #1e293b;
 }
 
 .availability.band-light .gatekeeper-steps {
-  color: #46556c;
+  color: #162033;
 }
 
 .availability.band-light .gatekeeper-steps summary {
-  color: #141a27;
+  color: #0b101d;
 }
 
 .availability.band-light .purchase-unavailable {
-  border-color: rgba(20, 31, 51, 0.22);
-  background: #f8fafd;
-  color: #36455d;
+  border-color: rgba(20, 31, 51, 0.24);
+  background: rgba(248, 250, 253, 0.5);
+  color: #162033;
 }
 
 .availability.band-light .purchase-checkout-error {
