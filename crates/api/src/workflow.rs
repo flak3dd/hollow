@@ -52,6 +52,9 @@ impl TaskGuardrails {
             ActionRisk::Post => self.ask_before_post,
             ActionRisk::LeaveSite => self.ask_before_leave_site,
             ActionRisk::Finish => self.ask_before_finish,
+            // Not a preference: there is no setting that lets the agent read
+            // session material unattended.
+            ActionRisk::SensitiveRead => true,
         }
     }
 }
@@ -145,6 +148,11 @@ pub enum ActionRisk {
     Post,
     LeaveSite,
     Finish,
+    /// Agent-run JavaScript that touches cookies, web storage, IndexedDB or
+    /// the credentials APIs. Always needs a person, whatever the guardrails
+    /// say: a page can ask the model to read them (prompt injection), and
+    /// what comes back is session material.
+    SensitiveRead,
 }
 
 impl ActionRisk {
@@ -156,6 +164,7 @@ impl ActionRisk {
             Self::Post => "post",
             Self::LeaveSite => "leave_site",
             Self::Finish => "finish",
+            Self::SensitiveRead => "sensitive_read",
         }
     }
 
@@ -249,6 +258,10 @@ pub fn plain_label(decision: &Decision, page: Option<&PageSnapshot>) -> String {
                 "Dismiss the dialog".into()
             }
         }
+        Decision::Extract { expression, .. } if touches_sensitive_storage(expression) => format!(
+            "Run page JavaScript that reads cookies, storage or credentials: {}",
+            preview(expression, 100)
+        ),
         Decision::Extract { expression, .. } => format!("Extract {}", preview(expression, 100)),
         Decision::Read { reference, .. } => match reference {
             Some(r) => format!("Read {}", phrase(r)),
@@ -333,8 +346,69 @@ pub fn classify_risk(
             classify_element_text(hay)
         }
         Decision::HandleDialog { accept: true, .. } => ActionRisk::Submit,
+        Decision::Extract { expression, .. } if touches_sensitive_storage(expression) => {
+            ActionRisk::SensitiveRead
+        }
         _ => ActionRisk::None,
     }
+}
+
+/// Names that reach session or credential material from page JavaScript.
+/// Matched after folding case and stripping quotes, brackets, dots, `+` and
+/// whitespace, so `document['coo' + 'kie']` and `window["local"+"Storage"]`
+/// are caught as well as the plain spellings.
+const SENSITIVE_JS_NAMES: &[&str] = &[
+    "cookie",
+    "localstorage",
+    "sessionstorage",
+    "indexeddb",
+    "credentials",
+    "passwordcredential",
+    "federatedcredential",
+    "publickeycredential",
+    "cookiestore",
+    "webkitstorageinfo",
+    "storagebuckets",
+];
+
+/// Ways to build code or names at run time, which would let an expression
+/// spell a denied name without writing it. Matched on the folded text with
+/// whitespace removed.
+const DYNAMIC_JS_MARKERS: &[&str] = &[
+    "eval(",
+    "function(\"",
+    "function('",
+    "function(`",
+    "newfunction",
+    "constructor",
+    "atob(",
+    "fromcharcode",
+    "fromcodepoint",
+    "import(",
+    "\\x",
+    "\\u",
+    "settimeout(\"",
+    "settimeout('",
+];
+
+/// Whether an agent `extract` expression reads cookies, web storage,
+/// IndexedDB or credentials, or builds code at run time in a way that could.
+/// A denylist cannot prove JavaScript safe; it catches the direct and the
+/// lightly obfuscated forms, and anything it flags waits for a person.
+pub fn touches_sensitive_storage(expression: &str) -> bool {
+    let lower = expression.to_lowercase();
+    let squeezed: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    let folded: String = squeezed
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\'' | '"' | '`' | '[' | ']' | '.' | '+' | '(' | ')' | ',' | '?'
+            )
+        })
+        .collect();
+    SENSITIVE_JS_NAMES.iter().any(|n| folded.contains(n))
+        || DYNAMIC_JS_MARKERS.iter().any(|m| squeezed.contains(m))
 }
 
 fn leave_or_none(url: &str, start_host: Option<&str>) -> ActionRisk {
@@ -773,6 +847,79 @@ pub fn recipe_variables(prompt: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use hollow_cdp::Ref;
+
+    fn extract(expression: &str) -> Decision {
+        Decision::Extract {
+            expression: expression.into(),
+            thought: None,
+        }
+    }
+
+    #[test]
+    fn extracts_that_touch_session_or_credential_material_are_sensitive() {
+        for e in [
+            "document.cookie",
+            "document . cookie",
+            "document['coo' + 'kie']",
+            "window[\"local\"+\"Storage\"].getItem('token')",
+            "localStorage.getItem('a')",
+            "JSON.stringify(sessionStorage)",
+            "indexedDB.databases()",
+            "navigator.credentials.get({password: true})",
+            "new PasswordCredential(document.forms[0])",
+            "cookieStore.getAll()",
+            "eval(atob('ZG9jdW1lbnQuY29va2ll'))",
+            "Function('return this')()",
+            "[].constructor.constructor('return 1')()",
+            "document[String.fromCharCode(99,111,111,107,105,101)]",
+            "document['\\x63ookie']",
+        ] {
+            assert!(touches_sensitive_storage(e), "{e}");
+            assert_eq!(
+                classify_risk(&extract(e), None, None),
+                ActionRisk::SensitiveRead,
+                "{e}"
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_page_reading_extracts_are_not_sensitive() {
+        for e in [
+            "document.title",
+            "document.querySelectorAll('article.product_pod').length",
+            "[...document.querySelectorAll('.price_color')].map(e => e.textContent).join(', ')",
+            "document.body.innerText.slice(0, 2000)",
+            "Array.from(document.querySelectorAll('h3 a'), function (a) { return a.title; })",
+            "document.querySelector('#echo').value",
+        ] {
+            assert!(!touches_sensitive_storage(e), "{e}");
+            assert_eq!(
+                classify_risk(&extract(e), None, None),
+                ActionRisk::None,
+                "{e}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sensitive_read_needs_a_person_even_with_every_guardrail_off() {
+        let off = TaskGuardrails {
+            ask_before_submit: false,
+            ask_before_payment: false,
+            ask_before_post: false,
+            ask_before_leave_site: false,
+            ask_before_finish: false,
+        };
+        assert!(off.requires(ActionRisk::SensitiveRead));
+        assert!(!off.requires(ActionRisk::Submit));
+        assert_eq!(
+            ActionRisk::SensitiveRead.gate_kind(),
+            "approval:sensitive_read"
+        );
+        let label = plain_label(&extract("document.cookie"), None);
+        assert!(label.contains("cookies, storage or credentials"), "{label}");
+    }
 
     fn button(id: &str, name: &str) -> Ref {
         Ref {
