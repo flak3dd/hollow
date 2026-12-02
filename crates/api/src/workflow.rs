@@ -250,6 +250,10 @@ pub fn plain_label(decision: &Decision, page: Option<&PageSnapshot>) -> String {
             }
         }
         Decision::Extract { expression, .. } => format!("Extract {}", preview(expression, 100)),
+        Decision::Read { reference, .. } => match reference {
+            Some(r) => format!("Read {}", phrase(r)),
+            None => "Read the page text".into(),
+        },
         Decision::Screenshot { format, .. } => format!("Capture a {format} screenshot"),
         Decision::RequestHuman { kind, .. } => format!("Needs you ({kind})"),
         Decision::Done { .. } => "Done".into(),
@@ -776,6 +780,8 @@ mod tests {
             role: "button".into(),
             name: name.into(),
             tag: "button".into(),
+            dom_id: None,
+            classes: Vec::new(),
             value: None,
             checked: None,
             disabled: None,

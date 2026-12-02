@@ -96,6 +96,36 @@ const TEXT_FOR_PROMPT: usize = 4_800;
 /// into the history and next-step prompt.
 const EXTRACT_CHARS_FOR_PROMPT: usize = 4_800;
 
+/// CSS classes shown per element line: enough to name a selector, few enough
+/// that 150 elements stay a reasonable prompt.
+const ELEMENT_CLASSES_FOR_PROMPT: usize = 2;
+
+/// Characters a `read` returns: one history outcome's worth.
+const READ_CHARS: usize = EXTRACT_CHARS_FOR_PROMPT;
+
+/// Climbs from a ref to the smallest enclosing block with real content, and
+/// returns that block's selector and text. Runs on the ref's own element, so
+/// the model never writes the selector it is trying to learn.
+const READ_BLOCK_FN: &str = r#"function(maxChars) {
+  const desc = (n) => {
+    let s = (n.tagName || '').toLowerCase();
+    if (n.id) s += '#' + n.id;
+    const cl = Array.from(n.classList || []).slice(0, 3);
+    if (cl.length) s += '.' + cl.join('.');
+    return s;
+  };
+  const textOf = (n) => ((n.innerText || n.textContent || '') + '').replace(/\n{3,}/g, '\n\n').trim();
+  let n = this;
+  let text = textOf(n);
+  while (n.parentElement && n.parentElement !== document.body && n.parentElement !== document.documentElement) {
+    const t = textOf(n.parentElement);
+    if (text.length >= 80 || t.length > maxChars) break;
+    n = n.parentElement;
+    text = t;
+  }
+  return desc(n) + ': ' + text.slice(0, maxChars);
+}"#;
+
 /// Maximum length of a model `thought` string, in bytes.
 const MAX_THOUGHT_BYTES: usize = 4096;
 
@@ -242,6 +272,18 @@ pub enum Decision {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thought: Option<String>,
     },
+    /// Reads text without writing JavaScript. With a reference: the text of
+    /// that element's enclosing content block (a product card, a row, a list
+    /// item) and a selector for the block. Without one: the page's visible
+    /// text from character `from`, for pages longer than the snapshot shows.
+    Read {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thought: Option<String>,
+    },
     Screenshot {
         format: String,
         #[serde(default)]
@@ -286,6 +328,7 @@ impl Decision {
             Decision::UploadFile { .. } => "upload_file",
             Decision::HandleDialog { .. } => "handle_dialog",
             Decision::Extract { .. } => "extract",
+            Decision::Read { .. } => "read",
             Decision::Screenshot { .. } => "screenshot",
             Decision::RequestHuman { .. } => "request_human",
             Decision::Done { .. } => "done",
@@ -343,6 +386,13 @@ impl Decision {
             Decision::Extract { expression, .. } => {
                 format!("extract {}", preview_body_snippet(expression, 100))
             }
+            Decision::Read {
+                reference, from, ..
+            } => match (reference, from) {
+                (Some(r), _) => format!("read {r}"),
+                (None, Some(f)) => format!("read page text from {f}"),
+                (None, None) => "read page text".into(),
+            },
             Decision::Screenshot { format, .. } => format!("screenshot ({format})"),
             Decision::RequestHuman { kind, .. } => format!("request_human ({kind})"),
             Decision::Done { .. } => "done".into(),
@@ -383,6 +433,7 @@ impl Decision {
             | Decision::UploadFile { thought, .. }
             | Decision::HandleDialog { thought, .. }
             | Decision::Extract { thought, .. }
+            | Decision::Read { thought, .. }
             | Decision::Screenshot { thought, .. } => thought.as_deref(),
             _ => None,
         }
@@ -506,6 +557,12 @@ impl Decision {
                     return Err("extract needs an expression".into());
                 }
                 cap(expression, 2048, "expression")
+            }
+            Decision::Read { reference, .. } => {
+                if let Some(r) = reference {
+                    cap(r, 64, "reference")?;
+                }
+                Ok(())
             }
             Decision::Screenshot { format, .. } => {
                 if !matches!(format.to_ascii_lowercase().as_str(), "png" | "jpeg" | "jpg") {
@@ -670,6 +727,8 @@ Reply with exactly ONE action as JSON and nothing else:
 {"action":"switch_tab","target_id":"TAB_ID","thought":"why"}
 {"action":"new_tab","url":"https://example.com","thought":"why"}
 {"action":"close_tab","target_id":"TAB_ID","thought":"why"}
+{"action":"read","reference":"e8","thought":"why"}
+{"action":"read","from":4800,"thought":"why"}
 {"action":"extract","expression":"document.title","thought":"why"}
 {"action":"request_human","kind":"two_factor","reason":"2FA or human verification required"}
 {"action":"done","result":"the final answer to the task"}
@@ -680,7 +739,9 @@ Rules:
 - Act on elements through their refs. Only navigate when the page offers no link to what you need.
 - When AVAILABLE VAULT HANDLES are listed for the current origin, pass the literal handle string (e.g. `{{secret:github.password}}` or `{{secret:github.totp}}`) as the `value` of `fill`. Never invent or guess credentials.
 - Never attempt to solve or bypass a CAPTCHA or human-verification challenge; emit `request_human` immediately so the operator can handle it directly.
-- `extract` runs one JavaScript expression in an isolated context and shows you its value in the next step's history.
+- Element lines show `<tag#id.class>` when the element has an id or classes; use those exact names in selectors instead of guessing.
+- To read content, prefer the page text you are shown and `read`. `read` with a reference returns the text of that element's enclosing block (card, row, list item) and that block's selector; `read` with `from` returns the page's visible text from that character offset, for pages longer than the snapshot.
+- `extract` runs one JavaScript expression in an isolated context and shows you its value in the next step's history. Use selectors you have seen in element lines or `read` results.
 - Choose `done` as soon as the task is complete, with a concise result answering the task. Choose `fail` only when it genuinely cannot be done.
 - If a step or completion proof reports an error, read it and adapt; do not repeat the same action unchanged."#;
 
@@ -831,9 +892,32 @@ fn describe_page(page: &PageSnapshot) -> String {
 /// One element, one line, nothing the model cannot act on.
 fn element_line(r: &hollow_cdp::Ref) -> String {
     let mut s = format!("{} {} \"{}\"", r.id, r.role, r.name.replace('"', "'"));
-    // The tag disambiguates a generic role; a named role needs no help.
-    if r.role == "generic" && !r.tag.is_empty() {
-        s.push_str(&format!(" <{}>", r.tag));
+    // The tag disambiguates a generic role; with an id or classes it also
+    // gives the model a real selector instead of a guessed one.
+    let dom_id = r
+        .dom_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|i| !i.is_empty() && !i.contains(char::is_whitespace));
+    let classes: Vec<&str> = r
+        .classes
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty() && c.len() <= 32)
+        .take(ELEMENT_CLASSES_FOR_PROMPT)
+        .collect();
+    if !r.tag.is_empty() && (r.role == "generic" || dom_id.is_some() || !classes.is_empty()) {
+        let mut sel = r.tag.clone();
+        if let Some(id) = dom_id {
+            let id: String = id.chars().take(40).collect();
+            sel.push('#');
+            sel.push_str(&id.replace(['"', '>'], ""));
+        }
+        for c in classes {
+            sel.push('.');
+            sel.push_str(&c.replace(['"', '>'], ""));
+        }
+        s.push_str(&format!(" <{sel}>"));
     }
     if let Some(v) = &r.value {
         let v: String = v.chars().take(80).collect();
@@ -895,6 +979,45 @@ fn describe_history(history: &[StepRecord], limit: usize) -> String {
 /// The returned futures are `Send` by declaration: the loop runs on a spawned
 /// task, and a driver whose verbs were not sendable would only be discovered
 /// at the spawn, far from the impl that broke it.
+/// The `read` action over a CDP client: a ref's enclosing block, or a slice of
+/// the page's visible text. Callers scrub the result.
+async fn read_with_client(
+    client: &CdpClient,
+    table: &RefTable,
+    reference: Option<&str>,
+    from: usize,
+) -> Result<String, String> {
+    match reference {
+        Some(r) => client
+            .call_on_ref(
+                table,
+                r,
+                READ_BLOCK_FN,
+                &[serde_json::json!({ "value": READ_CHARS })],
+            )
+            .await
+            .map(|v| v.as_str().map(str::to_string).unwrap_or_default())
+            .map_err(|e| e.to_string()),
+        None => {
+            let js = format!(
+                "(() => {{ const t = document.body ? document.body.innerText : ''; \
+                 const s = t.slice({from}, {from} + {READ_CHARS}); \
+                 return 'page text ' + {from} + '-' + ({from} + s.length) + ' of ' + t.length + ':\\n' + s; }})()"
+            );
+            client
+                .evaluate_isolated(&js)
+                .await
+                .map(|e| {
+                    e.value
+                        .as_ref()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default()
+                })
+                .map_err(|e| e.to_string())
+        }
+    }
+}
+
 pub trait PageDriver: Sync {
     /// Removes any secret this driver has handled from `text`. Every string
     /// the loop records, prompts or streams passes through here.
@@ -932,6 +1055,17 @@ pub trait PageDriver: Sync {
         &self,
         expression: &str,
     ) -> impl std::future::Future<Output = Result<String, String>> + Send;
+
+    /// Reads text without model-written JavaScript: the enclosing block of
+    /// `reference`, or the page's visible text from character `from`.
+    fn read(
+        &self,
+        _table: &RefTable,
+        _reference: Option<&str>,
+        _from: usize,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+        async { Err("read is not supported by this driver".to_string()) }
+    }
 
     fn press(
         &self,
@@ -1298,6 +1432,24 @@ impl PageDriver for CdpTaskDriver {
                         .unwrap_or_else(|| e.value.unwrap_or_default().to_string())
                 })
                 .map_err(|e| e.to_string());
+            match result {
+                Ok(v) => Ok(self.scrubber.scrub_with(&v, &on_page)),
+                Err(e) => Err(self.scrubber.scrub_with(&e, &on_page)),
+            }
+        }
+    }
+
+    fn read(
+        &self,
+        table: &RefTable,
+        reference: Option<&str>,
+        from: usize,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+        let reference = reference.map(str::to_string);
+        async move {
+            let guard = self.inner.lock().await;
+            let on_page = guard.client.sensitive_field_values().await;
+            let result = read_with_client(&guard.client, table, reference.as_deref(), from).await;
             match result {
                 Ok(v) => Ok(self.scrubber.scrub_with(&v, &on_page)),
                 Err(e) => Err(self.scrubber.scrub_with(&e, &on_page)),
@@ -1795,6 +1947,15 @@ impl PageDriver for CdpClient {
                 })
                 .map_err(|e| e.to_string())
         }
+    }
+    fn read(
+        &self,
+        table: &RefTable,
+        reference: Option<&str>,
+        from: usize,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+        let reference = reference.map(str::to_string);
+        async move { read_with_client(self, table, reference.as_deref(), from).await }
     }
 }
 
@@ -5181,6 +5342,22 @@ async fn execute(driver: &impl PageDriver, refs: &RefTable, decision: &Decision)
             }
             Err(e) => format!("the expression failed: {e}"),
         },
+        Decision::Read {
+            reference, from, ..
+        } => match driver
+            .read(refs, reference.as_deref(), from.unwrap_or(0))
+            .await
+        {
+            Ok(value) => {
+                let shown: String = value.chars().take(EXTRACT_CHARS_FOR_PROMPT).collect();
+                if value.chars().count() > EXTRACT_CHARS_FOR_PROMPT {
+                    format!("{shown} [value truncated]")
+                } else {
+                    shown
+                }
+            }
+            Err(e) => format!("could not read: {e}"),
+        },
         Decision::Screenshot {
             format, full_page, ..
         } => match driver.screenshot(format, *full_page).await {
@@ -5296,6 +5473,8 @@ mod tests {
                 role: "button".into(),
                 name: "Save changes".into(),
                 tag: "button".into(),
+                dom_id: None,
+                classes: Vec::new(),
                 value: None,
                 checked: None,
                 disabled: Some(true),
@@ -5317,6 +5496,94 @@ mod tests {
         assert!(msg.contains("url: https://example.com/"), "{msg}");
         assert!(msg.contains("e1 button \"Save changes\""), "{msg}");
         assert!(msg.contains("[disabled]"), "{msg}");
+    }
+
+    #[test]
+    fn element_lines_show_a_real_selector_when_there_is_one() {
+        let mut page = snap();
+        let base = page.elements[0].clone();
+        page.elements = vec![
+            hollow_cdp::Ref {
+                id: "e2".into(),
+                role: "textbox".into(),
+                name: "Echo".into(),
+                tag: "input".into(),
+                dom_id: Some("echo".into()),
+                classes: vec!["form-control".into(), "wide".into(), "third".into()],
+                disabled: None,
+                ..base.clone()
+            },
+            hollow_cdp::Ref {
+                id: "e3".into(),
+                role: "link".into(),
+                name: "Home".into(),
+                tag: "a".into(),
+                disabled: None,
+                ..base.clone()
+            },
+            hollow_cdp::Ref {
+                id: "e4".into(),
+                role: "generic".into(),
+                name: "Card".into(),
+                tag: "div".into(),
+                disabled: None,
+                ..base
+            },
+        ];
+        let msg = build_user_message("t", &[], &page, &[]);
+        // id and at most two classes, so the prompt stays small.
+        assert!(
+            msg.contains("e2 textbox \"Echo\" <input#echo.form-control.wide>"),
+            "{msg}"
+        );
+        assert!(!msg.contains(".third"), "{msg}");
+        // Nothing to add for a plain named link.
+        assert!(msg.contains("e3 link \"Home\"\n"), "{msg}");
+        assert!(msg.contains("e4 generic \"Card\" <div>"), "{msg}");
+    }
+
+    #[test]
+    fn read_parses_with_or_without_a_reference_and_is_offered_to_the_model() {
+        let d = parse_decision(r#"{"action":"read","reference":"e8","thought":"card"}"#).unwrap();
+        assert_eq!(d.kind(), "read");
+        assert_eq!(d.brief_label(), "read e8");
+        assert!(!d.is_mutating());
+        let d = parse_decision(r#"{"action":"read","from":4800}"#).unwrap();
+        assert_eq!(d.brief_label(), "read page text from 4800");
+        assert!(SYSTEM_PROMPT.contains(r#"{"action":"read""#));
+    }
+
+    #[tokio::test]
+    async fn a_read_step_shows_the_block_text_in_the_next_prompt() {
+        let spec = TaskSpec {
+            task: "t".into(),
+            url: Some("https://start.test".into()),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+        let script = vec![
+            parse_decision(r#"{"action":"read","reference":"e1"}"#).unwrap(),
+            parse_decision(r#"{"action":"read","from":100}"#).unwrap(),
+            Decision::Done {
+                result: "ok".into(),
+            },
+        ];
+        let (view, actions) = run(script, spec).await;
+        assert_eq!(view.state, TaskState::Done, "{:?}", view.error);
+        assert!(
+            actions.contains(&"read:article.card: text-of-e1".to_string()),
+            "{actions:?}"
+        );
+        assert!(
+            actions.contains(&"read:page text 100-".to_string()),
+            "{actions:?}"
+        );
+        let outcomes: Vec<&str> = view.steps.iter().map(|s| s.outcome.as_str()).collect();
+        assert!(
+            outcomes.contains(&"article.card: text-of-e1"),
+            "{outcomes:?}"
+        );
     }
 
     #[test]
@@ -5772,6 +6039,23 @@ mod tests {
                     return Ok(format!("ERR: {msg}"));
                 }
                 Ok(format!("value-of-{e}"))
+            }
+        }
+        fn read(
+            &self,
+            _table: &RefTable,
+            reference: Option<&str>,
+            from: usize,
+        ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+            let r = reference.map(str::to_string);
+            let actions = self.actions.clone();
+            async move {
+                let out = match r {
+                    Some(r) => format!("article.card: text-of-{r}"),
+                    None => format!("page text {from}-"),
+                };
+                actions.lock().unwrap().push(format!("read:{out}"));
+                Ok(out)
             }
         }
     }

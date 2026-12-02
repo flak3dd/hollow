@@ -64,6 +64,12 @@ pub struct Ref {
     pub name: String,
     /// Tag name, for the model's benefit when the role is ambiguous.
     pub tag: String,
+    /// The element's DOM `id`, so a model writing a selector need not guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dom_id: Option<String>,
+    /// The first few CSS classes, for the same reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -441,6 +447,8 @@ const SNAPSHOT_SCRIPT: &str = r#"
         role,
         name,
         tag: (n.tagName || '').toLowerCase(),
+        domId: (typeof n.id === 'string' && n.id) ? n.id.slice(0, 64) : null,
+        classes: Array.from(n.classList || []).slice(0, 3).map(c => String(c).slice(0, 40)),
         value: (!isSensitive(n) && typeof n.value === 'string' && n.value) ? cut(n.value, NAME_LIMIT) : null,
         checked: (typeof n.checked === 'boolean') ? n.checked : null,
         disabled: n.disabled === true ? true : null,
@@ -704,6 +712,15 @@ impl CdpClient {
                     role: e["role"].as_str().unwrap_or("generic").to_string(),
                     name: e["name"].as_str().unwrap_or_default().to_string(),
                     tag: e["tag"].as_str().unwrap_or_default().to_string(),
+                    dom_id: e["domId"].as_str().map(str::to_string),
+                    classes: e["classes"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|c| c.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                     value: e["value"].as_str().map(str::to_string),
                     checked: e["checked"].as_bool(),
                     disabled: e["disabled"].as_bool(),
@@ -1650,6 +1667,8 @@ mod tests {
             role: "button".into(),
             name: "Sign in".into(),
             tag: "button".into(),
+            dom_id: None,
+            classes: Vec::new(),
             value: None,
             checked: None,
             disabled: Some(false),
@@ -1662,6 +1681,14 @@ mod tests {
         // is shown, and "no value" is different from "empty value".
         assert!(!j.contains("\"checked\""), "{j}");
         assert!(!j.contains("\"expanded\""), "{j}");
+        assert!(!j.contains("\"dom_id\""), "{j}");
+        assert!(!j.contains("\"classes\""), "{j}");
         assert_eq!(serde_json::from_str::<Ref>(&j).unwrap(), r);
+
+        // Older payloads without the selector fields still parse.
+        let old = r#"{"id":"e2","role":"link","name":"x","tag":"a","in_viewport":false}"#;
+        let parsed: Ref = serde_json::from_str(old).unwrap();
+        assert_eq!(parsed.dom_id, None);
+        assert!(parsed.classes.is_empty());
     }
 }
