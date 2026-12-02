@@ -1,10 +1,16 @@
 WEBVTT
 
-00:00.000 --> 00:05.000
-Bring your own local or hosted vision models.
+00:00.000 --> 00:02.800
+A Fleet Batch checks local Ollama Vision health (42ms) with a $0.25 cap and dispatches three geo profiles.
 
-00:05.000 --> 00:10.000
-Configure an OpenAI-compatible endpoint — local Ollama, LM Studio, or vLLM, or hosted OpenRouter or OpenAI — with write-only stored API keys.
+00:02.800 --> 00:06.200
+London Mobile (Android Pixel 9, GB) verifies £149.00 checkout pricing, en-GB copy, and UK VAT.
 
-00:10.000 --> 00:14.000
-A one-click Endpoint Health Probe checks reachability, latency, and JSON compliance before tasks start.
+00:06.200 --> 00:09.200
+Berlin Research (Win11 RTX 3060, DE) verifies €169.00 checkout pricing, de-DE copy, and 19% MwSt.
+
+00:09.200 --> 00:12.200
+Tokyo Storefront (macOS M3, JP) verifies ¥26,800 checkout pricing, ja-JP copy, and 10% tax notice.
+
+00:12.200 --> 00:16.000
+All three isolated regions pass concurrently in 11.4 seconds with zero localization regressions.

@@ -1,10 +1,16 @@
 WEBVTT
 
-00:00.000 --> 00:06.000
-Vault-backed website login with human 2FA handoff.
+00:00.000 --> 00:02.800
+Tokyo Storefront (JP Fiber, Apple M3, Hollow Engine) opens the APAC seller console.
 
-00:06.000 --> 00:14.000
-Tokyo Storefront · macOS signs into a portal using origin-pinned Vault placeholders injected locally by hollow-api, so the vision model never sees plaintext passwords.
+00:02.800 --> 00:06.800
+Origin-pinned @vault:kanto_ops injects email and password locally so plaintext never enters the LLM context.
 
-00:14.000 --> 00:20.000
-The run pauses in awaiting_human for a 6-digit 2FA code, then resumes and saves 14 isolated session cookies.
+00:06.800 --> 00:11.400
+The agent detects a 6-digit authenticator challenge and pauses cleanly for operator 2FA handoff.
+
+00:11.400 --> 00:13.800
+After verification, the session resumes automatically and loads the live APAC payouts dashboard.
+
+00:13.800 --> 00:16.000
+Eighteen authenticated cookies are saved inside Tokyo Storefront's isolated encrypted Cookie Jar.

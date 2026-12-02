@@ -1,10 +1,16 @@
 WEBVTT
 
-00:00.000 --> 00:05.000
-Watch the Profile Agent verify a live route.
+00:00.000 --> 00:03.200
+Berlin Buyer (DE Residential, Chrome 146) opens an EU storefront and verifies regional EUR stock.
 
-00:05.000 --> 00:12.000
-A multi-step run inside Berlin Research · Win11: a plain-English task with Local Ollama Vision (qwen2.5-vl:32b), dispatched through hollow-api.
+00:03.200 --> 00:06.800
+The Profile Agent adds Alpine 40L Pack to cart and applies promo code SPRING15, saving €32.85.
 
-00:12.000 --> 00:18.000
-Navigating to ipinfo.io/json over Berlin Residential SOCKS5h, extracting egress metadata, and verifying WebGL signals with 0 discrepancies.
+00:06.800 --> 00:10.600
+hollow-api injects shipping and Visa payment details locally from @vault:eu_checkout while the vision model stays blind.
+
+00:10.600 --> 00:13.800
+High-stakes payment guard pauses automatically in awaiting_human right before clicking Pay €186.15.
+
+00:13.800 --> 00:16.000
+Operator approves in one click — order #NG-84921 is confirmed and the completion proof passes.

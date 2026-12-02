@@ -33,20 +33,24 @@ describe("homepage release information", () => {
     expect(markup).toContain("Subscribe — US$9.99 / mo");
   });
 
-  it("includes browser-profile settings and automation showcases with screenshots", () => {
+  it("includes simplified browser-profile settings and automation showcases without Task Recipes or noisy meta strips", () => {
     expect(markup).toContain('id="profile-settings"');
     expect(markup).toContain('id="automation"');
     expect(markup).toContain("/manus-storage/screen-workspace-light.webp");
     expect(markup).toContain("/manus-storage/screen-profile-browser.webp");
     expect(markup).toContain("/manus-storage/hollow-agent-demo.mp4");
-    expect(markup).toContain("Website Login &amp; 2FA");
-    expect(markup).toContain("68 Native MCP Tools");
+    expect(markup).toContain("E-Commerce Checkout Guard");
+    expect(markup).toContain("Client Portal Login &amp; 2FA");
+    expect(markup).toContain("Monthly Invoice Collection");
+    expect(markup).toContain("Multi-Region Storefront QA");
+    expect(markup).toContain("70 Native MCP Tools");
     expect(markup).toContain("Contents/Resources/hollow-mcp");
     expect(markup).toContain("Hardware &amp; WebGL Footprint Studio");
-    expect(markup).toContain("Multi-Provider Model Hub &amp; Health Probe");
+    expect(markup).toContain("Hollow Fork (Native)");
+    expect(markup).toContain("48 Chrome 146 Blueprints");
+    expect(markup).toContain("Local &amp; Hosted Model Hub");
     expect(markup).toContain("GET /agent/config/health");
     expect(markup).toContain("step_started");
-    expect(markup).toContain("30 Crowd Presets");
     expect(markup).toContain("4-Pillar, 10-Gate Coherence Audit");
     expect(markup).toContain("Selective WAF Purge");
     expect(markup).toContain("Portable archives.");
@@ -54,6 +58,17 @@ describe("homepage release information", () => {
     expect(markup).toContain("Filtered Network Tap");
     expect(markup).toContain("Self-Healing Hybrid Playbooks");
     expect(markup).not.toContain("COMPLETE ANTI-DETECT BROWSER");
+    expect(markup).not.toContain("68 Native MCP Tools");
+    expect(markup).not.toContain("Chrome 157");
+    expect(markup).not.toContain("7-Gate");
+    expect(markup).not.toContain('id="recipes"');
+    expect(markup).not.toContain("Task Recipes");
+    expect(markup).not.toContain("40 RECIPES");
+    expect(markup).not.toContain("HEALTH PROBE · CAPABILITY CACHE");
+    expect(markup).not.toContain("70 STDIO MCP TOOLS");
+    expect(markup).not.toContain("14 TYPED VERBS · DOM REFS");
+    expect(markup).not.toContain("HYBRID PLAYBOOKS · QUARANTINED HEALS");
+    expect(markup).not.toContain("127.0.0.1:8787 · SCOPED TOKENS");
   });
 
   it("combines Your controls and Under the hood into one navigable info container", () => {
@@ -67,7 +82,7 @@ describe("homepage release information", () => {
     expect(section).toContain('id="info-mode-controls"');
     expect(section).toContain('id="info-mode-specs"');
     expect(section.match(/<article class="cap-card/g)).toHaveLength(6);
-    expect(section.match(/<article class="spec-card/g)).toHaveLength(9);
+    expect(section.match(/<article class="spec-card/g)).toHaveLength(10);
     expect(section.match(/<li>/g)).toHaveLength(12);
     for (const n of ["01", "02", "03", "04", "05", "06"]) {
       expect(section).toContain(`aria-labelledby="cap-group-${n}"`);
@@ -81,20 +96,21 @@ describe("homepage release information", () => {
       "Agents &amp; secrets",
       "Automation",
       "Separate profiles.",
-      "30 crowd presets.",
-      "Signal alignment.",
+      "48 Chrome 146 blueprints.",
+      "Hollow Engine &amp; signals.",
       "Cookie Studio.",
       "Coherence &amp; WAF purge.",
       "Geo identities.",
       "Proxy route locks.",
       "Portable archives.",
       "Origin-pinned Vault.",
-      "Agent &amp; health probe.",
+      "Adaptive agent &amp; guardrails.",
       "Sessions &amp; Playbooks.",
-      "68 MCP tools &amp; Fleets.",
+      "70 MCP tools &amp; Fleets.",
       "DEVICE BLUEPRINTS",
+      "HOLLOW ENGINE FORK",
       "DETERMINISTIC ENTROPY",
-      "SECRET VAULT &amp; NETWORK TAP",
+      "SECRET VAULT, MEMORY &amp; GUARDRAILS",
     ]) {
       expect(section).toContain(title);
     }

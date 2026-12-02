@@ -28,14 +28,16 @@ export default function Mac() {
           <h1>Anti-detect browser for Mac</h1>
           <p className="legal-lead">
             <Link href="/">Hollow Browser</Link> is a local-first anti-detect
-            browser for Mac: a browser workspace with isolated profiles,
-            fingerprint controls and MCP tools for AI agents. The macOS download
-            is <code>Hollow.app</code> inside <code>Hollow-macOS.dmg</code>.
-            Hardware presets include macOS M1, M2, M3 and M4 Pro, along with
-            Windows, Linux and Android presets. A Windows app download is not
-            available yet. Subscriptions are US$9.99 per month via Stripe
-            Checkout (plus applicable tax calculated at checkout), with an
-            access key issued after payment confirmation.
+            browser for Mac: a native workspace with isolated profiles, 48
+            Chrome 146 hardware blueprints, an opt-in Hollow Engine native
+            Chromium fork, and 70 native MCP tools for AI agents. The macOS
+            download is <code>Hollow.app</code> inside{" "}
+            <code>Hollow-macOS.dmg</code>. Hardware presets include macOS M1,
+            M2, M3 and M4 Pro/Max, along with Windows, Android and Linux
+            presets. A Windows app download is not available yet. Subscriptions
+            are US$9.99 per month via Stripe Checkout (plus applicable tax
+            calculated at checkout), with an access key issued after payment
+            confirmation.
           </p>
           <div className="legal-actions">
             <a className="button primary" href={downloadHref}>
@@ -70,9 +72,9 @@ export default function Mac() {
             <figure>
               <img
                 src="/manus-storage/screen-workspace-light.webp"
-                alt="Hollow's macOS light-mode workspace overview, shown in an offline test state"
+                alt="Hollow's macOS Pearl Alabaster light-mode workspace overview, shown in an offline test state"
                 width={2160}
-                height={1480}
+                height={1350}
                 loading="lazy"
                 decoding="async"
               />
@@ -142,27 +144,35 @@ export default function Mac() {
           </section>
 
           <section id="fingerprint" className="legal-section">
-            <h2>Hardware and fingerprint controls on a Mac</h2>
+            <h2>Hardware, Hollow Engine &amp; fingerprint controls on a Mac</h2>
             <p>
-              Each profile has five tabs: Overview, Agent, Browser, Cookies and
-              Checks. You can apply 16 curated hardware blueprints and 30
-              crowd-blending Chrome 157/158 and Edge 157/158 presets across
-              macOS, Windows, Linux and Android. The site names macOS M1–M4 Pro,
-              Windows RTX 3060/4060/4070 / RX 7600 / Intel UHD / Iris Xe, Linux
-              Mesa, and Android Pixel 9 and Galaxy S25 among those presets.
+              Each profile opens a slide-over settings drawer with four focused
+              tabs—Route, Device, Health, and Agent—reachable by click or via
+              the <code>⌘K</code> command palette. You can apply 48 curated
+              Chrome 146 hardware blueprints (15 macOS Apple Silicon M1–M4
+              Pro/Max, 15 Windows NVIDIA/AMD/Intel, 15 Android Pixel/Galaxy/
+              OnePlus/Xiaomi, and 3 Linux Mesa) plus 30 crowd-blending presets
+              (78 deduplicated presets total).
             </p>
             <p>
-              Manual controls on the site include CPU cores /{" "}
-              <code>hardwareConcurrency</code> (1–128), RAM /{" "}
-              <code>deviceMemory</code>, logical screen resolution (200–16384
-              px), PCI-ID ANGLE WebGL strings, OS-aligned JS font allowlists,
-              48-key keyboard layout maps, a user-agent string with Sec-CH-UA
-              alignment, and Navigator properties. Hollow warns if a user-agent
-              conflicts with an attached Geo Identity. Optional 64-bit noise
-              covers Canvas 2D, AudioContext, DOM ClientRects and MediaDevices,
-              injected across main documents, iframes and Web Workers, with
-              WebGL canvas isolation. Hollow does not publish a test that a
-              Windows preset on a Mac is as consistent as a macOS preset.
+              Manual controls editable directly in Hollow.app and the localhost
+              web panel include CPU cores / <code>hardwareConcurrency</code>{" "}
+              (1–128), RAM / <code>deviceMemory</code>, logical screen
+              resolution (200–16384 px), PCI-ID ANGLE WebGL vendor and renderer
+              strings, OS-aligned JS font allowlists, 48-key keyboard layout
+              maps, a user-agent string with Sec-CH-UA alignment, and Navigator
+              properties. Each profile can run on Standard (Vendored) Chromium
+              or opt in to the Hollow Engine Chromium 146 fork, which reads a{" "}
+              <code>0600</code> atomic <code>fingerprint.json</code> contract
+              via <code>--hollow-fingerprint=&lt;path&gt;</code> to apply UA,
+              Client Hints, navigator hardware, timezone/locale, WebGL GPUInfo,
+              and seeded noise PRNG natively at startup before any page script
+              runs. Hollow warns if a user-agent conflicts with an attached Geo
+              Identity. Optional 64-bit noise covers Canvas 2D, AudioContext,
+              DOM ClientRects and MediaDevices, applied across main documents,
+              iframes and Web Workers, with WebGL canvas isolation. Hollow does
+              not publish a test that a Windows preset on a Mac is as consistent
+              as a macOS preset.
             </p>
             <p>
               More of the same controls are on the{" "}
@@ -177,8 +187,9 @@ export default function Mac() {
               The 27-check live Fingerprint Inspector checks a running profile
               for inconsistencies. It does not certify stealth. The 4-pillar,
               10-gate Coherence Audit scores IP &amp; Network, Transport Wire,
-              Browser &amp; Hardware, and Storage Maturity. It can run offline
-              or live via CDP, and it includes workspace IP-collision checks.
+              Browser &amp; Hardware, and Storage Maturity with one-click
+              Auto-fix Issues. It can run offline or live via CDP, and it
+              includes workspace IP-collision checks.
             </p>
             <p>
               Selective WAF purge clears stale third-party clearance tokens
@@ -190,19 +201,25 @@ export default function Mac() {
           </section>
 
           <section id="agents" className="legal-section">
-            <h2>Built-in agents and MCP, on the same profiles</h2>
+            <h2>Built-in agents &amp; 70 MCP tools, on the same profiles</h2>
             <p>
-              The built-in Profile Agent runs multi-step browser tasks inside a
-              profile, with live SSE step events. It can use local Ollama, vLLM
-              or LM Studio, or hosted OpenRouter or OpenAI. The homepage demo
+              The adaptive Profile Agent runs multi-step browser tasks inside a
+              profile with inline model switching, three-state autonomy
+              (Hands-free / Quick skim / Ask first), direct file staging into{" "}
+              <code>task-uploads/</code>, and a Live Steer bar streaming SSE
+              events. Runtime guardrails include Stall &amp; 2-step cycle
+              auto-recovery, origin-cached SQLite memory recall, per-endpoint
+              JSON/vision capability memoization, upfront{" "}
+              <code>result_json</code> completion proofs, and per-task token/USD
+              budget circuit breakers. It can use local Ollama, vLLM or LM
+              Studio, or hosted OpenRouter or OpenAI. The homepage demo
               describes a run with Local Ollama Vision (
-              <code>qwen2.5-vl:32b</code>). A separate MCP setup guide is not
-              published on this site; the{" "}
-              <a href="/#automation">automation section</a> on the homepage is
-              the short version.
+              <code>qwen2.5-vl:32b</code>). See the{" "}
+              <a href="/#automation">automation section</a> on the homepage for
+              walkthroughs.
             </p>
             <p>
-              Hollow exposes 63 native stdio MCP tools (<code>hollow-mcp</code>)
+              Hollow exposes 70 native stdio MCP tools (<code>hollow-mcp</code>)
               for Claude Desktop, Cursor, Codex or a custom agent. The loopback
               REST API is at <code>127.0.0.1:8787</code>, with revocable
               profile-scoped <code>hlw_tok_</code> bearer tokens and a built-in

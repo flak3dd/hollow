@@ -26,7 +26,7 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
   },
   {
     q: "Can I customise user agents and fingerprint signals?",
-    a: "Yes. Profiles support 16 curated hardware blueprints and 30 crowd-blending Chrome 157/158 and Edge 157/158 presets, custom user-agent strings with Sec-CH-UA alignment, fonts, a 48-key keyboard layout, CPU, RAM, WebGL and screen settings, and deterministic 64-bit noise controls. The 27-check fingerprint inspector checks a running profile for inconsistencies; it does not certify stealth.",
+    a: "Yes. Profiles support 48 curated Chrome 146 hardware blueprints (15 macOS Apple Silicon M1–M4 Pro/Max, 15 Windows, 15 Android, 3 Linux) and 30 crowd-blending presets (78 total), custom user-agent strings with Sec-CH-UA alignment, fonts, a 48-key keyboard layout, editable CPU, RAM, WebGL vendor/renderer and screen settings, an opt-in Hollow Engine Chromium 146 fork for native startup fingerprinting, and deterministic 64-bit noise controls. The 27-check fingerprint inspector checks a running profile for inconsistencies; it does not certify stealth.",
   },
   {
     q: "How much does Hollow cost?",
@@ -34,7 +34,7 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
   },
   {
     q: "Can I use Hollow with Claude, Cursor or Codex?",
-    a: "Yes. Hollow exposes 68 native stdio MCP tools (hollow-mcp) for Claude Desktop, Cursor, Codex or a custom agent. It also includes a built-in Profile Agent that can use local Ollama, vLLM or LM Studio, or hosted OpenRouter or OpenAI. The loopback API is at 127.0.0.1:8787.",
+    a: "Yes. Hollow exposes 70 native stdio MCP tools (hollow-mcp) for Claude Desktop, Cursor, Codex or a custom agent. It also includes an adaptive Profile Agent that can use local Ollama, vLLM or LM Studio, or hosted OpenRouter or OpenAI. The loopback API is at 127.0.0.1:8787.",
   },
   {
     q: "Does Hollow guarantee anonymity or that I will bypass detection?",
@@ -62,7 +62,7 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
   },
   {
     q: "What automation tools are included?",
-    a: "Hollow ships with a built-in Profile Agent (with live step_started/task_finished SSE streaming, non-JSON HTTP diagnostic capture, and one-click /agent/config/health endpoint probes for Ollama, vLLM, LM Studio, OpenRouter, OpenAI and Browser Use Cloud), stateful CDP sessions with 14 typed verbs and filtered Network Taps, record-and-replay Hybrid Playbooks with quarantined selector heals, Fleet Batches, a 68-tool stdio MCP server (hollow-mcp), a built-in localhost web panel, and a loopback REST API (127.0.0.1:8787) with scoped hlw_tok_ tokens.",
+    a: "Hollow ships with an adaptive Profile Agent (inline model switching, three-state autonomy, Live Steer, live step_started/task_finished SSE streaming, Stall & Cycle auto-recovery, origin-cached SQLite memory recall, per-task token/USD budget guards, and one-click /agent/config/health endpoint probes for Ollama, vLLM, LM Studio, OpenRouter, OpenAI and Browser Use Cloud), stateful CDP sessions with 14 typed verbs and filtered Network Taps, record-and-replay Hybrid Playbooks with quarantined selector heals, Fleet Batches, a 70-tool stdio MCP server (hollow-mcp), a built-in localhost web panel, and a loopback REST API (127.0.0.1:8787) with scoped hlw_tok_ tokens.",
   },
   {
     q: "Can I download Hollow today?",

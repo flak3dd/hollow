@@ -44,7 +44,7 @@ export const INDEXABLE_PATHS = ["/", "/terms", "/privacy", MAC_PATH] as const;
 
 const HOME_TITLE = "Hollow — Isolated Browser Profiles for macOS";
 const HOME_DESCRIPTION =
-  "Configure isolated browser profiles, user agents, fingerprint signals and cookies with Hollow for macOS. Receive your Access Key after purchase.";
+  "Configure isolated browser profiles, Chrome 146 fingerprints, Hollow Engine, AI agents and 70 MCP tools on macOS.";
 
 export const homepageJsonLd = {
   "@context": "https://schema.org",
@@ -83,9 +83,9 @@ const HOME_FALLBACK = `<main class="fallback">
         <a href="#inside">Hollow</a>
         <h1>Your browser. Your identity.</h1>
         <p>
-          Hollow brings isolated browser profiles, hardware &amp; WebGL
-          footprints, encrypted cookies, built-in AI agents and 68 MCP tools to
-          macOS. Windows is coming later.
+          Hollow brings isolated browser profiles, 48 Chrome 146 hardware
+          blueprints, an opt-in Hollow Engine fork, encrypted cookies, adaptive
+          AI agents and 70 MCP tools to macOS. Windows is coming later.
         </p>
         <nav>
           <a href="#inside">Inside Hollow</a> ·
@@ -98,39 +98,41 @@ const HOME_FALLBACK = `<main class="fallback">
           <h2>A closer look at Hollow for macOS</h2>
           <img
             src="/manus-storage/screen-workspace-light.webp"
-            alt="Hollow macOS light-mode workspace overview in an offline test state"
+            alt="Hollow macOS Pearl Alabaster light-mode workspace overview in an offline test state"
           />
           <p>
-            Actual macOS light-mode interface, captured with an offline test
-            model.
+            Actual macOS interface, captured with an offline test model.
           </p>
         </section>
         <section id="profile-settings">
-          <h2>Browser-profile settings</h2>
+          <h2>Profile settings</h2>
           <img
             src="/manus-storage/screen-profile-browser.webp"
-            alt="Hollow macOS Browser tab showing Hardware and WebGL Footprint Studio"
+            alt="Hollow macOS Profile Settings Device tab showing 48 Chrome 146 blueprints and Browser engine selector"
           />
           <p>
-            Configure one-click device blueprints, CPU cores, RAM, WebGL
+            Configure 48 Chrome 146 device blueprints, opt-in Hollow Engine
+            native startup fingerprinting, editable CPU cores, RAM, WebGL
             vendor/renderer, 64-bit noise seeds for Canvas, AudioContext,
             ClientRects and MediaDevices, User-Agent with Sec-CH-UA alignment,
             HTTP CONNECT/SOCKS5h proxy route locks, Geo Identities, encrypted
-            offline cookie staging, and a 27-check live Fingerprint Inspector.
+            offline cookie staging, 4-Pillar 10-Gate Coherence Audits with
+            1-click Auto-fix, and a 27-check live Fingerprint Inspector.
           </p>
         </section>
         <section id="automation">
           <h2>Built-in AI agents, MCP &amp; local API</h2>
           <img
             src="/manus-storage/screen-profile-agent.webp"
-            alt="Hollow macOS Profile Agent tab with starter recipes and live step feed"
+            alt="Hollow macOS adaptive Profile Agent running hands-free with live Steer controls"
           />
           <p>
             Run multi-step browser tasks inside any profile with local
             Ollama/vLLM/LM Studio or hosted OpenRouter/OpenAI vision models,
-            connect Claude Desktop, Cursor or Codex via 68 native stdio MCP
-            tools (hollow-mcp), or drive the loopback REST API (127.0.0.1:8787)
-            with Hybrid Playbooks and Fleet Batches.
+            Stall &amp; Cycle auto-recovery, and token/USD budget guards—connect
+            Claude Desktop, Cursor or Codex via 70 native stdio MCP tools
+            (hollow-mcp), or drive the loopback REST API (127.0.0.1:8787) with
+            Hybrid Playbooks and Fleet Batches.
           </p>
         </section>
         <section id="availability">
@@ -251,16 +253,17 @@ const NOTFOUND_FALLBACK = `<main class="fallback">
 
 const MAC_TITLE = "Anti-Detect Browser for Mac | Hollow";
 const MAC_DESCRIPTION =
-  "Hollow is a local-first anti-detect browser for Mac. Isolated profiles, fingerprint controls and 68 MCP tools for AI agents. Download the macOS app.";
+  "Hollow is a local-first anti-detect browser for Mac. Isolated profiles, Hollow Engine, AI agents and 70 MCP tools. Download the macOS app.";
 
 const MAC_FALLBACK = `<main class="fallback">
         <p><a href="/">Hollow</a></p>
         <h1>Anti-detect browser for Mac</h1>
         <p>
           Hollow is a local-first anti-detect browser for Mac, with isolated
-          profiles, fingerprint controls and 68 MCP tools for AI agents. The
-          macOS download is Hollow.app inside Hollow-macOS.dmg. A Windows app
-          download is not available yet.
+          profiles, 48 Chrome 146 hardware blueprints, an opt-in Hollow Engine
+          Chromium fork, and 70 native MCP tools for AI agents. The macOS
+          download is Hollow.app inside Hollow-macOS.dmg. A Windows app download
+          is not available yet.
         </p>
         <p><a href="/downloads/Hollow-macOS.dmg">Download for macOS</a></p>
         <p><a href="/">Back to Hollow</a></p>
@@ -774,12 +777,14 @@ function macJsonLd() {
         image: `${SITE_ORIGIN}${OG_IMAGE_PATH}`,
         featureList: [
           "Isolated browser profiles",
-          "Hardware blueprints and crowd presets",
+          "48 Chrome 146 hardware blueprints and 30 crowd presets",
+          "Opt-in Hollow Engine Chromium 146 native startup fingerprinting",
           "27-check fingerprint inspector",
-          "4-pillar, 10-gate coherence audit",
+          "4-pillar, 10-gate coherence audit with 1-click auto-fix",
           "Cookie Studio",
           "Proxy route locks and geo identities",
-          "68 native stdio MCP tools",
+          "Adaptive Profile Agent with Stall & Cycle recovery",
+          "70 native stdio MCP tools",
           "Loopback API at 127.0.0.1:8787",
         ],
       },

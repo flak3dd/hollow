@@ -1,10 +1,16 @@
 WEBVTT
 
-00:00.000 --> 00:05.000
-Run multi-step AI tasks inside any profile.
+00:00.000 --> 00:02.800
+Finance Ops (US Office, Apple M4 Pro) opens CloudStack Billing and filters Q4 2026 statements.
 
-00:05.000 --> 00:10.000
-Describe a goal in plain English or launch a starter recipe such as Extract links.
+00:02.800 --> 00:07.400
+The Profile Agent downloads all four monthly PDF invoices sequentially into the profile sandbox.
 
-00:10.000 --> 00:14.000
-hollow-api streams live step_started, step_recorded, and task_finished events, and saves prompt history.
+00:07.400 --> 00:10.600
+An operator sends a mid-run Live Steer note to include the corporate tax ID in the final ledger.
+
+00:10.600 --> 00:13.400
+The agent reconciles all totals ($4,820.00) and passes the upfront result_json completion proof.
+
+00:13.400 --> 00:16.000
+The verified JSON ledger lands in the result card with one-click Copy, Edit, and Re-run.
