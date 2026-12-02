@@ -806,6 +806,72 @@ impl Toolset {
         ok(json!({ "deleted": true }))
     }
 
+    // ---- wallet (masked listing and app-side fills; never values) ----
+
+    /// Lists saved payment cards (id, label, brand, last 4, expiry) and
+    /// personal-detail presets (id, label, field names). Card numbers, CVCs and
+    /// personal values are never returned. Cards and presets cannot be created
+    /// or edited over MCP; a person manages them in Hollow's Wallet.
+    #[tool]
+    pub async fn list_wallet(&self) -> Result<CallToolResult, McpError> {
+        let list = self.service.list_wallet().await.map_err(internal)?;
+        ok(json!(list))
+    }
+
+    /// Fills a saved card into the session page's card fields (and its billing
+    /// address into billing fields). Hollow fills it app-side after a person
+    /// approves in Hollow; the call waits up to `wait_secs` (default 120) for
+    /// that answer. Never submits the form. Returns which kinds of field were
+    /// filled, never values.
+    #[tool]
+    pub async fn session_fill_card(
+        &self,
+        Parameters(args): Parameters<SessionFillCardArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let res = self
+            .agents
+            .sessions()
+            .wallet_fill(
+                &args.session_id,
+                crate::wallet::WalletFillRequest {
+                    kind: crate::wallet::FillKind::Card,
+                    item_id: args.card_id,
+                    wait_secs: args.wait_secs,
+                },
+                "mcp",
+            )
+            .await
+            .map_err(session_mcp_error)?;
+        ok(json!(res))
+    }
+
+    /// Fills a saved personal-details preset (names, email, phone, company,
+    /// address, birth date, custom fields) into the session page's form,
+    /// mapping fields by autocomplete attributes, names and labels. Waits for a
+    /// person's approval unless the preset was set not to need one. Never
+    /// submits. Returns which kinds of field were filled, never values.
+    #[tool]
+    pub async fn session_fill_details(
+        &self,
+        Parameters(args): Parameters<SessionFillDetailsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let res = self
+            .agents
+            .sessions()
+            .wallet_fill(
+                &args.session_id,
+                crate::wallet::WalletFillRequest {
+                    kind: crate::wallet::FillKind::Details,
+                    item_id: args.preset_id,
+                    wait_secs: args.wait_secs,
+                },
+                "mcp",
+            )
+            .await
+            .map_err(session_mcp_error)?;
+        ok(json!(res))
+    }
+
     // ---- imperative browser sessions (Tier 1) ----
 
     /// Opens a stateful, lease-governed automation session on a profile.
@@ -1177,6 +1243,26 @@ pub struct UpdateVaultSecretArgs {
     pub id: String,
     #[serde(flatten)]
     pub secret: crate::vault::VaultSecretInput,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct SessionFillCardArgs {
+    pub session_id: String,
+    /// A card id from `list_wallet`.
+    pub card_id: String,
+    /// Seconds to wait for a person's approval (default 120, max 600).
+    #[serde(default)]
+    pub wait_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct SessionFillDetailsArgs {
+    pub session_id: String,
+    /// A preset id from `list_wallet`.
+    pub preset_id: String,
+    /// Seconds to wait for a person's approval (default 120, max 600).
+    #[serde(default)]
+    pub wait_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]

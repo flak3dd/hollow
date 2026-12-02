@@ -249,6 +249,19 @@ pub enum Decision {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thought: Option<String>,
     },
+    /// Fill a saved card into the page's card fields, app-side, after a
+    /// person approves. Never submits.
+    FillCard {
+        card_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thought: Option<String>,
+    },
+    /// Fill a saved personal-details preset into the page's form, app-side.
+    FillDetails {
+        preset_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thought: Option<String>,
+    },
     RequestHuman {
         #[serde(default = "default_human_gate_kind")]
         kind: String,
@@ -287,6 +300,8 @@ impl Decision {
             Decision::HandleDialog { .. } => "handle_dialog",
             Decision::Extract { .. } => "extract",
             Decision::Screenshot { .. } => "screenshot",
+            Decision::FillCard { .. } => "fill_card",
+            Decision::FillDetails { .. } => "fill_details",
             Decision::RequestHuman { .. } => "request_human",
             Decision::Done { .. } => "done",
             Decision::Fail { .. } => "fail",
@@ -344,6 +359,8 @@ impl Decision {
                 format!("extract {}", preview_body_snippet(expression, 100))
             }
             Decision::Screenshot { format, .. } => format!("screenshot ({format})"),
+            Decision::FillCard { card_id, .. } => format!("fill_card {card_id}"),
+            Decision::FillDetails { preset_id, .. } => format!("fill_details {preset_id}"),
             Decision::RequestHuman { kind, .. } => format!("request_human ({kind})"),
             Decision::Done { .. } => "done".into(),
             Decision::Fail { reason } => format!("fail {}", preview_body_snippet(reason, 120)),
@@ -362,7 +379,20 @@ impl Decision {
                 | Decision::Toggle { .. }
                 | Decision::UploadFile { .. }
                 | Decision::HandleDialog { .. }
+                | Decision::FillCard { .. }
+                | Decision::FillDetails { .. }
         )
+    }
+
+    /// The wallet item this action asks to fill, if it is a wallet action.
+    pub fn wallet_request(&self) -> Option<(crate::wallet::FillKind, &str)> {
+        match self {
+            Decision::FillCard { card_id, .. } => Some((crate::wallet::FillKind::Card, card_id)),
+            Decision::FillDetails { preset_id, .. } => {
+                Some((crate::wallet::FillKind::Details, preset_id))
+            }
+            _ => None,
+        }
     }
 
     /// The model's stated reason for the action, when it gave one.
@@ -383,7 +413,9 @@ impl Decision {
             | Decision::UploadFile { thought, .. }
             | Decision::HandleDialog { thought, .. }
             | Decision::Extract { thought, .. }
-            | Decision::Screenshot { thought, .. } => thought.as_deref(),
+            | Decision::Screenshot { thought, .. }
+            | Decision::FillCard { thought, .. }
+            | Decision::FillDetails { thought, .. } => thought.as_deref(),
             _ => None,
         }
     }
@@ -512,6 +544,13 @@ impl Decision {
                     return Err("screenshot format must be 'png' or 'jpeg'".into());
                 }
                 Ok(())
+            }
+            Decision::FillCard { card_id: id, .. }
+            | Decision::FillDetails { preset_id: id, .. } => {
+                if id.trim().is_empty() {
+                    return Err(format!("{} needs an id from the saved wallet", self.kind()));
+                }
+                cap(id, 64, "id")
             }
             Decision::RequestHuman { kind, reason } => {
                 if reason.trim().is_empty() {
@@ -671,6 +710,8 @@ Reply with exactly ONE action as JSON and nothing else:
 {"action":"new_tab","url":"https://example.com","thought":"why"}
 {"action":"close_tab","target_id":"TAB_ID","thought":"why"}
 {"action":"extract","expression":"document.title","thought":"why"}
+{"action":"fill_card","card_id":"CARD_ID","thought":"why"}
+{"action":"fill_details","preset_id":"PRESET_ID","thought":"why"}
 {"action":"request_human","kind":"two_factor","reason":"2FA or human verification required"}
 {"action":"done","result":"the final answer to the task"}
 {"action":"fail","reason":"why the task cannot be done"}
@@ -679,6 +720,7 @@ Rules:
 - After every action you will see the next snapshot. Refs change with it; never reuse a ref from an earlier snapshot.
 - Act on elements through their refs. Only navigate when the page offers no link to what you need.
 - When AVAILABLE VAULT HANDLES are listed for the current origin, pass the literal handle string (e.g. `{{secret:github.password}}` or `{{secret:github.totp}}`) as the `value` of `fill`. Never invent or guess credentials.
+- When a SAVED WALLET is listed, use `fill_card` on a checkout page's card fields and `fill_details` on name, contact or address forms, by id. You never see or type card numbers, codes or personal details yourself; Hollow fills them after a person approves, and does not submit. Fields marked `[card]` or `[password]` hide their values. Never type a card number into a field.
 - Never attempt to solve or bypass a CAPTCHA or human-verification challenge; emit `request_human` immediately so the operator can handle it directly.
 - `extract` runs one JavaScript expression in an isolated context and shows you its value in the next step's history.
 - Choose `done` as soon as the task is complete, with a concise result answering the task. Choose `fail` only when it genuinely cannot be done.
@@ -834,6 +876,11 @@ fn element_line(r: &hollow_cdp::Ref) -> String {
     // The tag disambiguates a generic role; a named role needs no help.
     if r.role == "generic" && !r.tag.is_empty() {
         s.push_str(&format!(" <{}>", r.tag));
+    }
+    match r.sensitive.as_deref() {
+        Some("card") => s.push_str(" [card]"),
+        Some(_) => s.push_str(" [password]"),
+        None => {}
     }
     if let Some(v) = &r.value {
         let v: String = v.chars().take(80).collect();
@@ -1043,6 +1090,52 @@ pub trait PageDriver: Sync {
     ) -> impl std::future::Future<Output = Vec<crate::proofs::ProofResult>> + Send + 'a {
         async move { crate::proofs::evaluate_proofs_snapshot(last_page, proofs, candidate_result) }
     }
+
+    /// What must be scrubbed from anything a model reads: stored card
+    /// numbers, plus codes used by a fill in this task.
+    fn redactor(&self) -> impl std::future::Future<Output = crate::wallet::Redactor> + Send {
+        async { crate::wallet::Redactor::default() }
+    }
+
+    /// Checks a wallet fill against the current page (see [`crate::wallet::prepare_fill`]).
+    fn wallet_prepare(
+        &self,
+        _kind: crate::wallet::FillKind,
+        _item_id: &str,
+    ) -> impl std::future::Future<Output = Result<crate::wallet::PreparedFill, String>> + Send {
+        async { Err("the saved wallet is not available to this browser".to_string()) }
+    }
+
+    /// Records a pending approval a person answers in Hollow. Returns its id.
+    fn wallet_request_approval(
+        &self,
+        _prepared: &crate::wallet::PreparedFill,
+        _task_id: &str,
+        _ttl_secs: u64,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+        async { Err("approvals are not available to this browser".to_string()) }
+    }
+
+    fn wallet_approval_status(
+        &self,
+        _approval_id: &str,
+    ) -> impl std::future::Future<Output = hollow_store::ApprovalStatus> + Send {
+        async { hollow_store::ApprovalStatus::Expired }
+    }
+
+    fn wallet_withdraw(&self, _approval_id: &str) -> impl std::future::Future<Output = ()> + Send {
+        async {}
+    }
+
+    /// Writes the item into the page. Returns the model-safe outcome.
+    fn wallet_execute(
+        &self,
+        _prepared: &crate::wallet::PreparedFill,
+        _approval_id: Option<String>,
+    ) -> impl std::future::Future<Output = Result<crate::wallet::WalletFillOutcome, String>> + Send
+    {
+        async { Err("the saved wallet is not available to this browser".to_string()) }
+    }
 }
 
 /// Stateful CDP task driver supporting multi-tab target switching, IsolatedWorld
@@ -1063,6 +1156,9 @@ struct CdpTaskConn {
     prev_refs: RefTable,
     _dialogs: hollow_cdp::DialogWatcher,
     taint: crate::vault::SecretTaint,
+    /// Codes (and numbers) a wallet fill in this task has typed, scrubbed from
+    /// everything the model reads afterwards.
+    fill_redactor: crate::wallet::Redactor,
 }
 
 impl CdpTaskDriver {
@@ -1098,6 +1194,7 @@ impl CdpTaskDriver {
                 prev_refs: RefTable::default(),
                 _dialogs: dialogs,
                 taint: crate::vault::SecretTaint::default(),
+                fill_redactor: crate::wallet::Redactor::default(),
             }),
         })
     }
@@ -1546,6 +1643,11 @@ impl PageDriver for CdpTaskDriver {
         };
         async move {
             let guard = self.inner.lock().await;
+            if crate::wallet::card_fields_hold_values(&guard.client).await {
+                return Err(
+                    "screenshots are blocked while card fields on this page hold values".into(),
+                );
+            }
             let shot = guard
                 .client
                 .screenshot(fmt, full_page)
@@ -1568,6 +1670,98 @@ impl PageDriver for CdpTaskDriver {
         async move {
             let guard = self.inner.lock().await;
             crate::proofs::evaluate_proofs_live(&guard.client, proofs, candidate_result).await
+        }
+    }
+
+    fn redactor(&self) -> impl std::future::Future<Output = crate::wallet::Redactor> + Send {
+        async move {
+            let mut r = self.service.wallet_redactor().await;
+            r.merge(&self.inner.lock().await.fill_redactor);
+            r
+        }
+    }
+
+    fn wallet_prepare(
+        &self,
+        kind: crate::wallet::FillKind,
+        item_id: &str,
+    ) -> impl std::future::Future<Output = Result<crate::wallet::PreparedFill, String>> + Send {
+        let item_id = item_id.to_string();
+        async move {
+            let guard = self.inner.lock().await;
+            crate::wallet::prepare_fill(
+                &guard.client,
+                &self.service,
+                kind,
+                &item_id,
+                Some(self.profile_id),
+            )
+            .await
+        }
+    }
+
+    fn wallet_request_approval(
+        &self,
+        prepared: &crate::wallet::PreparedFill,
+        task_id: &str,
+        ttl_secs: u64,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+        let prepared = prepared.clone();
+        let task_id = task_id.to_string();
+        async move {
+            self.service
+                .request_fill_approval(
+                    &prepared,
+                    Some(self.profile_id),
+                    "agent",
+                    Some(&task_id),
+                    ttl_secs,
+                )
+                .await
+                .map(|a| a.id)
+                .map_err(|e| e.to_string())
+        }
+    }
+
+    fn wallet_approval_status(
+        &self,
+        approval_id: &str,
+    ) -> impl std::future::Future<Output = hollow_store::ApprovalStatus> + Send {
+        let id = approval_id.to_string();
+        async move {
+            self.service
+                .get_fill_approval(&id)
+                .await
+                .map(|a| a.status)
+                .unwrap_or(hollow_store::ApprovalStatus::Expired)
+        }
+    }
+
+    fn wallet_withdraw(&self, approval_id: &str) -> impl std::future::Future<Output = ()> + Send {
+        let id = approval_id.to_string();
+        async move {
+            let _ = self.service.withdraw_fill_approval(&id).await;
+        }
+    }
+
+    fn wallet_execute(
+        &self,
+        prepared: &crate::wallet::PreparedFill,
+        approval_id: Option<String>,
+    ) -> impl std::future::Future<Output = Result<crate::wallet::WalletFillOutcome, String>> + Send
+    {
+        let prepared = prepared.clone();
+        async move {
+            let mut guard = self.inner.lock().await;
+            let (outcome, used) = crate::wallet::execute_fill(
+                &guard.client,
+                &self.service,
+                &prepared,
+                approval_id.as_deref(),
+            )
+            .await?;
+            guard.fill_redactor.merge(&used);
+            Ok(outcome)
         }
     }
 }
@@ -1737,6 +1931,7 @@ pub struct LlmDecider {
     credentials: Vec<SiteCredential>,
     vault_records: Vec<hollow_store::VaultSecretRecord>,
     claim_schema: Option<serde_json::Value>,
+    wallet: crate::wallet::WalletListing,
     http: reqwest::Client,
 }
 
@@ -1748,6 +1943,7 @@ impl LlmDecider {
             credentials,
             vault_records: Vec::new(),
             claim_schema: None,
+            wallet: crate::wallet::WalletListing::default(),
             http: reqwest::Client::builder()
                 .timeout(LLM_TIMEOUT)
                 .build()
@@ -1762,6 +1958,12 @@ impl LlmDecider {
     ) -> Self {
         self.vault_records = vault_records;
         self.claim_schema = claim_schema;
+        self
+    }
+
+    /// The masked wallet this task's profile may use.
+    pub fn with_wallet(mut self, wallet: crate::wallet::WalletListing) -> Self {
+        self.wallet = wallet;
         self
     }
 
@@ -1811,6 +2013,10 @@ impl Decider for LlmDecider {
                     ));
                 }
             }
+
+            // Masked wallet items usable on this page's domain: ids, labels,
+            // brand, last four and expiry; preset names and field names.
+            user_msg.push_str(&crate::wallet::prompt_section(&self.wallet, &page.url));
 
             // Optional Read != Act Reader pass: extract structured JSON claims from
             // untrusted page text using a zero-tool Reader prompt before deciding!
@@ -3243,6 +3449,34 @@ impl TaskShared {
         }
     }
 
+    /// Back to running after a gate that was answered outside `resume`
+    /// (a wallet approval).
+    async fn leave_human_gate(&self, detail: &str) {
+        let row = {
+            let mut inner = self.inner.lock().await;
+            if inner.state != TaskState::AwaitingHuman {
+                return;
+            }
+            inner.state = TaskState::Running;
+            inner.human_gate = None;
+            inner.updated_at = OffsetDateTime::now_utc();
+            inner.event_seq += 1;
+            let _ = self.events.send(TaskEvent {
+                seq: inner.event_seq,
+                task_id: self.id,
+                kind: "gate_resumed".into(),
+                state: TaskState::Running,
+                step_index: None,
+                detail: Some(detail.to_string()),
+                timestamp: hollow_store::now_rfc3339(),
+            });
+            self.to_stored_row(&inner)
+        };
+        if let Some(ref svc) = self.service {
+            let _ = svc.upsert_task_journal(&row).await;
+        }
+    }
+
     async fn record(&self, step: StepRecord) {
         let (row, step_idx, action_json, outcome) = {
             let mut inner = self.inner.lock().await;
@@ -3809,7 +4043,13 @@ impl AgentRunner {
             AgentConfig::load(&self.data_root),
             spec.credentials.clone(),
         )
-        .with_vault_and_claims(vault_records, spec.claim_schema.clone());
+        .with_vault_and_claims(vault_records, spec.claim_schema.clone())
+        .with_wallet(
+            self.service
+                .list_wallet_for_profile(Some(profile_id))
+                .await
+                .unwrap_or_default(),
+        );
         self.register_and_spawn_with_batch(profile_id, spec, batch_id, decider, Some(slot))
             .await
     }
@@ -4005,6 +4245,18 @@ impl AgentRunner {
             let mut inner = task.inner.lock().await;
             if inner.state != TaskState::AwaitingHuman {
                 return Err(AgentError::NotAwaitingHuman(id.to_string()));
+            }
+            // A wallet fill is approved or declined in Hollow's Wallet, never
+            // by resuming: resume is open to scoped tokens and MCP, and an
+            // agent must not be able to approve its own payment.
+            if inner
+                .human_gate
+                .as_ref()
+                .is_some_and(|g| g.kind == WALLET_GATE_KIND)
+            {
+                return Err(AgentError::BadRequest(
+                    "this task is waiting for a wallet fill approval; approve or decline it in Hollow's Wallet".into(),
+                ));
             }
             inner.state = TaskState::Running;
             inner.human_gate = None;
@@ -4358,6 +4610,9 @@ async fn drive_to_completion<D: Decider>(
             page.text = format!("OPERATOR RESUME NOTE: {note}\n{}", page.text);
         }
 
+        // Card numbers (and codes a fill used) never reach the model.
+        driver.redactor().await.scrub_snapshot(&mut page);
+
         let history = {
             let inner = shared.inner.lock().await;
             inner.steps.clone()
@@ -4408,7 +4663,25 @@ async fn drive_to_completion<D: Decider>(
                 .await;
         }
 
+        if let Some((kind, item_id)) = decision.wallet_request() {
+            let outcome = match wallet_step(driver, spec, shared, kind, item_id, &page.url).await {
+                Ok(text) | Err(WalletStepEnd::Outcome(text)) => text,
+                Err(WalletStepEnd::Terminal(t)) => return t,
+            };
+            let outcome = driver.redactor().await.scrub(&outcome);
+            shared
+                .record(StepRecord {
+                    index,
+                    action: recorded_action,
+                    outcome,
+                })
+                .await;
+            index += 1;
+            continue;
+        }
+
         let outcome = execute(driver, &refs, &decision).await;
+        let outcome = driver.redactor().await.scrub(&outcome);
 
         match decision {
             Decision::Done { result } => {
@@ -4493,6 +4766,94 @@ async fn drive_to_completion<D: Decider>(
         }
         index += 1;
     }
+}
+
+/// The human-gate kind a wallet fill waits under. `resume` refuses it.
+pub const WALLET_GATE_KIND: &str = "wallet_approval";
+
+enum WalletStepEnd {
+    /// The step is over; this is what the model reads.
+    Outcome(String),
+    /// The task is over (cancelled while waiting).
+    Terminal(Terminal),
+}
+
+/// Prepare -> (approve) -> fill, for one `fill_card` / `fill_details`.
+async fn wallet_step(
+    driver: &impl PageDriver,
+    spec: &TaskSpec,
+    shared: &TaskShared,
+    kind: crate::wallet::FillKind,
+    item_id: &str,
+    page_url: &str,
+) -> Result<String, WalletStepEnd> {
+    let prepared = driver
+        .wallet_prepare(kind, item_id)
+        .await
+        .map_err(|e| WalletStepEnd::Outcome(format!("could not fill: {e}")))?;
+    let mut approval_id = None;
+    if prepared.needs_approval {
+        let ttl = spec.human_timeout_secs.unwrap_or(900).clamp(5, 3600);
+        let id = driver
+            .wallet_request_approval(&prepared, &shared.id.to_string(), ttl)
+            .await
+            .map_err(|e| WalletStepEnd::Outcome(format!("could not ask for approval: {e}")))?;
+        let now = OffsetDateTime::now_utc();
+        let fmt = &time::format_description::well_known::Rfc3339;
+        shared
+            .enter_human_gate(crate::proofs::HumanGateView {
+                kind: WALLET_GATE_KIND.into(),
+                reason: format!(
+                    "Approve filling {} on {}",
+                    prepared.summary, prepared.domain
+                ),
+                observed_url: page_url.to_string(),
+                triggered_at: now.format(fmt).unwrap_or_default(),
+                lease_expires_at: (now + time::Duration::seconds(ttl as i64))
+                    .format(fmt)
+                    .unwrap_or_default(),
+                timeout_policy: spec.human_timeout_policy,
+            })
+            .await;
+        let status = loop {
+            if shared.is_cancelled() {
+                driver.wallet_withdraw(&id).await;
+                shared
+                    .finish(TaskState::Cancelled, Some("cancelled".into()))
+                    .await;
+                return Err(WalletStepEnd::Terminal(Terminal::Cancelled));
+            }
+            let st = driver.wallet_approval_status(&id).await;
+            if st != hollow_store::ApprovalStatus::Pending {
+                break st;
+            }
+            let notified = shared.resume_notify.notified();
+            let _ = tokio::time::timeout(Duration::from_millis(400), notified).await;
+        };
+        shared
+            .leave_human_gate(&format!("wallet fill {status:?}"))
+            .await;
+        match status {
+            hollow_store::ApprovalStatus::Approved => approval_id = Some(id),
+            hollow_store::ApprovalStatus::Denied => {
+                return Err(WalletStepEnd::Outcome(format!(
+                    "the person declined filling {} on {}; nothing was filled. Do not ask again unless the task requires it",
+                    prepared.summary, prepared.domain
+                )))
+            }
+            _ => {
+                return Err(WalletStepEnd::Outcome(format!(
+                    "nobody approved filling {} in time; nothing was filled",
+                    prepared.summary
+                )))
+            }
+        }
+    }
+    driver
+        .wallet_execute(&prepared, approval_id)
+        .await
+        .map(|o| o.message)
+        .map_err(|e| WalletStepEnd::Outcome(format!("could not fill: {e}")))
 }
 
 fn redact_legacy_credentials(decision: &Decision, creds: &[SiteCredential]) -> Decision {
@@ -4635,6 +4996,10 @@ async fn execute(driver: &impl PageDriver, refs: &RefTable, decision: &Decision)
             Ok(msg) => msg,
             Err(e) => format!("could not capture screenshot: {e}"),
         },
+        // Handled by `wallet_step` before `execute` is reached.
+        Decision::FillCard { .. } | Decision::FillDetails { .. } => {
+            "wallet fills go through the approval path".into()
+        }
         Decision::RequestHuman { kind, reason } => {
             format!("paused awaiting human ({kind}): {reason}")
         }
@@ -4745,6 +5110,7 @@ mod tests {
                 name: "Save changes".into(),
                 tag: "button".into(),
                 value: None,
+                sensitive: None,
                 checked: None,
                 disabled: Some(true),
                 expanded: None,
@@ -6062,5 +6428,349 @@ mod tests {
         assert!(err.contains("text/html"), "{err}");
         assert!(err.contains("Login Required"), "{err}");
         html_srv.abort();
+    }
+
+    // ---- wallet fills ----
+
+    const TEST_PAN: &str = "4242424242424242";
+
+    /// A checkout page that echoes the card number back in its text and in
+    /// what an extract reads, with a scriptable approval.
+    struct WalletPage {
+        actions: Arc<std::sync::Mutex<Vec<String>>>,
+        status: Arc<std::sync::Mutex<hollow_store::ApprovalStatus>>,
+    }
+
+    impl WalletPage {
+        fn new() -> Self {
+            Self {
+                actions: Arc::new(std::sync::Mutex::new(Vec::new())),
+                status: Arc::new(std::sync::Mutex::new(hollow_store::ApprovalStatus::Pending)),
+            }
+        }
+    }
+
+    fn checkout_snap() -> PageSnapshot {
+        let field =
+            |id: &str, name: &str, value: Option<&str>, sensitive: Option<&str>| hollow_cdp::Ref {
+                id: id.into(),
+                role: "textbox".into(),
+                name: name.into(),
+                tag: "input".into(),
+                value: value.map(Into::into),
+                sensitive: sensitive.map(Into::into),
+                checked: None,
+                disabled: None,
+                expanded: None,
+                selected: None,
+                in_viewport: true,
+            };
+        PageSnapshot {
+            url: "https://shop.test/checkout".into(),
+            title: "Checkout".into(),
+            text: "Paying with 4242 4242 4242 4242, code 737".into(),
+            elements: vec![
+                field(
+                    "e1",
+                    "Card number",
+                    Some(hollow_cdp::HIDDEN_VALUE),
+                    Some("card"),
+                ),
+                field(
+                    "e2",
+                    "Order notes",
+                    Some("card 4242-4242-4242-4242 cvc 737"),
+                    None,
+                ),
+            ],
+            truncated: false,
+            omitted_elements: 0,
+            omitted_text: 0,
+            dialog: None,
+        }
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    impl PageDriver for WalletPage {
+        fn observe(
+            &self,
+        ) -> impl std::future::Future<Output = Result<(PageSnapshot, RefTable), String>> + Send
+        {
+            async { Ok((checkout_snap(), RefTable::default())) }
+        }
+        fn navigate(
+            &self,
+            url: &str,
+        ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+            let url = url.to_string();
+            async move { Ok(url) }
+        }
+        fn click(
+            &self,
+            _t: &RefTable,
+            r: &str,
+        ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+            let r = r.to_string();
+            let actions = self.actions.clone();
+            async move {
+                actions.lock().unwrap().push(format!("click:{r}"));
+                Ok(())
+            }
+        }
+        fn fill(
+            &self,
+            _t: &RefTable,
+            _r: &str,
+            _v: &str,
+        ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+            async { Ok(()) }
+        }
+        fn extract(
+            &self,
+            _e: &str,
+        ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+            async { Ok(format!("receipt: card {TEST_PAN}, cvc 737")) }
+        }
+        fn redactor(&self) -> impl std::future::Future<Output = crate::wallet::Redactor> + Send {
+            async {
+                let mut r = crate::wallet::Redactor::default();
+                r.add_pan(TEST_PAN);
+                r.add_code("737");
+                r
+            }
+        }
+        fn wallet_prepare(
+            &self,
+            kind: crate::wallet::FillKind,
+            item_id: &str,
+        ) -> impl std::future::Future<Output = Result<crate::wallet::PreparedFill, String>> + Send
+        {
+            let item_id = item_id.to_string();
+            async move {
+                Ok(crate::wallet::PreparedFill {
+                    kind,
+                    item_id,
+                    label: "Personal Visa".into(),
+                    summary: "Personal Visa (Visa •••• 4242)".into(),
+                    domain: "shop.test".into(),
+                    top_origin: "https://shop.test".into(),
+                    needs_approval: true,
+                    fillable: vec!["cc-number".into()],
+                    allowed_domains: vec![],
+                })
+            }
+        }
+        fn wallet_request_approval(
+            &self,
+            _prepared: &crate::wallet::PreparedFill,
+            _task_id: &str,
+            _ttl_secs: u64,
+        ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+            async { Ok("ap-1".to_string()) }
+        }
+        fn wallet_approval_status(
+            &self,
+            _approval_id: &str,
+        ) -> impl std::future::Future<Output = hollow_store::ApprovalStatus> + Send {
+            let st = *self.status.lock().unwrap();
+            async move { st }
+        }
+        fn wallet_execute(
+            &self,
+            prepared: &crate::wallet::PreparedFill,
+            approval_id: Option<String>,
+        ) -> impl std::future::Future<Output = Result<crate::wallet::WalletFillOutcome, String>> + Send
+        {
+            let summary = prepared.summary.clone();
+            let actions = self.actions.clone();
+            async move {
+                actions
+                    .lock()
+                    .unwrap()
+                    .push(format!("wallet_execute:{approval_id:?}"));
+                Ok(crate::wallet::WalletFillOutcome {
+                    status: "filled".into(),
+                    message: format!(
+                        "Filled card number from {summary} on shop.test. Nothing was submitted."
+                    ),
+                    filled: vec!["cc-number".into()],
+                    not_filled: vec![],
+                })
+            }
+        }
+    }
+
+    /// A scripted decider that keeps the exact user message each step would
+    /// have sent to a model.
+    struct Recording {
+        script: std::collections::VecDeque<Decision>,
+        prompts: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    impl Decider for Recording {
+        fn next_action(
+            &mut self,
+            page: &PageSnapshot,
+            history: &[StepRecord],
+        ) -> impl std::future::Future<Output = Result<Decision, String>> + Send {
+            self.prompts
+                .lock()
+                .unwrap()
+                .push(build_user_message("pay", history, page, &[]));
+            async {
+                self.script
+                    .pop_front()
+                    .ok_or_else(|| "script exhausted".to_string())
+            }
+        }
+    }
+
+    fn assert_no_card_values(label: &str, text: &str) {
+        for leak in [
+            TEST_PAN,
+            "4242 4242 4242 4242",
+            "4242-4242-4242-4242",
+            "code 737",
+            "cvc 737",
+        ] {
+            assert!(!text.contains(leak), "{label} leaked {leak:?}: {text}");
+        }
+    }
+
+    async fn run_wallet_task(
+        answer: hollow_store::ApprovalStatus,
+    ) -> (
+        TaskView,
+        Vec<String>,
+        Vec<String>,
+        crate::proofs::HumanGateView,
+    ) {
+        let page = Arc::new(WalletPage::new());
+        let shared = Arc::new(TaskShared::new(ProfileId::new(), "pay".into()));
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let decider = Recording {
+            script: vec![
+                Decision::FillCard {
+                    card_id: "card-1".into(),
+                    thought: None,
+                },
+                Decision::Extract {
+                    expression: "document.body.innerText".into(),
+                    thought: None,
+                },
+                Decision::Done {
+                    result: "ready to pay".into(),
+                },
+            ]
+            .into(),
+            prompts: prompts.clone(),
+        };
+        let spec = TaskSpec {
+            task: "pay".into(),
+            max_steps: Some(6),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+        let (p, sh) = (page.clone(), shared.clone());
+        let handle = tokio::spawn(async move {
+            let mut decider = decider;
+            drive_to_completion(&*p, &mut decider, &spec, &sh).await;
+        });
+
+        // The task parks at the wallet gate until someone answers.
+        let gate = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let view = shared.view().await;
+                if let Some(g) = view.human_gate {
+                    assert_eq!(view.state, TaskState::AwaitingHuman);
+                    break g;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the task reaches the approval gate");
+        assert!(
+            page.actions.lock().unwrap().is_empty(),
+            "nothing fills before an answer"
+        );
+
+        // Resuming is not a way to approve a card fill.
+        let (runner, _) = runner().await;
+        runner.tasks.lock().await.insert(shared.id, shared.clone());
+        let err = runner
+            .resume(&shared.id, ResumeTaskRequest::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AgentError::BadRequest(_)), "{err:?}");
+        assert_eq!(shared.view().await.state, TaskState::AwaitingHuman);
+
+        *page.status.lock().unwrap() = answer;
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("the task finishes after the answer")
+            .unwrap();
+        let view = shared.view().await;
+        let actions = page.actions.lock().unwrap().clone();
+        let prompts = prompts.lock().unwrap().clone();
+        (view, actions, prompts, gate)
+    }
+
+    #[tokio::test]
+    async fn an_approved_card_fill_runs_app_side_and_the_model_never_sees_the_number() {
+        let (view, actions, prompts, gate) =
+            run_wallet_task(hollow_store::ApprovalStatus::Approved).await;
+
+        assert_eq!(gate.kind, WALLET_GATE_KIND);
+        for part in ["Personal Visa", "4242", "shop.test"] {
+            assert!(gate.reason.contains(part), "gate reason {:?}", gate.reason);
+        }
+        assert_eq!(actions, vec!["wallet_execute:Some(\"ap-1\")"]);
+        assert_eq!(view.state, TaskState::Done);
+        assert!(view.steps[0].outcome.contains("Nothing was submitted"));
+
+        assert_eq!(prompts.len(), 3);
+        for (i, p) in prompts.iter().enumerate() {
+            assert_no_card_values(&format!("prompt {i}"), p);
+        }
+        assert!(prompts[0].contains("[card]"), "{}", prompts[0]);
+        assert!(
+            prompts[0].contains("[card number hidden]"),
+            "{}",
+            prompts[0]
+        );
+        for step in &view.steps {
+            assert_no_card_values("step outcome", &step.outcome);
+        }
+        let json = serde_json::to_string(&view).unwrap();
+        assert_no_card_values("task view", &json.replace(&view.id.to_string(), ""));
+    }
+
+    #[tokio::test]
+    async fn a_declined_card_fill_fills_nothing() {
+        let (view, actions, prompts, _gate) =
+            run_wallet_task(hollow_store::ApprovalStatus::Denied).await;
+        assert!(actions.is_empty(), "{actions:?}");
+        assert!(
+            view.steps[0].outcome.contains("declined"),
+            "{}",
+            view.steps[0].outcome
+        );
+        assert!(view.human_gate.is_none());
+        for p in &prompts {
+            assert_no_card_values("prompt", p);
+        }
+    }
+
+    #[test]
+    fn element_lines_mark_sensitive_fields_and_never_show_their_values() {
+        let mut r = checkout_snap().elements.remove(0);
+        r.value = None;
+        let line = element_line(&r);
+        assert!(line.contains("[card]"), "{line}");
+        r.sensitive = Some("password".into());
+        assert!(element_line(&r).contains("[password]"));
     }
 }

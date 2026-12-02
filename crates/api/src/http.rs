@@ -115,6 +115,27 @@ fn router_with_schedules(
                 .put(update_vault_secret)
                 .delete(delete_vault_secret),
         )
+        .route("/wallet", get(list_wallet))
+        .route("/wallet/cards", post(create_wallet_card))
+        .route(
+            "/wallet/cards/{id}",
+            put(update_wallet_card).delete(delete_wallet_item),
+        )
+        .route("/wallet/cards/{id}/editable", get(wallet_card_editable))
+        .route("/wallet/details", post(create_wallet_details))
+        .route(
+            "/wallet/details/{id}",
+            put(update_wallet_details).delete(delete_wallet_item),
+        )
+        .route(
+            "/wallet/details/{id}/editable",
+            get(wallet_details_editable),
+        )
+        .route("/wallet/approvals", get(list_fill_approvals))
+        .route(
+            "/wallet/approvals/{id}",
+            get(get_fill_approval).post(answer_fill_approval),
+        )
         .route("/proxies", get(list_proxies).post(create_proxy))
         .route("/proxies/test", post(test_proxy_draft))
         .route(
@@ -168,6 +189,7 @@ fn router_with_schedules(
         .route("/sessions/{sid}", get(get_session).delete(close_session))
         .route("/sessions/{sid}/observe", post(session_observe))
         .route("/sessions/{sid}/act", post(session_act))
+        .route("/sessions/{sid}/wallet-fill", post(session_wallet_fill))
         .route("/sessions/{sid}/tabs", get(session_tabs))
         .route("/sessions/{sid}/network/watch", post(session_watch_network))
         .route("/sessions/{sid}/network/entries", get(session_read_network))
@@ -450,6 +472,21 @@ async fn authorize_scoped_request(
 
     let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     match segs.as_slice() {
+        // Answering a fill approval, and reading a card's or preset's
+        // editable values, are the owner's alone: an automation token that
+        // could approve its own card fill would make the approval meaningless.
+        ["wallet", "approvals", _] if !is_read => false,
+        ["wallet", _, _, "editable"] => false,
+        ["wallet", ..] => {
+            if restricted {
+                return false;
+            }
+            if is_read {
+                caps.observe || caps.manage_vault
+            } else {
+                caps.manage_vault
+            }
+        }
         ["vault", ..] => {
             if restricted {
                 return false;
@@ -1865,6 +1902,114 @@ async fn delete_vault_secret(State(s): State<AppState>, Path(id): Path<String>) 
     match s.service.delete_vault_secret(&id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.into_response(),
+    }
+}
+
+// ---- wallet ----
+
+async fn list_wallet(State(s): State<AppState>) -> Response {
+    match s.service.list_wallet().await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn create_wallet_card(
+    State(s): State<AppState>,
+    Json(input): Json<crate::wallet::CardInput>,
+) -> Response {
+    match s.service.create_wallet_card(input).await {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn update_wallet_card(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<crate::wallet::CardInput>,
+) -> Response {
+    match s.service.update_wallet_card(&id, input).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn wallet_card_editable(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.wallet_card_editable(&id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn create_wallet_details(
+    State(s): State<AppState>,
+    Json(input): Json<crate::wallet::DetailsInput>,
+) -> Response {
+    match s.service.create_wallet_details(input).await {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn update_wallet_details(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<crate::wallet::DetailsInput>,
+) -> Response {
+    match s.service.update_wallet_details(&id, input).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn wallet_details_editable(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.wallet_details_editable(&id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn delete_wallet_item(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.delete_wallet_item(&id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn list_fill_approvals(State(s): State<AppState>) -> Response {
+    match s.service.pending_fill_approvals().await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_fill_approval(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.get_fill_approval(&id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn answer_fill_approval(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(answer): Json<crate::wallet::ApprovalAnswer>,
+) -> Response {
+    match s.service.resolve_fill_approval(&id, answer.approve).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn session_wallet_fill(
+    State(s): State<AppState>,
+    Path(sid): Path<String>,
+    Json(req): Json<crate::wallet::WalletFillRequest>,
+) -> Response {
+    match s.agents.sessions().wallet_fill(&sid, req, "api").await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => session_error_response(&e),
     }
 }
 
@@ -4843,6 +4988,102 @@ mod delete_profile_tests {
         .await;
 
         handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_wallet_is_masked_over_http_and_approvals_are_the_owners_alone() {
+        let (handle, root_token, _dir) = boot().await;
+        let addr = handle.local_addr();
+        let root_auth = format!("Bearer {root_token}");
+
+        let created = send(
+            addr,
+            "POST",
+            "/wallet/cards",
+            &root_auth,
+            Some(&serde_json::json!({
+                "label": "Personal Visa",
+                "number": "4242 4242 4242 4242",
+                "exp_month": 12,
+                "exp_year": 2030,
+                "cvc": "737"
+            })),
+        )
+        .await;
+        assert_eq!(created.0, 201, "{}", created.1);
+        assert!(!created.1.contains("4242424242424242") && !created.1.contains("737"));
+        let card: serde_json::Value = serde_json::from_str(&created.1).unwrap();
+        let card_id = card["id"].as_str().unwrap().to_string();
+        assert_eq!(card["last4"], "4242");
+
+        let listing = get(addr, &[("authorization", &root_auth)], "/wallet").await;
+        assert_eq!(listing.0, 200, "{}", listing.1);
+        assert!(listing.1.contains("Personal Visa"));
+        assert!(!listing.1.contains("4242424242424242"), "{}", listing.1);
+
+        let preset = send(
+            addr,
+            "POST",
+            "/wallet/details",
+            &root_auth,
+            Some(&serde_json::json!({ "label": "Work", "email": "ada@example.test" })),
+        )
+        .await;
+        assert_eq!(preset.0, 201, "{}", preset.1);
+
+        let minted = send(
+            addr,
+            "POST",
+            "/auth/tokens",
+            &root_auth,
+            Some(&serde_json::json!({
+                "name": "wallet-bot",
+                "capabilities": { "observe": true, "session_act": true, "manage_vault": true }
+            })),
+        )
+        .await;
+        assert_eq!(minted.0, 201, "{}", minted.1);
+        let minted: serde_json::Value = serde_json::from_str(&minted.1).unwrap();
+        let scoped = format!("Bearer {}", minted["token"].as_str().unwrap());
+
+        // Masked reads are fine for an automation token...
+        let read = get(addr, &[("authorization", &scoped)], "/wallet").await;
+        assert_eq!(read.0, 200, "{}", read.1);
+        // ...but editable values and answering approvals are not.
+        let editable = get(
+            addr,
+            &[("authorization", &scoped)],
+            &format!("/wallet/cards/{card_id}/editable"),
+        )
+        .await;
+        assert_eq!(editable.0, 403, "{}", editable.1);
+        let approve = send(
+            addr,
+            "POST",
+            "/wallet/approvals/some-id",
+            &scoped,
+            Some(&serde_json::json!({ "approve": true })),
+        )
+        .await;
+        assert_eq!(approve.0, 403, "{}", approve.1);
+        let owner_editable = get(
+            addr,
+            &[("authorization", &root_auth)],
+            &format!("/wallet/cards/{card_id}/editable"),
+        )
+        .await;
+        assert_eq!(owner_editable.0, 200, "{}", owner_editable.1);
+        assert!(!owner_editable.1.contains("4242424242424242"));
+
+        let deleted = send(
+            addr,
+            "DELETE",
+            &format!("/wallet/cards/{card_id}"),
+            &root_auth,
+            None,
+        )
+        .await;
+        assert_eq!(deleted.0, 204, "{}", deleted.1);
     }
 
     #[tokio::test]

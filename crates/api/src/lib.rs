@@ -21,6 +21,7 @@ pub mod service;
 pub mod sessions;
 pub mod theme_extension;
 pub mod vault;
+pub mod wallet;
 
 pub use agent::{
     AgentConfig, AgentConfigHealth, AgentConfigInput, AgentConfigView, AgentError, AgentRunner,

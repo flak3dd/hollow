@@ -334,6 +334,8 @@ struct SessionState {
     _dialogs: DialogWatcher,
     network_tap: Option<NetworkTap>,
     taint: SecretTaint,
+    /// Codes a wallet fill in this session typed; scrubbed from outputs.
+    fill_redactor: crate::wallet::Redactor,
     recording: bool,
     recorded_steps: Vec<PlaybookStep>,
     recorded_params: Vec<PlaybookParameter>,
@@ -480,6 +482,7 @@ impl SessionHub {
                 _dialogs: dialogs,
                 network_tap: None,
                 taint: SecretTaint::default(),
+                fill_redactor: crate::wallet::Redactor::default(),
                 recording: false,
                 recorded_steps: Vec::new(),
                 recorded_params: Vec::new(),
@@ -565,11 +568,13 @@ impl SessionHub {
         // Release previous V8 remote object handles before building the next table.
         inner.refs.release(&inner.client).await;
 
-        let (snapshot, table) = inner
+        let (mut snapshot, table) = inner
             .client
             .observe(&opts)
             .await
             .map_err(|e| SessionError::Browser(e.to_string()))?;
+        // Card numbers (and codes a fill used) never leave through a session.
+        self.redactor(&inner).await.scrub_snapshot(&mut snapshot);
 
         let delta = if let Some(ref prev_id) = req.diff_from {
             if inner.snapshot_id.as_deref() == Some(prev_id.as_str()) {
@@ -1088,6 +1093,11 @@ impl SessionHub {
                 ("extract", "extracted value".into(), Some(value))
             }
             SessionAction::Screenshot { format, full_page } => {
+                if crate::wallet::card_fields_hold_values(&inner.client).await {
+                    return Err(SessionError::PolicyViolation(
+                        "screenshots are blocked while card fields on this page hold values".into(),
+                    ));
+                }
                 let fmt = match format.as_deref().map(str::to_ascii_lowercase).as_deref() {
                     Some("jpeg") | Some("jpg") => ScreenshotFormat::Jpeg,
                     _ => ScreenshotFormat::Png,
@@ -1110,6 +1120,14 @@ impl SessionHub {
             }
         };
 
+        let redactor = self.redactor(&inner).await;
+        let outcome = redactor.scrub(&outcome);
+        let mut data = data;
+        if kind != "screenshot" {
+            if let Some(d) = data.as_mut() {
+                redactor.scrub_json(d);
+            }
+        }
         Ok(SessionActResult {
             session_id: session.id.clone(),
             action: kind.to_string(),
@@ -1227,6 +1245,101 @@ impl SessionHub {
             })
             .await
             .map_err(|e| SessionError::BadRequest(e.to_string()))
+    }
+
+    async fn redactor(&self, state: &SessionState) -> crate::wallet::Redactor {
+        let mut r = self.service.wallet_redactor().await;
+        r.merge(&state.fill_redactor);
+        r
+    }
+
+    /// Fills a saved card or personal-details preset into the session's
+    /// page, app-side, after a person approves in Hollow (when the item needs
+    /// approval). Waits up to `wait_secs` for the answer; the session is not
+    /// locked while it waits. Never submits.
+    pub async fn wallet_fill(
+        &self,
+        id: &str,
+        req: crate::wallet::WalletFillRequest,
+        requested_by: &str,
+    ) -> Result<crate::wallet::WalletFillOutcome, SessionError> {
+        self.reap_expired().await;
+        let session = self.lookup(id).await?;
+        session
+            .budget
+            .spend()
+            .map_err(|e| SessionError::BudgetExhausted(e.total))?;
+        let prepared = {
+            let mut inner = session.inner.lock().await;
+            inner.last_touched = Instant::now();
+            crate::wallet::prepare_fill(
+                &inner.client,
+                &self.service,
+                req.kind,
+                &req.item_id,
+                Some(session.profile_id),
+            )
+            .await
+            .map_err(SessionError::PolicyViolation)?
+        };
+        let wait = Duration::from_secs(req.wait_secs.unwrap_or(120).clamp(5, 600));
+        let mut approval_id = None;
+        if prepared.needs_approval {
+            let approval = self
+                .service
+                .request_fill_approval(
+                    &prepared,
+                    Some(session.profile_id),
+                    requested_by,
+                    None,
+                    wait.as_secs(),
+                )
+                .await
+                .map_err(|e| SessionError::Browser(e.to_string()))?;
+            let status =
+                crate::wallet::wait_for_approval(&self.service, &approval.id, wait, &|| false)
+                    .await;
+            match status {
+                hollow_store::ApprovalStatus::Approved => approval_id = Some(approval.id),
+                hollow_store::ApprovalStatus::Denied => {
+                    return Ok(crate::wallet::WalletFillOutcome {
+                        status: "declined".into(),
+                        message: format!(
+                            "the person declined filling {} on {}; nothing was filled",
+                            prepared.summary, prepared.domain
+                        ),
+                        filled: vec![],
+                        not_filled: vec![],
+                    })
+                }
+                _ => {
+                    return Ok(crate::wallet::WalletFillOutcome {
+                        status: "timed_out".into(),
+                        message: format!(
+                            "nobody approved filling {} within {}s; nothing was filled",
+                            prepared.summary,
+                            wait.as_secs()
+                        ),
+                        filled: vec![],
+                        not_filled: vec![],
+                    })
+                }
+            }
+        }
+        let mut inner = session.inner.lock().await;
+        inner.last_touched = Instant::now();
+        let (mut outcome, used) = crate::wallet::execute_fill(
+            &inner.client,
+            &self.service,
+            &prepared,
+            approval_id.as_deref(),
+        )
+        .await
+        .map_err(SessionError::PolicyViolation)?;
+        inner.fill_redactor.merge(&used);
+        let r = self.redactor(&inner).await;
+        outcome.message = r.scrub(&outcome.message);
+        Ok(outcome)
     }
 
     async fn lookup(&self, id: &str) -> Result<Arc<LiveSession>, SessionError> {

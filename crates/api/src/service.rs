@@ -1125,6 +1125,256 @@ impl Service {
             .map_err(ApiError::from)
     }
 
+    // ---- wallet: cards and personal-detail presets ----
+
+    pub async fn list_wallet(&self) -> Result<crate::wallet::WalletListing, ApiError> {
+        let conn = self.conn.lock().await;
+        let store = hollow_store::WalletStore::new(&conn, &self.secrets);
+        Ok(crate::wallet::WalletListing {
+            cards: store.list_cards()?,
+            presets: store.list_details()?,
+        })
+    }
+
+    /// The masked listing a given profile may use.
+    pub async fn list_wallet_for_profile(
+        &self,
+        profile_id: Option<ProfileId>,
+    ) -> Result<crate::wallet::WalletListing, ApiError> {
+        let mut l = self.list_wallet().await?;
+        l.cards.retain(|c| c.meta.permits_profile(profile_id));
+        l.presets.retain(|p| p.meta.permits_profile(profile_id));
+        Ok(l)
+    }
+
+    pub async fn create_wallet_card(
+        &self,
+        input: crate::wallet::CardInput,
+    ) -> Result<hollow_store::CardView, ApiError> {
+        if let Some(pid) = input.profile_id {
+            let _ = self.get_profile(&pid).await?;
+        }
+        let Some(number) = input.number.clone().filter(|n| !n.trim().is_empty()) else {
+            return Err(ApiError::BadRequest("a card number is required".into()));
+        };
+        let mut card = hollow_store::CardSecret::default();
+        card.number = number;
+        card.exp_month = input.exp_month;
+        card.exp_year = input.exp_year;
+        card.cvc = if input.clear_cvc {
+            None
+        } else {
+            input.cvc.clone()
+        };
+        card.holder_name = input.holder_name.clone();
+        card.billing = input.billing.clone().map(Into::into);
+        let id = uuid::Uuid::new_v4().to_string();
+        let conn = self.conn.lock().await;
+        Ok(
+            hollow_store::WalletStore::new(&conn, &self.secrets).upsert_card(
+                &id,
+                &input.label,
+                input.profile_id,
+                &input.allowed_domains,
+                input.billing_details_id.as_deref(),
+                card,
+            )?,
+        )
+    }
+
+    pub async fn update_wallet_card(
+        &self,
+        id: &str,
+        input: crate::wallet::CardInput,
+    ) -> Result<hollow_store::CardView, ApiError> {
+        if let Some(pid) = input.profile_id {
+            let _ = self.get_profile(&pid).await?;
+        }
+        let conn = self.conn.lock().await;
+        let store = hollow_store::WalletStore::new(&conn, &self.secrets);
+        let (_, prev) = store.open_card(id)?;
+        let mut card = hollow_store::CardSecret::default();
+        card.number = match input.number.as_deref().map(str::trim) {
+            Some(n) if !n.is_empty() => n.to_string(),
+            _ => prev.number.clone(),
+        };
+        card.exp_month = input.exp_month;
+        card.exp_year = input.exp_year;
+        card.cvc = if input.clear_cvc {
+            None
+        } else {
+            match input.cvc.as_deref().map(str::trim) {
+                Some(c) if !c.is_empty() => Some(c.to_string()),
+                _ => prev.cvc.clone(),
+            }
+        };
+        card.holder_name = input.holder_name.clone();
+        card.billing = input.billing.clone().map(Into::into);
+        Ok(store.upsert_card(
+            id,
+            &input.label,
+            input.profile_id,
+            &input.allowed_domains,
+            input.billing_details_id.as_deref(),
+            card,
+        )?)
+    }
+
+    pub async fn create_wallet_details(
+        &self,
+        input: crate::wallet::DetailsInput,
+    ) -> Result<hollow_store::DetailsView, ApiError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        self.write_wallet_details(&id, input, false).await
+    }
+
+    pub async fn update_wallet_details(
+        &self,
+        id: &str,
+        input: crate::wallet::DetailsInput,
+    ) -> Result<hollow_store::DetailsView, ApiError> {
+        self.write_wallet_details(id, input, true).await
+    }
+
+    async fn write_wallet_details(
+        &self,
+        id: &str,
+        input: crate::wallet::DetailsInput,
+        must_exist: bool,
+    ) -> Result<hollow_store::DetailsView, ApiError> {
+        if let Some(pid) = input.profile_id {
+            let _ = self.get_profile(&pid).await?;
+        }
+        let conn = self.conn.lock().await;
+        let store = hollow_store::WalletStore::new(&conn, &self.secrets);
+        if must_exist {
+            store.open_details(id)?;
+        }
+        Ok(store.upsert_details(
+            id,
+            &input.label,
+            input.profile_id,
+            &input.allowed_domains,
+            input.require_approval,
+            input.values.into(),
+        )?)
+    }
+
+    pub async fn delete_wallet_item(&self, id: &str) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        Ok(hollow_store::WalletStore::new(&conn, &self.secrets).delete(id)?)
+    }
+
+    /// Owner-only: the card's non-PAN fields for the edit form.
+    pub async fn wallet_card_editable(
+        &self,
+        id: &str,
+    ) -> Result<crate::wallet::CardEditable, ApiError> {
+        let (card, secret) = self.open_wallet_card(id).await?;
+        Ok(crate::wallet::CardEditable {
+            card,
+            holder_name: secret.holder_name.clone(),
+            billing: secret.billing.as_ref().map(Into::into),
+        })
+    }
+
+    /// Owner-only: a preset's values for the edit form.
+    pub async fn wallet_details_editable(
+        &self,
+        id: &str,
+    ) -> Result<crate::wallet::DetailsEditable, ApiError> {
+        let (preset, secret) = self.open_wallet_details(id).await?;
+        Ok(crate::wallet::DetailsEditable {
+            preset,
+            values: (&secret).into(),
+        })
+    }
+
+    pub(crate) async fn open_wallet_card(
+        &self,
+        id: &str,
+    ) -> Result<(hollow_store::CardView, hollow_store::CardSecret), ApiError> {
+        let conn = self.conn.lock().await;
+        Ok(hollow_store::WalletStore::new(&conn, &self.secrets).open_card(id)?)
+    }
+
+    pub(crate) async fn open_wallet_details(
+        &self,
+        id: &str,
+    ) -> Result<(hollow_store::DetailsView, hollow_store::DetailsSecret), ApiError> {
+        let conn = self.conn.lock().await;
+        Ok(hollow_store::WalletStore::new(&conn, &self.secrets).open_details(id)?)
+    }
+
+    /// A redactor loaded with every stored card number.
+    pub async fn wallet_redactor(&self) -> crate::wallet::Redactor {
+        let conn = self.conn.lock().await;
+        let pans = hollow_store::WalletStore::new(&conn, &self.secrets)
+            .card_numbers()
+            .unwrap_or_default();
+        crate::wallet::Redactor::new(pans)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn request_fill_approval(
+        &self,
+        prepared: &crate::wallet::PreparedFill,
+        profile_id: Option<ProfileId>,
+        requested_by: &str,
+        task_id: Option<&str>,
+        ttl_secs: u64,
+    ) -> Result<hollow_store::FillApproval, ApiError> {
+        let conn = self.conn.lock().await;
+        Ok(
+            hollow_store::WalletStore::new(&conn, &self.secrets).request_approval(
+                prepared.kind.as_str(),
+                &prepared.item_id,
+                &prepared.summary,
+                &prepared.domain,
+                profile_id,
+                requested_by,
+                task_id,
+                ttl_secs,
+            )?,
+        )
+    }
+
+    pub async fn get_fill_approval(
+        &self,
+        id: &str,
+    ) -> Result<hollow_store::FillApproval, ApiError> {
+        let conn = self.conn.lock().await;
+        Ok(hollow_store::WalletStore::new(&conn, &self.secrets).get_approval(id)?)
+    }
+
+    pub async fn pending_fill_approvals(
+        &self,
+    ) -> Result<Vec<hollow_store::FillApproval>, ApiError> {
+        let conn = self.conn.lock().await;
+        Ok(hollow_store::WalletStore::new(&conn, &self.secrets).pending_approvals()?)
+    }
+
+    /// A person's answer. Reachable only from the owner's API token (the
+    /// HTTP layer refuses scoped tokens) and never from MCP.
+    pub async fn resolve_fill_approval(
+        &self,
+        id: &str,
+        approve: bool,
+    ) -> Result<hollow_store::FillApproval, ApiError> {
+        let conn = self.conn.lock().await;
+        Ok(hollow_store::WalletStore::new(&conn, &self.secrets).resolve_approval(id, approve)?)
+    }
+
+    pub(crate) async fn consume_fill_approval(&self, id: &str) -> Result<bool, ApiError> {
+        let conn = self.conn.lock().await;
+        Ok(hollow_store::WalletStore::new(&conn, &self.secrets).consume_approval(id)?)
+    }
+
+    pub(crate) async fn withdraw_fill_approval(&self, id: &str) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        Ok(hollow_store::WalletStore::new(&conn, &self.secrets).withdraw_approval(id)?)
+    }
+
     // ---- scoped automation tokens (Pillar 7) ----
 
     pub async fn mint_scoped_token(
