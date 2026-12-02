@@ -47,9 +47,9 @@ Hollow's mark is a **7-hexagon honeycomb rosette** (1 central hexagon surrounded
 - **Display / Wordmark:** Geometric sans-serif (`Inter` / `SF Pro Display`), Bold (`700`), uppercase **`HOLLOW`** with generous tracking.
 - **Technical Labels / Subtitles:** Monospace (`JetBrains Mono` / `SF Mono`), uppercase **`BROWSER`** and telemetry pills.
 - **Approved Positioning:**
-  - *Primary:* "Local-first anti-detect browser with hardware-coherent fingerprints, verified proxy routing & AI automation."
+  - *Primary:* "Calm, local-first anti-detect browser with hardware-coherent fingerprints, verified proxy routing & hands-free AI automation."
   - *Secondary:* "Anti-detect, engineered. Every profile, its own world."
-  - *AI / MCP:* "63 local MCP tools inside isolated anti-detect profiles. Zero cloud lock-in."
+  - *AI / MCP:* "70 local MCP tools inside isolated anti-detect profiles. Zero cloud lock-in."
 
 ---
 
@@ -57,12 +57,18 @@ Hollow's mark is a **7-hexagon honeycomb rosette** (1 central hexagon surrounded
 
 | File | Aspect | Use Case |
 | :--- | :--- | :--- |
-| `promo-logo-3d-hero.png` | `16:9` | Flagship 3D glass & titanium Anti-Detect Browser logo hero (`2400×1350`) |
-| `promo-brand-identity-sheet.png` | `16:9` | Brand presentation board (dark/light lockups, palette, macOS dock preview) |
-| `promo-product-hero-16x9.png` | `16:9` | Product Hunt, X launch, and landing page Anti-Detect key visual (`2400×1350`) |
-| `promo-antidetect-fingerprint-16x9.png` | `16:9` | Flagship **"Anti-Detect, Engineered."** 6-vector fingerprint breakdown + live inspector (`2400×1350`) |
-| `promo-antidetect-vs-standard-4x5.png` | `4:5` | Instagram/LinkedIn comparison card: Legacy Cloud Anti-Detect vs Hollow Local Anti-Detect (`1600×2000`) |
-| `promo-antidetect-social-banner-1500x500.png` | `3:1` | X / LinkedIn / YouTube ultra-wide Anti-Detect cover header (`3000×1000`) |
-| `promo-isolated-profiles-4x3.png` | `4:3` | Conceptual 7-chamber isolation graphic for feature callouts & blog posts (`1600×1200`) |
-| `promo-ai-mcp-automation-16x9.png` | `16:9` | AI agents & 63 local MCP tools integration promo banner (`2400×1350`) |
-| `promo-avatar-emblem-1x1.png` | `1:1` | High-craft square avatar for X, GitHub, Discord, YouTube & LinkedIn (`1024×1024`) |
+| `promo-logo-3d-hero.png` | `16:9` | Flagship 3D glass & titanium 7-hex emblem hero on Midnight Atlas slate |
+| `promo-product-hero-16x9.png` | `16:9` | Product Hunt, X launch, and landing page hero featuring the **Hollow Calm** macOS UI |
+| `promo-antidetect-fingerprint-16x9.png` | `16:9` | Flagship **"Anti-Detect, Engineered."** 6-layer coherence & Native Engine visual |
+| `promo-isolated-profiles-4x3.png` | `4:3` | Conceptual 7-chamber glass isolation visual (*"Every profile, its own world."*) |
+| `promo-ai-mcp-automation-16x9.png` | `16:9` | 70 local MCP tools & hands-free autonomous agent orchestration banner |
+| `promo-antidetect-vs-standard-4x5.png` | `4:5` | Instagram/LinkedIn comparison card: Legacy Cloud Anti-Detect vs Hollow Local-First |
+| `promo-antidetect-social-banner-1500x500.png` | `3:1` | X / LinkedIn / YouTube ultra-wide brand cover header |
+| `promo-brand-identity-sheet.png` | `16:9` | Brand presentation board (dark/light lockups, 7-hex grid, Midnight Atlas & Pearl Alabaster palette, macOS icon) |
+| `promo-avatar-emblem-1x1.png` | `1:1` | Sculpted obsidian & periwinkle 7-hex square avatar for X, GitHub, Discord, YouTube & LinkedIn |
+
+---
+
+## 5. Step-by-Step Workflow Screenshots (`docs/marketing/screenshots/`)
+
+12 real `1440×900` native macOS renders capturing the full user journey from `01-fleet-overview.png` through `12-light-mode-workspace.png`. See [`docs/marketing/screenshots/README.md`](../screenshots/README.md) for the step-by-step index and regeneration command.
