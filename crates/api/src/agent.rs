@@ -4805,7 +4805,8 @@ async fn wallet_step(
                 kind: WALLET_GATE_KIND.into(),
                 reason: format!(
                     "Approve filling {} on {}",
-                    prepared.summary, prepared.domain
+                    prepared.approval_summary(),
+                    prepared.domain
                 ),
                 observed_url: page_url.to_string(),
                 triggered_at: now.format(fmt).unwrap_or_default(),
@@ -6557,6 +6558,7 @@ mod tests {
                     needs_approval: true,
                     fillable: vec!["cc-number".into()],
                     allowed_domains: vec![],
+                    frame_origins: vec!["https://js.stripe.com".into()],
                 })
             }
         }
@@ -6724,7 +6726,7 @@ mod tests {
             run_wallet_task(hollow_store::ApprovalStatus::Approved).await;
 
         assert_eq!(gate.kind, WALLET_GATE_KIND);
-        for part in ["Personal Visa", "4242", "shop.test"] {
+        for part in ["Personal Visa", "4242", "shop.test", "js.stripe.com"] {
             assert!(gate.reason.contains(part), "gate reason {:?}", gate.reason);
         }
         assert_eq!(actions, vec!["wallet_execute:Some(\"ap-1\")"]);

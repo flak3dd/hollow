@@ -1316,7 +1316,8 @@ impl Service {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn request_fill_approval(
+    /// Records a pending fill approval. Only the owner can answer it.
+    pub async fn request_fill_approval(
         &self,
         prepared: &crate::wallet::PreparedFill,
         profile_id: Option<ProfileId>,
@@ -1329,7 +1330,7 @@ impl Service {
             hollow_store::WalletStore::new(&conn, &self.secrets).request_approval(
                 prepared.kind.as_str(),
                 &prepared.item_id,
-                &prepared.summary,
+                &prepared.approval_summary(),
                 &prepared.domain,
                 profile_id,
                 requested_by,

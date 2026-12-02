@@ -455,12 +455,26 @@ impl Redactor {
 // Planning: which value goes into which field
 // ---------------------------------------------------------------------------
 
-/// Hosts whose cross-origin card-field iframes a card may be typed into.
-const PAYMENT_FIELD_HOSTS: &[&str] = &[
+/// The payment providers whose hosted card fields (cross-origin iframes) a
+/// card may be typed into without the card listing the site itself. Each
+/// entry also covers its subdomains. Any other cross-origin frame receives a
+/// card only when it is on the card's own allowed sites; personal-details
+/// presets never go into a cross-origin frame unless it is on the preset's
+/// allowed sites.
+///
+/// | Provider | Field frames served from |
+/// |---|---|
+/// | Stripe (Elements, Payment Element) | `js.stripe.com` |
+/// | Braintree (Hosted Fields) | `assets.braintreegateway.com` |
+/// | Adyen (secured fields) | `checkoutshopper-live.adyen.com`, `-test`, regional `*.adyen.com` |
+/// | Checkout.com (Frames) | `*.checkout.com` |
+/// | Square (Web Payments SDK) | `*.squarecdn.com`, `*.squareup.com` |
+/// | PayPal / Braintree card fields | `*.paypal.com` |
+/// | Shopify checkout card fields | `*.shopifycs.com`, `*.shopifyinc.com` |
+/// | Spreedly, Recurly, Chargebee | `*.spreedly.com`, `*.recurly.com`, `*.chargebee.com` |
+pub const PAYMENT_FIELD_HOSTS: &[&str] = &[
     "js.stripe.com",
-    "stripe.com",
     "braintreegateway.com",
-    "braintree-api.com",
     "adyen.com",
     "checkout.com",
     "squarecdn.com",
@@ -472,6 +486,12 @@ const PAYMENT_FIELD_HOSTS: &[&str] = &[
     "recurly.com",
     "chargebee.com",
 ];
+
+/// Whether `host` serves a known payment provider's hosted card fields.
+pub fn is_payment_field_host(host: &str) -> bool {
+    let host = host_of(host);
+    !host.is_empty() && PAYMENT_FIELD_HOSTS.iter().any(|d| domain_matches(&host, d))
+}
 
 /// `host` of a `scheme://host[:port]` origin, lowercased, without `www.`.
 pub fn host_of(origin_or_url: &str) -> String {
@@ -503,7 +523,54 @@ pub fn frame_permitted(
     if allowed_domains.iter().any(|d| domain_matches(&host, d)) {
         return true;
     }
-    kind == FillKind::Card && PAYMENT_FIELD_HOSTS.iter().any(|d| domain_matches(&host, d))
+    kind == FillKind::Card && is_payment_field_host(&host)
+}
+
+/// Origins of the cross-origin frames a fill of `kind` would write into:
+/// permitted frames, other than the top page's origin, holding fields of the
+/// kind. These are shown in the approval and must not change before the fill.
+pub fn fill_frame_origins(
+    kind: FillKind,
+    scan: &AutofillScan,
+    allowed_domains: &[String],
+) -> Vec<String> {
+    let mut out: Vec<String> = scan
+        .frames
+        .iter()
+        .filter(|f| !f.is_top && f.origin != scan.top_origin)
+        .filter(|f| frame_permitted(kind, &scan.top_origin, f, allowed_domains))
+        .filter(|f| f.fields.iter().any(|x| relevant_to(kind, &x.kind)))
+        .map(|f| f.origin.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Origins of cross-origin frames holding fields of the kind that the fill
+/// will *not* write into (not a payment provider, not on the item's sites).
+fn blocked_frame_origins(
+    kind: FillKind,
+    scan: &AutofillScan,
+    allowed_domains: &[String],
+) -> Vec<String> {
+    let mut out: Vec<String> = scan
+        .frames
+        .iter()
+        .filter(|f| !frame_permitted(kind, &scan.top_origin, f, allowed_domains))
+        .filter(|f| f.fields.iter().any(|x| relevant_to(kind, &x.kind)))
+        .map(|f| f.origin.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn relevant_to(kind: FillKind, field_kind: &str) -> bool {
+    match kind {
+        FillKind::Card => is_card_kind(field_kind),
+        FillKind::Details => !is_card_kind(field_kind),
+    }
 }
 
 const ADDRESS_KINDS: &[&str] = &[
@@ -759,6 +826,25 @@ pub struct PreparedFill {
     /// Field kinds on the page this item can fill.
     pub fillable: Vec<String>,
     pub allowed_domains: Vec<String>,
+    /// Cross-origin frames (`https://js.stripe.com`) the fill writes into.
+    /// Shown in the approval; the fill is refused if this set grows.
+    pub frame_origins: Vec<String>,
+}
+
+impl PreparedFill {
+    /// What a person approves: the item, the page's site, and any provider
+    /// frames the values go into.
+    pub fn approval_summary(&self) -> String {
+        if self.frame_origins.is_empty() {
+            return self.summary.clone();
+        }
+        let hosts: Vec<String> = self.frame_origins.iter().map(|o| host_of(o)).collect();
+        format!(
+            "{} into fields hosted by {}",
+            self.summary,
+            hosts.join(", ")
+        )
+    }
 }
 
 fn custom_keys(d: Option<&DetailsSecret>) -> Vec<String> {
@@ -806,6 +892,7 @@ pub async fn prepare_fill(
         .autofill_scan(&custom)
         .await
         .map_err(|e| format!("could not read the page's form fields: {e}"))?;
+    client.autofill_release(&scan).await;
     let top_origin = scan.top_origin.clone();
     let domain = host_of(&top_origin);
     let scheme = scheme_of(&top_origin);
@@ -843,14 +930,23 @@ pub async fn prepare_fill(
             FillKind::Card => "no card fields were found on this page".to_string(),
             FillKind::Details => "no personal-detail fields were found on this page".to_string(),
         };
+        let blocked = blocked_frame_origins(kind, &scan, &allowed);
+        if !blocked.is_empty() {
+            msg.push_str(&format!(
+                " that it may fill: the fields are in frames from {}, which is not a known payment provider or one of {:?}'s allowed sites",
+                blocked.join(", "),
+                meta.label
+            ));
+        }
         if !scan.unreachable_frames.is_empty() {
             msg.push_str(&format!(
-                " (fields inside cross-origin frames from {} cannot be reached; the person may need to fill those)",
+                " (frames from {} could not be entered; the person may need to fill those)",
                 scan.unreachable_frames.join(", ")
             ));
         }
         return Err(msg);
     }
+    let frame_origins = fill_frame_origins(kind, &scan, &allowed);
     Ok(PreparedFill {
         kind,
         item_id: item_id.to_string(),
@@ -861,6 +957,7 @@ pub async fn prepare_fill(
         needs_approval,
         fillable,
         allowed_domains: allowed,
+        frame_origins,
     })
 }
 
@@ -897,6 +994,20 @@ pub async fn execute_fill(
         .autofill_scan(&custom_keys(details.as_ref()))
         .await
         .map_err(|e| format!("could not read the page's form fields: {e}"))?;
+    let res = execute_scanned(client, service, prepared, approval_id, &scan, card, details).await;
+    client.autofill_release(&scan).await;
+    res
+}
+
+async fn execute_scanned(
+    client: &CdpClient,
+    service: &Service,
+    prepared: &PreparedFill,
+    approval_id: Option<&str>,
+    scan: &AutofillScan,
+    card: Option<CardSecret>,
+    details: Option<DetailsSecret>,
+) -> Result<(WalletFillOutcome, Redactor), String> {
     if scan.top_origin != prepared.top_origin {
         if let Some(id) = approval_id {
             let _ = service.withdraw_fill_approval(id).await;
@@ -905,6 +1016,26 @@ pub async fn execute_fill(
             "the page moved from {} to {} after the fill was prepared; nothing was filled",
             prepared.domain,
             host_of(&scan.top_origin)
+        ));
+    }
+    // A provider frame that was not part of what was approved (the page
+    // swapped js.stripe.com for something else, or added a new frame) ends it.
+    let now = fill_frame_origins(prepared.kind, scan, &prepared.allowed_domains);
+    let unapproved: Vec<&String> = now
+        .iter()
+        .filter(|o| !prepared.frame_origins.contains(o))
+        .collect();
+    if !unapproved.is_empty() {
+        if let Some(id) = approval_id {
+            let _ = service.withdraw_fill_approval(id).await;
+        }
+        return Err(format!(
+            "the fields moved into frames from {} after the fill was approved; nothing was filled",
+            unapproved
+                .iter()
+                .map(|o| host_of(o))
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     if prepared.needs_approval {
@@ -924,16 +1055,16 @@ pub async fn execute_fill(
     let kind = prepared.kind;
     let permitted = move |f: &ScannedFrame| frame_permitted(kind, &top, f, &allowed);
     let plan = match (&card, kind) {
-        (Some(c), FillKind::Card) => plan_card(&scan, &permitted, c, details.as_ref()),
+        (Some(c), FillKind::Card) => plan_card(scan, &permitted, c, details.as_ref()),
         _ => plan_details(
-            &scan,
+            scan,
             &permitted,
             details
                 .as_ref()
                 .expect("details are loaded for a details fill"),
         ),
     };
-    let report = client.autofill_fill(&scan, &plan.writes).await;
+    let report = client.autofill_fill(scan, &plan.writes).await;
     let mut redactor = Redactor::default();
     if let Some(c) = &card {
         redactor.add_pan(&c.number);
@@ -948,7 +1079,7 @@ pub async fn execute_fill(
     } else {
         format!(
             "filled {} on {}: {}",
-            prepared.summary,
+            prepared.approval_summary(),
             prepared.domain,
             report.filled.join(", ")
         )
@@ -1011,11 +1142,14 @@ pub async fn wait_for_approval(
 /// text redaction cannot clean.
 pub async fn card_fields_hold_values(client: &CdpClient) -> bool {
     match client.autofill_scan(&[]).await {
-        Ok(scan) => scan.frames.iter().any(|f| {
-            f.fields
-                .iter()
-                .any(|x| matches!(x.kind.as_str(), "cc-number" | "cc-csc") && x.has_value)
-        }),
+        Ok(scan) => {
+            client.autofill_release(&scan).await;
+            scan.frames.iter().any(|f| {
+                f.fields
+                    .iter()
+                    .any(|x| matches!(x.kind.as_str(), "cc-number" | "cc-csc") && x.has_value)
+            })
+        }
         Err(_) => false,
     }
 }
@@ -1193,9 +1327,9 @@ mod tests {
 
     #[test]
     fn a_card_plan_fills_card_fields_and_only_the_billing_section() {
-        let scan = AutofillScan {
-            top_origin: "https://shop.test".into(),
-            frames: vec![frame(
+        let scan = AutofillScan::new(
+            "https://shop.test".into(),
+            vec![frame(
                 "https://shop.test",
                 true,
                 vec![
@@ -1209,8 +1343,8 @@ mod tests {
                     f(7, "email", ""),
                 ],
             )],
-            unreachable_frames: vec![],
-        };
+            vec![],
+        );
         let plan = plan_card(&scan, &|_| true, &card(), None);
         let w = writes(&plan);
         assert!(w.contains(&("cc-number".into(), PAN.into())));
@@ -1252,9 +1386,9 @@ mod tests {
     fn a_details_plan_maps_names_custom_fields_and_skips_card_fields() {
         let mut bday = f(5, "bday", "");
         bday.placeholder = "dd/mm/yyyy".into();
-        let scan = AutofillScan {
-            top_origin: "https://form.test".into(),
-            frames: vec![frame(
+        let scan = AutofillScan::new(
+            "https://form.test".into(),
+            vec![frame(
                 "https://form.test",
                 true,
                 vec![
@@ -1267,8 +1401,8 @@ mod tests {
                     f(6, "tel", ""),
                 ],
             )],
-            unreachable_frames: vec![],
-        };
+            vec![],
+        );
         let plan = plan_details(&scan, &|_| true, &details());
         let w = writes(&plan);
         assert!(w.contains(&("given-name".into(), "Jane".into())));
@@ -1295,6 +1429,92 @@ mod tests {
             &ad,
             &["evil.test".into()]
         ));
+    }
+
+    #[test]
+    fn the_payment_provider_allowlist_is_explicit() {
+        for host in [
+            "js.stripe.com",
+            "https://js.stripe.com",
+            "assets.braintreegateway.com",
+            "checkoutshopper-live.adyen.com",
+            "checkoutshopper-test.adyen.com",
+            "checkoutshopper-live-us.adyen.com",
+            "frames.checkout.com",
+            "web.squarecdn.com",
+            "www.paypal.com",
+            "checkout.shopifycs.com",
+        ] {
+            assert!(
+                is_payment_field_host(host),
+                "{host} should be a payment host"
+            );
+        }
+        for host in [
+            "stripe.com.evil.test",
+            "evilstripe.com",
+            "m.stripe.network",
+            "notadyen.com",
+            "shop.test",
+            "127.0.0.1",
+            "",
+        ] {
+            assert!(
+                !is_payment_field_host(host),
+                "{host} must not be a payment host"
+            );
+        }
+    }
+
+    #[test]
+    fn provider_frames_are_named_in_the_approval_and_pinned() {
+        let top = "https://shop.test";
+        let scan: AutofillScan = serde_json::from_value(serde_json::json!({
+            "top_origin": top,
+            "frames": [
+                frame(top, true, vec![f(0, "email", ""), f(1, "cc-name", "")]),
+                frame("https://js.stripe.com", false, vec![f(0, "cc-number", "")]),
+                frame("https://ads.evil.test", false, vec![f(0, "cc-csc", "")]),
+                frame("https://js.stripe.com", false, vec![f(0, "cc-exp", "")]),
+            ],
+            "unreachable_frames": [],
+        }))
+        .unwrap();
+        assert_eq!(
+            fill_frame_origins(FillKind::Card, &scan, &[]),
+            vec!["https://js.stripe.com".to_string()]
+        );
+        assert_eq!(
+            blocked_frame_origins(FillKind::Card, &scan, &[]),
+            vec!["https://ads.evil.test".to_string()]
+        );
+        assert!(fill_frame_origins(FillKind::Details, &scan, &[]).is_empty());
+        let mut p = PreparedFill {
+            kind: FillKind::Card,
+            item_id: "c1".into(),
+            label: "Visa".into(),
+            summary: "Visa (Visa •••• 4242)".into(),
+            domain: "shop.test".into(),
+            top_origin: top.into(),
+            needs_approval: true,
+            fillable: vec![],
+            allowed_domains: vec![],
+            frame_origins: fill_frame_origins(FillKind::Card, &scan, &[]),
+        };
+        assert_eq!(
+            p.approval_summary(),
+            "Visa (Visa •••• 4242) into fields hosted by js.stripe.com"
+        );
+        p.frame_origins.clear();
+        assert_eq!(p.approval_summary(), "Visa (Visa •••• 4242)");
+        // Only listed frames are written into.
+        let allowed = |fr: &ScannedFrame| frame_permitted(FillKind::Card, top, fr, &[]);
+        let plan = plan_card(&scan, &allowed, &card(), None);
+        assert!(plan
+            .writes
+            .iter()
+            .all(|w| w.frame_id != "https://ads.evil.test"));
+        assert!(plan.writes.iter().any(|w| w.kind == "cc-number"));
     }
 
     #[test]
@@ -1463,6 +1683,7 @@ mod tests {
             needs_approval: true,
             fillable: vec!["cc-number".into()],
             allowed_domains: vec![],
+            frame_origins: vec![],
         };
         let id = svc
             .request_fill_approval(&prepared, None, "test", None, 60)
