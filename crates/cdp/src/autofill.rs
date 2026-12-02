@@ -235,7 +235,9 @@ const SCAN_SCRIPT: &str = r#"
       }
       if (!kind) continue;
       // A date-of-birth split into parts.
-      if (kind === 'bday' && tag === 'select' || kind === 'bday' && type !== 'date') {
+      // A placeholder like DD/MM/YYYY means one field holds the whole date.
+      const wholeDate = /d+[^a-z]*m+[^a-z]*y+|m+[^a-z]*d+[^a-z]*y+|y+[^a-z]*m+[^a-z]*d+/i.test(attr(n, 'placeholder'));
+      if (kind === 'bday' && !wholeDate && (tag === 'select' || type !== 'date')) {
         const h = hints.join(' ');
         if (/day$|dd$/.test(h) || /\bday\b/i.test(hintRaw)) kind = 'bday-day';
         else if (/month|mm$/.test(h)) kind = 'bday-month';

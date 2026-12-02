@@ -566,7 +566,8 @@ fn format_exp(field: &ScannedField, month: u8, year: u16) -> String {
 fn format_birth(field: &ScannedField, iso: &str) -> Option<String> {
     let mut it = iso.split('-');
     let (y, m, d) = (it.next()?, it.next()?, it.next()?);
-    let ph = field.placeholder.as_str();
+    let ph = field.placeholder.to_ascii_lowercase();
+    let ph = ph.trim_start();
     Some(match field.kind.as_str() {
         "bday-day" => d.trim_start_matches('0').to_string(),
         "bday-month" => m.trim_start_matches('0').to_string(),
