@@ -36,7 +36,9 @@ mod types;
 mod verbs;
 mod wait;
 
-pub use autofill::{AutofillReport, AutofillScan, FillWrite, ScannedField, ScannedFrame};
+pub use autofill::{
+    AutofillReport, AutofillScan, FillOptions, FillWrite, ScannedField, ScannedFrame,
+};
 pub use client::{list_targets, CdpClient, CdpEvent, EventHandler};
 pub use cookies::{clear_cookies, delete_cookie, enable_network, get_all_cookies, set_cookie};
 pub use dialog::{Dialog, DialogPolicy, DialogRecord, DialogWatcher};
