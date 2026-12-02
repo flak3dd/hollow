@@ -3659,6 +3659,140 @@ a.text-link:hover svg.lucide-arrow-down-right {
   line-height: 1.65;
 }
 
+/* Staggered visual example spotlights for Profile Agent, Model Hub & Autofill Wallet */
+.auto-spotlight-section {
+  padding: 76px 0 84px;
+}
+
+.auto-spotlight-heading {
+  margin-bottom: 30px;
+}
+
+.auto-spotlight-stack {
+  margin-top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.auto-spotlight-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
+  align-items: center;
+  gap: 28px;
+  padding: 26px;
+  border: 1px solid rgba(154, 166, 235, 0.24);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--navy) 78%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 20px 64px rgba(0, 0, 0, 0.28);
+}
+
+.auto-spotlight-row--reversed {
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
+}
+
+.auto-spotlight-row--reversed .auto-spotlight-media {
+  order: -1;
+}
+
+.auto-spotlight-copy {
+  min-width: 0;
+}
+
+.auto-spotlight-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.auto-spotlight-copy h3 {
+  margin: 16px 0 11px;
+  font-size: clamp(22px, 2.2vw, 27px);
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1.18;
+  color: #f4f6ff;
+}
+
+.auto-spotlight-copy p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.72;
+  color: #a7afc7;
+}
+
+.auto-spotlight-copy .compact-chips {
+  margin-top: 16px;
+}
+
+.auto-spotlight-copy .gallery-disclaimer {
+  display: block;
+  margin-top: 16px;
+}
+
+.auto-spotlight-media {
+  margin: 0;
+  min-width: 0;
+  border: 1px solid rgba(154, 166, 235, 0.22);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--night-raised);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.36);
+  transition: border-color var(--dur-fast) var(--ease);
+}
+
+.auto-spotlight-media:hover {
+  border-color: rgba(154, 166, 235, 0.38);
+}
+
+.auto-spotlight-chrome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(154, 166, 235, 0.16);
+  background: color-mix(in srgb, var(--night-raised) 92%, transparent);
+}
+
+.auto-spotlight-chrome-label {
+  flex: 1;
+  min-width: 0;
+  color: #9aa3be;
+  font:
+    9.5px "DM Mono",
+    monospace;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.auto-spotlight-image-wrap {
+  background: var(--night);
+  overflow: hidden;
+}
+
+.auto-spotlight-image-wrap img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.auto-spotlight-foot {
+  padding: 10px 14px;
+  border-top: 1px solid rgba(154, 166, 235, 0.14);
+  background: color-mix(in srgb, var(--navy) 74%, transparent);
+  color: #8f99b6;
+  font:
+    10px "DM Mono",
+    monospace;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+}
+
 /* Compact Honesty Statement Bar (replaces 600px standalone .statement) */
 .statement-bar-wrap {
   padding: 0 0 76px;
@@ -3778,6 +3912,17 @@ a.text-link:hover svg.lucide-arrow-down-right {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .auto-spotlight-row,
+  .auto-spotlight-row--reversed {
+    grid-template-columns: 1fr;
+    gap: 20px;
+    padding: 20px;
+  }
+
+  .auto-spotlight-row--reversed .auto-spotlight-media {
+    order: 0;
+  }
+
   .statement-bar {
     grid-template-columns: 1fr;
     gap: 14px;
@@ -3822,8 +3967,382 @@ a.text-link:hover svg.lucide-arrow-down-right {
     align-items: flex-start;
   }
 
+  .auto-spotlight-section {
+    padding: 58px 0 64px;
+  }
+
+  .auto-spotlight-row,
+  .auto-spotlight-row--reversed {
+    padding: 16px;
+  }
+
+  .auto-spotlight-chrome-label {
+    font-size: 8.5px;
+  }
+
   .availability-inner {
     padding-top: 64px;
     padding-bottom: 64px;
   }
+}
+
+/* =============================================================
+   Alternating Light & Dark Section Shading (.band-light, .faq-band)
+   Creates crisp visual rhythm across every homepage band using
+   Hollow's design/tokens.json Midnight Atlas & Swiss Daylight palettes.
+   ============================================================= */
+
+.band-light {
+  background: radial-gradient(
+    ellipse 92% 68% at 50% 0%,
+    #f9fbfe 0%,
+    #eef3fa 58%,
+    #e5ecf6 100%
+  );
+  color: #141a27;
+  border-top: 1px solid rgba(20, 31, 51, 0.11);
+  border-bottom: 1px solid rgba(20, 31, 51, 0.11);
+}
+
+.band-light .eyebrow,
+.band-light .tiny-label {
+  color: #2c52bd;
+}
+
+.band-light .eyebrow-dot {
+  background: #335dcc;
+  box-shadow: 0 0 12px rgba(51, 93, 204, 0.35);
+}
+
+.band-light h2,
+.band-light h3 {
+  color: #141a27;
+}
+
+.band-light h2 span {
+  color: #335dcc;
+}
+
+.band-light .section-heading > p,
+.band-light .compact-heading > p,
+.band-light .availability-copy > p {
+  color: #46556c;
+}
+
+.band-light .cap-icon {
+  border-color: rgba(51, 93, 204, 0.24);
+  background: #eef3fd;
+  color: #335dcc;
+}
+
+.band-light .spec-chip {
+  border-color: rgba(51, 93, 204, 0.22);
+  background: #eef3fd;
+  color: #2447a6;
+}
+
+.band-light .gallery-disclaimer {
+  color: #5b6a82;
+}
+
+.band-light .text-link,
+.band-light .text-link.bright {
+  color: #2447a6;
+}
+
+.band-light .text-link:hover,
+.band-light .text-link.bright:hover {
+  color: #141a27;
+}
+
+.band-light button:focus-visible,
+.band-light a:focus-visible,
+.band-light summary:focus-visible {
+  outline-color: #335dcc;
+}
+
+/* Light Band: Product Tour Stage Hub */
+.band-light .stage-hub {
+  border-color: rgba(20, 31, 51, 0.14);
+  background: #ffffff;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 24px 72px rgba(15, 23, 42, 0.09);
+}
+
+.band-light .stage-topbar {
+  border-bottom-color: rgba(20, 31, 51, 0.1);
+  background: #f4f7fb;
+}
+
+.band-light .stage-topbar .frame-dots i {
+  background: #b8c3d7;
+}
+
+.band-light .stage-topbar .frame-dots i:first-child {
+  background: #335dcc;
+}
+
+.band-light .info-hub-crumb {
+  color: #4b5b74;
+}
+
+.band-light .info-hub-modes {
+  border-color: rgba(20, 31, 51, 0.11);
+  background: #e7ecf4;
+}
+
+.band-light .info-mode-btn {
+  color: #46556c;
+}
+
+.band-light .info-mode-btn:hover {
+  color: #141a27;
+}
+
+.band-light .info-mode-btn.active {
+  background: #ffffff;
+  color: #141a27;
+  box-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.08),
+    inset 0 0 0 1px rgba(51, 93, 204, 0.24);
+}
+
+.band-light .info-mode-count {
+  color: #55647b;
+}
+
+.band-light .info-mode-btn.active .info-mode-count {
+  color: #335dcc;
+}
+
+.band-light .info-step-btn {
+  border-color: rgba(20, 31, 51, 0.16);
+  background: #ffffff;
+  color: #2c384e;
+}
+
+.band-light .info-step-btn:hover {
+  border-color: rgba(51, 93, 204, 0.45);
+  background: #eef3fd;
+  color: #141a27;
+}
+
+.band-light .info-step-counter {
+  color: #46556c;
+}
+
+.band-light .stage-rail {
+  border-right-color: rgba(20, 31, 51, 0.1);
+  border-bottom-color: rgba(20, 31, 51, 0.1);
+  background: #f8fafd;
+}
+
+.band-light .stage-tab {
+  color: #46556c;
+}
+
+.band-light .stage-tab:hover {
+  background: rgba(20, 31, 51, 0.045);
+  color: #141a27;
+}
+
+.band-light .stage-tab.active {
+  background: #ffffff;
+  border-color: rgba(51, 93, 204, 0.3);
+  color: #141a27;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+}
+
+.band-light .stage-tab .tab-number,
+.band-light .stage-tab svg {
+  color: #6b7a93;
+}
+
+.band-light .stage-tab.active .tab-number,
+.band-light .stage-tab.active svg {
+  color: #335dcc;
+}
+
+.band-light .stage-caption {
+  border-top-color: rgba(20, 31, 51, 0.1);
+}
+
+.band-light .stage-caption h3 {
+  color: #141a27;
+}
+
+.band-light .stage-caption p {
+  color: #46556c;
+}
+
+.band-light .stage-media {
+  background: #eef2f8;
+}
+
+.band-light .stage-media-foot {
+  border-top-color: rgba(20, 31, 51, 0.1);
+  background: #f4f7fb;
+  color: #516179;
+}
+
+.band-light .info-switch-link {
+  color: #2447a6;
+}
+
+.band-light .info-switch-link:hover {
+  color: #141a27;
+}
+
+/* Light Band: Staggered Agent Workspace, Model Hub & Autofill Wallet */
+.band-light .auto-spotlight-row {
+  border-color: rgba(20, 31, 51, 0.13);
+  background: #ffffff;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 20px 58px rgba(15, 23, 42, 0.08);
+}
+
+.band-light .auto-spotlight-copy h3 {
+  color: #141a27;
+}
+
+.band-light .auto-spotlight-copy p {
+  color: #46556c;
+}
+
+.band-light .auto-spotlight-media {
+  border-color: rgba(20, 31, 51, 0.18);
+  background: var(--night-raised);
+  box-shadow: 0 22px 54px rgba(15, 23, 42, 0.22);
+}
+
+.band-light .auto-spotlight-media:hover {
+  border-color: rgba(51, 93, 204, 0.42);
+}
+
+.band-light .auto-spotlight-chrome {
+  background: var(--night-raised);
+  border-bottom-color: rgba(154, 166, 235, 0.18);
+}
+
+.band-light .auto-spotlight-chrome-label {
+  color: #aeb8d2;
+}
+
+.band-light .auto-spotlight-media .number-mark {
+  color: #9aa5c4;
+}
+
+.band-light .auto-spotlight-foot {
+  background: var(--navy);
+  border-top-color: rgba(154, 166, 235, 0.16);
+  color: #a9b4cf;
+}
+
+/* Light Band: Availability & High-Trust Purchase Card */
+.availability.band-light {
+  background: radial-gradient(
+    ellipse 85% 65% at 75% 25%,
+    #ffffff 0%,
+    #eff4fb 56%,
+    #e4ecf6 100%
+  );
+  border-top: 1px solid rgba(20, 31, 51, 0.11);
+  border-bottom: 1px solid rgba(20, 31, 51, 0.11);
+}
+
+.availability.band-light .purchase-card {
+  background: #ffffff;
+  border-color: rgba(20, 31, 51, 0.14);
+  box-shadow: 0 26px 76px rgba(15, 23, 42, 0.11);
+}
+
+.availability.band-light .purchase-status {
+  color: #2447a6;
+}
+
+.availability.band-light .status-dot {
+  background: #10a26d;
+  box-shadow: 0 0 10px rgba(16, 162, 109, 0.35);
+}
+
+.availability.band-light .purchase-kicker {
+  color: #516179;
+}
+
+.availability.band-light .purchase-card h3 {
+  color: #141a27;
+}
+
+.availability.band-light .purchase-sub {
+  color: #46556c;
+}
+
+.availability.band-light .purchase-divider {
+  border-top-color: rgba(20, 31, 51, 0.11);
+}
+
+.availability.band-light .purchase-line {
+  color: #55647b;
+}
+
+.availability.band-light .purchase-line strong {
+  color: #141a27;
+}
+
+.availability.band-light .button.primary {
+  background: #335dcc;
+  color: #ffffff;
+  box-shadow: 0 10px 26px rgba(51, 93, 204, 0.24);
+}
+
+.availability.band-light .button.primary:hover {
+  background: #264ab3;
+}
+
+.availability.band-light .button.secondary {
+  border-color: rgba(20, 31, 51, 0.18);
+  background: #f4f7fb;
+  color: #141a27;
+}
+
+.availability.band-light .button.secondary:hover {
+  background: #e7eef9;
+  border-color: rgba(51, 93, 204, 0.36);
+}
+
+.availability.band-light .purchase-note {
+  color: #55647b;
+}
+
+.availability.band-light .gatekeeper-steps {
+  color: #46556c;
+}
+
+.availability.band-light .gatekeeper-steps summary {
+  color: #141a27;
+}
+
+.availability.band-light .purchase-unavailable {
+  border-color: rgba(20, 31, 51, 0.22);
+  background: #f8fafd;
+  color: #36455d;
+}
+
+.availability.band-light .purchase-checkout-error {
+  border-color: rgba(216, 55, 55, 0.32);
+  background: rgba(216, 55, 55, 0.08);
+  color: #a62222;
+}
+
+/* Dark Band: Elevated Midnight Slate FAQ separating Light Availability from Obsidian Footer */
+.faq-band {
+  background: radial-gradient(
+    ellipse 85% 58% at 50% 0%,
+    color-mix(in srgb, var(--navy) 92%, #1d2642),
+    var(--night-raised) 68%,
+    var(--night) 100%
+  );
+  border-top: 1px solid rgba(154, 166, 235, 0.16);
 }

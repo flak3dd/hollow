@@ -121,6 +121,63 @@ describe("homepage release information", () => {
     expect(section).not.toContain("/ 12");
   });
 
+  it("renders dedicated spotlight header and 3 staggered example screenshots (Profile Agent, Model Hub, Encrypted Autofill Wallet)", () => {
+    const automationSection = markup.slice(
+      markup.indexOf('id="automation"'),
+      markup.indexOf('id="download"')
+    );
+    expect(automationSection).toContain('id="agent-spotlights"');
+    expect(automationSection).toContain("AGENT WORKSPACE, MODELS &amp; WALLET");
+    expect(automationSection).toContain("Live agent control, model hub");
+    expect(automationSection).toContain("auto-spotlight-stack");
+    expect(automationSection).toContain("Saved Cards &amp; Presets");
+    expect(automationSection).toContain("Per-Fill Approval");
+    expect(automationSection).toContain("Post-Card Freeze");
+    expect(automationSection).toContain(
+      "Built-In Local Profile Agent &amp; Live SSE"
+    );
+    expect(automationSection).toContain(
+      "/manus-storage/screen-profile-agent.webp"
+    );
+    expect(automationSection).toContain(
+      "Multi-Provider Model Hub &amp; Health Probe"
+    );
+    expect(automationSection).toContain(
+      "/manus-storage/screen-model-hub.webp"
+    );
+    expect(automationSection).toContain(
+      "Saved Cards, Personal Details &amp; Per-Fill Approval"
+    );
+    expect(automationSection).toContain(
+      "/manus-storage/screen-autofill-vault.webp"
+    );
+    expect(automationSection).toContain("XChaCha20-Poly1305");
+    expect(automationSection).toContain("auto-spotlight-row--reversed");
+    expect(
+      automationSection.match(/class="auto-spotlight-row/g)
+    ).toHaveLength(3);
+
+    const automationIdx = markup.indexOf("Built-in AI agents,");
+    const signalStripIdx = markup.indexOf(
+      "PROFILE ISOLATION, SIGNAL ALIGNMENT &amp; AI AUTOMATION"
+    );
+    const liveAgentIdx = markup.indexOf(
+      "Built-In Local Profile Agent &amp; Live SSE"
+    );
+    expect(automationIdx).toBeGreaterThan(-1);
+    expect(signalStripIdx).toBeGreaterThan(automationIdx);
+    expect(liveAgentIdx).toBeGreaterThan(signalStripIdx);
+  });
+
+  it("alternates light and dark section shading bands across the homepage", () => {
+    expect(markup).toContain('class="tour-section band-light"');
+    expect(markup).toContain(
+      'class="studio-section auto-spotlight-section band-light"'
+    );
+    expect(markup).toContain('class="availability band-light"');
+    expect(markup).toContain('class="faq-band"');
+  });
+
   it("links to Terms of Service and Privacy Policy in the footer and renders both pages", () => {
     expect(markup).toContain('href="/terms"');
     expect(markup).toContain('href="/privacy"');

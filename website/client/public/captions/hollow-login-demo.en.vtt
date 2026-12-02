@@ -1,16 +1,16 @@
 WEBVTT
 
-00:00.000 --> 00:02.800
-Tokyo Storefront (JP Fiber, Apple M3, Hollow Engine) opens the APAC seller console.
+00:00.000 --> 00:03.000
+Tokyo Storefront (JP Fiber, Apple M3, Hollow Engine) opens the APAC seller console and verifies origin binding.
 
-00:02.800 --> 00:06.800
+00:03.000 --> 00:06.400
 Origin-pinned @vault:kanto_ops injects email and password locally so plaintext never enters the LLM context.
 
-00:06.800 --> 00:11.400
-The agent detects a 6-digit authenticator challenge and pauses cleanly for operator 2FA handoff.
+00:06.400 --> 00:11.200
+The agent detects a 6-digit authenticator challenge and pauses cleanly in awaiting_human for operator 2FA handoff.
 
-00:11.400 --> 00:13.800
-After verification, the session resumes automatically and loads the live APAC payouts dashboard.
+00:11.200 --> 00:13.400
+After verification, Hollow resumes automatically and confirms the live APAC payouts dashboard.
 
-00:13.800 --> 00:16.000
-Eighteen authenticated cookies are saved inside Tokyo Storefront's isolated encrypted Cookie Jar.
+00:13.400 --> 00:16.000
+Eighteen authenticated cookies are sealed inside Tokyo Storefront's isolated encrypted Cookie Jar.

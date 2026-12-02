@@ -1,16 +1,16 @@
 WEBVTT
 
-00:00.000 --> 00:02.800
-A Fleet Batch checks local Ollama Vision health (42ms) with a $0.25 cap and dispatches three geo profiles.
+00:00.000 --> 00:03.200
+Agents Studio probes local Ollama Vision (GET /agent/config/health -> OK · 42 ms) with a $0.25 cap and dispatches three geo profiles.
 
-00:02.800 --> 00:06.200
-London Mobile (Android Pixel 9, GB) verifies £149.00 checkout pricing, en-GB copy, and UK VAT.
+00:03.200 --> 00:06.200
+London Mobile (Android Pixel 9, GB Residential) verifies £149.00 checkout pricing, en-GB copy, and UK VAT.
 
 00:06.200 --> 00:09.200
-Berlin Research (Win11 RTX 3060, DE) verifies €169.00 checkout pricing, de-DE copy, and 19% MwSt.
+Berlin Research (Win11 RTX 3060, DE Residential) verifies €169.00 checkout pricing, de-DE copy, and 19% MwSt.
 
 00:09.200 --> 00:12.200
-Tokyo Storefront (macOS M3, JP) verifies ¥26,800 checkout pricing, ja-JP copy, and 10% tax notice.
+Tokyo Storefront (macOS M3, JP Fiber) verifies ¥26,800 checkout pricing, ja-JP copy, and 10% consumption tax.
 
 00:12.200 --> 00:16.000
-All three isolated regions pass concurrently in 11.4 seconds with zero localization regressions.
+All three isolated regions pass concurrently in 11.4 seconds at $0.00 local cost with zero localization regressions.

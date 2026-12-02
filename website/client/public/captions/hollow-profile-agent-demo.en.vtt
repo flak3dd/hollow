@@ -3,14 +3,14 @@ WEBVTT
 00:00.000 --> 00:02.800
 Finance Ops (US Office, Apple M4 Pro) opens CloudStack Billing and filters Q4 2026 statements.
 
-00:02.800 --> 00:07.400
-The Profile Agent downloads all four monthly PDF invoices sequentially into the profile sandbox.
+00:02.800 --> 00:07.000
+The Profile Agent downloads all four monthly PDF invoices sequentially into the profile downloads sandbox.
 
-00:07.400 --> 00:10.600
-An operator sends a mid-run Live Steer note to include the corporate tax ID in the final ledger.
+00:07.000 --> 00:10.800
+An operator sends a mid-run Live Steer note to include the corporate tax ID without restarting the task.
 
-00:10.600 --> 00:13.400
-The agent reconciles all totals ($4,820.00) and passes the upfront result_json completion proof.
+00:10.800 --> 00:13.000
+Hollow reconciles all totals ($4,820.00) and passes the upfront result_json completion proof.
 
-00:13.400 --> 00:16.000
+00:13.000 --> 00:16.000
 The verified JSON ledger lands in the result card with one-click Copy, Edit, and Re-run.

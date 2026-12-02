@@ -12,6 +12,7 @@ import {
   CircleDot,
   Cookie,
   Cpu,
+  CreditCard,
   Download,
   Fingerprint,
   Globe2,
@@ -344,20 +345,20 @@ const automationScreens = [
     id: "agent-walkthrough",
     number: "01",
     name: "E-Commerce Checkout Guard",
-    title: "Test promo codes and pause before final payment.",
+    title: "Fill saved presets & cards with approval — never auto-submit.",
     description:
-      "Berlin Buyer · Win11 (DE Residential SOCKS5h · Chrome 146) opens an EU storefront, adds an item to cart, tests promo code SPRING15 (-€32.85), injects shipping and card details locally from origin-pinned @vault:eu_checkout while the model stays blind, and pauses automatically in awaiting_human right before Pay €186.15.",
+      "Berlin Buyer · Win11 (DE Residential · RTX 3060) applies promo SPRING15 (-€32.85), fills shipping from Personal Details preset {{preset:berlin_home}} and payment from Saved Card {{card:visa_4821}} (model sees only label + last 4) after per-fill approval on Mac or iPhone Face ID, then locks in Post-Card Freeze so you submit Pay €186.15 manually.",
     video: "/manus-storage/hollow-agent-demo.mp4",
     captions: "/captions/hollow-agent-demo.en.vtt",
     poster: "/manus-storage/hollow-agent-demo-poster.webp",
     image: "/manus-storage/hollow-agent-demo-poster.webp",
-    alt: "Split-screen walkthrough of Hollow automating an EU e-commerce checkout with promo code testing, origin-pinned Vault fill, and a human confirmation gate before payment",
+    alt: "Split-screen walkthrough of Hollow automating an EU e-commerce checkout with Personal Details presets, Saved Card per-fill approval, and Post-Card Freeze before manual payment",
     label: "E-COMMERCE CHECKOUT · 16S SPLIT-SCREEN WALKTHROUGH",
     chips: [
-      "DE Residential Route",
-      "Vault Card Autofill",
-      "Human Gate Before Pay",
-      "Order Proof",
+      "Saved Cards & Presets",
+      "Per-Fill Approval",
+      "Post-Card Freeze",
+      "iPhone Face ID",
     ],
   },
   {
@@ -366,7 +367,7 @@ const automationScreens = [
     name: "Client Portal Login & 2FA",
     title: "Vault-backed seller console sign-in with human 2FA handoff.",
     description:
-      "Tokyo Storefront · macOS (JP Fiber · Apple M3 · Hollow Engine) signs into an APAC seller console using origin-pinned @vault:kanto_ops credentials injected locally by hollow-api, pauses cleanly in awaiting_human for a 6-digit authenticator code, then resumes to verify live payouts and save 18 isolated session cookies.",
+      "Tokyo Storefront · macOS (JP Fiber · Apple M3 · Hollow Engine) signs into an APAC seller console using origin-pinned @vault:kanto_ops credentials injected locally by hollow-api, pauses cleanly in awaiting_human for a 6-digit authenticator code, then resumes to verify live payouts and seal 18 isolated session cookies.",
     video: "/manus-storage/hollow-login-demo.mp4",
     captions: "/captions/hollow-login-demo.en.vtt",
     poster: "/manus-storage/hollow-login-demo-poster.webp",
@@ -386,7 +387,7 @@ const automationScreens = [
     name: "Monthly Invoice Collection",
     title: "Download billing PDFs, steer mid-run, and export a JSON ledger.",
     description:
-      "Finance Ops · macOS (Apple M4 Pro) opens CloudStack Billing, filters Q4 2026 statements, downloads all 4 monthly PDF invoices sequentially, takes a mid-run Live Steer note to include the corporate tax ID, and passes the upfront result_json proof ($4,820.00) with one-click Copy, Edit, and Re-run.",
+      "Finance Ops · macOS (Apple M4 Pro) opens CloudStack Billing, filters Q4 2026 statements, downloads all 4 monthly PDF invoices sequentially, takes a mid-run Live Steer note to include the corporate tax ID without restarting, and passes the upfront result_json proof ($4,820.00) with one-click Copy, Edit, and Re-run.",
     video: "/manus-storage/hollow-profile-agent-demo.mp4",
     captions: "/captions/hollow-profile-agent-demo.en.vtt",
     poster: "/manus-storage/hollow-profile-agent-demo-poster.webp",
@@ -404,21 +405,90 @@ const automationScreens = [
     id: "agents-hub",
     number: "04",
     name: "Multi-Region Storefront QA",
-    title: "Verify GBP, EUR, and JPY checkouts across 3 profiles at once.",
+    title: "Probe model health and verify GBP, EUR & JPY checkouts at once.",
     description:
-      "A Fleet Batch checks local Ollama Vision health (42ms, $0.25 cap) and runs London Mobile (Android Pixel 9 · £149), Berlin Research (Win11 RTX 3060 · €169), and Tokyo Storefront (macOS M3 · ¥26,800) concurrently to verify regional currencies, VAT/tax notices, and locales in 11.4 seconds with zero regressions.",
+      "Agents Studio probes local Ollama Vision (GET /agent/config/health -> OK · 42 ms, $0.25 cap, 70 MCP tools) and dispatches London Mobile (Pixel 9 · £149), Berlin Research (Win11 RTX 3060 · €169), and Tokyo Storefront (macOS M3 · ¥26,800) concurrently to verify currencies, VAT/tax notices, and locales in 11.4 seconds with zero regressions.",
     video: "/manus-storage/hollow-model-hub-demo.mp4",
     captions: "/captions/hollow-model-hub-demo.en.vtt",
     poster: "/manus-storage/hollow-model-hub-demo-poster.webp",
     image: "/manus-storage/hollow-model-hub-demo-poster.webp",
-    alt: "Split-screen walkthrough of a 3-profile Hollow Fleet Batch verifying localized GBP, EUR, and JPY checkout pages simultaneously across London, Berlin, and Tokyo profiles",
+    alt: "Split-screen walkthrough of Agents Studio probing local Ollama Vision health (OK 42 ms) and running a 3-profile Fleet Batch verifying GBP, EUR, and JPY checkout pages simultaneously",
     label: "FLEET BATCH QA · 16S SPLIT-SCREEN WALKTHROUGH",
     chips: [
+      "Health Probe · 42 ms",
       "3-Profile Fleet Batch",
-      "GB · DE · JP Localization",
+      "GB · DE · JP Parity",
       "Local Ollama ($0.00)",
-      "0 Regressions",
     ],
+  },
+];
+
+const automationSpotlights = [
+  {
+    id: "profile-agent-sse",
+    n: "01",
+    icon: Bot,
+    eyebrow: "01 · LIVE PROFILE AGENT",
+    title: "Built-In Local Profile Agent & Live SSE",
+    text: "Run multi-step vision tasks inside any isolated profile while watching live step_started and task_finished SSE events stream in real time. Steer the next action mid-flight, pause or take over manually, and copy, edit, or re-run finished steps with automatic stall and cycle recovery.",
+    chips: [
+      "Live Steer",
+      "SSE Stream",
+      "Stall & Cycle Recovery",
+      "Copy · Edit · Re-run",
+    ],
+    chromeLabel: "HOLLOW · BERLIN RESEARCH · LIVE AGENT",
+    image: "/manus-storage/screen-profile-agent.webp",
+    width: 2160,
+    height: 1350,
+    alt: "HollowApp macOS example showing the Built-In Local Profile Agent running inside the Berlin Research profile with a live verification reticle, Steer next step input, Pause and Stop controls, and Step 2 SSE trace",
+    caption:
+      "Berlin Research · Windows 11 · RTX 3060 — live SSE trace, verification reticle, and mid-run Steer controls.",
+    reversed: false,
+  },
+  {
+    id: "model-hub-health",
+    n: "02",
+    icon: Activity,
+    eyebrow: "02 · MODEL HUB & PROBE",
+    title: "Multi-Provider Model Hub & Health Probe",
+    text: "Wire local Ollama, LM Studio, or vLLM endpoints alongside OpenRouter and OpenAI in one workspace. Switch active vision models inline, verify reachability and latency in one click via GET /agent/config/health, and enforce per-task token and USD budget caps before a run starts.",
+    chips: [
+      "Ollama · LM Studio · vLLM",
+      "OpenRouter · OpenAI",
+      "GET /agent/config/health",
+      "Per-Task USD Caps",
+    ],
+    chromeLabel: "HOLLOW · AGENTS STUDIO · PROVIDERS & HEALTH",
+    image: "/manus-storage/screen-model-hub.webp",
+    width: 2360,
+    height: 1656,
+    alt: "HollowApp macOS example showing the Multi-Provider Model Hub with Local Ollama Vision active, OpenRouter Sonnet and OpenAI GPT-4.1 saved endpoints, token and USD budget settings, and a green OK 42 ms Test active health probe result",
+    caption:
+      "Agents Studio — active local vision model, saved cloud fallbacks, context/cost controls, and a live OK · 42 ms health probe.",
+    reversed: true,
+  },
+  {
+    id: "autofill-vault-wallet",
+    n: "03",
+    icon: CreditCard,
+    eyebrow: "03 · ENCRYPTED WALLET & PRESETS",
+    title: "Saved Cards, Personal Details & Per-Fill Approval",
+    text: "Store payment cards ({{card:…}}) alongside reusable personal detail presets ({{preset:…}} — name, email, phone, and shipping or billing addresses) in one XChaCha20-Poly1305 encrypted local wallet. Agents only ever see a card’s label and last four digits; every form or checkout fill requires your explicit per-fill approval with spend caps and field checkboxes, and Post-Card Freeze guarantees the agent never submits an order on its own.",
+    chips: [
+      "Saved Cards (Last 4 Only)",
+      "Personal Detail Presets",
+      "Per-Fill Approval",
+      "Post-Card Freeze",
+    ],
+    chromeLabel: "HOLLOW · SETTINGS · AUTOFILL VAULT & WALLET",
+    image: "/manus-storage/screen-autofill-vault.webp",
+    width: 2280,
+    height: 1760,
+    alt: "HollowApp macOS example showing Settings Autofill Vault & Wallet with Pending Fill Approvals (Personal Visa •••• 4821, TOTAL €186.15, Approve Fill Only Never Submit), Saved Cards and Personal Details tabs, spend caps, Offline Practice Sandbox, and metadata-only fill receipts",
+    caption:
+      "Encrypted Autofill Vault — Pending per-fill card approval (FILL ONLY · NEVER SUBMITS), Saved Cards & Personal Details presets, spend caps, and metadata-only audit receipts.",
+    reversed: false,
   },
 ];
 
@@ -747,9 +817,10 @@ function UnifiedProductTour({
   const activeSetting = profileSettingScreens[settingsIdx];
 
   return (
-    <section className="tour-section section-wrap" id="inside">
-      <span id="profile-settings" className="sr-only" aria-hidden="true" />
-      <div className="section-heading compact-heading">
+    <section className="tour-section band-light" id="inside">
+      <div className="section-wrap">
+        <span id="profile-settings" className="sr-only" aria-hidden="true" />
+        <div className="section-heading compact-heading">
         <div>
           <span className="eyebrow">
             <span className="eyebrow-dot" /> INSIDE HOLLOW
@@ -983,6 +1054,7 @@ function UnifiedProductTour({
             </div>
           </div>
         </div>
+      </div>
       </div>
     </section>
   );
@@ -1743,6 +1815,110 @@ function UnifiedAutomationStudio({
   );
 }
 
+function AgentSpotlights() {
+  return (
+    <section
+      className="studio-section auto-spotlight-section band-light"
+      id="agent-spotlights"
+    >
+      <div className="section-wrap">
+        <div className="section-heading compact-heading auto-spotlight-heading">
+          <div>
+            <span className="eyebrow">
+              <span className="eyebrow-dot" /> AGENT WORKSPACE, MODELS &amp;
+              WALLET
+            </span>
+            <h2>
+              Live agent control, model hub
+              <br />
+              <span>&amp; encrypted autofill wallet.</span>
+            </h2>
+          </div>
+          <p>
+            Steer running profile tasks over live SSE, probe local and cloud
+            vision endpoints in one click, and fill forms or checkouts with
+            encrypted saved cards and personal detail presets only after you
+            approve each fill.
+          </p>
+        </div>
+
+        <div
+          className="auto-spotlight-stack"
+          aria-label="Profile agent, model hub, and encrypted autofill wallet examples"
+        >
+          {automationSpotlights.map(spotlight => {
+            const Icon = spotlight.icon;
+            return (
+              <article
+                id={spotlight.id}
+                key={spotlight.id}
+                className={
+                  spotlight.reversed
+                    ? "auto-spotlight-row auto-spotlight-row--reversed"
+                    : "auto-spotlight-row"
+                }
+              >
+                <div className="auto-spotlight-copy">
+                  <div className="auto-spotlight-meta">
+                    <span className="cap-icon cap-icon-sm">
+                      <Icon size={16} strokeWidth={1.6} />
+                    </span>
+                    <span className="eyebrow">
+                      <span className="eyebrow-dot" /> {spotlight.eyebrow}
+                    </span>
+                  </div>
+                  <h3>{spotlight.title}</h3>
+                  <p>{spotlight.text}</p>
+                  <div className="chip-row compact-chips">
+                    {spotlight.chips.map(chip => (
+                      <span className="spec-chip" key={chip}>
+                        {chip}
+                      </span>
+                    ))}
+                  </div>
+                  <span className="gallery-disclaimer">
+                    macOS HollowApp · real UI rendered with offline preview data
+                  </span>
+                </div>
+
+                <figure className="auto-spotlight-media">
+                  <div className="auto-spotlight-chrome">
+                    <span className="frame-dots" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    <span className="auto-spotlight-chrome-label">
+                      {spotlight.chromeLabel}
+                    </span>
+                    <span className="number-mark">
+                      {spotlight.n} /{" "}
+                      {String(automationSpotlights.length).padStart(2, "0")}
+                    </span>
+                  </div>
+                  <div className="auto-spotlight-image-wrap">
+                    <img
+                      src={spotlight.image}
+                      alt={spotlight.alt}
+                      width={spotlight.width}
+                      height={spotlight.height}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </div>
+                  <figcaption className="auto-spotlight-foot">
+                    {spotlight.caption}
+                  </figcaption>
+                </figure>
+              </article>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Availability() {
   // Only macOS has a build, so the card shows macOS and notes Windows rather
   // than offering a toggle for a platform with nothing to download.
@@ -1796,7 +1972,7 @@ function Availability() {
   }
 
   return (
-    <section id="availability" className="availability">
+    <section id="availability" className="availability band-light">
       <div className="section-wrap availability-inner">
         <div className="availability-copy">
           <span className="eyebrow">
@@ -1984,6 +2160,8 @@ function Home() {
             </div>
           </div>
         </section>
+        <UnifiedProductTour mode={tourMode} onModeChange={setTourMode} />
+        <UnifiedAutomationStudio tab={studioTab} onTabChange={setStudioTab} />
         <div className="signal-strip">
           <div className="section-wrap signal-inner">
             <span>
@@ -1996,8 +2174,7 @@ function Home() {
             </span>
           </div>
         </div>
-        <UnifiedProductTour mode={tourMode} onModeChange={setTourMode} />
-        <UnifiedAutomationStudio tab={studioTab} onTabChange={setStudioTab} />
+        <AgentSpotlights />
         <div
           className="midpage-stage"
           style={{
@@ -2028,55 +2205,57 @@ function Home() {
           </section>
         </div>
         <Availability />
-        <section className="faq faq-compact section-wrap" id="questions">
-          <div className="faq-head">
-            <div>
-              <span className="eyebrow">
-                <span className="eyebrow-dot" /> GOOD TO KNOW
-              </span>
-              <h2>
-                A few things, <span>clearly.</span>
-              </h2>
+        <div className="faq-band">
+          <section className="faq faq-compact section-wrap" id="questions">
+            <div className="faq-head">
+              <div>
+                <span className="eyebrow">
+                  <span className="eyebrow-dot" /> GOOD TO KNOW
+                </span>
+                <h2>
+                  A few things, <span>clearly.</span>
+                </h2>
+              </div>
+              <p className="faq-sub">
+                Practical answers on macOS compatibility, local privacy, models,
+                portability, and billing.
+              </p>
             </div>
-            <p className="faq-sub">
-              Practical answers on macOS compatibility, local privacy, models,
-              portability, and billing.
-            </p>
-          </div>
-          <div className="faq-grid">
-            <div className="faq-col">
-              {faqs.slice(0, Math.ceil(faqs.length / 2)).map(({ q, a }, i) => (
-                <details key={q}>
-                  <summary>
-                    <span className="faq-number">
-                      {String(i + 1).padStart(2, "0")}
-                    </span>
-                    <span>{q}</span>
-                    <span className="faq-plus" aria-hidden="true" />
-                  </summary>
-                  <p>{a}</p>
-                </details>
-              ))}
+            <div className="faq-grid">
+              <div className="faq-col">
+                {faqs.slice(0, Math.ceil(faqs.length / 2)).map(({ q, a }, i) => (
+                  <details key={q}>
+                    <summary>
+                      <span className="faq-number">
+                        {String(i + 1).padStart(2, "0")}
+                      </span>
+                      <span>{q}</span>
+                      <span className="faq-plus" aria-hidden="true" />
+                    </summary>
+                    <p>{a}</p>
+                  </details>
+                ))}
+              </div>
+              <div className="faq-col">
+                {faqs.slice(Math.ceil(faqs.length / 2)).map(({ q, a }, i) => (
+                  <details key={q}>
+                    <summary>
+                      <span className="faq-number">
+                        {String(i + 1 + Math.ceil(faqs.length / 2)).padStart(
+                          2,
+                          "0"
+                        )}
+                      </span>
+                      <span>{q}</span>
+                      <span className="faq-plus" aria-hidden="true" />
+                    </summary>
+                    <p>{a}</p>
+                  </details>
+                ))}
+              </div>
             </div>
-            <div className="faq-col">
-              {faqs.slice(Math.ceil(faqs.length / 2)).map(({ q, a }, i) => (
-                <details key={q}>
-                  <summary>
-                    <span className="faq-number">
-                      {String(i + 1 + Math.ceil(faqs.length / 2)).padStart(
-                        2,
-                        "0"
-                      )}
-                    </span>
-                    <span>{q}</span>
-                    <span className="faq-plus" aria-hidden="true" />
-                  </summary>
-                  <p>{a}</p>
-                </details>
-              ))}
-            </div>
-          </div>
-        </section>
+          </section>
+        </div>
       </main>
       <footer className="footer">
         <div className="section-wrap">

@@ -1,16 +1,16 @@
 WEBVTT
 
-00:00.000 --> 00:03.200
-Berlin Buyer (DE Residential, Chrome 146) opens an EU storefront and verifies regional EUR stock.
+00:00.000 --> 00:02.800
+Berlin Buyer (DE Residential, Win11 RTX 3060) opens checkout and applies promo SPRING15, saving €32.85.
 
-00:03.200 --> 00:06.800
-The Profile Agent adds Alpine 40L Pack to cart and applies promo code SPRING15, saving €32.85.
+00:02.800 --> 00:06.200
+Operator approves Personal Details preset {{preset:berlin_home}} — shipping fills locally while the model stays blind.
 
-00:06.800 --> 00:10.600
-hollow-api injects shipping and Visa payment details locally from @vault:eu_checkout while the vision model stays blind.
+00:06.200 --> 00:10.600
+Agent sees only Personal Visa •••• 4821; after per-fill approval on Mac or iPhone Face ID, hollow-api fills the hosted card frame.
 
-00:10.600 --> 00:13.800
-High-stakes payment guard pauses automatically in awaiting_human right before clicking Pay €186.15.
+00:10.600 --> 00:14.300
+Post-card freeze locks the agent immediately after filling — Hollow never submits an order on its own.
 
-00:13.800 --> 00:16.000
-Operator approves in one click — order #NG-84921 is confirmed and the completion proof passes.
+00:14.300 --> 00:16.000
+Operator clicks Pay €186.15 manually — order #NG-84921 confirms with a metadata-only fill receipt.
