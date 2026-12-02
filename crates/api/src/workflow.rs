@@ -929,6 +929,7 @@ mod tests {
             tag: "button".into(),
             dom_id: None,
             classes: Vec::new(),
+            input_type: None,
             value: None,
             checked: None,
             disabled: None,

@@ -737,7 +737,7 @@ Reply with exactly ONE action as JSON and nothing else:
 Rules:
 - After every action you will see the next snapshot. Refs change with it; never reuse a ref from an earlier snapshot.
 - Act on elements through their refs. Only navigate when the page offers no link to what you need.
-- When AVAILABLE VAULT HANDLES are listed for the current origin, pass the literal handle string (e.g. `{{secret:github.password}}` or `{{secret:github.totp}}`) as the `value` of `fill`. Never invent or guess credentials.
+- When AVAILABLE VAULT HANDLES are listed for the current origin, pass the literal handle string (e.g. `{{secret:github.password}}` or `{{secret:github.totp}}`) as the `value` of `fill`. A password handle goes only into a field marked `[password]`, whatever its label says. Never invent or guess credentials.
 - Never attempt to solve or bypass a CAPTCHA or human-verification challenge; emit `request_human` immediately so the operator can handle it directly.
 - Element lines show `<tag#id.class>` when the element has an id or classes; use those exact names in selectors instead of guessing.
 - To read content, prefer the page text you are shown and `read`. `read` with a reference returns the text of that element's enclosing block (card, row, list item) and that block's selector; `read` with `from` returns the page's visible text from that character offset, for pages longer than the snapshot.
@@ -919,6 +919,22 @@ fn element_line(r: &hollow_cdp::Ref) -> String {
             sel.push_str(&c.replace(['"', '>'], ""));
         }
         s.push_str(&format!(" <{sel}>"));
+    }
+    // A password field is where a vault password handle goes; say so, because
+    // its label can be wrong (quotes.toscrape labels both fields "Username").
+    match r.input_type.as_deref().map(str::trim) {
+        Some(t) if t.eq_ignore_ascii_case("password") => s.push_str(" [password]"),
+        Some(t)
+            if !t.is_empty()
+                && !matches!(
+                    t.to_ascii_lowercase().as_str(),
+                    "text" | "checkbox" | "radio" | "submit" | "button" | "hidden" | "reset"
+                ) =>
+        {
+            let t: String = t.chars().take(16).collect();
+            s.push_str(&format!(" type={t}"));
+        }
+        _ => {}
     }
     if let Some(v) = &r.value {
         let v: String = v.chars().take(80).collect();
@@ -5476,6 +5492,7 @@ mod tests {
                 tag: "button".into(),
                 dom_id: None,
                 classes: Vec::new(),
+                input_type: None,
                 value: None,
                 checked: None,
                 disabled: Some(true),
@@ -5541,6 +5558,33 @@ mod tests {
         // Nothing to add for a plain named link.
         assert!(msg.contains("e3 link \"Home\"\n"), "{msg}");
         assert!(msg.contains("e4 generic \"Card\" <div>"), "{msg}");
+    }
+
+    #[test]
+    fn password_fields_are_marked_even_when_their_label_says_username() {
+        let mut page = snap();
+        let base = page.elements[0].clone();
+        let field = |id: &str, name: &str, ty: Option<&str>| hollow_cdp::Ref {
+            id: id.into(),
+            role: "textbox".into(),
+            name: name.into(),
+            tag: "input".into(),
+            input_type: ty.map(str::to_string),
+            disabled: None,
+            ..base.clone()
+        };
+        page.elements = vec![
+            field("e2", "Username", Some("text")),
+            field("e3", "Username", Some("password")),
+            field("e4", "Email", Some("email")),
+            field("e5", "Notes", None),
+        ];
+        let msg = build_user_message("log in", &[], &page, &[]);
+        assert!(msg.contains("e2 textbox \"Username\"\n"), "{msg}");
+        assert!(msg.contains("e3 textbox \"Username\" [password]"), "{msg}");
+        assert!(msg.contains("e4 textbox \"Email\" type=email"), "{msg}");
+        assert!(msg.contains("e5 textbox \"Notes\"\n"), "{msg}");
+        assert!(SYSTEM_PROMPT.contains("marked `[password]`"));
     }
 
     #[test]

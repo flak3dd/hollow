@@ -70,6 +70,10 @@ pub struct Ref {
     /// The first few CSS classes, for the same reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<String>,
+    /// An `<input>`'s type (`password`, `email`, ...), so a model can tell a
+    /// password field from the username field even when their labels clash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -449,6 +453,7 @@ const SNAPSHOT_SCRIPT: &str = r#"
         tag: (n.tagName || '').toLowerCase(),
         domId: (typeof n.id === 'string' && n.id) ? n.id.slice(0, 64) : null,
         classes: Array.from(n.classList || []).slice(0, 3).map(c => String(c).slice(0, 40)),
+        inputType: (n.tagName || '').toLowerCase() === 'input' ? String(n.type || n.getAttribute('type') || 'text').toLowerCase().slice(0, 24) : null,
         value: (!isSensitive(n) && typeof n.value === 'string' && n.value) ? cut(n.value, NAME_LIMIT) : null,
         checked: (typeof n.checked === 'boolean') ? n.checked : null,
         disabled: n.disabled === true ? true : null,
@@ -721,6 +726,7 @@ impl CdpClient {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    input_type: e["inputType"].as_str().map(str::to_string),
                     value: e["value"].as_str().map(str::to_string),
                     checked: e["checked"].as_bool(),
                     disabled: e["disabled"].as_bool(),
@@ -1669,6 +1675,7 @@ mod tests {
             tag: "button".into(),
             dom_id: None,
             classes: Vec::new(),
+            input_type: None,
             value: None,
             checked: None,
             disabled: Some(false),
@@ -1683,6 +1690,14 @@ mod tests {
         assert!(!j.contains("\"expanded\""), "{j}");
         assert!(!j.contains("\"dom_id\""), "{j}");
         assert!(!j.contains("\"classes\""), "{j}");
+        assert!(!j.contains("\"input_type\""), "{j}");
+        let pw = Ref {
+            input_type: Some("password".into()),
+            ..r.clone()
+        };
+        let pj = serde_json::to_string(&pw).unwrap();
+        assert!(pj.contains("\"input_type\":\"password\""), "{pj}");
+        assert_eq!(serde_json::from_str::<Ref>(&pj).unwrap(), pw);
         assert_eq!(serde_json::from_str::<Ref>(&j).unwrap(), r);
 
         // Older payloads without the selector fields still parse.
