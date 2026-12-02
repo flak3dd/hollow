@@ -1005,17 +1005,19 @@ impl<'a> WalletStore<'a> {
     pub fn consume_approval(&self, id: &str) -> Result<bool, StoreError> {
         let n = self.conn.execute(
             "UPDATE wallet_fill_approvals SET status = 'used'
-             WHERE id = ?1 AND status = 'approved'",
-            [id],
+             WHERE id = ?1 AND status = 'approved' AND expires_at >= ?2",
+            params![id, now_rfc3339()],
         )?;
         Ok(n == 1)
     }
 
-    /// Withdraws a pending request (the asker gave up or was cancelled).
+    /// Withdraws a request that has not been spent, pending or approved (the
+    /// asker gave up, was cancelled, or the page changed after approval), so
+    /// it can never be spent later.
     pub fn withdraw_approval(&self, id: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE wallet_fill_approvals SET status = 'expired', resolved_at = ?2
-             WHERE id = ?1 AND status = 'pending'",
+             WHERE id = ?1 AND status IN ('pending', 'approved')",
             params![id, now_rfc3339()],
         )?;
         Ok(())
@@ -1351,6 +1353,17 @@ mod tests {
         );
         assert!(store.consume_approval(&a.id).unwrap());
         assert!(!store.consume_approval(&a.id).unwrap(), "single use");
+
+        // An approved but unspent request can still be withdrawn for good.
+        let w = store
+            .request_approval("card", "c1", "s", "d", None, "mcp", None, 60)
+            .unwrap();
+        store.resolve_approval(&w.id, true).unwrap();
+        store.withdraw_approval(&w.id).unwrap();
+        assert!(
+            !store.consume_approval(&w.id).unwrap(),
+            "withdrawn after approval"
+        );
 
         let b = store
             .request_approval("card", "c1", "s", "d", None, "mcp", None, 60)
