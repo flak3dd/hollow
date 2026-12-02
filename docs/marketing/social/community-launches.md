@@ -6,10 +6,10 @@
 
 - **Name:** `Hollow Browser`
 - **Tagline (58 chars):** `Local-first anti-detect browser with 10-gate audit & MCP`
-- **Alternate Tagline (59 chars):** `Unlimited local anti-detect profiles & AI agents — $9.99/mo`
+- **Alternate Tagline (56 chars):** `Unlimited local anti-detect profiles & AI agents for Mac`
 - **Topics:** `Developer Tools`, `Privacy`, `Artificial Intelligence`, `Mac`, `Productivity`
 - **Gallery Order (`5` assets):**
-  1. `docs/marketing/social/assets/x-launch-hero-16x9.png` — *Every Signal Agrees — Local-First Anti-Detect Workspace (\$9.99/mo)*
+  1. `docs/marketing/social/assets/x-launch-hero-16x9.png` — *Every Signal Agrees — Local-First Anti-Detect Workspace (free developer preview)*
   2. `docs/marketing/social/assets/ig-coherence-square-1x1.png` — *4-Pillar, 10-Gate Coherence Auditor + 1-Click Quick Fix Config*
   3. `docs/marketing/social/assets/ig-mcp-automation-square-1x1.png` — *63 Native MCP Tools & Autonomous Profile Agents (Claude, Cursor, Ollama)*
   4. `docs/marketing/social/assets/linkedin-comparison-4x5.png` — *Zero Cloud Tax: Unlimited Local Profiles vs. \$149/mo Capped Suites*
@@ -20,14 +20,14 @@
 >
 > We built **Hollow** because we were frustrated by two things in the browser isolation / anti-detect space:
 > 1. **Per-profile cloud rent:** Paying \$99–\$149+/month just to keep 50–100 Chromium `--user-data-dir` folders isolated—while syncing sensitive session cookies and proxy passwords to third-party servers.
-> 2. **Opaque "stealth scores" & brittle automation:** Tools that give you a fake green badge while your Windows UA contradicts an Apple Metal GPU, or force AI agents to run in easily-flagged headless Playwright.
+> 2. **Opaque "stealth scores" & brittle automation:** Tools that give you a fake green badge while your Windows UA contradicts an Apple Metal GPU, or leave AI agents with no separate, persistent browser profile.
 >
 > **What makes Hollow different:**
 > - **100% Local-First (Rust + SwiftUI):** Unlimited profiles on your own disk, Keychain-backed `XChaCha20-Poly1305` secret sealing, write-only proxy/vault credentials, and a loopback API hardened against DNS rebinding.
 > - **4-Pillar, 10-Gate Coherence & Hygiene Auditor + One-Click Quick Fix:** Runs offline *and* live over CDP to detect workspace IP collisions, stale cross-IP WAF cookies (`cf_clearance`, `_abck`, `datadome`, `_px3`), geo/timezone drift, and OS ↔ GPU contradictions—with a **Quick Fix Config** button that repairs auto-fixable browser settings in one click.
 > - **Zero-Extension Cookie Studio:** Stage Netscape `cookies.txt` or JSON jars offline on stopped profiles and selectively purge stale WAF clearance tokens without logging out.
 > - **Built-In AI Agents & 63 MCP Tools (`hollow-mcp`):** Drive real isolated profiles from Claude Code, Cursor, Codex, or local Ollama/vLLM models—complete with endpoint health probes, live SSE streaming, completion proofs, human-in-the-loop 2FA pause/resume, and multi-profile Fleet Batches.
-> - **Flat Pricing:** US\$9.99/month, unlimited local profiles, zero cloud tax.
+> - **Pricing:** free developer preview now; planned US\$9.99/month, unlimited local profiles, zero cloud tax.
 >
 > Happy to dive deep into the Rust/CDP architecture, coherence scoring formula, or MCP tooling in the comments!
 
@@ -65,7 +65,7 @@
   > - **Completion Proofs + Human Gates:** Pass JSON/DOM/cookie proofs so smaller local models self-correct before finishing, and pause cleanly on 2FA (`awaiting_human`) so you can approve and resume.
   > - **63 native MCP tools (`hollow-mcp`)** over stdio.
   >
-  > Happy to share architecture details or test against whatever local inference stack you're running! Link: `https://hollowbrowser.com/early-access`
+  > Happy to share architecture details or test against whatever local inference stack you're running! Link: `https://hollowbrowser.com/#availability`
 
 ### 3b. `r/webscraping`
 - **Title:** `Why we replaced flat "stealth scores" with a 10-gate multiplicative coherence auditor + surgical WAF cookie purge`
@@ -84,7 +84,7 @@
 ### 3c. `r/macapps`
 - **Title:** `Hollow – Native SwiftUI + Rust local-first isolated browser workspace for managing multiple accounts on macOS`
 - **Body:**
-  > I got tired of Electron-based multi-account browsers burning gigabytes of RAM and charging \$100+/mo for profile caps, so I built **Hollow** in native SwiftUI + Rust.
+  > I got tired of Electron-based multi-profile browsers using gigabytes of RAM and charging \$100+/mo for profile caps, so I built **Hollow** in native SwiftUI + Rust.
   >
   > Highlights for Mac users:
   > - Every launched Chrome profile gets its own **named, color-coded window** in your Dock and ⌘-Tab
@@ -93,10 +93,10 @@
   > - Built-in **Coherence & Hygiene Auditor** with a 1-click **Quick Fix Config** button
   > - Native **63-tool MCP server** (`hollow-mcp`) if you use Claude Code or Cursor on Mac
   >
-  > Early access is open now (`https://hollowbrowser.com/early-access`, flat US\$9.99/mo). Would love feedback from fellow macOS native app fans!
+  > Early access is open now (`https://hollowbrowser.com/#availability`, free developer preview, planned US\$9.99/mo). Would love feedback from fellow macOS native app fans!
 
 ### 3d. `r/SideProject`
-- **Title:** `Built a local-first anti-detect browser + 63-tool MCP agent workspace in Rust & SwiftUI ($9.99/mo vs $149/mo incumbents)`
+- **Title:** `Built a local-first anti-detect browser + 63-tool MCP agent workspace in Rust & SwiftUI (free developer preview)`
 - **Body:**
   > After seeing agencies and developers routinely paying \$99–\$149/month for capped cloud anti-detect browsers, I built **Hollow** as a 100% local-first alternative.
   >
@@ -107,18 +107,18 @@
   > - Offline `cookies.txt`/JSON staging + surgical WAF clearance token purge
   > - Built-in autonomous Profile Agents (Ollama/OpenAI-compatible) + 63 MCP tools
   >
-  > Just opened early access at `https://hollowbrowser.com/early-access`. Happy to answer any questions about building native Rust + SwiftUI desktop apps or pricing against enterprise incumbents!
+  > Just opened early access at `https://hollowbrowser.com/#availability`. Happy to answer any questions about building native Rust + SwiftUI desktop apps or pricing against enterprise incumbents!
 
 ### 3e. `r/affiliatemarketing`
-- **Title:** `Built a $9.99/mo local-first anti-detect browser with unlimited profiles, Geo Identities & 1-click WAF token purge`
+- **Title:** `Built a local-first anti-detect browser (free developer preview) with unlimited profiles, Geo Identities & 1-click WAF token purge`
 - **Body:**
-  > If you're running multiple ad/testing profiles across geos and tired of paying \$100+/mo for profile limits or burning accounts from timezone/proxy mismatches, we just opened early access for **Hollow**:
-  > - **Unlimited local profiles** (flat US\$9.99/mo, nothing stored on vendor clouds)
+  > If you're running multiple ad/testing profiles across geos and tired of paying \$100+/mo for profile limits or untangling timezone/proxy mismatches across profiles, we just opened early access for **Hollow**:
+  > - **Unlimited local profiles** (free developer preview, planned US\$9.99/mo; nothing stored on vendor clouds)
   > - **Reusable Geo Identities:** Sync IANA timezone, GPS, `Accept-Language`, and target OS directly with locked `socks5h`/HTTP proxies + WebRTC suppression
   > - **Proxy Required Leak Guard:** Refuses to launch a proxied profile on a raw IP (even after `.zip` team handoffs)
   > - **Pre-Launch Coherence Audit + 1-Click Quick Fix:** Flags workspace exit-IP collisions, geo drift, GPU mismatches, and stale `cf_clearance`/`_abck` cookies before you launch
   >
-  > Early access link: `https://hollowbrowser.com/early-access` — happy to answer setup questions!
+  > Early access link: `https://hollowbrowser.com/#availability` — happy to answer setup questions!
 
 ---
 
@@ -131,13 +131,13 @@
 Stop paying $99–$149/mo for capped cloud browser profiles.
 
 **Hollow** is a 100% local-first anti-detect browser & autonomous AI workspace built in Rust + SwiftUI:
-• **Unlimited local profiles** for **US$9.99/mo flat** (Keychain-sealed XChaCha20-Poly1305 secrets)
+• **Unlimited local profiles** — **free developer preview** (planned US$9.99/mo) (Keychain-sealed XChaCha20-Poly1305 secrets)
 • **4-Pillar, 10-Gate Coherence & Hygiene Auditor + 1-Click Quick Fix Config**
 • **30 Crowd Blueprints** (Chrome/Edge 157 & 158) + custom WebGL, CPU/RAM & 64-bit noise seeds
 • **Zero-Extension Cookie Studio** (offline staging + surgical WAF clearance purge)
 • **Autonomous Profile Agents & 63 Native MCP Tools** (`hollow-mcp` for Claude Code, Cursor & local LLMs)
 
-→ Join Early Access: https://hollowbrowser.com/early-access
+→ Join Early Access: https://hollowbrowser.com/#availability
 ```
 
 ### Announcement B — Coherence & Quick Fix Feature Release
@@ -152,5 +152,5 @@ You can now run a 12-vector browser, geo, GPU, entropy, and SQLite storage audit
 ✓ Persistent 64-bit `noise_seed` + Canvas/Audio/ClientRects/MediaDevices noise
 ✓ Selective purge of stale cross-IP WAF tokens (`cf_clearance`, `_abck`, `datadome`, `_px3`)
 
-Try it in Early Access → https://hollowbrowser.com/early-access
+Try it in Early Access → https://hollowbrowser.com/#availability
 ```

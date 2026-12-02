@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- HOLD: transactional template. Not for sending until paid checkout is live (the site says paid checkout is not active yet). -->
 <html lang="en" xmlns="http://www.w3.org/1999/xhtml">
 <head>
   <meta charset="utf-8" />
@@ -203,9 +204,9 @@
                 <p style="margin: 0; font-size: 13px; line-height: 1.7; color: #c4cdf0;">
                   &#10003; <strong>Unlimited Custom Profile Configs</strong> — Dedicated <code style="font-family: ui-monospace, Menlo, monospace; font-size: 0.92em; background: #182348; color: #dbe2ff; padding: 1px 5px; border-radius: 4px;">--user-data-dir</code> &amp; named windows<br />
                   &#10003; <strong>Full Hardware &amp; WebGL Studio</strong> — Custom UA, Client Hints, GPU, CPU, RAM &amp; Screen<br />
-                  &#10003; <strong>64-Bit Entropy Seeds</strong> — Persistent Canvas, Audio, ClientRects &amp; MediaDevices spoofing<br />
+                  &#10003; <strong>64-Bit Entropy Seeds</strong> — Persistent Canvas, Audio, ClientRects &amp; MediaDevices overrides<br />
                   &#10003; <strong>Network, Geo &amp; Cookie Control</strong> — Locked SOCKS5h/HTTP proxies, GPS/Timezone presets &amp; encrypted offline cookie staging<br />
-                  &#10003; <strong>AI + 65 MCP Tools</strong> — Automate any custom config in plain English or via API
+                  &#10003; <strong>AI + 63 MCP Tools</strong> — Automate any custom config in plain English or via API
                 </p>
               </div>
 
@@ -244,7 +245,8 @@
                 Receipt for {{customer_email}} &middot; &copy; 2026 Hollow &middot;
                 <a href="{{orders_url}}">Purchase History</a>
               </p>
-              <p style="margin: 0; font-size: 11px; color: #646f94;">{{company_address}}</p>
+              <p style="margin: 0; font-size: 11px; color: #646f94;">Sent by Hollow (hollowbrowser.com) &middot; {{SENDER_ADDRESS}}</p>
+              <p style="margin: 6px 0 0 0; font-size: 11px; color: #646f94;"><a href="mailto:support@hollowbrowser.com?subject=Unsubscribe" style="color: #646f94;">Unsubscribe from marketing emails</a></p>
             </td>
           </tr>
         </table>

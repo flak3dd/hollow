@@ -1,9 +1,9 @@
 # Hollow Browser — Master Social Media Content Marketing Kit
 
 > **Product:** Hollow — Local-First Anti-Detect Browser & Autonomous AI Workspace (macOS & Windows)
-> **Website:** https://hollowbrowser.com · **Early Access:** https://hollowbrowser.com/early-access
+> **Website:** https://hollowbrowser.com · **Early Access:** https://hollowbrowser.com/#availability
 > **Public CDN Container:** `https://assets.hollowbrowser.com` (Cloudflare R2 `hollow-media`)
-> **Pricing:** US\$9.99/month flat — unlimited local profiles, 63 native MCP tools, Keychain-sealed secrets
+> **Pricing:** Free developer preview now; planned US\$9.99/month subscription (paid checkout not active yet) — unlimited local profiles, 63 native MCP tools, Keychain-sealed secrets
 
 ---
 
@@ -76,28 +76,27 @@
 
 ### X / Twitter (`@hollowbrowser`)
 - **Display Name:** `Hollow Browser`
-- **Bio (156 chars):** `Local-first anti-detect browser + autonomous AI workspace. 10-gate coherence auditor, 63 MCP tools, Keychain-sealed secrets. Unlimited profiles. $9.99/mo.`
-- **Link:** `https://hollowbrowser.com?utm_source=x&utm_medium=bio&utm_campaign=launch`
+- **Bio (151 chars):** `Local-first anti-detect browser + AI workspace. 10-gate coherence auditor, 63 MCP tools, Keychain-sealed secrets. Unlimited profiles. Free Mac preview.`
+- **Link:** `https://hollowbrowser.com/?utm_source=x&utm_medium=bio&utm_campaign=launch_2026`
 - **Pinned Post:** Thread #1 from [x-twitter-threads.md](file:///Users/adminuser/hollow/docs/marketing/social/x-twitter-threads.md) + `x-launch-hero-16x9.png`.
 
 ### LinkedIn Company Page
-- **Tagline (118 chars):** `Local-first anti-detect browser workspace with 10-gate coherence auditing, staged cookies & 63 MCP tools — $9.99/mo.`
+- **Tagline (119 chars):** `Local-first anti-detect browser workspace with 10-gate coherence auditing, staged cookies & 63 MCP tools. Free preview.`
 - **About:**
-  > Hollow is a native Rust + SwiftUI anti-detect browser workspace built for multi-account agencies, QA/geo-testing engineers, privacy researchers, and AI automation builders. Unlike cloud-metered suites that cap your profiles and upload session data to vendor servers, Hollow stores unlimited isolated browser profiles locally on your machine, seals proxy and vault credentials with XChaCha20-Poly1305 + macOS Keychain, audits cross-layer fingerprint and cookie coherence across 10 deterministic gates with one-click Quick Fix, and exposes 63 native MCP tools (`hollow-mcp`) for Claude Code, Cursor, and Codex.
+  > Hollow is a native Rust + SwiftUI anti-detect browser workspace built for multi-profile agencies, QA/geo-testing engineers, privacy researchers, and AI automation builders. Unlike cloud-metered suites that cap your profiles and upload session data to vendor servers, Hollow stores unlimited isolated browser profiles locally on your machine, seals proxy and vault credentials with XChaCha20-Poly1305 + macOS Keychain, audits cross-layer fingerprint and cookie coherence across 10 deterministic gates with one-click Quick Fix, and exposes 63 native MCP tools (`hollow-mcp`) for Claude Code, Cursor, and Codex.
 
 ### Instagram / Threads (`@hollowbrowser`)
-- **Bio:**
+- **Bio (149/150 chars):**
   ```
   Local-first anti-detect browser & AI workspace
   ⬡ 10-gate coherence audit + 1-click Quick Fix
-  ⬡ Unlimited local profiles · Keychain sealed
-  ⬡ 63 MCP tools · $9.99/mo flat
-  ↓ Join Early Access
+  ⬡ Unlimited local profiles · 63 MCP tools
+  ↓ Early access
   ```
-- **Link:** `https://hollowbrowser.com/early-access?utm_source=instagram&utm_medium=bio&utm_campaign=launch`
+- **Link:** `https://hollowbrowser.com/?utm_source=instagram&utm_medium=bio&utm_campaign=launch_2026#availability`
 
 ### TikTok / YouTube Shorts (`@hollowbrowser`)
-- **Bio:** `The $9.99/mo local-first anti-detect browser with built-in AI agents & 63 MCP tools. Zero profile caps. ↓ Early access`
+- **Bio (80/80 chars):** `Local-first anti-detect browser + AI agents for Mac. 63 MCP tools ↓ Early access`
 
 ### GitHub Org / Repo Description
 - **Description:** `Local-first anti-detect Chromium workspace in Rust & SwiftUI — 10-gate coherence auditor, offline cookie staging, Keychain vault, autonomous agents & 63 MCP tools.`
@@ -118,11 +117,11 @@
 
 | Channel | Campaign URL |
 | --- | --- |
-| X/Twitter Bio | `https://hollowbrowser.com/?utm_source=x&utm_medium=social&utm_campaign=bio` |
-| X/Twitter Launch Thread | `https://hollowbrowser.com/early-access?utm_source=x&utm_medium=thread&utm_campaign=launch_2026` |
-| LinkedIn Feed / Carousel | `https://hollowbrowser.com/early-access?utm_source=linkedin&utm_medium=organic&utm_campaign=launch_2026` |
-| Instagram / Reels | `https://hollowbrowser.com/early-access?utm_source=instagram&utm_medium=reels&utm_campaign=launch_2026` |
-| TikTok / Shorts | `https://hollowbrowser.com/early-access?utm_source=tiktok&utm_medium=short&utm_campaign=launch_2026` |
-| Product Hunt | `https://hollowbrowser.com/early-access?utm_source=producthunt&utm_medium=launch&utm_campaign=ph_day` |
+| X/Twitter Bio | `https://hollowbrowser.com/?utm_source=x&utm_medium=bio&utm_campaign=launch_2026` |
+| X/Twitter Launch Thread | `https://hollowbrowser.com/?utm_source=x&utm_medium=thread&utm_campaign=launch_2026#availability` |
+| LinkedIn Feed / Carousel | `https://hollowbrowser.com/?utm_source=linkedin&utm_medium=organic&utm_campaign=launch_2026#availability` |
+| Instagram / Reels | `https://hollowbrowser.com/?utm_source=instagram&utm_medium=reels&utm_campaign=launch_2026#availability` |
+| TikTok / Shorts | `https://hollowbrowser.com/?utm_source=tiktok&utm_medium=short&utm_campaign=launch_2026#availability` |
+| Product Hunt | `https://hollowbrowser.com/?utm_source=producthunt&utm_medium=launch&utm_campaign=launch_2026#availability` |
 | Hacker News | `https://hollowbrowser.com/?utm_source=hackernews&utm_medium=showhn&utm_campaign=launch_2026` |
-| Reddit | `https://hollowbrowser.com/early-access?utm_source=reddit&utm_medium=community&utm_campaign=launch_2026` |
+| Reddit | `https://hollowbrowser.com/?utm_source=reddit&utm_medium=community&utm_campaign=launch_2026#availability` |
