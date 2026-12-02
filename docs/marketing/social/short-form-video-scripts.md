@@ -19,7 +19,7 @@
   - *VO:* "Before you even launch, Hollow audits 10 coherence gates—IP collisions, stale WAF cookies, geo drift, GPU mismatches—and fixes broken config settings in one click."
 - **28–38s (CTA):**
   - *Visual:* End slate (`story-reel-cover-9x16.png`) showing `free developer preview (planned US\$9.99/mo) · Unlimited Profiles · hollowbrowser.com`.
-  - *VO:* "Oh—and it includes 63 MCP tools for AI agents. Unlimited local profiles — free developer preview (planned \$9.99/mo). Link in bio for early access."
+  - *VO:* "Oh—and it includes 68 MCP tools for AI agents. Unlimited local profiles — free developer preview (planned \$9.99/mo). Link in bio for early access."
 - **Pinned Comment:** `Early access is open now → hollowbrowser.com/#availability (free developer preview, planned US$9.99/mo, zero profile caps)`
 
 ---
@@ -40,14 +40,14 @@
 
 ---
 
-## Script #3 — "Give Claude Code 63 Real Anti-Detect Browser Tools" (`45s`)
+## Script #3 — "Give Claude Code 68 Real Anti-Detect Browser Tools" (`45s`)
 - **Goal:** Developer / AI builder virality (uses `hollow-agent-demo.mp4`)
 - **0–3s (Hook — On-screen text: `PLAYWRIGHT GETS BLOCKED. TRY THIS.`):**
   - *Visual:* Terminal showing Claude Code calling `hollow-mcp` while a named, themed Chrome profile launches beside it.
   - *VO:* "If your AI agents keep getting blocked in raw headless Playwright, stop giving them headless Chromium."
 - **3–18s (Demo Clip — `hollow-agent-demo.mp4`):**
-  - *Visual:* Clip of `hollow-mcp` listing `63 tools` → agent navigating, observing DOM refs, extracting structured data inside a proxied profile.
-  - *VO:* "Hollow ships with 63 native MCP tools built right in. Claude Code, Cursor, or Codex can spin up a custom anti-detect profile, stage cookies offline, lock a SOCKS5h proxy, and automate real headful Chrome over CDP."
+  - *Visual:* Clip of `hollow-mcp` listing `68 tools` → agent navigating, observing DOM refs, extracting structured data inside a proxied profile.
+  - *VO:* "Hollow ships with 68 native MCP tools built right in. Claude Code, Cursor, or Codex can spin up a custom anti-detect profile, stage cookies offline, lock a SOCKS5h proxy, and automate real headful Chrome over CDP."
 - **18–34s (Reliability Twist):**
   - *Visual:* Show `ResultJson` completion proof + `awaiting_human` pause/resume card.
   - *VO:* "Better yet, add declarative completion proofs so the agent verifies its own work—and Human Gates so it pauses cleanly for 2FA without killing your browser."

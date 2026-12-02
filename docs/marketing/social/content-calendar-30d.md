@@ -3,7 +3,7 @@
 > **Cadence:** 1 primary drop/day across X/Twitter + LinkedIn (3×/wk) + Reels/Shorts/TikTok (3×/wk) + Community launches (Weeks 1–3).
 > **Content Pillars:**
 > - **P1 — Product & Coherence Engineering** (10-gate auditor, Quick Fix, 8 hardened identifiers)
-> - **P2 — AI Agents & 63 MCP Tools** (Claude/Cursor/Codex, local LLMs, Fleet Batches, Proofs)
+> - **P2 — AI Agents & 68 MCP Tools** (Claude/Cursor/Codex, local LLMs, Fleet Batches, Proofs)
 > - **P3 — Pricing & Local-First Disruption** (free developer preview now, planned US\$9.99/mo, unlimited local profiles)
 > - **P4 — Operator Workflows & Tutorials** (Staged `cookies.txt`, WAF purge, Geo Identities, SOCKS5h locks)
 
@@ -23,13 +23,13 @@
 
 ---
 
-## Week 2 — AI Agents, 63 MCP Tools & Developer Growth
+## Week 2 — AI Agents, 68 MCP Tools & Developer Growth
 
 | Day | Pillar | Channel(s) | Format & Copy Ref | Visual Asset | CTA |
 | --- | --- | --- | --- | --- | --- |
 | **Day 8** | P2 | X, LinkedIn | MCP Launch Thread (`X Thread #4`) + AI Automation Post (`LI #3`) | `ig-mcp-automation-square-1x1.png` | Early Access |
 | **Day 9** | P2 | Reddit (`r/LocalLLaMA`) | Local LLM + Autonomous Anti-Detect Agent Post (`Community #3a`) | `hollow-model-hub-demo.mp4` | Discussion / Link |
-| **Day 10** | P2 | TikTok, Reels, Shorts | Video Script #3: "Give Claude Code 63 Real Browser Tools" | `hollow-agent-demo.mp4` | Bio link |
+| **Day 10** | P2 | TikTok, Reels, Shorts | Video Script #3: "Give Claude Code 68 Real Browser Tools" | `hollow-agent-demo.mp4` | Bio link |
 | **Day 11** | P4 | X, LinkedIn | Offline Cookie Staging & WAF Purge (`X Thread #6`) | `email/workspace-dark-preview.png` | Early Access |
 | **Day 12** | P2 | Reddit (`r/webscraping`) | Why AI Agents Need Separate, Persistent Browser Profiles (`Community #3b`) | `screenshots/profile-browser.webp` | `hollowbrowser.com` |
 | **Day 13** | P1 | Instagram, Threads | 5-Slide Interactive Carousel: "5 Signals That Make a Profile Inconsistent" | `instagram-carousel-templates.html` | Save & Share |
