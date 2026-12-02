@@ -13,6 +13,7 @@ import SwiftUI
 
 struct IdentitiesView: View {
     @Bindable var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
 
     private enum PendingDraftSwitch { case newDraft, select(GeoIdentity) }
     @State private var draft: IdentityDraft?
@@ -302,26 +303,32 @@ struct IdentitiesView: View {
                             .font(Typo.small)
                             .foregroundStyle(Palette.textDim)
                             .fixedSize(horizontal: false, vertical: true)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(GeoIdentityPreset.all) { preset in
-                                    let isMatch = draft.wrappedValue.timezone == preset.timezone
-                                    Button {
-                                        draft.wrappedValue.applyPreset(preset)
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            Text(preset.countryCode)
-                                                .font(Typo.monoSmall)
-                                                .foregroundStyle(isMatch ? Palette.accent : Palette.textFaint)
-                                            Text(preset.city)
-                                                .font(Typo.small)
-                                                .foregroundStyle(isMatch ? Palette.text : Palette.textDim)
-                                        }
+                        LazyVGrid(
+                            columns: Array(repeating: GridItem(.flexible(minimum: 112), spacing: 6), count: 5),
+                            alignment: .leading,
+                            spacing: 6
+                        ) {
+                            ForEach(GeoIdentityPreset.all) { preset in
+                                let isMatch = draft.wrappedValue.timezone == preset.timezone
+                                let activeInk = Palette.contrastingInk(on: Palette.accent, scheme: colorScheme)
+                                Button {
+                                    draft.wrappedValue.applyPreset(preset)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Text(preset.countryCode)
+                                            .font(Typo.monoMicro.weight(.bold))
+                                            .foregroundStyle(isMatch ? activeInk.opacity(0.84) : Palette.textFaint)
+                                        Text(preset.city)
+                                            .font(Typo.small.weight(isMatch ? .semibold : .medium))
+                                            .foregroundStyle(isMatch ? activeInk : Palette.textDim)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 0)
                                     }
-                                    .buttonStyle(SlabButtonStyle(tint: isMatch ? Palette.accent : Palette.textDim, filled: isMatch))
-                                    .help("\(preset.timezone) · \(preset.language) · (\(preset.latitude), \(preset.longitude))")
-                                    .accessibilityHint("Fills timezone, language, and location fields")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                 }
+                                .buttonStyle(SlabButtonStyle(tint: isMatch ? Palette.accent : Palette.textDim, filled: isMatch, compact: true))
+                                .help("\(preset.timezone) · \(preset.language) · (\(preset.latitude), \(preset.longitude))")
+                                .accessibilityHint("Fills timezone, language, and location fields")
                             }
                         }
                     }

@@ -12,9 +12,15 @@ let package = Package(
             targets: ["HollowApp"]
         )
     ],
+    dependencies: [
+        .package(path: "../../packages/HollowKit")
+    ],
     targets: [
         .executableTarget(
             name: "HollowApp",
+            dependencies: [
+                .product(name: "HollowKit", package: "HollowKit")
+            ],
             path: "Sources/HollowApp",
             swiftSettings: [
                 .swiftLanguageMode(.v6)

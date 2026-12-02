@@ -242,11 +242,19 @@ struct FingerprintView: View {
     var onLoadHistory: (() -> Void)? = nil
     var requireCoherenceReady: Bool = false
     var onToggleRequireCoherenceReady: ((Bool) -> Void)? = nil
+    var compact: Bool = false
+    var onToggleExpand: (() -> Void)? = nil
+    var embeddedInHealthSettings: Bool = false
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showAllChecks = false
-    @State private var showAllGates = false
+    @State private var showAllGates = true
     @State private var copiedShortReport = false
     @State private var expandedLayers: Set<String> = ["identity", "hardware", "entropy"]
+
+    private func ink(_ tint: Color) -> Color {
+        Palette.readableInk(for: tint, scheme: colorScheme)
+    }
 
     // Hide cached results while stopped or during a new probe. A completed
     // report is the most recent response, not a guarantee about future behavior.
@@ -263,6 +271,14 @@ struct FingerprintView: View {
     }
 
     var body: some View {
+        if compact {
+            compactBody
+        } else {
+            fullBody
+        }
+    }
+
+    private var fullBody: some View {
         VStack(alignment: .leading, spacing: 14) {
             if onAuditCoherence != nil || coherence != nil {
                 coherenceSection
@@ -299,6 +315,432 @@ struct FingerprintView: View {
         }
     }
 
+    /// Compact layout tailored for the Profile Settings drawer.
+    private var compactBody: some View {
+        let bandColor: Color = switch coherence?.band {
+        case .ready: Palette.live
+        case .caution: Palette.starting
+        case .veto: Palette.failed
+        case nil: Palette.accent
+        }
+
+        return VStack(alignment: .leading, spacing: 0) {
+            // 1. Score Hero & Autofix / Audit Controls (omitted when embedded under Health tab to avoid duplicating controls)
+            if !embeddedInHealthSettings {
+                VStack(alignment: .leading, spacing: 10) {
+                    WorkbenchSectionHeader("Coherence check", icon: "checkmark.shield") {
+                        if let onToggleExpand {
+                            Button(action: onToggleExpand) {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                    Text("Expand")
+                                        .font(Typo.monoMicro)
+                                }
+                                .foregroundStyle(ink(Palette.accent))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
+                                .background(Palette.accent.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Expand to full canvas")
+                        }
+                    }
+
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if let c = coherence {
+                            Text(String(format: "%.1f", c.score))
+                                .font(.system(size: 28, weight: .bold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(ink(bandColor))
+                            Text("/ 100")
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(Palette.textFaint)
+                            PillBadge(text: c.band.label, tint: bandColor)
+                            Spacer(minLength: 4)
+                        } else {
+                            Text("Not checked")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(Palette.text)
+                            Spacer(minLength: 4)
+                        }
+                    }
+
+                    Text(coherence?.disclaimer ?? "Checks proxy, TLS, device, and cookies.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 7) {
+                        if let c = coherence, c.autoFixableCount > 0, let onFixCoherence {
+                            Button(action: onFixCoherence) {
+                                Label(
+                                    isFixingCoherence ? "Fixing…" : "Auto-fix (\(c.autoFixableCount))",
+                                    systemImage: "wand.and.stars"
+                                )
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+                            .disabled(isFixingCoherence || isCheckingCoherence)
+                        }
+
+                        if let onAuditCoherence {
+                            Button(action: onAuditCoherence) {
+                                Label(
+                                    isCheckingCoherence ? "Checking…" : "Run check",
+                                    systemImage: "shield.lefthalf.filled"
+                                )
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: (coherence?.autoFixableCount ?? 0) == 0, compact: true))
+                            .disabled(isCheckingCoherence || isFixingCoherence)
+                        }
+                    }
+
+                    if let fix = lastCoherenceFix, !fix.appliedFixes.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "checkmark.seal.fill")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(ink(Palette.live))
+                                Text(String(format: "Auto-fix %.1f → %.1f / 100", fix.beforeScore, fix.afterScore))
+                                    .font(Typo.monoSmall.weight(.semibold))
+                                    .foregroundStyle(ink(Palette.live))
+                            }
+                            ForEach(fix.appliedFixes.prefix(3), id: \.self) { item in
+                                Text("• \(item)")
+                                    .font(Typo.monoMicro)
+                                    .foregroundStyle(Palette.textDim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Palette.live.opacity(0.09))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Palette.live.opacity(0.28), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                }
+                .padding(14)
+
+                HairlineDivider()
+            }
+
+            // 2. 4-Pillar Trust Matrix (Clean 2×2 Grid)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text("Layer scores")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.textDim)
+                    Spacer()
+                    if let c = coherence {
+                        Text("Gate ×\(String(format: "%.2f", c.gateProduct))")
+                            .font(Typo.monoMicro.weight(.semibold))
+                            .foregroundStyle(ink(bandColor))
+                    }
+                }
+
+                let pillarCols = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+                if let c = coherence {
+                    LazyVGrid(columns: pillarCols, spacing: 8) {
+                        compactPillarCell("IP & Network", score: c.pillars.ipNetwork)
+                        compactPillarCell("Transport", score: c.pillars.transportWire)
+                        compactPillarCell("Browser & GPU", score: c.pillars.browserHardware)
+                        compactPillarCell("Storage", score: c.pillars.storageMaturity)
+                    }
+                } else {
+                    LazyVGrid(columns: pillarCols, spacing: 8) {
+                        standbyPillarTile("IP & Network", detail: "Proxy · Geo", gates: "G1·G3·G6")
+                        standbyPillarTile("Transport", detail: "TLS · JA4", gates: "G2·G7")
+                        standbyPillarTile("Browser & GPU", detail: "WebGL · Fonts", gates: "G4·G8·G9")
+                        standbyPillarTile("Storage", detail: "Age · WAF", gates: "G5·G10")
+                    }
+                }
+
+                if !embeddedInHealthSettings, let onToggleRequireCoherenceReady {
+                    HStack(spacing: 8) {
+                        Image(systemName: requireCoherenceReady ? "lock.shield.fill" : "lock.open")
+                            .font(.system(size: 11))
+                            .foregroundStyle(requireCoherenceReady ? ink(Palette.live) : Palette.textFaint)
+                        Text("Block launch if health is low")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { requireCoherenceReady },
+                                set: { onToggleRequireCoherenceReady($0) }
+                            )
+                        )
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .labelsHidden()
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(14)
+
+            // 3. 10-Gate Pass/Fail Breakdown
+            if let c = coherence {
+                if !c.gates.isEmpty {
+                    HairlineDivider()
+                    VStack(alignment: .leading, spacing: 0) {
+                        let visibleGates = showAllGates ? c.gates : c.gates.filter { $0.status != .pass }
+                        let passCount = c.gates.filter { $0.status == .pass }.count
+
+                        HStack(spacing: 8) {
+                            Text("Gates")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Palette.textDim)
+                            Text("\(passCount)/\(c.gates.count) passing")
+                                .font(Typo.monoMicro.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(ink(passCount == c.gates.count ? Palette.live : Palette.starting))
+                            Spacer()
+                            Button(showAllGates ? "Issues only" : "Show all") {
+                                showAllGates.toggle()
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(ink(Palette.accent))
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.top, 12)
+                        .padding(.bottom, 8)
+
+                        ForEach(Array(visibleGates.enumerated()), id: \.element.id) { idx, gate in
+                            compactGateRow(gate)
+                            if idx < visibleGates.count - 1 {
+                                HairlineDivider()
+                                    .padding(.leading, 14)
+                            }
+                        }
+                    }
+                    .padding(.bottom, 6)
+                }
+
+                if !embeddedInHealthSettings, !c.storage.wafTokens.isEmpty, let onPurgeWafTokens {
+                    HairlineDivider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.shield.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(ink(Palette.starting))
+                            Text("\(c.storage.wafTokens.count) stale WAF token\(c.storage.wafTokens.count == 1 ? "" : "s")")
+                                .font(Typo.small.weight(.medium))
+                                .foregroundStyle(ink(Palette.starting))
+                            Spacer()
+                        }
+                        Button(action: onPurgeWafTokens) {
+                            Label(isPurgingWaf ? "Purging…" : "Purge stale tokens", systemImage: "sparkles")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.starting, compact: true))
+                        .disabled(isPurgingWaf)
+                    }
+                    .padding(14)
+                }
+
+                if !embeddedInHealthSettings && !c.shortReport.isEmpty {
+                    HairlineDivider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Audit summary")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Palette.textDim)
+                            Spacer()
+                            Button(copiedShortReport ? "Copied" : "Copy") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(c.shortReport, forType: .string)
+                                copiedShortReport = true
+                                Task {
+                                    try? await Task.sleep(for: .seconds(1.5))
+                                    copiedShortReport = false
+                                }
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(ink(Palette.accent))
+                            .buttonStyle(.plain)
+                        }
+                        Text(c.shortReport)
+                            .font(Typo.monoMicro)
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    .padding(14)
+                }
+            }
+
+            // 4. Live Browser Fingerprint Probe
+            HairlineDivider()
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    Text("Live browser probe")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.textDim)
+                    Spacer()
+                    Text(stateLabel)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(isRunning ? ink(Palette.live) : Palette.textFaint)
+                }
+
+                HStack(spacing: 8) {
+                    Button(action: onCheck) {
+                        Label(
+                            isChecking ? "Probing…" : (displayReport == nil ? "Probe live browser" : "Re-probe"),
+                            systemImage: "checkmark.shield"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: isRunning ? Palette.accent : Palette.textDim, filled: false, compact: true))
+                    .disabled(isChecking || !isRunning)
+
+                    if let onOpenBrowserSettings {
+                        Button("Device", action: onOpenBrowserSettings)
+                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                    }
+                }
+
+                if let snap = displayReport?.snapshot {
+                    VStack(alignment: .leading, spacing: 5) {
+                        compactKVRow("Platform", snap.platform ?? "—")
+                        compactKVRow("Compute", "\(snap.hardwareConcurrency.map { "\($0) cores" } ?? "—") · \(snap.deviceMemory.map { "\($0.formatted()) GB" } ?? "—")")
+                        compactKVRow("Screen", (snap.screenWidth != nil && snap.screenHeight != nil) ? "\(snap.screenWidth!)×\(snap.screenHeight!)" : "—")
+                        compactKVRow("WebGL", snap.webglRenderer ?? snap.webglVendor ?? "—")
+                        if let langs = snap.languages, !langs.isEmpty {
+                            compactKVRow("Locale", langs.joined(separator: ", "))
+                        }
+                    }
+                    .padding(9)
+                    .background(Palette.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Palette.stroke, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+            }
+            .padding(14)
+        }
+        .task(id: profileId) {
+            onLoadHistory?()
+        }
+        .onChange(of: profileId) { _, _ in
+            showAllChecks = false
+        }
+    }
+
+    private func compactPillarCell(_ title: String, score: Double) -> some View {
+        let clamped = max(0, min(100, score))
+        let tint: Color = clamped >= 75 ? Palette.live : (clamped >= 50 ? Palette.starting : Palette.failed)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text(String(format: "%.0f", score))
+                    .font(Typo.monoSmall.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(ink(tint))
+            }
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(Palette.inset)
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(tint)
+                        .frame(width: max(3, g.size.width * CGFloat(clamped / 100.0)))
+                }
+            }
+            .frame(height: 4)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
+        .background(Palette.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Palette.stroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    private func compactGateRow(_ gate: CoherenceGate) -> some View {
+        let gc: Color = switch gate.status {
+        case .pass: Palette.live
+        case .caution: Palette.starting
+        case .veto: Palette.failed
+        }
+        let statusTag: String = switch gate.status {
+        case .pass: "Pass"
+        case .caution: "Warn"
+        case .veto: "Fix"
+        }
+        return HStack(alignment: .top, spacing: 8) {
+            Text(gate.id)
+                .font(Typo.monoMicro.weight(.bold))
+                .foregroundStyle(ink(gc))
+                .frame(width: 24, alignment: .leading)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 6) {
+                    Text(gate.name)
+                        .font(Typo.small.weight(.semibold))
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("\(statusTag) · \(String(format: "%.2f×", gate.multiplier))")
+                        .font(Typo.monoMicro.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(ink(gc))
+                }
+                Text(gate.summary)
+                    .font(Typo.monoMicro)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let remedy = gate.remedy, gate.status != .pass {
+                    Text("→ \(remedy)")
+                        .font(Typo.monoMicro.weight(.medium))
+                        .foregroundStyle(ink(gc))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .overlay(alignment: .leading) {
+            if gate.status != .pass {
+                Rectangle().fill(gc).frame(width: 2)
+            }
+        }
+    }
+
+    private func compactKVRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(Typo.monoMicro)
+                .foregroundStyle(Palette.textFaint)
+                .frame(width: 68, alignment: .leading)
+            Text(value)
+                .font(Typo.monoMicro)
+                .foregroundStyle(Palette.text)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Spacer(minLength: 0)
+        }
+    }
+
     private var coherenceSection: some View {
         let bandColor: Color = switch coherence?.band {
         case .ready: Palette.live
@@ -317,25 +759,29 @@ struct FingerprintView: View {
                     HStack(alignment: .center, spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 8) {
-                                Text(coherence.map { String(format: "%.1f", $0.score) } ?? "—")
-                                    .font(.system(size: 26, weight: .bold, design: .rounded))
-                                    .foregroundStyle(bandColor)
-                                if let band = coherence?.band {
-                                    Text(band.label.uppercased())
+                                if let c = coherence {
+                                    Text(String(format: "%.1f", c.score))
+                                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                                        .foregroundStyle(ink(bandColor))
+                                    Text(c.band.label.uppercased())
                                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
                                         .background(bandColor.opacity(0.16), in: Capsule())
-                                        .foregroundStyle(bandColor)
-                                }
-                                if let crowd = coherence?.crowdSimilarityPct {
+                                        .foregroundStyle(ink(bandColor))
+                                    let crowd = c.crowdSimilarityPct
                                     let crowdTint = crowd >= 50 ? Palette.accent : Palette.starting
                                     Text(String(format: "CROWD BLEND %.0f%%", crowd))
                                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
                                         .background(crowdTint.opacity(0.14), in: Capsule())
-                                        .foregroundStyle(crowdTint)
+                                        .foregroundStyle(ink(crowdTint))
+                                } else {
+                                    Text("STANDBY · 10 GATES")
+                                        .font(.system(size: 17, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(ink(Palette.accent))
+                                    PillBadge(text: "4 PILLARS · G1–G10", tint: Palette.accent)
                                 }
                             }
                             Text(
@@ -380,7 +826,7 @@ struct FingerprintView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 8) {
                                 Image(systemName: "checkmark.seal.fill")
-                                    .foregroundStyle(Palette.live)
+                                    .foregroundStyle(ink(Palette.live))
                                 Text(
                                     String(
                                         format: "Autofix applied %d adjustment(s) · %.1f → %.1f / 100",
@@ -390,7 +836,7 @@ struct FingerprintView: View {
                                     )
                                 )
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Palette.live)
+                                .foregroundStyle(ink(Palette.live))
                                 Spacer()
                             }
                             ForEach(fix.appliedFixes, id: \.self) { item in
@@ -410,7 +856,7 @@ struct FingerprintView: View {
                     if let onToggleRequireCoherenceReady {
                         HStack(spacing: 10) {
                             Image(systemName: requireCoherenceReady ? "lock.shield.fill" : "lock.open")
-                                .foregroundStyle(requireCoherenceReady ? Palette.live : Palette.textDim)
+                                .foregroundStyle(requireCoherenceReady ? ink(Palette.live) : Palette.textDim)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("Pre-launch Coherence Gate (require Ready ≥ 75.0)")
                                     .font(.system(size: 12, weight: .semibold))
@@ -444,7 +890,7 @@ struct FingerprintView: View {
                             shortAuditReportBox(c)
                         }
 
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 8) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), alignment: .leading, spacing: 8) {
                             pillarTile("L1 · IP & Network", score: c.pillars.ipNetwork)
                             pillarTile("L2 · Transport", score: c.pillars.transportWire)
                             pillarTile("L3 · Browser & GPU", score: c.pillars.browserHardware)
@@ -465,7 +911,7 @@ struct FingerprintView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .font(Typo.small.weight(.medium))
-                                .foregroundStyle(Palette.accent)
+                                .foregroundStyle(ink(Palette.accent))
                             }
                             ForEach(visibleGates) { gate in
                                 let gc: Color = switch gate.status {
@@ -477,7 +923,7 @@ struct FingerprintView: View {
                                     Text(gate.id)
                                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                                         .frame(width: 26, alignment: .leading)
-                                        .foregroundStyle(gc)
+                                        .foregroundStyle(ink(gc))
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 6) {
                                             Text(gate.name)
@@ -485,7 +931,7 @@ struct FingerprintView: View {
                                                 .foregroundStyle(Palette.text)
                                             Text(String(format: "%.2f×", gate.multiplier))
                                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                                .foregroundStyle(gc)
+                                                .foregroundStyle(ink(gc))
                                         }
                                         Text(gate.summary)
                                             .font(Typo.small)
@@ -493,7 +939,7 @@ struct FingerprintView: View {
                                         if let remedy = gate.remedy {
                                             Text("Fix: \(remedy)")
                                                 .font(Typo.small)
-                                                .foregroundStyle(gc)
+                                                .foregroundStyle(ink(gc))
                                         }
                                     }
                                     Spacer(minLength: 4)
@@ -506,7 +952,7 @@ struct FingerprintView: View {
                             HStack {
                                 Text("\(c.storage.wafTokens.count) WAF clearance token(s) detected on profile")
                                     .font(Typo.small)
-                                    .foregroundStyle(Palette.starting)
+                                    .foregroundStyle(ink(Palette.starting))
                                 Spacer()
                                 Button {
                                     onPurgeWafTokens()
@@ -520,6 +966,13 @@ struct FingerprintView: View {
                                 .disabled(isPurgingWaf)
                             }
                             .padding(.top, 4)
+                        }
+                    } else {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), alignment: .leading, spacing: 8) {
+                            standbyPillarTile("L1 · IP & Network", detail: "Proxy · ASN · Geo", gates: "G1·G3·G6")
+                            standbyPillarTile("L2 · Transport", detail: "TLS/JA4 · HTTP/2", gates: "G2·G7")
+                            standbyPillarTile("L3 · Browser & GPU", detail: "UA-CH · WebGL · Fonts", gates: "G4·G8·G9")
+                            standbyPillarTile("L4 · Storage", detail: "Cookie Age · WAF Jar", gates: "G5·G10")
                         }
                     }
 
@@ -537,7 +990,7 @@ struct FingerprintView: View {
                                 HStack(spacing: 8) {
                                     Text(String(format: "%.1f", row.score))
                                         .font(Typo.monoSmall.weight(.bold))
-                                        .foregroundStyle(rowTint)
+                                        .foregroundStyle(ink(rowTint))
                                         .frame(width: 40, alignment: .leading)
                                     Text(row.mode.uppercased())
                                         .font(.system(size: 9, weight: .bold, design: .monospaced))
@@ -588,7 +1041,7 @@ struct FingerprintView: View {
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: layer.icon)
-                                .foregroundStyle(statusTint)
+                                .foregroundStyle(ink(statusTint))
                                 .frame(width: 16)
                             Text(layer.title)
                                 .font(.system(size: 12, weight: .semibold))
@@ -599,7 +1052,7 @@ struct FingerprintView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(statusTint.opacity(0.15), in: Capsule())
-                                .foregroundStyle(statusTint)
+                                .foregroundStyle(ink(statusTint))
                             Image(systemName: isOpen ? "chevron.up" : "chevron.down")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(Palette.textDim)
@@ -662,7 +1115,7 @@ struct FingerprintView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(statusTint.opacity(0.16), in: Capsule())
-                    .foregroundStyle(statusTint)
+                    .foregroundStyle(ink(statusTint))
                 Spacer()
                 if autoFixableCount > 0, let onFixCoherence {
                     Button {
@@ -672,7 +1125,7 @@ struct FingerprintView: View {
                             .font(Typo.small.weight(.semibold))
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(Palette.live)
+                    .foregroundStyle(ink(Palette.live))
                     .disabled(isFixingCoherence || isCheckingCoherence)
                 }
             }
@@ -693,7 +1146,7 @@ struct FingerprintView: View {
                         : "UA mismatch: HTTP=\(am.httpUserAgent ?? "—") · JS=\(am.jsUserAgent ?? "—")"
                 )
                 .font(Typo.monoSmall)
-                .foregroundStyle(uaAligned ? Palette.textDim : Palette.failed)
+                .foregroundStyle(uaAligned ? Palette.textDim : ink(Palette.failed))
                 .lineLimit(2)
 
                 HStack(spacing: 12) {
@@ -723,7 +1176,7 @@ struct FingerprintView: View {
                 ForEach(am.anomalies, id: \.self) { note in
                     Text("• \(note)")
                         .font(Typo.small)
-                        .foregroundStyle(Palette.starting)
+                        .foregroundStyle(ink(Palette.starting))
                 }
             } else if let err = am.error, !err.isEmpty {
                 Text(err)
@@ -762,7 +1215,7 @@ struct FingerprintView: View {
                         .font(Typo.small)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Palette.accent)
+                .foregroundStyle(ink(Palette.accent))
             }
 
             if !c.shortReport.isEmpty {
@@ -787,7 +1240,7 @@ struct FingerprintView: View {
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
                                 .background(sc.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
-                                .foregroundStyle(sc)
+                                .foregroundStyle(ink(sc))
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(finding.title)
@@ -799,7 +1252,7 @@ struct FingerprintView: View {
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
                                             .background(Palette.live.opacity(0.16), in: Capsule())
-                                            .foregroundStyle(Palette.live)
+                                            .foregroundStyle(ink(Palette.live))
                                     }
                                 }
                                 Text(finding.detail)
@@ -834,6 +1287,34 @@ struct FingerprintView: View {
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Palette.void.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func standbyPillarTile(_ title: String, detail: String, gates: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Palette.text)
+                .lineLimit(1)
+            HStack(spacing: 5) {
+                Text(gates)
+                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(ink(Palette.accent))
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 1)
+                    .background(Palette.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                Text(detail)
+                    .font(Typo.monoMicro)
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(1)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Palette.stroke, lineWidth: 1)
+        )
     }
 
     private func snapshotCard(_ snapshot: FingerprintSnapshot) -> some View {
@@ -980,7 +1461,7 @@ struct FingerprintView: View {
                 if !report.verified {
                     Label("Probe incomplete", systemImage: "exclamationmark.triangle")
                         .font(Typo.body.weight(.medium))
-                        .foregroundStyle(Palette.starting)
+                        .foregroundStyle(ink(Palette.starting))
                     Text("The browser was not verified; any results below may be incomplete. Run the check again.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
@@ -1016,7 +1497,11 @@ struct FingerprintView: View {
 
     private var checklist: some View {
         let total = FingerprintCheckCatalog.all.count
-        return DisclosureGroup(isExpanded: $showAllChecks) {
+        return CalmDisclosure(
+            title: "Check catalog",
+            detail: "\(total) checks · \(showAllChecks ? "Hide" : "Show")",
+            isExpanded: $showAllChecks
+        ) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("The catalog describes checks; absence of a finding is not a guarantee of coverage.")
                     .font(Typo.small)
@@ -1037,15 +1522,6 @@ struct FingerprintView: View {
                 }
             }
             .padding(.top, 10)
-        } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Check catalog")
-                    .font(Typo.body.weight(.medium))
-                    .foregroundStyle(Palette.text)
-                Text("\(total) locally listed checks · \(showAllChecks ? "Hide details" : "Show details")")
-                    .font(Typo.small)
-                    .foregroundStyle(Palette.textDim)
-            }
         }
     }
 
@@ -1068,7 +1544,7 @@ struct FingerprintView: View {
                     }
                     Text(status.label)
                         .font(Typo.small.weight(.medium))
-                        .foregroundStyle(status.color)
+                        .foregroundStyle(ink(status.color))
                     Text(info.detail)
                         .font(Typo.small)
                         .foregroundStyle(Palette.textFaint)
@@ -1214,10 +1690,10 @@ struct FingerprintView: View {
                     .foregroundStyle(Palette.textDim)
             case .failed:
                 Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(Palette.failed)
+                    .foregroundStyle(ink(Palette.failed))
             case .warning:
                 Image(systemName: "exclamationmark.triangle")
-                    .foregroundStyle(Palette.starting)
+                    .foregroundStyle(ink(Palette.starting))
             case .info:
                 Image(systemName: "info.circle")
                     .foregroundStyle(Palette.textDim)
@@ -1245,13 +1721,14 @@ struct FingerprintView: View {
     }
 
     private func badge(_ severity: Severity) -> some View {
-        Text(severity.label.uppercased())
+        let baseTint = tint(for: severity)
+        return Text(severity.label.uppercased())
             .font(Typo.monoSmall)
             .tracking(0.6)
-            .foregroundStyle(tint(for: severity))
+            .foregroundStyle(ink(baseTint))
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
-            .background(tint(for: severity).opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+            .background(baseTint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
     }
 
     private func tint(for severity: Severity) -> Color {

@@ -2,15 +2,14 @@
 //  ProfileDetailView.swift
 //  Hollow
 //
-//  The settings form, plus Launch and Stop.
-//
-//  The form edits a local draft and only writes on Save. Two reasons: the
-//  server applies a spec as a whole replacement rather than a merge, so a
-//  half-finished edit would otherwise be flushed field by field; and a text
-//  field mid-sentence should not be able to rename a profile out from under
-//  the sidebar.
+//  Hollow Calm active profile workspace + progressive-disclosure Slide-Over Settings Drawer:
+//  - Main spacious centered workspace (`ProfileAgentPane`) — zero bottom telemetry bar!
+//  - Slide-Over `Profile Settings` drawer (380pt, CLOSED by default, toggled via Settings or ⌘I):
+//    Clean 4-tab switcher (`Route` · `Device` · `Health` · `Agent`) with direct 1-click controls
+//    upfront and rare low-level details tucked inside crisp expandable disclosures.
 //
 
+import AppKit
 import SwiftUI
 
 enum ProfileDetailTab: String, Hashable, CaseIterable {
@@ -37,22 +36,78 @@ enum ProfileDetailTab: String, Hashable, CaseIterable {
     }
 }
 
+private enum SettingsDrawerTab: String, CaseIterable, Identifiable {
+    case route = "Route"
+    case device = "Device"
+    case health = "Health"
+    case agent = "Agent"
+
+    var id: String { rawValue }
+
+    var primaryLens: InspectorLens {
+        switch self {
+        case .route: .route
+        case .device: .hardware
+        case .health: .coherence
+        case .agent: .agentMemory
+        }
+    }
+
+    init(lens: InspectorLens) {
+        switch lens {
+        case .route: self = .route
+        case .hardware: self = .device
+        case .coherence, .cookies: self = .health
+        case .agentMemory: self = .agent
+        }
+    }
+}
+
 struct ProfileDetailView: View {
     @Bindable var model: AppModel
     let profileId: String
     private let initialTab: ProfileDetailTab
+    private let followModelInspector: Bool
 
     @State private var draft: ProfileDraft?
+    @State private var missionOptions = AgentMissionOptions()
     @State private var showingDeleteConfirm = false
     @State private var showingDiscardConfirm = false
-    @State private var showIdentifiers = false
-    @State private var tab: ProfileDetailTab
+    @State private var showMoreRouteOptions = false
+    @State private var showAdvancedDevice = false
+    @State private var showTechnicalHealth = false
+    @State private var showLiveCookies = false
+    @State private var showAdvancedAgent = false
+    @State private var showQuickConnectModelSheet = false
+    @State private var copiedUA = false
+    @State private var selectedPlaybookForParams: PlaybookSummaryView? = nil
+    @State private var playbookParamValues: [String: String] = [:]
 
-    init(model: AppModel, profileId: String, initialTab: ProfileDetailTab = .overview) {
+    // Standalone drawer state used when ProfileDetailView is instantiated directly
+    // outside ContentView (e.g. unit/UI snapshot tests with an explicit `initialTab`).
+    @State private var standaloneInspectorOpen: Bool
+    @State private var standaloneLens: InspectorLens
+
+    @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(
+        model: AppModel,
+        profileId: String,
+        initialTab: ProfileDetailTab = .agent,
+        followModelInspector: Bool = false,
+        initialShowAdvancedDevice: Bool = false
+    ) {
         self.model = model
         self.profileId = profileId
         self.initialTab = initialTab
-        _tab = State(initialValue: initialTab)
+        self.followModelInspector = followModelInspector
+        let initialLens = InspectorLens(tab: initialTab)
+        _standaloneLens = State(initialValue: initialLens)
+        _standaloneInspectorOpen = State(initialValue: initialTab != .agent)
+        _showAdvancedDevice = State(initialValue: initialShowAdvancedDevice)
+        _showTechnicalHealth = State(initialValue: initialTab == .fingerprint)
+        _showLiveCookies = State(initialValue: initialTab == .cookies)
         if let existing = model.profiles.first(where: { $0.id == profileId }) {
             _draft = State(initialValue: ProfileDraft(profile: existing))
         } else {
@@ -68,15 +123,58 @@ struct ProfileDetailView: View {
         return draft != ProfileDraft(profile: profile)
     }
 
+    private var isInspectorOpen: Bool {
+        followModelInspector ? model.inspectorOpen : standaloneInspectorOpen
+    }
+
+    private var activeLens: InspectorLens {
+        followModelInspector ? model.activeInspectorLens : standaloneLens
+    }
+
+    private var activeDrawerTab: SettingsDrawerTab {
+        SettingsDrawerTab(lens: activeLens)
+    }
+
+    private func setInspectorOpen(_ open: Bool) {
+        if followModelInspector {
+            model.inspectorOpen = open
+            if !open { model.inspectorExpandedCanvas = false }
+        } else {
+            standaloneInspectorOpen = open
+        }
+    }
+
+    private func selectLens(_ lens: InspectorLens, openDrawer: Bool = true) {
+        if followModelInspector {
+            model.activeInspectorLens = lens
+            if openDrawer { model.inspectorOpen = true }
+            model.inspectorExpandedCanvas = false
+        } else {
+            standaloneLens = lens
+            if openDrawer { standaloneInspectorOpen = true }
+        }
+        if lens == .cookies {
+            showLiveCookies = true
+            if CookiesBackend.ready {
+                Task { await model.loadCookies(profileId: profileId, silent: true) }
+            }
+        } else if lens == .agentMemory {
+            Task { await model.loadAgentMemoryBank(profileId: profileId) }
+        }
+    }
+
     var body: some View {
         Group {
             if let draft, let profile, draft.id == profile.id {
-                content(draft: Binding(get: { self.draft ?? draft }, set: { self.draft = $0 }), profile: profile)
+                workspaceBody(
+                    draft: Binding(get: { self.draft ?? draft }, set: { self.draft = $0 }),
+                    profile: profile
+                )
             } else if profile != nil {
                 VStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text("Loading profile settings…")
-                        .font(Typo.small)
+                    Text("Loading profile…")
+                        .font(.system(size: 13))
                         .foregroundStyle(Palette.textDim)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -86,11 +184,14 @@ struct ProfileDetailView: View {
         }
         .task(id: profileId) {
             reload()
-            if model.pendingOpenProfileAgent == profileId {
-                tab = .agent
+            if let pending = model.pendingProfileDetailTab, pending.profileId == profileId {
+                applyRequestedTab(pending.tab)
+                model.pendingProfileDetailTab = nil
+            } else if model.pendingOpenProfileAgent == profileId {
                 model.pendingOpenProfileAgent = nil
-            } else {
-                tab = initialTab
+            }
+            if activeLens == .cookies {
+                showLiveCookies = true
             }
             await model.syncRunningFromServer()
             if isRunning && CookiesBackend.ready && model.cookies[profileId] == nil {
@@ -102,15 +203,13 @@ struct ProfileDetailView: View {
                 await model.loadCookies(profileId: profileId, silent: true)
             }
         }
-        .onChange(of: tab) { _, newTab in
-            if newTab == .cookies && CookiesBackend.ready {
-                Task { await model.loadCookies(profileId: profileId, silent: true) }
-            }
-        }
-        // A refresh that changed this profile must be reflected, but not while
-        // the user is mid-edit — that would wipe what they were typing.
         .onChange(of: model.profiles) { _, _ in
             if !isDirty { reload() }
+        }
+        .onChange(of: model.activeInspectorLens) { _, lens in
+            if lens == .cookies {
+                showLiveCookies = true
+            }
         }
         .onChange(of: isDirty) { _, dirty in
             model.noteProfileDraftDirty(
@@ -132,8 +231,27 @@ struct ProfileDetailView: View {
         }
         .onChange(of: model.pendingOpenProfileAgent) { _, pendingId in
             guard pendingId == profileId else { return }
-            tab = .agent
             model.pendingOpenProfileAgent = nil
+        }
+        .onChange(of: model.pendingProfileDetailTab?.tab) { _, _ in
+            guard let pending = model.pendingProfileDetailTab, pending.profileId == profileId else { return }
+            applyRequestedTab(pending.tab)
+            model.pendingProfileDetailTab = nil
+        }
+        .sheet(isPresented: $showQuickConnectModelSheet) {
+            QuickConnectModelSheet(model: model) {
+                showQuickConnectModelSheet = false
+            }
+        }
+    }
+
+    private func applyRequestedTab(_ tab: ProfileDetailTab) {
+        if tab == .agent {
+            setInspectorOpen(false)
+        } else {
+            if tab == .fingerprint { showTechnicalHealth = true }
+            if tab == .cookies { showLiveCookies = true }
+            selectLens(InspectorLens(tab: tab), openDrawer: true)
         }
     }
 
@@ -141,8 +259,8 @@ struct ProfileDetailView: View {
         EmptyState(
             icon: "person.slash",
             title: "Profile not found",
-            message: "It may have been deleted. Pick another profile from the sidebar, or create a new one.",
-            primaryTitle: model.serverState.isRunning ? "Create profile" : nil,
+            message: "Pick another profile in the sidebar or create a new one.",
+            primaryTitle: model.serverState.isRunning ? "New Profile" : nil,
             primaryAction: model.serverState.isRunning ? { model.requestCreateProfile() } : nil
         )
     }
@@ -153,251 +271,52 @@ struct ProfileDetailView: View {
         }
     }
 
-    // MARK: - Layout
+    // MARK: - Calm Main Canvas + Optional Slide-Over Settings Drawer
 
-    private func subnavItems(draft: ProfileDraft) -> [SubnavTabItem<ProfileDetailTab>] {
-        let cookieCount = model.cookies[profileId]?.count
-        let fpReport = model.fingerprints[profileId]
-        let hasLiveAgent = model.agentTasks.contains { $0.profileId == profileId && $0.isLive }
-        return ProfileDetailTab.allCases.map { item in
-            switch item {
-            case .overview:
-                return SubnavTabItem(tab: item, title: item.title, icon: item.icon)
-            case .agent:
-                return SubnavTabItem(
-                    tab: item,
-                    title: item.title,
-                    icon: item.icon,
-                    badge: hasLiveAgent ? "LIVE" : nil,
-                    badgeTint: Palette.live
-                )
-            case .browser:
-                return SubnavTabItem(
-                    tab: item,
-                    title: item.title,
-                    icon: item.icon,
-                    badge: draft.settings.hasHardwareFootprint ? "CUSTOM" : nil,
-                    badgeTint: Palette.accent
-                )
-            case .cookies:
-                return SubnavTabItem(
-                    tab: item,
-                    title: item.title,
-                    icon: item.icon,
-                    badge: cookieCount.flatMap { $0 > 0 ? "\($0)" : nil },
-                    badgeTint: Palette.textDim
-                )
-            case .fingerprint:
-                let fpBadge: String?
-                let fpTint: Color
-                if let fpReport, fpReport.verified {
-                    if fpReport.isCoherent {
-                        fpBadge = "OK"
-                        fpTint = Palette.live
-                    } else {
-                        fpBadge = "!\(fpReport.findings.count)"
-                        fpTint = fpReport.fatalCount > 0 ? Palette.failed : Palette.starting
+    private func workspaceBody(draft: Binding<ProfileDraft>, profile: Profile) -> some View {
+        HStack(spacing: 0) {
+            ProfileAgentPane(
+                model: model,
+                profileId: profileId,
+                options: missionOptions,
+                isSettingsOpen: isInspectorOpen,
+                onToggleSettings: {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        setInspectorOpen(!isInspectorOpen)
                     }
-                } else {
-                    fpBadge = nil
-                    fpTint = Palette.textDim
-                }
-                return SubnavTabItem(
-                    tab: item,
-                    title: item.title,
-                    icon: item.icon,
-                    badge: fpBadge,
-                    badgeTint: fpTint
-                )
-            }
-        }
-    }
-
-    private func tabAccessibilityLabel(_ item: SubnavTabItem<ProfileDetailTab>) -> String {
-        switch item.tab {
-        case .overview:
-            return item.title
-        case .agent:
-            return item.badge == nil ? item.title : "Agent, live task"
-        case .browser:
-            return item.badge == nil ? item.title : "Browser, custom footprint"
-        case .cookies:
-            guard let count = item.badge else { return item.title }
-            return "Cookies, \(count)"
-        case .fingerprint:
-            guard let report = model.fingerprints[profileId], report.verified else { return item.title }
-            return report.isCoherent ? "Fingerprint, verified and coherent" : "Fingerprint, \(report.findings.count) findings"
-        }
-    }
-
-    private func profileTabs(draft: ProfileDraft) -> some View {
-        HStack(spacing: 10) {
-            DropdownTabSelector(
-                items: subnavItems(draft: draft),
-                selection: $tab,
-                accessibilityLabel: tabAccessibilityLabel
-            )
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Palette.panel)
-        .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
-    }
-
-    private func content(draft: Binding<ProfileDraft>, profile: Profile) -> some View {
-        let proxyName: String? = draft.wrappedValue.proxyId.flatMap { pid in
-            model.proxies.first(where: { $0.id == pid })?.name
-        }
-        return VStack(spacing: 0) {
-            ProfileHeader(
-                profile: profile,
-                draft: draft.wrappedValue,
-                proxyName: proxyName,
-                proxyId: draft.wrappedValue.proxyId,
-                isRunning: isRunning,
-                debugPort: model.running[profileId],
-                isBusy: isBusy,
-                isDirty: isDirty,
-                serverUp: model.serverState.isRunning,
-                onLaunch: { themed in
+                },
+                onOpenInspectorLens: { lens in
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        selectLens(lens, openDrawer: true)
+                    }
+                },
+                onLaunchProfile: {
+                    let currentDraft = draft.wrappedValue
+                    let dirty = isDirty
                     Task {
-                        if isDirty {
-                            guard await model.save(profileId: profileId, spec: draft.wrappedValue.spec) else { return }
-                        }
-                        await model.launch(profileId: profileId, themed: themed)
-                    }
-                },
-                onStop: { Task { await model.stop(profileId: profileId) } },
-                onSave: { Task { await model.save(profileId: profileId, spec: draft.wrappedValue.spec) } },
-                onRevert: { showingDiscardConfirm = true },
-                onVerify: {
-                    tab = .fingerprint
-                    Task { await model.inspectFingerprint(profileId: profileId) }
-                },
-                onDuplicate: { Task { await model.duplicateProfile(id: profileId) } },
-                onDelete: { showingDeleteConfirm = true }
-            )
-
-            profileTabs(draft: draft.wrappedValue)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    switch tab {
-                    case .overview:
-                        footprintSummaryCard(draft: draft)
-                        TwoColumnRow {
-                            identityCard(draft: draft, profile: profile)
-                        } trailing: {
-                            attachmentsAndNetworkCard(draft: draft)
-                        }
-                        TwoColumnRow {
-                            advancedCard(profile: profile)
-                        } trailing: {
-                            identifiersCard(profile: profile)
-                        }
-                    case .agent:
-                        ProfileAgentPane(model: model, profileId: profileId)
-                            .id(profileId)
-                    case .browser:
-                        hardwareFootprintCard(draft: draft)
-                        TwoColumnRow {
-                            userAgentCard(draft: draft)
-                        } trailing: {
-                            windowCard(draft: draft)
-                        }
-                        TwoColumnRow {
-                            browserCard(draft: draft)
-                        } trailing: {
-                            extensionsCard(draft: draft)
-                        }
-                    case .cookies:
-                        // Closures remain gated on CookiesBackend.ready so a
-                        // temporary flip to false cannot fire network calls.
-                        CookiesView(
-                            profileId: profileId,
-                            isRunning: isRunning,
-                            isLoading: CookiesBackend.ready && model.loadingCookies.contains(profileId),
-                            isImporting: CookiesBackend.ready && model.importingCookies.contains(profileId),
-                            cookies: CookiesBackend.ready ? (model.cookies[profileId] ?? []) : [],
-                            importResult: CookiesBackend.ready ? model.lastImportResult[profileId] : nil,
-                            onLoad: {
-                                guard CookiesBackend.ready else { return }
-                                Task { await model.loadCookies(profileId: profileId) }
-                            },
-                            onImport: { data in
-                                guard CookiesBackend.ready else { return }
-                                Task { await model.importCookies(profileId: profileId, fileData: data) }
-                            },
-                            onDelete: { name, domain in
-                                guard CookiesBackend.ready else { return }
-                                Task { await model.deleteCookie(profileId: profileId, name: name, domain: domain) }
-                            },
-                            onClear: {
-                                guard CookiesBackend.ready else { return }
-                                Task { await model.clearCookies(profileId: profileId) }
-                            },
-                            onExport: { format in
-                                guard CookiesBackend.ready else { return nil }
-                                return await model.exportCookies(profileId: profileId, format: format)
-                            },
-                            onLaunchAndLoad: {
-                                Task {
-                                    let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
-                                    await model.launch(profileId: profileId, themed: themed)
-                                    if model.running[profileId] != nil {
-                                        await model.loadCookies(profileId: profileId)
-                                    }
-                                }
-                            },
-                            inspection: CookiesBackend.ready ? model.cookieInspections[profileId] : nil,
-                            isGrading: CookiesBackend.ready && model.gradingCookies.contains(profileId),
-                            onInspect: { data in
-                                guard CookiesBackend.ready else { return }
-                                Task { await model.inspectCookieJar(profileId: profileId, fileData: data) }
+                        if dirty {
+                            guard currentDraft.isValid, await model.save(profileId: profileId, spec: currentDraft.spec) else {
+                                return
                             }
-                        )
-                        .id(profileId)
-                    case .fingerprint:
-                        FingerprintView(
-                            profileId: profileId,
-                            isRunning: isRunning,
-                            isChecking: model.checkingFingerprint.contains(profileId),
-                            report: model.fingerprints[profileId],
-                            onCheck: { Task { await model.inspectFingerprint(profileId: profileId) } },
-                            onOpenBrowserSettings: { tab = .browser },
-                            coherence: model.coherenceReports[profileId],
-                            isCheckingCoherence: model.checkingCoherence.contains(profileId),
-                            isFixingCoherence: model.fixingCoherence.contains(profileId),
-                            lastCoherenceFix: model.lastCoherenceFixes[profileId],
-                            isPurgingWaf: model.purgingWafTokens.contains(profileId),
-                            history: model.coherenceHistory[profileId] ?? [],
-                            onAuditCoherence: { Task { await model.auditCoherence(profileId: profileId) } },
-                            onFixCoherence: {
-                                Task {
-                                    if let fixed = await model.fixCoherence(profileId: profileId) {
-                                        draft.wrappedValue = ProfileDraft(profile: fixed.profile)
-                                    }
-                                }
-                            },
-                            onPurgeWafTokens: { Task { await model.purgeWafTokens(profileId: profileId) } },
-                            onLoadHistory: { Task { await model.loadCoherenceHistory(profileId: profileId) } },
-                            requireCoherenceReady: draft.wrappedValue.settings.requireCoherenceReady,
-                            onToggleRequireCoherenceReady: { enabled in
-                                draft.wrappedValue.settings.requireCoherenceReady = enabled
-                                let spec = draft.wrappedValue.spec
-                                Task { _ = await model.save(profileId: profileId, spec: spec) }
-                            }
-                        )
+                        }
+                        await model.launch(profileId: profileId, themed: defaultLaunchThemed)
+                        await model.refreshProfileAgentMirror(profileId: profileId)
                     }
                 }
-                .padding(18)
-            }
+            )
+            .id(profileId)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if isInspectorOpen {
+                HairlineDivider(axis: .vertical)
+                profileSettingsDrawer(draft: draft, profile: profile)
+                    .frame(width: 380)
+                    .frame(maxHeight: .infinity)
+                    .background(Palette.surface)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // Intentionally no full-pane .contentShape: with a custom titlebar it
-        // competed with header/subnav controls for mouseDown delivery.
+        .background(Palette.base)
         .confirmationDialog(
             "Delete \(profile.name)?",
             isPresented: $showingDeleteConfirm,
@@ -408,7 +327,7 @@ struct ProfileDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes the profile and its settings. Its browser and proxy endpoint are stopped first — a delete that could not stop them is refused rather than leaving them running.")
+            Text("Stops the browser first and permanently removes this profile.")
         }
         .confirmationDialog(
             "Discard unsaved changes?",
@@ -418,234 +337,188 @@ struct ProfileDetailView: View {
             Button("Discard changes", role: .destructive) { reload() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The profile will return to its last saved settings.")
+            Text("Reverts to the last saved settings.")
         }
     }
 
-    // MARK: - Cards
+    // MARK: - Slide-Over Profile Settings Drawer (380pt, CLOSED by default)
+
+    private func profileSettingsDrawer(draft: Binding<ProfileDraft>, profile: Profile) -> some View {
+        let hasVeto = model.coherenceReports[profileId]?.band == .veto
+
+        return VStack(spacing: 0) {
+            // Drawer Header
+            HStack(spacing: 10) {
+                Text("Profile Settings")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+
+                Spacer()
+
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        setInspectorOpen(false)
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Palette.textDim)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Palette.inset.opacity(0.7))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Close Settings (⌘I)")
+                .accessibilityLabel("Close Profile Settings")
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 52)
+
+            // Clean 4-item segmented switcher: Route · Device · Health · Agent
+            HStack(spacing: 2) {
+                ForEach(SettingsDrawerTab.allCases) { tab in
+                    let selected = activeDrawerTab == tab
+                    Button {
+                        selectLens(tab.primaryLens, openDrawer: true)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(tab.rawValue)
+                                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? Palette.text : Palette.textDim)
+                                .lineLimit(1)
+                            if tab == .health && hasVeto {
+                                Circle()
+                                    .fill(Palette.failed)
+                                    .frame(width: 5.5, height: 5.5)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(selected ? Palette.raised : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(tab.rawValue) settings")
+                    .accessibilityAddTraits(selected ? [.isSelected] : [])
+                }
+            }
+            .padding(3)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Palette.inset)
+            )
+            .padding(.horizontal, 18)
+            .padding(.bottom, 14)
+
+            HairlineDivider()
+
+            // Calm Scrollable Content
+            ScrollViewReader { scrollProxy in
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        switch activeDrawerTab {
+                        case .route:
+                            routeSettingsTab(draft: draft, profile: profile)
+                        case .device:
+                            deviceSettingsTab(draft: draft, profile: profile)
+                        case .health:
+                            healthSettingsTab(draft: draft)
+                        case .agent:
+                            agentSettingsTab(profile: profile)
+                        }
+                    }
+                    .padding(18)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onChange(of: showAdvancedDevice) { _, expanded in
+                    guard expanded else { return }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        scrollProxy.scrollTo("advanced-hardware-section", anchor: .top)
+                    }
+                }
+                .onChange(of: showMoreRouteOptions) { _, expanded in
+                    guard expanded else { return }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        scrollProxy.scrollTo("more-route-options-section", anchor: .top)
+                    }
+                }
+                .onChange(of: showTechnicalHealth) { _, expanded in
+                    guard expanded else { return }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        scrollProxy.scrollTo("technical-health-section", anchor: .top)
+                    }
+                }
+                .onChange(of: showLiveCookies) { _, expanded in
+                    guard expanded else { return }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        scrollProxy.scrollTo("live-cookies-section", anchor: .top)
+                    }
+                }
+                .onChange(of: showAdvancedAgent) { _, expanded in
+                    guard expanded else { return }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        scrollProxy.scrollTo("advanced-agent-section", anchor: .top)
+                    }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    // Sticky Quiet Save Strip (ONLY shown when dirty).
+                    // Using safeAreaInset keeps ScrollView's identity stable when `isDirty`
+                    // flips on the first keystroke so active text fields keep focus.
+                    if isDirty {
+                        VStack(spacing: 0) {
+                            HairlineDivider()
+                            HStack(spacing: 10) {
+                                Text(draft.wrappedValue.isValid ? "Unsaved changes" : "Check required fields")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Palette.readableInk(for: Palette.starting, scheme: colorScheme))
+                                    .lineLimit(1)
+
+                                Spacer(minLength: 6)
+
+                                Button("Discard") {
+                                    showingDiscardConfirm = true
+                                }
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Palette.textDim)
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    Task { await model.save(profileId: profileId, spec: draft.wrappedValue.spec) }
+                                } label: {
+                                    Text("Save")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(Palette.contrastingInk(on: Palette.accent, scheme: colorScheme))
+                                        .padding(.horizontal, 14)
+                                        .frame(height: 28)
+                                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.accent))
+                                }
+                                .buttonStyle(.plain)
+                                .keyboardShortcut("s", modifiers: .command)
+                                .disabled(!draft.wrappedValue.isValid || !model.serverState.isRunning || isBusy)
+                            }
+                            .padding(.horizontal, 18)
+                            .frame(height: 46)
+                            .background(Palette.inset)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 1: Route
 
     private static let colorPresets = [
         "#4f8ef7", "#38e09b", "#ffc43d", "#ff6b6b", "#a78bfa", "#f472b6",
     ]
 
-    private func footprintSummaryCard(draft: Binding<ProfileDraft>) -> some View {
-        let s = draft.wrappedValue.settings
-        let columns = [GridItem(.adaptive(minimum: 210), spacing: 10)]
-        let osPlatform: String = {
-            if let ua = s.userAgent?.lowercased(), !ua.isEmpty {
-                if ua.contains("android") { return "Android · UA override" }
-                if ua.contains("iphone") || ua.contains("ipad") { return "iOS · UA override" }
-                if ua.contains("windows") { return "Windows · UA override" }
-                if ua.contains("macintosh") || ua.contains("mac os x") {
-                    return "macOS · UA override"
-                }
-                if ua.contains("linux") { return "Linux · UA override" }
-                return "Custom user agent"
-            }
-            return "Browser default"
-        }()
-        let gpuSummary: String = {
-            if let r = s.webglRenderer, !r.isEmpty {
-                return r
-            }
-            return "Renderer not overridden"
-        }()
-        let cpuRamSummary: String = {
-            let cores = s.hardwareConcurrency.map { "\($0) cores" } ?? "Default cores"
-            let mem = s.deviceMemory.map { "\($0) GB RAM" } ?? "Default memory"
-            return "\(cores) · \(mem)"
-        }()
-        let screenSummary: String = {
-            if s.screenWidth != nil || s.screenHeight != nil {
-                let width = s.screenWidth.map { String($0) } ?? "Default"
-                let height = s.screenHeight.map { String($0) } ?? "Default"
-                return "\(width) × \(height)"
-            }
-            return "Browser default"
-        }()
-        let noiseSummary: String = {
-            var enabled: [String] = []
-            if s.canvasNoise { enabled.append("Canvas") }
-            if s.audioNoise { enabled.append("Audio") }
-            if s.clientRectsNoise { enabled.append("Rects") }
-            if s.mediaDevicesSpoof { enabled.append("Media") }
-            return enabled.isEmpty ? "Noise overrides off" : "Noise: \(enabled.joined(separator: " + "))"
-        }()
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                SectionLabel(text: "Configured footprint")
-                if s.hasHardwareFootprint {
-                    PillBadge(text: "CUSTOM OVERRIDES", tint: Palette.accent)
-                } else {
-                    PillBadge(text: "NO HARDWARE OVERRIDES", tint: Palette.textDim)
-                }
-            }
-            Text("These are draft settings, not a measurement of the running browser. Use Fingerprint to inspect a live browser.")
-                .font(Typo.small)
-                .foregroundStyle(Palette.textDim)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Button {
-                    randomizeHardwareFootprint(draft: draft)
-                } label: {
-                    Label("Randomize Common", systemImage: "dice")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
-                .help("Pick a coherent common crowd fingerprint (UA, WebGL GPU, CPU/RAM, screen & noise seed)")
-
-                Button {
-                    tab = .browser
-                } label: {
-                    Label("Browser settings", systemImage: "slider.horizontal.3")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
-            }
-
-            LazyVGrid(columns: columns, spacing: 10) {
-                MetricTile(
-                    icon: "desktopcomputer",
-                    label: "User agent",
-                    value: osPlatform,
-                    detail: s.userAgent?.isEmpty == false ? s.userAgent : "No user-agent override",
-                    tint: Palette.accent
-                )
-                MetricTile(
-                    icon: "cpu",
-                    label: "CPU & Memory",
-                    value: cpuRamSummary,
-                    detail: "Configured overrides",
-                    tint: Palette.accent
-                )
-                MetricTile(
-                    icon: "cube.transparent",
-                    label: "WebGL GPU",
-                    value: (s.webglVendor?.isEmpty == false ? s.webglVendor : nil) ?? "Vendor not overridden",
-                    detail: gpuSummary,
-                    tint: Palette.accent
-                )
-                MetricTile(
-                    icon: "display",
-                    label: "Display & noise",
-                    value: screenSummary,
-                    detail: noiseSummary,
-                    tint: s.canvasNoise ? Palette.live : Palette.textDim
-                )
-                MetricTile(
-                    icon: "sparkles",
-                    label: "Agent presence",
-                    value: s.agentPresence.label,
-                    detail: {
-                        var flags: [String] = []
-                        if s.humanizeInput { flags.append("Humanized cadence") }
-                        if s.autoPurgeWafOnEgressChange { flags.append("WAF auto-purge") }
-                        return flags.isEmpty ? s.agentPresence.subtitle : flags.joined(separator: " · ")
-                    }(),
-                    tint: Palette.accent
-                )
-            }
-        }
-    }
-
-    private func identityCard(draft: Binding<ProfileDraft>, profile: Profile) -> some View {
-        let lifecycleTint: Color = switch profile.lifecycleState {
-        case .ready: Palette.live
-        case .warming: Palette.accent
-        case .quarantined, .cooldown: Palette.starting
-        case .burned: Palette.failed
-        }
-        return VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Profile")
-            Card {
-                VStack(alignment: .leading, spacing: 11) {
-                    FieldRow(label: "Name") {
-                        MonoField(placeholder: "Profile name", text: draft.name)
-                            .frame(maxWidth: 280)
-                            .accessibilityLabel("Profile name")
-                    }
-                    FieldRow(label: "Lifecycle") {
-                        HStack(spacing: 8) {
-                            PillBadge(text: profile.lifecycleState.label.uppercased(), tint: lifecycleTint)
-                            Menu {
-                                Button("Quarantined") {
-                                    Task { await model.setProfileLifecycle(profileId: profile.id, state: .quarantined) }
-                                }
-                                Button("Warming") {
-                                    Task { await model.setProfileLifecycle(profileId: profile.id, state: .warming) }
-                                }
-                                Button("Ready") {
-                                    Task { await model.setProfileLifecycle(profileId: profile.id, state: .ready) }
-                                }
-                                Button("Cooldown (30 min)") {
-                                    Task { await model.setProfileLifecycle(profileId: profile.id, state: .cooldown, cooldownMinutes: 30) }
-                                }
-                                Divider()
-                                Button("Burned (zero card trust)", role: .destructive) {
-                                    Task { await model.setProfileLifecycle(profileId: profile.id, state: .burned) }
-                                }
-                            } label: {
-                                Label("Set state", systemImage: "chevron.up.chevron.down")
-                                    .slabMenuLabel(tint: Palette.accent)
-                            }
-                            .menuStyle(.borderlessButton)
-                            .disabled(!model.serverState.isRunning || isBusy)
-                            if let until = profile.cooldownUntil, !until.isEmpty {
-                                Text("until \(until.prefix(16))")
-                                    .font(Typo.monoSmall)
-                                    .foregroundStyle(Palette.textFaint)
-                            }
-                        }
-                    }
-                    FieldRow(label: "Colour") {
-                        HStack(spacing: 8) {
-                            ColorPicker(
-                                "Profile colour",
-                                selection: Binding(
-                                    get: { Color(hex: draft.wrappedValue.color) ?? .accentColor },
-                                    set: { draft.wrappedValue.color = $0.hexString }
-                                ),
-                                supportsOpacity: false
-                            )
-                            .labelsHidden()
-                            .frame(width: 44)
-
-                            ForEach(Self.colorPresets, id: \.self) { swatch in
-                                let isSelected = draft.wrappedValue.color.lowercased() == swatch.lowercased()
-                                Button {
-                                    draft.wrappedValue.color = swatch
-                                } label: {
-                                    Circle()
-                                        .fill(Color(hex: swatch) ?? Palette.accent)
-                                        .frame(width: 18, height: 18)
-                                        .overlay(
-                                            Circle()
-                                                .strokeBorder(isSelected ? Palette.text : Palette.strokeStrong, lineWidth: isSelected ? 2 : 1)
-                                        )
-                                        .frame(width: 22, height: 26)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .help("Select colour \(swatch)")
-                                .accessibilityLabel("Colour \(swatch)")
-                                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                            }
-
-                            Text(draft.wrappedValue.color.uppercased())
-                                .font(Typo.monoSmall)
-                                .foregroundStyle(Palette.textDim)
-                        }
-                    }
-                    FieldRow(label: "Homepage") {
-                        MonoField(placeholder: "about:blank", text: optionalBinding(draft, \.homepage))
-                            .frame(maxWidth: 320)
-                            .accessibilityLabel("Homepage")
-                    }
-                }
-            }
-        }
-    }
-
-    private func attachmentsAndNetworkCard(draft: Binding<ProfileDraft>) -> some View {
+    private func routeSettingsTab(draft: Binding<ProfileDraft>, profile: Profile) -> some View {
         let hasIdentity = draft.wrappedValue.identityId != nil
         let proxySelection = Binding<String?>(
             get: { draft.wrappedValue.proxyId },
@@ -655,582 +528,1225 @@ struct ProfileDetailView: View {
                 draft.wrappedValue = updated
             }
         )
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center) {
-                SectionLabel(text: "Attachments, Network & Locale")
-                Spacer()
+        let attachedProxy = draft.wrappedValue.proxyId.flatMap { pid in
+            model.proxies.first(where: { $0.id == pid })
+        }
+        let accentInk = Palette.readableInk(for: Palette.accent, scheme: colorScheme)
+        let warnInk = Palette.readableInk(for: Palette.starting, scheme: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 16) {
+            // Profile Name
+            calmField("Profile name") {
+                TextField("Profile name", text: draft.name)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(Palette.text)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+            }
+
+            // Proxy Selector
+            calmField("Proxy", detail: isRunning ? "Locked while running" : nil) {
                 if isRunning {
-                    PillBadge(text: "ROUTE LOCKED WHILE RUNNING", tint: Palette.starting)
-                } else if draft.wrappedValue.proxyRequired && draft.wrappedValue.proxyId == nil {
-                    PillBadge(text: "PROXY REQUIRED (BLOCKED)", tint: Palette.starting)
+                    HStack(spacing: 8) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Palette.textFaint)
+                        Text(attachedProxy?.name ?? "Direct connection")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Palette.text)
+                            .lineLimit(1)
+                        Spacer()
+                        if let ip = profile.observedEgressIp ?? attachedProxy?.expectedIp {
+                            Text(ip)
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(Palette.textDim)
+                        }
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                } else {
+                    Picker("Proxy", selection: proxySelection) {
+                        Text("None — direct connection").tag(String?.none)
+                        if let selectedId = draft.wrappedValue.proxyId,
+                           !model.proxies.contains(where: { $0.id == selectedId }) {
+                            Text("Unavailable (\(selectedId))").tag(String?.some(selectedId))
+                        }
+                        ForEach(model.proxies) { proxy in
+                            let proto = (proxy.kind == .socks5 && proxy.socksRemoteDns) ? "SOCKS5h" : proxy.kind.label
+                            Text("\(proxy.name) · \(proto)").tag(String?.some(proxy.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                if let proxy = attachedProxy, !isRunning {
+                    let ip = profile.observedEgressIp ?? proxy.expectedIp ?? "\(proxy.host):\(proxy.port)"
+                    let cc = proxy.expectedCountry.map { "\($0.uppercased()) · " } ?? ""
+                    Text("\(cc)\(ip) · \(proxy.socksRemoteDns ? "SOCKS5h" : proxy.kind.label)")
+                        .font(Typo.monoSmall)
+                        .foregroundStyle(Palette.textDim)
+                        .padding(.top, 2)
                 }
             }
-            Card {
-                VStack(alignment: .leading, spacing: 11) {
-                    FieldRow(label: "Proxy") {
-                        Picker("Proxy", selection: proxySelection) {
-                            Text("None — connect directly").tag(String?.none)
-                            if let selectedId = draft.wrappedValue.proxyId,
-                               !model.proxies.contains(where: { $0.id == selectedId }) {
-                                Text("Unavailable proxy (\(selectedId))").tag(String?.some(selectedId))
-                            }
-                            ForEach(model.proxies) { proxy in
-                                let authTag = proxy.hasCredentials
-                                    ? " · key"
-                                    : (proxy.kind == .wireGuard ? "" : " · no auth")
-                                Text("\(proxy.name) · \(proxy.kind.label) (\(proxy.host):\(proxy.port)\(authTag))")
-                                    .tag(String?.some(proxy.id))
-                            }
+
+            if draft.wrappedValue.proxyRequired && draft.wrappedValue.proxyId == nil {
+                HStack(spacing: 8) {
+                    Text("Attach a proxy to launch")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(warnInk)
+                    Spacer()
+                    Button("Allow direct") {
+                        draft.wrappedValue.proxyRequired = false
+                    }
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(accentInk)
+                    .buttonStyle(.plain)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 11) {
+                calmToggleRow("Require proxy", isOn: draft.proxyRequired)
+                    .disabled(isRunning && draft.wrappedValue.proxyId == nil)
+
+                calmToggleRow("Sync timezone & language to proxy", isOn: draft.settings.autoAdjustFromProxyGeo)
+
+                calmToggleRow("Purge stale WAF cookies on IP change", isOn: draft.settings.autoPurgeWafOnEgressChange)
+            }
+
+            HairlineDivider()
+
+            // Geo Identity & Locale
+            calmField("Geo identity") {
+                HStack(spacing: 8) {
+                    Picker("Geo identity", selection: draft.identityId) {
+                        Text("None").tag(String?.none)
+                        if let selectedId = draft.wrappedValue.identityId,
+                           !model.identities.contains(where: { $0.id == selectedId }) {
+                            Text("Unavailable").tag(String?.some(selectedId))
                         }
-                        .labelsHidden()
-                        .tint(Palette.accent)
-                        .frame(maxWidth: 320)
-                        .disabled(isRunning)
-                    }
-                    FieldRow(label: "Identity") {
-                        Picker("Identity", selection: draft.identityId) {
-                            Text("None").tag(String?.none)
-                            if let selectedId = draft.wrappedValue.identityId,
-                               !model.identities.contains(where: { $0.id == selectedId }) {
-                                Text("Unavailable identity (\(selectedId))").tag(String?.some(selectedId))
-                            }
-                            ForEach(model.identities) { identity in
-                                Text("\(identity.timezone) · \(identity.language)").tag(String?.some(identity.id))
-                            }
+                        ForEach(model.identities) { identity in
+                            Text("\(identity.timezone) · \(identity.language)")
+                                .tag(String?.some(identity.id))
                         }
-                        .labelsHidden()
-                        .tint(Palette.accent)
-                        .frame(maxWidth: 320)
                     }
-                    if isRunning {
-                        Text("Proxy routing is bound at browser launch. Stop the profile before switching, detaching, or requiring a proxy so live traffic never continues on a stale route.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.starting)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Text("Proxy routing is bound at launch and verified before Chrome starts when an expected country or IP is configured.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textDim)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Toggle("Require proxy (block direct launch when detached)", isOn: draft.proxyRequired)
-                        .toggleStyle(.switch)
-                        .font(Typo.body)
-                        .foregroundStyle(Palette.textDim)
-                        .disabled(isRunning && draft.wrappedValue.proxyId == nil)
-                        .help("Prevents accidental direct IP exposure if a proxy is detached or an archive is imported without its proxy.")
-
-                    if draft.wrappedValue.proxyRequired && draft.wrappedValue.proxyId == nil {
-                        HStack(alignment: .center, spacing: 8) {
-                            Image(systemName: "exclamationmark.shield.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Palette.starting)
-                            Text("Direct launch is blocked because this profile requires a proxy. Attach a proxy above or explicitly allow direct access.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                            Button("Allow Direct") {
-                                draft.wrappedValue.proxyRequired = false
-                            }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: true))
-                        }
-                        .padding(8)
-                        .background(Palette.starting.opacity(0.10))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(Palette.starting.opacity(0.4), lineWidth: 1)
-                        )
-                    }
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    Toggle("Match language & exact IANA timezone to proxy geo", isOn: draft.settings.autoAdjustFromProxyGeo)
-                        .toggleStyle(.switch)
-                        .font(Typo.body)
-                        .foregroundStyle(Palette.textDim)
-                        .help("Syncs language and exact city-level IANA timezone (e.g. Australia/Perth, America/Los_Angeles) from the proxy's live geo lookup. An attached Identity still wins at launch.")
-                    Text(proxyGeoHelp(draft.wrappedValue))
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
-
-                    Toggle("Purge stale WAF clearance cookies when exit IP changes", isOn: draft.settings.autoPurgeWafOnEgressChange)
-                        .toggleStyle(.switch)
-                        .font(Typo.body)
-                        .foregroundStyle(Palette.textDim)
-                        .help("Automatically removes IP-bound WAF clearance cookies (cf_clearance, _abck, datadome, _px3) on launch when the proxy exit IP rotates, keeping site login cookies intact.")
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     if let identityId = draft.wrappedValue.identityId,
                        let identity = model.identities.first(where: { $0.id == identityId }) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: "info.circle.fill")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(Palette.accent)
-                                Text("Configured identity (\(identity.timezone) · \(identity.language) · \(identity.claimedOs.label) · \(String(format: "%.4f", identity.latitude)), \(String(format: "%.4f", identity.longitude))). Overrides free-form language, time zone, and unset hardware OS defaults at launch.")
-                                    .font(Typo.small)
-                                    .foregroundStyle(Palette.textDim)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Button("Sync \(identity.claimedOs.label) Blueprint") {
-                                let preset = HardwareFootprintPreset.defaultFor(claimedOs: identity.claimedOs)
-                                var updated = draft.wrappedValue
-                                preset.apply(to: &updated.settings, geometry: &updated.geometry)
-                                draft.wrappedValue = updated
-                            }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        Button("Match OS") {
+                            let preset = HardwareFootprintPreset.defaultFor(claimedOs: identity.claimedOs)
+                            var updated = draft.wrappedValue
+                            preset.apply(to: &updated.settings, geometry: &updated.geometry)
+                            draft.wrappedValue = updated
                         }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(accentInk)
+                        .buttonStyle(.plain)
                     }
-
-                    FieldRow(label: "Languages") {
-                        MonoField(placeholder: "en-GB,en", text: optionalBinding(draft, \.acceptLanguages))
-                            .frame(maxWidth: 320)
-                            .opacity(hasIdentity ? 0.55 : 1.0)
-                            .accessibilityLabel("Languages")
-                    }
-                    FieldRow(label: "Time zone") {
-                        MonoField(placeholder: "Europe/London", text: optionalBinding(draft, \.timezone))
-                            .frame(maxWidth: 320)
-                            .opacity(hasIdentity ? 0.55 : 1.0)
-                            .accessibilityLabel("Time zone")
-                    }
-
-                    Text("A proxied launch disables non-proxied WebRTC UDP and QUIC at launch, and refuses loopback/link-local destinations.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-        }
-    }
 
-    private func advancedCard(profile: Profile) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Archive")
-            Card {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Export a portable archive of this profile’s data directory. Archives are unsigned.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textFaint)
-                        if isRunning {
-                            Text("Stop the browser before exporting.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.starting)
-                        }
-                    }
-                    Spacer()
-                    Button {
-                        Task { _ = await model.exportArchive(profileId: profile.id) }
-                    } label: {
-                        Label("Export archive", systemImage: "square.and.arrow.up")
-                    }
-                    .buttonStyle(SlabButtonStyle(tint: Palette.accent))
-                    .disabled(!model.serverState.isRunning || model.busy.contains(profile.id) || isRunning)
-                }
+            calmField("Timezone") {
+                MonoField(placeholder: "Europe/Berlin", text: optionalBinding(draft, \.timezone))
+                    .opacity(hasIdentity ? 0.65 : 1.0)
             }
-        }
-    }
 
-    private func userAgentCard(draft: Binding<ProfileDraft>) -> some View {
-        let mismatch = claimedOsMismatch(draft.wrappedValue)
-        let claimedOs: ClaimedOs? = draft.wrappedValue.identityId.flatMap { id in
-            model.identities.first(where: { $0.id == id })?.claimedOs
-        }
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center) {
-                SectionLabel(text: "User Agent")
-                Spacer()
-                if let ua = draft.wrappedValue.settings.userAgent, !ua.isEmpty {
-                    PillBadge(text: "OVERRIDDEN (\(ua.count) CHARS)", tint: Palette.accent)
-                } else {
-                    PillBadge(text: "ENGINE DEFAULT", tint: Palette.textDim)
-                }
+            calmField("Language") {
+                MonoField(placeholder: "de-DE,de;q=0.9,en-US;q=0.8", text: optionalBinding(draft, \.acceptLanguages))
+                    .opacity(hasIdentity ? 0.65 : 1.0)
             }
-            Card {
+
+            calmField("Homepage") {
+                MonoField(placeholder: "about:blank", text: optionalBinding(draft, \.homepage))
+            }
+
+            HairlineDivider()
+
+            // Collapsed More Options (color, lifecycle, technical IDs)
+            CalmDisclosure(
+                title: "More options & IDs",
+                detail: showMoreRouteOptions ? "Hide" : "Show",
+                titleSize: 12.5,
+                titleColor: Palette.textDim,
+                isExpanded: $showMoreRouteOptions
+            ) {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let mismatch {
-                        HStack(alignment: .center, spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Palette.starting)
-                            Text("Attached identity claims \(mismatch.claimed.label), but this user agent reports \(mismatch.uaPlatform). Sites may flag the platform mismatch.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                            Button("Match \(mismatch.claimed.label)") {
-                                let common = HardwareFootprintPreset.randomCommon(
-                                    for: mismatch.claimed,
-                                    avoidingUserAgent: draft.wrappedValue.settings.userAgent,
-                                    avoidingRenderer: draft.wrappedValue.settings.webglRenderer
-                                )
-                                var updated = draft.wrappedValue
-                                common.apply(to: &updated.settings, geometry: &updated.geometry, enableNoise: false)
-                                draft.wrappedValue = updated
+                    HStack(spacing: 8) {
+                        Text("Status")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Palette.textDim)
+                        Spacer()
+                        Menu {
+                            Button("Ready") { Task { await model.setProfileLifecycle(profileId: profile.id, state: .ready) } }
+                            Button("Warming") { Task { await model.setProfileLifecycle(profileId: profile.id, state: .warming) } }
+                            Button("Quarantined") { Task { await model.setProfileLifecycle(profileId: profile.id, state: .quarantined) } }
+                            Button("Cooldown (30m)") { Task { await model.setProfileLifecycle(profileId: profile.id, state: .cooldown, cooldownMinutes: 30) } }
+                            Divider()
+                            Button("Burned", role: .destructive) { Task { await model.setProfileLifecycle(profileId: profile.id, state: .burned) } }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(profile.lifecycleState.label)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 9))
                             }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: true))
+                            .foregroundStyle(Palette.text)
                         }
-                        .padding(8)
-                        .background(Palette.starting.opacity(0.10))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(Palette.starting.opacity(0.4), lineWidth: 1)
-                        )
+                        .menuStyle(.borderlessButton)
+                        .disabled(!model.serverState.isRunning || isBusy)
                     }
-                    UserAgentStudio(
-                        userAgent: draft.settings.userAgent,
-                        claimedOs: claimedOs,
-                        currentRenderer: draft.wrappedValue.settings.webglRenderer,
-                        onApplyFootprint: { footprint in
+
+                    HStack(spacing: 8) {
+                        Text("Color")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Palette.textDim)
+                        Spacer()
+                        ForEach(Self.colorPresets, id: \.self) { swatch in
+                            let selected = draft.wrappedValue.color.lowercased() == swatch.lowercased()
+                            Button {
+                                draft.wrappedValue.color = swatch
+                            } label: {
+                                Circle()
+                                    .fill(Color(hex: swatch) ?? Palette.accent)
+                                    .frame(width: 15, height: 15)
+                                    .padding(2)
+                                    .overlay(
+                                        Circle().strokeBorder(selected ? Palette.text : Color.clear, lineWidth: 1.5)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        idRow("ID", profile.id)
+                        if let ip = profile.observedEgressIp { idRow("Egress", ip) }
+                        idRow("Created", profile.createdAt)
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(.top, 10)
+            }
+            .id("more-route-options-section")
+
+            HairlineDivider()
+
+            // Quiet bottom actions: Clone · Export · Delete
+            HStack(spacing: 8) {
+                Button("Clone") {
+                    Task { await model.duplicateProfile(id: profile.id) }
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                .disabled(!model.serverState.isRunning || isBusy)
+
+                Button("Export") {
+                    Task { _ = await model.exportArchive(profileId: profile.id) }
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                .disabled(!model.serverState.isRunning || isBusy || isRunning)
+
+                Spacer()
+
+                Button("Delete Profile") {
+                    showingDeleteConfirm = true
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Palette.readableInk(for: Palette.failed, scheme: colorScheme))
+                .buttonStyle(.plain)
+                .disabled(isBusy)
+            }
+        }
+    }
+
+    // MARK: - Tab 2: Device
+
+    /// Non-optional Picker tags (`0` represents Host / unset `nil`) so macOS SwiftUI
+    /// menu Pickers always match and select every option reliably.
+    private static let cpuCoreOptions: [Int] = [0, 4, 6, 8, 10, 12, 14, 16, 24, 32]
+    private static let deviceMemoryOptions: [Int] = [0, 4, 8, 16, 32, 64]
+
+    private func deviceSettingsTab(draft: Binding<ProfileDraft>, profile: Profile) -> some View {
+        let s = draft.wrappedValue.settings
+        let gpuWarning = webglOsMismatch(draft.wrappedValue)
+        let osMismatch = claimedOsMismatch(draft.wrappedValue)
+        let activePlatform = detectedDevicePlatform(s)
+        let accentInk = Palette.readableInk(for: Palette.accent, scheme: colorScheme)
+        let warnInk = Palette.readableInk(for: Palette.starting, scheme: colorScheme)
+
+        let quickDevices: [(title: String, subtitle: String, icon: String, platform: String, preset: HardwareFootprintPreset)] = [
+            ("MacBook Pro", "Apple Silicon · Retina", "laptopcomputer", "macOS", HardwareFootprintPreset.macosPresets.first ?? UserAgentPreset.all[2].footprint),
+            ("Windows 11", "Desktop · Direct3D11", "desktopcomputer", "Windows", HardwareFootprintPreset.windowsPresets.first ?? UserAgentPreset.all[0].footprint),
+            ("Pixel 9", "Android · Mobile", "iphone", "Android", HardwareFootprintPreset.mobilePresets.first ?? UserAgentPreset.all[6].footprint),
+            ("Linux", "Desktop · Mesa OpenGL", "terminal", "Linux", HardwareFootprintPreset.linuxPresets.first ?? UserAgentPreset.all[5].footprint),
+        ]
+
+        return VStack(alignment: .leading, spacing: 16) {
+            // 1-Click Device Preset Cards (2×2 clean grid)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Device preset")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Palette.textDim)
+
+                let cols = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+                LazyVGrid(columns: cols, spacing: 8) {
+                    ForEach(quickDevices, id: \.title) { item in
+                        let selected = activePlatform == item.platform
+                        Button {
                             var updated = draft.wrappedValue
                             updated.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
-                            footprint.apply(
-                                to: &updated.settings,
-                                geometry: &updated.geometry,
-                                enableNoise: false
-                            )
+                            item.preset.apply(to: &updated.settings, geometry: &updated.geometry, enableNoise: item.platform == "Android")
                             draft.wrappedValue = updated
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Image(systemName: item.icon)
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(selected ? accentInk : Palette.textDim)
+                                Text(item.title)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Palette.text)
+                                Text(item.subtitle)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Palette.textFaint)
+                                    .lineLimit(1)
+                            }
+                            .padding(11)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(selected ? Palette.accent.opacity(colorScheme == .light ? 0.10 : 0.14) : Palette.inset)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(selected ? Palette.accent.opacity(0.55) : Palette.stroke, lineWidth: 1)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            // Full 48-Blueprint Picker + Randomize
+            calmField("Specific model (48 presets)") {
+                Picker(
+                    "Model",
+                    selection: Binding(
+                        get: {
+                            let st = draft.wrappedValue.settings
+                            return HardwareFootprintPreset.all.first { preset in
+                                st.userAgent == preset.userAgent
+                                    && st.webglRenderer == preset.webglRenderer
+                                    && st.hardwareConcurrency == preset.hardwareConcurrency
+                            }?.id ?? "__custom"
                         },
-                        onResetFootprint: {
+                        set: { next in
+                            guard let preset = HardwareFootprintPreset.all.first(where: { $0.id == next }) else { return }
                             var updated = draft.wrappedValue
-                            updated.settings.userAgent = nil
-                            updated.settings.clearHardwareFootprint()
-                            updated.geometry.maxWidth = 1512
-                            updated.geometry.maxHeight = 982
+                            preset.apply(to: &updated.settings, geometry: &updated.geometry)
                             draft.wrappedValue = updated
                         }
                     )
-                }
-            }
-        }
-    }
-
-    private func claimedOsMismatch(_ draft: ProfileDraft) -> (claimed: ClaimedOs, uaPlatform: String)? {
-        guard let identityId = draft.identityId,
-              let identity = model.identities.first(where: { $0.id == identityId }),
-              let ua = draft.settings.userAgent, !ua.isEmpty else {
-            return nil
-        }
-        let lower = ua.lowercased()
-        let uaOs: ClaimedOs?
-        let uaLabel: String
-        if lower.contains("windows") {
-            uaOs = .windows
-            uaLabel = "Windows"
-        } else if lower.contains("iphone") || lower.contains("ipad") {
-            uaOs = nil
-            uaLabel = "iOS"
-        } else if lower.contains("android") {
-            uaOs = nil
-            uaLabel = "Android"
-        } else if lower.contains("macintosh") || lower.contains("mac os x") {
-            uaOs = .macos
-            uaLabel = "macOS"
-        } else if lower.contains("linux") || lower.contains("x11") {
-            uaOs = .linux
-            uaLabel = "Linux"
-        } else {
-            return nil
-        }
-        if uaOs != identity.claimedOs {
-            return (identity.claimedOs, uaLabel)
-        }
-        return nil
-    }
-
-    private static let cpuCoreOptions: [Int?] = [nil, 4, 6, 8, 10, 12, 16, 24, 32]
-    private static let deviceMemoryOptions: [Int?] = [nil, 4, 8, 16, 32, 64]
-
-    private func hardwareFootprintCard(draft: Binding<ProfileDraft>) -> some View {
-        let s = draft.wrappedValue.settings
-        let gpuWarning = webglOsMismatch(draft.wrappedValue)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center) {
-                SectionLabel(text: "Hardware & WebGL Footprint")
-                Spacer()
-                if s.hasHardwareFootprint {
-                    PillBadge(text: "CUSTOM FOOTPRINT", tint: Palette.accent)
-                } else {
-                    PillBadge(text: "HOST HARDWARE", tint: Palette.textDim)
-                }
-            }
-            Card {
-                VStack(alignment: .leading, spacing: 13) {
-                    HStack(alignment: .center, spacing: 8) {
-                        Text("Apply a coherent device blueprint (User-Agent, CPU cores, RAM, WebGL GPU, window size & deterministic noise seed) or tune individual signals.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textFaint)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Button {
-                            randomizeHardwareFootprint(draft: draft)
-                        } label: {
-                            Label("Randomize Blueprint", systemImage: "dice")
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-
-                        Button {
-                            randomizeMobileFootprint(draft: draft)
-                        } label: {
-                            Label("Randomize Mobile (15)", systemImage: "iphone")
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.live))
-
-                        if s.hasHardwareFootprint {
-                            Button {
-                                var updated = draft.wrappedValue
-                                updated.settings.userAgent = nil
-                                updated.settings.clearHardwareFootprint()
-                                updated.geometry.maxWidth = 1512
-                                updated.geometry.maxHeight = 982
-                                draft.wrappedValue = updated
-                            } label: {
-                                Label("Reset to Host", systemImage: "arrow.counterclockwise")
-                            }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
+                ) {
+                    Section("macOS (15)") {
+                        ForEach(HardwareFootprintPreset.macosPresets) { preset in
+                            Text("macOS · \(preset.name)").tag(preset.id)
                         }
                     }
-
-                    if let gpuWarning {
-                        HStack(alignment: .center, spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Palette.starting)
-                            Text(gpuWarning.message)
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                            Button("Apply \(gpuWarning.preset.name)") {
-                                var updated = draft.wrappedValue
-                                gpuWarning.preset.apply(
-                                    to: &updated.settings,
-                                    geometry: &updated.geometry
-                                )
-                                draft.wrappedValue = updated
-                            }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: true))
+                    Section("Windows (15)") {
+                        ForEach(HardwareFootprintPreset.windowsPresets) { preset in
+                            Text("Windows · \(preset.name)").tag(preset.id)
                         }
-                        .padding(8)
-                        .background(Palette.starting.opacity(0.10))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(Palette.starting.opacity(0.4), lineWidth: 1)
+                    }
+                    Section("Android (15)") {
+                        ForEach(HardwareFootprintPreset.mobilePresets) { preset in
+                            Text("Android · \(preset.name)").tag(preset.id)
+                        }
+                    }
+                    Section("Linux (3)") {
+                        ForEach(HardwareFootprintPreset.linuxPresets) { preset in
+                            Text("Linux · \(preset.name)").tag(preset.id)
+                        }
+                    }
+                    Text("Custom hardware").tag("__custom")
+                }
+                .labelsHidden()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    randomizeHardwareFootprint(draft: draft)
+                } label: {
+                    Label("Randomize", systemImage: "dice")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.textDim, filled: false, compact: true))
+
+                Button {
+                    randomizeMobileFootprint(draft: draft)
+                } label: {
+                    Label("Mobile", systemImage: "iphone")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
+                if s.hasHardwareFootprint {
+                    Button("Reset") {
+                        var updated = draft.wrappedValue
+                        updated.settings.userAgent = nil
+                        updated.settings.clearHardwareFootprint()
+                        updated.geometry.maxWidth = 1512
+                        updated.geometry.maxHeight = 982
+                        draft.wrappedValue = updated
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                    .help("Use this Mac's hardware")
+                }
+            }
+
+            // Browser Engine Preference (`vendored` default, `hollow` native fork opt-in)
+            calmField("Browser engine") {
+                VStack(alignment: .leading, spacing: 5) {
+                    Picker("Engine", selection: draft.engine) {
+                        ForEach(ProfileEngine.allCases, id: \.self) { kind in
+                            Text(kind.label).tag(kind)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .disabled(isRunning)
+
+                    Text(
+                        draft.wrappedValue.engine == .hollow
+                            ? "Native startup fingerprint (requires Hollow fork)"
+                            : "Standard Chrome with CDP overrides"
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Palette.textFaint)
+                }
+            }
+
+            // Concise mismatch warning ONLY when triggered
+            if let gpuWarning {
+                HStack(spacing: 8) {
+                    Text(gpuWarning.message)
+                        .font(.system(size: 12))
+                        .foregroundStyle(warnInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Fix") {
+                        var updated = draft.wrappedValue
+                        gpuWarning.preset.apply(to: &updated.settings, geometry: &updated.geometry)
+                        draft.wrappedValue = updated
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: true, compact: true))
+                }
+                .padding(10)
+                .background(Palette.starting.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else if let osMismatch {
+                HStack(spacing: 8) {
+                    Text("Identity is \(osMismatch.claimed.label), device is \(osMismatch.uaPlatform).")
+                        .font(.system(size: 12))
+                        .foregroundStyle(warnInk)
+                    Spacer()
+                    Button("Match") {
+                        let common = HardwareFootprintPreset.randomCommon(for: osMismatch.claimed)
+                        var updated = draft.wrappedValue
+                        common.apply(to: &updated.settings, geometry: &updated.geometry, enableNoise: false)
+                        draft.wrappedValue = updated
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: true, compact: true))
+                }
+                .padding(10)
+                .background(Palette.starting.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            // Quiet current device summary — clicking anywhere expands Advanced hardware & WebGL
+            let noiseCount = [s.canvasNoise, s.audioNoise, s.clientRectsNoise, s.mediaDevicesSpoof].filter { $0 }.count
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    showAdvancedDevice.toggle()
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    summaryRow("GPU", shortGpuName(s.webglRenderer))
+                    summaryRow(
+                        "Compute",
+                        "\(s.hardwareConcurrency.map { "\($0) cores" } ?? "Host") · \(s.deviceMemory.map { "\($0) GB" } ?? "Host")"
+                    )
+                    summaryRow(
+                        "Screen",
+                        (s.screenWidth != nil && s.screenHeight != nil) ? "\(s.screenWidth!) × \(s.screenHeight!)" : "Auto"
+                    )
+                    summaryRow(
+                        "Privacy noise",
+                        noiseCount > 0 ? "Active (\(noiseCount)/4)" : "Off"
+                    )
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(showAdvancedDevice ? "Hide advanced hardware & WebGL" : "Edit advanced hardware & WebGL")
+
+            HairlineDivider()
+
+            // Full-width clickable Advanced Hardware & WebGL Disclosure (all low-level controls preserved!)
+            CalmDisclosure(
+                title: "Advanced hardware & WebGL",
+                detail: showAdvancedDevice ? "Hide" : "Edit",
+                isExpanded: $showAdvancedDevice
+            ) {
+                VStack(alignment: .leading, spacing: 14) {
+                    calmField("WebGL vendor") {
+                        MonoField(placeholder: "Google Inc. (NVIDIA)", text: optionalBinding(draft, \.webglVendor))
+                    }
+
+                    calmField("WebGL renderer") {
+                        MonoMultilineField(
+                            placeholder: "ANGLE (NVIDIA…)",
+                            text: optionalBinding(draft, \.webglRenderer),
+                            minHeight: 58,
+                            maxHeight: 88
                         )
                     }
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("DEVICE BLUEPRINT")
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
-
-                        Picker(
-                            "Device blueprint",
-                            selection: Binding(
-                                get: {
-                                    let s = draft.wrappedValue.settings
-                                    return HardwareFootprintPreset.all.first { preset in
-                                        s.userAgent == preset.userAgent
-                                            && s.webglRenderer == preset.webglRenderer
-                                            && s.hardwareConcurrency == preset.hardwareConcurrency
-                                    }?.id ?? "__custom"
-                                },
-                                set: { next in
-                                    guard let preset = HardwareFootprintPreset.all.first(where: { $0.id == next }) else { return }
-                                    var updated = draft.wrappedValue
-                                    preset.apply(
-                                        to: &updated.settings,
-                                        geometry: &updated.geometry
-                                    )
-                                    draft.wrappedValue = updated
-                                }
+                    calmField("User-Agent", detail: s.userAgent != nil ? (copiedUA ? "Copied" : nil) : "Default") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            MonoMultilineField(
+                                placeholder: "Default Chrome user agent",
+                                text: optionalBinding(draft, \.userAgent),
+                                minHeight: 58,
+                                maxHeight: 88
                             )
-                        ) {
-                            Section("macOS (15 Apple Silicon Blueprints)") {
-                                ForEach(HardwareFootprintPreset.macosPresets) { preset in
-                                    Text("macOS · \(preset.name) (\(preset.windowWidth)×\(preset.windowHeight))").tag(preset.id)
+
+                            if let ua = s.userAgent, !ua.isEmpty {
+                                Button(copiedUA ? "Copied User-Agent" : "Copy User-Agent") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(ua, forType: .string)
+                                    copiedUA = true
+                                    Task {
+                                        try? await Task.sleep(for: .seconds(1.5))
+                                        copiedUA = false
+                                    }
                                 }
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(accentInk)
+                                .buttonStyle(.plain)
                             }
-                            Divider()
-                            Section("Windows (15 Desktop & Laptop Blueprints)") {
-                                ForEach(HardwareFootprintPreset.windowsPresets) { preset in
-                                    Text("Windows · \(preset.name) (\(preset.windowWidth)×\(preset.windowHeight))").tag(preset.id)
-                                }
-                            }
-                            Divider()
-                            Section("Mobile (15 Android Devices)") {
-                                ForEach(HardwareFootprintPreset.mobilePresets) { preset in
-                                    Text("Android · \(preset.name) (\(preset.windowWidth)×\(preset.windowHeight))").tag(preset.id)
-                                }
-                            }
-                            Divider()
-                            Section("Linux") {
-                                ForEach(HardwareFootprintPreset.linuxPresets) { preset in
-                                    Text("Linux · \(preset.name) (\(preset.windowWidth)×\(preset.windowHeight))").tag(preset.id)
-                                }
-                            }
-                            Text("Custom").tag("__custom")
                         }
-                        .labelsHidden()
-                        .tint(Palette.accent)
-                        .frame(maxWidth: 340)
-                        .accessibilityLabel("Device blueprint")
                     }
 
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    TwoColumnRow(spacing: 18) {
-                        let coreChoices: [Int?] = {
-                            if let cur = draft.wrappedValue.settings.hardwareConcurrency,
-                               !Self.cpuCoreOptions.contains(where: { $0 == cur }) {
-                                return Self.cpuCoreOptions + [cur]
+                    HStack(spacing: 10) {
+                        let coreChoices: [Int] = {
+                            if let cur = s.hardwareConcurrency, cur > 0, !Self.cpuCoreOptions.contains(cur) {
+                                return (Self.cpuCoreOptions + [cur]).sorted()
                             }
                             return Self.cpuCoreOptions
                         }()
-                        FieldRow(label: "CPU cores") {
-                            Picker("CPU cores", selection: draft.settings.hardwareConcurrency) {
+                        let cpuSelection = Binding<Int>(
+                            get: { draft.wrappedValue.settings.hardwareConcurrency ?? 0 },
+                            set: { draft.wrappedValue.settings.hardwareConcurrency = ($0 == 0 ? nil : $0) }
+                        )
+                        calmField("CPU cores") {
+                            Picker("CPU", selection: cpuSelection) {
                                 ForEach(coreChoices, id: \.self) { cores in
-                                    if let cores {
-                                        Text("\(cores) cores").tag(Int?.some(cores))
-                                    } else {
-                                        Text("Host default").tag(Int?.none)
-                                    }
+                                    Text(cores == 0 ? "Host" : "\(cores) cores").tag(cores)
                                 }
                             }
+                            .pickerStyle(.menu)
                             .labelsHidden()
-                            .tint(Palette.accent)
-                            .frame(width: 150)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                    } trailing: {
-                        let ramChoices: [Int?] = {
-                            if let cur = draft.wrappedValue.settings.deviceMemory,
-                               !Self.deviceMemoryOptions.contains(where: { $0 == cur }) {
-                                return Self.deviceMemoryOptions + [cur]
+
+                        let ramChoices: [Int] = {
+                            if let cur = s.deviceMemory, cur > 0, !Self.deviceMemoryOptions.contains(cur) {
+                                return (Self.deviceMemoryOptions + [cur]).sorted()
                             }
                             return Self.deviceMemoryOptions
                         }()
-                        FieldRow(label: "Device RAM") {
-                            Picker("Device RAM", selection: draft.settings.deviceMemory) {
+                        let ramSelection = Binding<Int>(
+                            get: { draft.wrappedValue.settings.deviceMemory ?? 0 },
+                            set: { draft.wrappedValue.settings.deviceMemory = ($0 == 0 ? nil : $0) }
+                        )
+                        calmField("Memory") {
+                            Picker("RAM", selection: ramSelection) {
                                 ForEach(ramChoices, id: \.self) { mem in
-                                    if let mem {
-                                        Text("\(mem) GB").tag(Int?.some(mem))
-                                    } else {
-                                        Text("Host default").tag(Int?.none)
-                                    }
+                                    Text(mem == 0 ? "Host" : "\(mem) GB").tag(mem)
                                 }
                             }
+                            .pickerStyle(.menu)
                             .labelsHidden()
-                            .tint(Palette.accent)
-                            .frame(width: 150)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
 
-                    TwoColumnRow(spacing: 18) {
-                        FieldRow(label: "Screen width") {
-                            IntField(value: draft.settings.screenWidth)
-                                .frame(width: 96)
-                                .accessibilityLabel("Screen width")
-                        }
-                    } trailing: {
-                        FieldRow(label: "Screen height") {
-                            IntField(value: draft.settings.screenHeight)
-                                .frame(width: 96)
-                                .accessibilityLabel("Screen height")
-                        }
+                    HStack(spacing: 10) {
+                        calmField("Screen width") { IntField(value: draft.settings.screenWidth) }
+                        calmField("Screen height") { IntField(value: draft.settings.screenHeight) }
                     }
 
-                    FieldRow(label: "WebGL vendor") {
-                        MonoField(
-                            placeholder: "Host GPU vendor (e.g. Google Inc. (Apple))",
-                            text: optionalBinding(draft, \.webglVendor)
-                        )
-                        .frame(maxWidth: 420)
-                    }
-                    FieldRow(label: "WebGL renderer") {
-                        MonoField(
-                            placeholder: "Host GPU renderer (e.g. ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, ...))",
-                            text: optionalBinding(draft, \.webglRenderer)
-                        )
-                        .frame(maxWidth: 480)
-                    }
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    VStack(alignment: .leading, spacing: 9) {
-                        let setNoise: (WritableKeyPath<BrowserSettings, Bool>, Bool) -> Void = { keyPath, on in
-                            var updated = draft.wrappedValue
-                            updated.settings[keyPath: keyPath] = on
-                            let st = updated.settings
-                            let anyNoise = st.canvasNoise || st.audioNoise || st.clientRectsNoise || st.mediaDevicesSpoof
-                            if anyNoise {
-                                if updated.settings.noiseSeed == nil {
-                                    updated.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
-                                }
-                            } else {
-                                updated.settings.noiseSeed = profile?.settings.noiseSeed
+                    let setNoise: (WritableKeyPath<BrowserSettings, Bool>, Bool) -> Void = { keyPath, on in
+                        var updated = draft.wrappedValue
+                        updated.settings[keyPath: keyPath] = on
+                        let st = updated.settings
+                        if st.canvasNoise || st.audioNoise || st.clientRectsNoise || st.mediaDevicesSpoof {
+                            if updated.settings.noiseSeed == nil {
+                                updated.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
                             }
-                            draft.wrappedValue = updated
+                        } else {
+                            updated.settings.noiseSeed = profile.settings.noiseSeed
                         }
-                        HStack(spacing: 18) {
-                            Toggle("Canvas 2D noise", isOn: Binding(
-                                get: { draft.wrappedValue.settings.canvasNoise },
-                                set: { setNoise(\.canvasNoise, $0) }
-                            ))
-                            .toggleStyle(.switch)
-                            .font(Typo.body)
-                            .foregroundStyle(Palette.textDim)
+                        draft.wrappedValue = updated
+                    }
 
-                            Toggle("AudioContext noise", isOn: Binding(
-                                get: { draft.wrappedValue.settings.audioNoise },
-                                set: { setNoise(\.audioNoise, $0) }
-                            ))
-                            .toggleStyle(.switch)
-                            .font(Typo.body)
-                            .foregroundStyle(Palette.textDim)
-
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Fingerprint noise & flags")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Palette.textDim)
                             Spacer()
-                        }
-
-                        HStack(spacing: 18) {
-                            Toggle("ClientRects sub-pixel noise", isOn: Binding(
-                                get: { draft.wrappedValue.settings.clientRectsNoise },
-                                set: { setNoise(\.clientRectsNoise, $0) }
-                            ))
-                            .toggleStyle(.switch)
-                            .font(Typo.body)
-                            .foregroundStyle(Palette.textDim)
-
-                            Toggle("MediaDevices ID spoofing", isOn: Binding(
-                                get: { draft.wrappedValue.settings.mediaDevicesSpoof },
-                                set: { setNoise(\.mediaDevicesSpoof, $0) }
-                            ))
-                            .toggleStyle(.switch)
-                            .font(Typo.body)
-                            .foregroundStyle(Palette.textDim)
-
-                            Spacer()
-
                             if s.canvasNoise || s.audioNoise || s.clientRectsNoise || s.mediaDevicesSpoof {
-                                let seedHex = String(format: "0x%08X", UInt32(truncatingIfNeeded: s.noiseSeed ?? 0x9E37_79B9))
-                                Text("SEED \(seedHex)")
-                                    .font(Typo.monoSmall)
-                                    .foregroundStyle(Palette.textDim)
-                                Button("New Seed") {
+                                Button("Roll seed") {
                                     draft.wrappedValue.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
                                 }
-                                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(accentInk)
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        calmToggleRow("Canvas noise", isOn: Binding(get: { s.canvasNoise }, set: { setNoise(\.canvasNoise, $0) }), mini: true)
+                        calmToggleRow("Audio noise", isOn: Binding(get: { s.audioNoise }, set: { setNoise(\.audioNoise, $0) }), mini: true)
+                        calmToggleRow("ClientRects noise", isOn: Binding(get: { s.clientRectsNoise }, set: { setNoise(\.clientRectsNoise, $0) }), mini: true)
+                        calmToggleRow("Spoof media devices", isOn: Binding(get: { s.mediaDevicesSpoof }, set: { setNoise(\.mediaDevicesSpoof, $0) }), mini: true)
+                        calmToggleRow("Hide automation flags", isOn: draft.settings.hideAutomation, mini: true)
+                        calmToggleRow("Humanize typing & clicks", isOn: draft.settings.humanizeInput, mini: true)
+                        calmToggleRow("Headless mode", isOn: draft.settings.headless, mini: true)
+                    }
+                }
+                .padding(.top, 12)
+            }
+            .id("advanced-hardware-section")
+        }
+    }
+
+    // MARK: - Tab 3: Health (Score + 1-Click Auto-fix + Findings + Technical Gates & Cookies)
+
+    private func healthSettingsTab(draft: Binding<ProfileDraft>) -> some View {
+        let coherence = model.coherenceReports[profileId]
+        let isChecking = model.checkingCoherence.contains(profileId)
+        let isFixing = model.fixingCoherence.contains(profileId)
+        let lastFix = model.lastCoherenceFixes[profileId]
+        let cookieCount = model.cookies[profileId]?.count ?? coherence?.storage.totalCookies ?? 0
+        let bandColor: Color = switch coherence?.band {
+        case .ready: Palette.live
+        case .caution: Palette.starting
+        case .veto: Palette.failed
+        case nil: Palette.accent
+        }
+        let bandInk = Palette.readableInk(for: bandColor, scheme: colorScheme)
+        let statusWord: String = switch coherence?.band {
+        case .ready: "Ready"
+        case .caution: "Needs review"
+        case .veto: "Needs fix"
+        case nil: "Not checked"
+        }
+
+        return VStack(alignment: .leading, spacing: 16) {
+            // Calm Score Readout
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let c = coherence {
+                        Text("\(Int(c.score.rounded()))")
+                            .font(.system(size: 32, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(bandInk)
+                        Text("/ 100")
+                            .font(.system(size: 14))
+                            .foregroundStyle(Palette.textFaint)
+                        Text("·")
+                            .foregroundStyle(Palette.textFaint)
+                        Text(statusWord)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(bandInk)
+                    } else {
+                        Text("Not checked yet")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(Palette.text)
+                    }
+                }
+
+                Text(healthShortCaption(coherence))
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.textDim)
+            }
+
+            // Direct 1-click Auto-fix + Check actions
+            HStack(spacing: 8) {
+                if let c = coherence, c.autoFixableCount > 0 {
+                    Button {
+                        Task {
+                            if let fixed = await model.fixCoherence(profileId: profileId) {
+                                draft.wrappedValue = ProfileDraft(profile: fixed.profile)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text(isFixing ? "Fixing…" : "Auto-fix \(c.autoFixableCount) issues")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundStyle(Palette.contrastingInk(on: Palette.live, scheme: colorScheme))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.live))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isFixing || isChecking || !model.serverState.isRunning)
+                }
+
+                Button {
+                    Task { await model.auditCoherence(profileId: profileId) }
+                } label: {
+                    Text(isChecking ? "Checking…" : (coherence == nil ? "Run health check" : "Re-check"))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(
+                            (coherence?.autoFixableCount ?? 0) == 0
+                                ? Palette.contrastingInk(on: Palette.accent, scheme: colorScheme)
+                                : Palette.text
+                        )
+                        .frame(maxWidth: (coherence?.autoFixableCount ?? 0) == 0 ? .infinity : nil)
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill((coherence?.autoFixableCount ?? 0) == 0 ? Palette.accent : Palette.inset)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(isChecking || isFixing || !model.serverState.isRunning)
+            }
+
+            // Applied fix summary (when just fixed)
+            if let fix = lastFix, !fix.appliedFixes.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(String(format: "Fixed: %.0f → %.0f / 100", fix.beforeScore, fix.afterScore))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Palette.readableInk(for: Palette.live, scheme: colorScheme))
+                    ForEach(fix.appliedFixes.prefix(3), id: \.self) { item in
+                        Text("• \(item)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Palette.live.opacity(0.09))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            // Plain-English flagged issues (concise, scannable)
+            if let c = coherence {
+                let flaggedGates = c.gates.filter { $0.status != .pass }
+                if !flaggedGates.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(flaggedGates) { gate in
+                            let dotTint: Color = gate.status == .veto ? Palette.failed : Palette.starting
+                            HStack(alignment: .top, spacing: 9) {
+                                StatusDot(color: dotTint, size: 7)
+                                    .padding(.top, 5)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(gate.name)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(Palette.text)
+                                    Text(gate.summary)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Palette.textDim)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                         }
                     }
+                } else if !c.auditFindings.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(c.auditFindings) { finding in
+                            HStack(alignment: .top, spacing: 9) {
+                                StatusDot(color: finding.severity == "fatal" ? Palette.failed : Palette.starting, size: 7)
+                                    .padding(.top, 5)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(finding.title)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(Palette.text)
+                                    Text(finding.detail)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Palette.textDim)
+                                }
+                            }
+                        }
+                    }
+                }
 
-                    Text("All overrides are cloaked with native Function.prototype.toString descriptors and applied before page scripts run across all tabs and iframes.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
+                if !c.storage.wafTokens.isEmpty {
+                    HStack(spacing: 8) {
+                        Text("\(c.storage.wafTokens.count) stale WAF cookie\(c.storage.wafTokens.count == 1 ? "" : "s")")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Palette.readableInk(for: Palette.starting, scheme: colorScheme))
+                        Spacer()
+                        Button(model.purgingWafTokens.contains(profileId) ? "Purging…" : "Purge") {
+                            Task { await model.purgeWafTokens(profileId: profileId) }
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.starting, compact: true))
+                        .disabled(model.purgingWafTokens.contains(profileId))
+                    }
+                }
+            }
+
+            calmToggleRow(
+                "Block launch if health is low",
+                isOn: Binding(
+                    get: { draft.wrappedValue.settings.requireCoherenceReady },
+                    set: { enabled in
+                        draft.wrappedValue.settings.requireCoherenceReady = enabled
+                        let spec = draft.wrappedValue.spec
+                        Task { _ = await model.save(profileId: profileId, spec: spec) }
+                    }
+                )
+            )
+
+            HairlineDivider()
+
+            // Collapsed Technical Gates & Live Fingerprint Disclosure
+            CalmDisclosure(
+                title: "Technical gates & fingerprint",
+                detail: showTechnicalHealth ? "Hide" : "Inspect",
+                isExpanded: $showTechnicalHealth
+            ) {
+                fingerprintInspectorContent(draft: draft)
+                    .padding(.top, 8)
+            }
+            .id("technical-health-section")
+
+            HairlineDivider()
+
+            // Collapsed Live Cookies & WAF Tokens Disclosure
+            CalmDisclosure(
+                title: "Live cookies & WAF tokens",
+                detail: cookieCount > 0 ? "\(cookieCount)" : (showLiveCookies ? "Hide" : "Show"),
+                isExpanded: $showLiveCookies
+            ) {
+                cookiesInspectorContent()
+                    .padding(.top, 8)
+            }
+            .id("live-cookies-section")
+        }
+    }
+
+    // MARK: - Tab 4: Agent
+
+    private func agentSettingsTab(profile: Profile) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            agentAutonomyAndPresenceSection(profile: profile)
+            agentModelAndCadenceSection
+            HairlineDivider()
+            agentPlaybooksSection
+            HairlineDivider()
+
+            CalmDisclosure(
+                title: "Memory Cloud, proofs & site trust",
+                detail: showAdvancedAgent ? "Hide" : "Show",
+                isExpanded: $showAdvancedAgent
+            ) {
+                ProfileAgentInspectorView(
+                    model: model,
+                    profileId: profileId,
+                    options: missionOptions
+                )
+                .padding(.top, 10)
+            }
+            .id("advanced-agent-section")
+        }
+    }
+
+    private func agentAutonomyAndPresenceSection(profile: Profile) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            calmField("Autonomy") {
+                Picker("Autonomy", selection: $missionOptions.closureTierSelection) {
+                    Text("Hands-free").tag("auto")
+                    Text("Quick skim").tag("skim")
+                    Text("Ask first").tag("human_gate")
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+
+            calmField("Browser overlay") {
+                Picker(
+                    "Presence",
+                    selection: Binding(
+                        get: { profile.settings.agentPresence },
+                        set: { mode in
+                            Task { await model.setProfileAgentPresence(profileId: profileId, mode: mode) }
+                        }
+                    )
+                ) {
+                    ForEach(AgentPresenceMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+        }
+    }
+
+    private var agentModelAndCadenceSection: some View {
+        let endpoints = model.agentConfig?.endpoints ?? []
+        let accentInk = Palette.readableInk(for: Palette.accent, scheme: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 16) {
+            calmField("Model") {
+                if endpoints.isEmpty {
+                    Button("Connect AI model…") {
+                        showQuickConnectModelSheet = true
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+                } else {
+                    HStack(spacing: 8) {
+                        Picker(
+                            "Model endpoint",
+                            selection: Binding(
+                                get: { model.agentConfig?.activeEndpointId ?? endpoints.first?.id ?? "" },
+                                set: { nextId in
+                                    Task { await model.setActiveAgentEndpoint(id: nextId) }
+                                }
+                            )
+                        ) {
+                            ForEach(endpoints) { ep in
+                                Text("\(ep.name) · \(ep.model)").tag(ep.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Button("Edit") {
+                            showQuickConnectModelSheet = true
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(accentInk)
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                calmField("Max steps") {
+                    MonoField(placeholder: "24", text: $missionOptions.maxStepsInput)
+                }
+                calmField("Typing speed") {
+                    Picker("Typing", selection: $missionOptions.inputRealismSelection) {
+                        Text("Default").tag("profile_default")
+                        Text("Natural").tag("natural_seeded")
+                        Text("Instant").tag("instant")
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
+    }
+
+    private var agentPlaybooksSection: some View {
+        let playbooks = model.savedPlaybooks
+        let isTaskLive = model.agentTasks.contains { $0.profileId == profileId && $0.isLive }
+        let accentInk = Palette.readableInk(for: Palette.accent, scheme: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Saved playbooks")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Palette.textDim)
+
+            if playbooks.isEmpty {
+                Text("No saved playbooks yet.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Palette.textFaint)
+            } else {
+                VStack(spacing: 6) {
+                    ForEach(playbooks.prefix(6)) { pb in
+                        Button {
+                            let params = pb.parameters ?? []
+                            if params.isEmpty {
+                                Task { await model.runSavedPlaybook(profileId: profileId, playbook: pb) }
+                            } else {
+                                var defaults: [String: String] = [:]
+                                for p in params { defaults[p.name] = p.defaultValue ?? "" }
+                                playbookParamValues = defaults
+                                selectedPlaybookForParams = pb
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "play.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(accentInk)
+                                Text(pb.name)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(Palette.text)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text("Run")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Palette.textDim)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isTaskLive)
+                    }
+                }
+            }
+
+            if let selected = selectedPlaybookForParams {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Run “\(selected.name)”")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    ForEach(selected.parameters ?? [], id: \.name) { param in
+                        MonoField(
+                            placeholder: "\(param.name): \(param.description)",
+                            text: Binding(
+                                get: { playbookParamValues[param.name] ?? "" },
+                                set: { playbookParamValues[param.name] = $0 }
+                            )
+                        )
+                    }
+                    HStack {
+                        Button("Run") {
+                            let pb = selected
+                            let vals = playbookParamValues
+                            selectedPlaybookForParams = nil
+                            Task { await model.runSavedPlaybook(profileId: profileId, playbook: pb, params: vals) }
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+                        Button("Cancel") { selectedPlaybookForParams = nil }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                    }
+                }
+                .padding(10)
+                .background(Palette.inset)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+    }
+
+    // MARK: - Embedded Technical Wrappers (Zero Removed Features)
+
+    private func fingerprintInspectorContent(draft: Binding<ProfileDraft>) -> some View {
+        FingerprintView(
+            profileId: profileId,
+            isRunning: isRunning,
+            isChecking: model.checkingFingerprint.contains(profileId),
+            report: model.fingerprints[profileId],
+            onCheck: { Task { await model.inspectFingerprint(profileId: profileId) } },
+            onOpenBrowserSettings: { selectLens(.hardware, openDrawer: true) },
+            coherence: model.coherenceReports[profileId],
+            isCheckingCoherence: model.checkingCoherence.contains(profileId),
+            isFixingCoherence: model.fixingCoherence.contains(profileId),
+            lastCoherenceFix: model.lastCoherenceFixes[profileId],
+            isPurgingWaf: model.purgingWafTokens.contains(profileId),
+            history: model.coherenceHistory[profileId] ?? [],
+            onAuditCoherence: { Task { await model.auditCoherence(profileId: profileId) } },
+            onFixCoherence: {
+                Task {
+                    if let fixed = await model.fixCoherence(profileId: profileId) {
+                        draft.wrappedValue = ProfileDraft(profile: fixed.profile)
+                    }
+                }
+            },
+            onPurgeWafTokens: { Task { await model.purgeWafTokens(profileId: profileId) } },
+            onLoadHistory: { Task { await model.loadCoherenceHistory(profileId: profileId) } },
+            requireCoherenceReady: draft.wrappedValue.settings.requireCoherenceReady,
+            onToggleRequireCoherenceReady: { enabled in
+                draft.wrappedValue.settings.requireCoherenceReady = enabled
+                let spec = draft.wrappedValue.spec
+                Task { _ = await model.save(profileId: profileId, spec: spec) }
+            },
+            compact: true,
+            onToggleExpand: nil,
+            embeddedInHealthSettings: true
+        )
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func cookiesInspectorContent() -> some View {
+        CookiesView(
+            profileId: profileId,
+            isRunning: isRunning,
+            isLoading: CookiesBackend.ready && model.loadingCookies.contains(profileId),
+            isImporting: CookiesBackend.ready && model.importingCookies.contains(profileId),
+            cookies: CookiesBackend.ready ? (model.cookies[profileId] ?? []) : [],
+            importResult: CookiesBackend.ready ? model.lastImportResult[profileId] : nil,
+            onLoad: {
+                guard CookiesBackend.ready else { return }
+                Task { await model.loadCookies(profileId: profileId) }
+            },
+            onImport: { data in
+                guard CookiesBackend.ready else { return }
+                Task { await model.importCookies(profileId: profileId, fileData: data) }
+            },
+            onDelete: { name, domain in
+                guard CookiesBackend.ready else { return }
+                Task { await model.deleteCookie(profileId: profileId, name: name, domain: domain) }
+            },
+            onClear: {
+                guard CookiesBackend.ready else { return }
+                Task { await model.clearCookies(profileId: profileId) }
+            },
+            onExport: { format in
+                guard CookiesBackend.ready else { return nil }
+                return await model.exportCookies(profileId: profileId, format: format)
+            },
+            onLaunchAndLoad: {
+                Task {
+                    await model.launch(profileId: profileId, themed: defaultLaunchThemed)
+                    if model.running[profileId] != nil {
+                        await model.loadCookies(profileId: profileId)
+                    }
+                }
+            },
+            inspection: CookiesBackend.ready ? model.cookieInspections[profileId] : nil,
+            isGrading: CookiesBackend.ready && model.gradingCookies.contains(profileId),
+            onInspect: { data in
+                guard CookiesBackend.ready else { return }
+                Task { await model.inspectCookieJar(profileId: profileId, fileData: data) }
+            },
+            compact: true,
+            onToggleExpand: nil
+        )
+        .id(profileId)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    // MARK: - Calm Form & Formatting Helpers
+
+    private func calmToggleRow(_ label: String, isOn: Binding<Bool>, mini: Bool = false) -> some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .font(.system(size: mini ? 12.5 : 13))
+                .foregroundStyle(Palette.text)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(mini ? .mini : .small)
+        }
+    }
+
+    private func calmField<Content: View>(
+        _ label: String,
+        detail: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(label)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Palette.textDim)
+                Spacer()
+                if let detail {
+                    Text(detail)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Palette.textFaint)
+                }
+            }
+            content()
+        }
+    }
+
+    private func summaryRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.textFaint)
+                .frame(width: 82, alignment: .leading)
+            Text(value)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Palette.text)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func healthShortCaption(_ report: CoherenceReport?) -> String {
+        guard let c = report else { return "Checks proxy, timezone, device, and cookies." }
+        switch c.band {
+        case .ready:
+            return "All checks passing. Ready to browse."
+        case .caution:
+            return "Minor mismatches found before launch."
+        case .veto:
+            return c.autoFixableCount > 0
+                ? "\(c.autoFixableCount) mismatch\(c.autoFixableCount == 1 ? "" : "es") ready to auto-fix."
+                : "Mismatches detected before launch."
+        }
+    }
+
+    private func detectedDevicePlatform(_ s: BrowserSettings) -> String {
+        guard let ua = s.userAgent?.lowercased(), !ua.isEmpty else { return "" }
+        if ua.contains("android") { return "Android" }
+        if ua.contains("windows") { return "Windows" }
+        if ua.contains("x11") || ua.contains("linux") { return "Linux" }
+        if ua.contains("macintosh") || ua.contains("mac os x") { return "macOS" }
+        return ""
+    }
+
+    private func shortGpuName(_ renderer: String?) -> String {
+        guard let r = renderer, !r.isEmpty else { return "Default GPU" }
+        if let m = r.range(of: "Apple M[^,)]+", options: .regularExpression) { return String(r[m]) }
+        if let g = r.range(of: "(GeForce (RTX|GTX) [0-9]{4}( Ti)?|Iris\\(R\\) Xe|UHD Graphics|Adreno[^,)]+|Mali-[^,)]+|Radeon [^,(]+)", options: .regularExpression) {
+            return String(r[g]).replacingOccurrences(of: "(R)", with: "")
+        }
+        return String(r.prefix(28))
+    }
+
+    private func idRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Palette.textFaint)
+                .frame(width: 58, alignment: .leading)
+            Text(value)
+                .font(Typo.monoMicro)
+                .foregroundStyle(Palette.textDim)
+                .textSelection(.enabled)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+    }
+
+    private func optionalBinding(
+        _ draft: Binding<ProfileDraft>,
+        _ keyPath: WritableKeyPath<BrowserSettings, String?>
+    ) -> Binding<String> {
+        Binding(
+            get: { draft.wrappedValue.settings[keyPath: keyPath] ?? "" },
+            set: { draft.wrappedValue.settings[keyPath: keyPath] = $0.isEmpty ? nil : $0 }
+        )
     }
 
     private func randomizeHardwareFootprint(draft: Binding<ProfileDraft>) {
@@ -1244,11 +1760,7 @@ struct ProfileDetailView: View {
         )
         var updated = draft.wrappedValue
         updated.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
-        chosen.apply(
-            to: &updated.settings,
-            geometry: &updated.geometry,
-            enableNoise: false
-        )
+        chosen.apply(to: &updated.settings, geometry: &updated.geometry, enableNoise: false)
         draft.wrappedValue = updated
     }
 
@@ -1258,15 +1770,35 @@ struct ProfileDetailView: View {
             avoidingRenderer: draft.wrappedValue.settings.webglRenderer
         )
         var updated = draft.wrappedValue
-        // Detach any desktop-bound GeoIdentity so claimedOs cannot conflict with Android
         updated.identityId = nil
         updated.settings.noiseSeed = HardwareFootprintPreset.randomSeed()
-        chosen.apply(
-            to: &updated.settings,
-            geometry: &updated.geometry,
-            enableNoise: true
-        )
+        chosen.apply(to: &updated.settings, geometry: &updated.geometry, enableNoise: true)
         draft.wrappedValue = updated
+    }
+
+    private func claimedOsMismatch(_ draft: ProfileDraft) -> (claimed: ClaimedOs, uaPlatform: String)? {
+        guard let identityId = draft.identityId,
+              let identity = model.identities.first(where: { $0.id == identityId }),
+              let ua = draft.settings.userAgent, !ua.isEmpty else {
+            return nil
+        }
+        let lower = ua.lowercased()
+        let uaOs: ClaimedOs?
+        let uaLabel: String
+        if lower.contains("windows") {
+            uaOs = .windows; uaLabel = "Windows"
+        } else if lower.contains("iphone") || lower.contains("ipad") {
+            uaOs = nil; uaLabel = "iOS"
+        } else if lower.contains("android") {
+            uaOs = nil; uaLabel = "Android"
+        } else if lower.contains("macintosh") || lower.contains("mac os x") {
+            uaOs = .macos; uaLabel = "macOS"
+        } else if lower.contains("linux") || lower.contains("x11") {
+            uaOs = .linux; uaLabel = "Linux"
+        } else {
+            return nil
+        }
+        return uaOs != identity.claimedOs ? (identity.claimedOs, uaLabel) : nil
     }
 
     private func webglOsMismatch(_ draft: ProfileDraft) -> (message: String, preset: HardwareFootprintPreset)? {
@@ -1275,617 +1807,35 @@ struct ProfileDetailView: View {
         let catalog = HardwareFootprintPreset.all + HardwareFootprintPreset.commonPool
         if ua.contains("android") {
             if renderer.isEmpty || renderer.contains("apple") || renderer.contains("direct3d") || renderer.contains("d3d11") {
-                if let androidPreset = catalog.first(where: { $0.platform == "Android" }) {
-                    return (
-                        "User agent claims Android, but WebGL renderer does not match a mobile Adreno/Mali GPU.",
-                        androidPreset
-                    )
-                }
-            }
-        } else if ua.contains("iphone") || ua.contains("ipad") {
-            if renderer.contains("direct3d") || renderer.contains("d3d11") || renderer.contains("mesa") {
-                if let macPreset = catalog.first(where: { $0.platform == "macOS" }) {
-                    return (
-                        "User agent claims iOS, but WebGL renderer names a non-Apple GPU.",
-                        macPreset
-                    )
+                if let p = catalog.first(where: { $0.platform == "Android" }) {
+                    return ("GPU doesn't match Android.", p)
                 }
             }
         } else if ua.contains("windows") {
             if renderer.isEmpty || renderer.contains("apple") || renderer.contains("metal") || renderer.contains("mesa") {
-                if let winPreset = catalog.first(where: { $0.platform == "Windows" }) {
-                    return (
-                        "User agent claims Windows, but WebGL renderer is \(renderer.isEmpty ? "still exposing the host GPU" : "set to a non-Windows GPU"). Fingerprinting sites will flag this OS/GPU contradiction.",
-                        winPreset
-                    )
+                if let p = catalog.first(where: { $0.platform == "Windows" }) {
+                    return ("GPU doesn't match Windows.", p)
                 }
             }
         } else if ua.contains("x11") || ua.contains("linux") {
             if renderer.isEmpty || renderer.contains("apple") || renderer.contains("metal") || renderer.contains("direct3d") || renderer.contains("d3d11") {
-                if let linuxPreset = catalog.first(where: { $0.platform == "Linux" }) {
-                    return (
-                        "User agent claims Linux, but WebGL renderer does not match a Linux OpenGL/Mesa GPU.",
-                        linuxPreset
-                    )
+                if let p = catalog.first(where: { $0.platform == "Linux" }) {
+                    return ("GPU doesn't match Linux.", p)
                 }
             }
         } else if ua.contains("macintosh") || ua.contains("mac os x") {
             if renderer.contains("direct3d") || renderer.contains("d3d11") || renderer.contains("mesa") {
-                if let macPreset = catalog.first(where: { $0.platform == "macOS" }) {
-                    return (
-                        "User agent claims macOS, but WebGL renderer names a non-macOS GPU.",
-                        macPreset
-                    )
+                if let p = catalog.first(where: { $0.platform == "macOS" }) {
+                    return ("GPU doesn't match macOS.", p)
                 }
             }
         }
         return nil
     }
-
-    private static let resolutionPresets: [(label: String, width: Int?, height: Int?)] = [
-        ("Auto", nil, nil),
-        ("1280×800", 1280, 800),
-        ("1440×900", 1440, 900),
-        ("Default 1512×982", 1512, 982),
-        ("1920×1080", 1920, 1080),
-    ]
-
-    private func windowCard(draft: Binding<ProfileDraft>) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Window")
-            Card {
-                VStack(alignment: .leading, spacing: 11) {
-                    FieldRow(label: "Preset") {
-                        Picker(
-                            "Resolution preset",
-                            selection: Binding(
-                                get: {
-                                    Self.resolutionPresets.first { preset in
-                                        draft.wrappedValue.geometry.maxWidth == preset.width
-                                            && draft.wrappedValue.geometry.maxHeight == preset.height
-                                    }?.label ?? "Custom"
-                                },
-                                set: { next in
-                                    guard let preset = Self.resolutionPresets.first(where: { $0.label == next }) else { return }
-                                    var updated = draft.wrappedValue
-                                    updated.geometry.maxWidth = preset.width
-                                    updated.geometry.maxHeight = preset.height
-                                    if preset.width == nil {
-                                        updated.geometry.minWidth = nil
-                                        updated.geometry.minHeight = nil
-                                    }
-                                    draft.wrappedValue = updated
-                                }
-                            )
-                        ) {
-                            ForEach(Self.resolutionPresets, id: \.label) { preset in
-                                Text(preset.label).tag(preset.label)
-                            }
-                            Text("Custom").tag("Custom")
-                        }
-                        .labelsHidden()
-                        .tint(Palette.accent)
-                        .frame(width: 190)
-                        .accessibilityLabel("Resolution preset")
-                    }
-                    TwoColumnRow(spacing: 18) {
-                        FieldRow(label: "Max width") {
-                            IntField(value: draft.geometry.maxWidth)
-                                .frame(width: 96)
-                                .accessibilityLabel("Maximum window width")
-                        }
-                    } trailing: {
-                        FieldRow(label: "Max height") {
-                            IntField(value: draft.geometry.maxHeight)
-                                .frame(width: 96)
-                                .accessibilityLabel("Maximum window height")
-                        }
-                    }
-                    TwoColumnRow(spacing: 18) {
-                        FieldRow(label: "Min width") {
-                            IntField(value: draft.geometry.minWidth)
-                                .frame(width: 96)
-                                .accessibilityLabel("Minimum window width")
-                        }
-                    } trailing: {
-                        FieldRow(label: "Min height") {
-                            IntField(value: draft.geometry.minHeight)
-                                .frame(width: 96)
-                                .accessibilityLabel("Minimum window height")
-                        }
-                    }
-                    Text("Leave blank and the browser picks its own size.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
-                }
-            }
-        }
-    }
-
-    private func browserCard(draft: Binding<ProfileDraft>) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Engine & Flags")
-            Card {
-                VStack(alignment: .leading, spacing: 11) {
-                    Toggle("Run headless", isOn: draft.settings.headless)
-                        .toggleStyle(.switch)
-                        .font(Typo.body)
-                        .foregroundStyle(Palette.textDim)
-                    Toggle("Hide automation signals", isOn: draft.settings.hideAutomation)
-                        .toggleStyle(.switch)
-                        .font(Typo.body)
-                        .foregroundStyle(Palette.textDim)
-                    Toggle("Humanize session & agent input cadence", isOn: draft.settings.humanizeInput)
-                        .toggleStyle(.switch)
-                        .font(Typo.body)
-                        .foregroundStyle(Palette.textDim)
-                        .help("Uses seeded human-cadence pointer curves, typing jitter, and multi-step inertia wheel bursts during automation sessions and agent runs.")
-                    Toggle("Auto-purge stale WAF tokens on proxy IP change", isOn: draft.settings.autoPurgeWafOnEgressChange)
-                        .toggleStyle(.switch)
-                        .font(Typo.body)
-                        .foregroundStyle(Palette.textDim)
-                        .help("Selectively clears IP-bound Cloudflare, Akamai, DataDome, and Kasada challenge cookies when observed egress IP changes, preserving login cookies.")
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    FieldRow(label: "Agent presence") {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Picker("Agent presence", selection: draft.settings.agentPresence) {
-                                ForEach(AgentPresenceMode.allCases, id: \.self) { mode in
-                                    Text(mode.label).tag(mode)
-                                }
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                            .frame(maxWidth: 280)
-                            Text(draft.wrappedValue.settings.agentPresence.subtitle)
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-                        }
-                    }
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    FieldRow(label: "Extra arguments") {
-                        TextField(
-                            "One per line",
-                            text: Binding(
-                                get: { draft.wrappedValue.settings.extraArgs.joined(separator: "\n") },
-                                set: {
-                                    draft.wrappedValue.settings.extraArgs = $0
-                                        .split(separator: "\n", omittingEmptySubsequences: true)
-                                        .map { $0.trimmingCharacters(in: .whitespaces) }
-                                        .filter { !$0.isEmpty }
-                                }
-                            ),
-                            axis: .vertical
-                        )
-                        .textFieldStyle(.plain)
-                        .font(Typo.mono)
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(2...5)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(Palette.inset)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(Palette.strokeStrong, lineWidth: 1)
-                        )
-                        .frame(maxWidth: 300)
-                    }
-
-                    Text("To re-enable non-proxied WebRTC or QUIC on a proxied profile, add --force-webrtc-ip-handling-policy=default or --enable-quic under Extra arguments.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
-                }
-            }
-        }
-    }
-
-    private func extensionsCard(draft: Binding<ProfileDraft>) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Extensions")
-            Card {
-                VStack(alignment: .leading, spacing: 11) {
-                    FieldRow(label: "Extension paths") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            TextField(
-                                "One directory path per line",
-                                text: Binding(
-                                    get: { draft.wrappedValue.settings.extensions.joined(separator: "\n") },
-                                    set: {
-                                        draft.wrappedValue.settings.extensions = $0
-                                            .split(separator: "\n", omittingEmptySubsequences: true)
-                                            .map { $0.trimmingCharacters(in: .whitespaces) }
-                                            .filter { !$0.isEmpty }
-                                    }
-                                ),
-                                axis: .vertical
-                            )
-                            .textFieldStyle(.plain)
-                            .font(Typo.mono)
-                            .foregroundStyle(Palette.text)
-                            .lineLimit(2...6)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Palette.inset)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
-                            )
-                            .frame(maxWidth: 360)
-
-                            Button {
-                                let panel = NSOpenPanel()
-                                panel.canChooseFiles = false
-                                panel.canChooseDirectories = true
-                                panel.allowsMultipleSelection = true
-                                panel.message = "Choose unpacked extension directories"
-                                panel.prompt = "Add"
-                                if panel.runModal() == .OK {
-                                    var current = draft.wrappedValue.settings.extensions
-                                    for url in panel.urls {
-                                        let path = url.path(percentEncoded: false)
-                                        if !current.contains(path) {
-                                            current.append(path)
-                                        }
-                                    }
-                                    draft.wrappedValue.settings.extensions = current
-                                }
-                            } label: {
-                                Label("Browse…", systemImage: "folder")
-                            }
-                            .buttonStyle(SlabButtonStyle())
-                        }
-                    }
-
-                    Text("Each path is a directory containing a Chrome extension manifest.json. Chrome loads these as code — only add extensions you trust.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
-                }
-            }
-        }
-    }
-
-    /// The identifiers a user needs when reporting something, kept monospaced
-    /// so they can be copied without a transcription slip.
-    private func identifiersCard(profile: Profile) -> some View {
-        Card {
-            DisclosureGroup(isExpanded: $showIdentifiers) {
-                VStack(alignment: .leading, spacing: 8) {
-                    idRow("ID", profile.id)
-                    if let identityId = profile.identityId {
-                        idRow("IDENTITY", identityId)
-                    }
-                    if let ip = profile.observedEgressIp {
-                        idRow("EGRESS", ip)
-                    }
-                    idRow("CREATED", profile.createdAt)
-                }
-                .padding(.top, 8)
-            } label: {
-                HStack(spacing: 8) {
-                    Text("Technical Identifiers")
-                        .font(Typo.small.weight(.medium))
-                        .foregroundStyle(Palette.textDim)
-                    Text(String(profile.id.prefix(8)))
-                        .font(Typo.monoSmall)
-                        .foregroundStyle(Palette.textFaint)
-                    Spacer()
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(profile.id, forType: .string)
-                    } label: {
-                        Label("Copy ID", systemImage: "doc.on.doc")
-                            .font(Typo.monoSmall)
-                    }
-                    .buttonStyle(SlabButtonStyle())
-                }
-            }
-        }
-    }
-
-    private func idRow(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label)
-                .font(Typo.monoSmall)
-                .tracking(0.8)
-                .foregroundStyle(Palette.textFaint)
-                .frame(width: 64, alignment: .leading)
-            Text(value)
-                .font(Typo.monoSmall)
-                .foregroundStyle(Palette.textDim)
-                .textSelection(.enabled)
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-    }
-
-    /// Explains what Match language & timezone will do for the current draft.
-    ///
-    /// Documents the "geo unknown" cases in the UI: no proxy, no expected
-    /// country on the proxy, or (after save) values left unchanged.
-    private func proxyGeoHelp(_ draft: ProfileDraft) -> String {
-        guard draft.settings.autoAdjustFromProxyGeo else {
-            return "When on, Save, Autofix, and Launch set language and exact city-level IANA timezone (e.g. Australia/Perth, America/Los_Angeles) from the proxy's geo lookup. Off by default."
-        }
-        if let identityId = draft.identityId {
-            guard model.identities.contains(where: { $0.id == identityId }) else {
-                return "The configured identity is unavailable. Check the Identity selection before launching."
-            }
-            return "Identity is attached — its timezone and languages win at launch. Proxy-geo values still fill the free-form fields on Save for when you detach the identity."
-        }
-        guard let proxyId = draft.proxyId else {
-            return "No proxy attached. Attach one or turn this off and set language/timezone yourself."
-        }
-        guard let proxy = model.proxies.first(where: { $0.id == proxyId }) else {
-            return "The configured proxy is unavailable. Check the Proxy selection before relying on its geo."
-        }
-        if let probedTz = model.proxyTestReports[proxyId]?.egress?.timezone, !probedTz.isEmpty {
-            let loc = [model.proxyTestReports[proxyId]?.egress?.city, model.proxyTestReports[proxyId]?.egress?.country]
-                .compactMap { $0 }
-                .filter { !$0.isEmpty }
-                .joined(separator: ", ")
-            let locSuffix = loc.isEmpty ? "" : " (\(loc))"
-            return "On Save/Launch, timezone & language follow probed proxy exit \(probedTz)\(locSuffix)."
-        }
-        if let country = proxy.expectedCountry?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !country.isEmpty {
-            return "On Launch, Hollow probes the proxy exit's exact city-level IANA timezone (fallback country \(country.uppercased()))."
-        }
-        return "On Launch or Coherence Autofix, Hollow probes “\(proxy.name)” through the tunnel to apply its exact city-level IANA timezone and locale."
-    }
-
-    /// Wraps an optional string field so the view deals in `String` and the
-    /// nil-ness stays in the model.
-    private func optionalBinding(
-        _ draft: Binding<ProfileDraft>,
-        _ keyPath: WritableKeyPath<BrowserSettings, String?>
-    ) -> Binding<String> {
-        Binding(
-            get: { draft.wrappedValue.settings[keyPath: keyPath] ?? "" },
-            set: { draft.wrappedValue.settings[keyPath: keyPath] = $0.isEmpty ? nil : $0 }
-        )
-    }
-}
-
-// MARK: - Header
-
-private struct ProfileHeader: View {
-    let profile: Profile
-    let draft: ProfileDraft
-    let proxyName: String?
-    let proxyId: String?
-    let isRunning: Bool
-    let debugPort: Int?
-    let isBusy: Bool
-    let isDirty: Bool
-    let serverUp: Bool
-    let onLaunch: (Bool) -> Void
-    let onStop: () -> Void
-    let onSave: () -> Void
-    let onRevert: () -> Void
-    let onVerify: () -> Void
-    let onDuplicate: () -> Void
-    let onDelete: () -> Void
-
-    @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
-
-    private var osLabel: String {
-        if let ua = draft.settings.userAgent?.lowercased(), !ua.isEmpty {
-            if ua.contains("android") { return "UA: Android" }
-            if ua.contains("iphone") || ua.contains("ipad") { return "UA: iOS" }
-            if ua.contains("windows") { return "UA: Windows" }
-            if ua.contains("macintosh") || ua.contains("mac os x") { return "UA: macOS" }
-            if ua.contains("linux") { return "UA: Linux" }
-            return "UA: custom"
-        }
-        return "UA: browser default"
-    }
-
-    private var networkLabel: String {
-        guard proxyId != nil else { return "Network: direct (configured)" }
-        guard let proxyName else { return "Configured proxy unavailable" }
-        if isRunning, let ip = profile.observedEgressIp, !ip.isEmpty {
-            return "Proxy: \(proxyName) · \(ip)"
-        }
-        return "Proxy: \(proxyName) (configured)"
-    }
-
-    private var browserStatus: String {
-        guard serverUp else { return "Server not ready · browser status may be stale" }
-        guard isRunning else { return "Browser not listed as running" }
-        if let debugPort { return "Browser listed as running · port \(debugPort)" }
-        return "Browser listed as running"
-    }
-
-    private var validationMessage: String? {
-        guard isDirty, !draft.isValid else { return nil }
-        if draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "Save changes is disabled: enter a profile name."
-        }
-        return "Save changes is disabled: dimensions must be positive, and minimums cannot exceed maximums."
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
-                profileLamp(draft.color, running: isRunning, size: 12)
-                    .padding(.top, 3)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 8) {
-                        Text(draft.name.isEmpty ? profile.name : draft.name)
-                            .font(Typo.title)
-                            .foregroundStyle(Palette.text)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if isDirty {
-                            PillBadge(text: "UNSAVED CHANGES", tint: Palette.starting)
-                        }
-                    }
-                    HStack(spacing: 6) {
-                        StatusDot(color: !serverUp ? Palette.textFaint : (isRunning ? Palette.live : Palette.textFaint), size: 6)
-                            .accessibilityHidden(true)
-                        Text(browserStatus)
-                            .font(Typo.small.weight(.medium))
-                            .foregroundStyle(Palette.textDim)
-                        if isBusy {
-                            Text("· Working…")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textDim)
-                        }
-                    }
-                    Text("\(networkLabel) · \(osLabel)")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-
-                Spacer(minLength: 8)
-                Button(action: onDuplicate) {
-                    Image(systemName: "plus.square.on.square")
-                }
-                .buttonStyle(SlabButtonStyle())
-                .help("Duplicate profile")
-                .disabled(isBusy || !serverUp)
-                .accessibilityLabel("Duplicate profile")
-
-                Button(action: onDelete) {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
-                .disabled(isBusy)
-                .help("Delete profile…")
-                .accessibilityLabel("Delete profile")
-                .accessibilityHint("Opens a confirmation before deleting this profile.")
-            }
-
-            if isDirty {
-                Text("Changes are not saved. Save or discard them before leaving.")
-                    .font(Typo.small)
-                    .foregroundStyle(Palette.textDim)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let validationMessage {
-                    Label(validationMessage, systemImage: "exclamationmark.circle")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.starting)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !serverUp {
-                    Text("Start the server to save changes.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                }
-            }
-
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    browserActions
-                    Spacer(minLength: 12)
-                    draftActions
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    browserActions
-                    draftActions
-                }
-            }
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .background(Palette.panel)
-        .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
-        .zIndex(1)
-    }
-
-    private var browserActions: some View {
-        HStack(spacing: 8) {
-            if isRunning {
-                Button(action: onVerify) {
-                    Label("Verify fingerprint", systemImage: "checkmark.shield")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.accent))
-                .help("Probe the live browser's fingerprint consistency")
-
-                Button(action: onStop) {
-                    Label("Stop browser", systemImage: "stop.fill")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
-                .disabled(isBusy)
-            } else {
-                // Menu must not use SlabButtonStyle — custom ButtonStyle swallows
-                // the menu trigger. Style the label only.
-                let primaryTitle = defaultLaunchThemed
-                    ? (isDirty ? "Save & Launch themed" : "Launch themed")
-                    : (isDirty ? "Save & Launch" : "Launch")
-                let altTitle = defaultLaunchThemed
-                    ? (isDirty ? "Save & Launch plain" : "Launch plain")
-                    : (isDirty ? "Save & Launch themed" : "Launch themed")
-                Menu {
-                    Button {
-                        onLaunch(defaultLaunchThemed)
-                    } label: {
-                        Label(
-                            primaryTitle,
-                            systemImage: defaultLaunchThemed ? "paintpalette.fill" : "play.fill"
-                        )
-                    }
-                    Button {
-                        onLaunch(!defaultLaunchThemed)
-                    } label: {
-                        Label(
-                            altTitle,
-                            systemImage: defaultLaunchThemed ? "play.fill" : "paintpalette.fill"
-                        )
-                    }
-                } label: {
-                    Label(
-                        primaryTitle,
-                        systemImage: defaultLaunchThemed ? "paintpalette.fill" : "play.fill"
-                    )
-                    .slabMenuLabel(tint: Palette.accent, filled: true)
-                }
-                .menuStyle(.borderlessButton)
-                .disabled(isBusy || !serverUp || (isDirty && !draft.isValid))
-                .help(isDirty && !draft.isValid
-                    ? "Correct the profile name or dimensions before saving and launching."
-                    : "Default launch follows Preferences → Launch themed by default")
-                .accessibilityLabel(primaryTitle)
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var draftActions: some View {
-        HStack(spacing: 8) {
-            if isDirty {
-                Button(action: onRevert) {
-                    Text("Discard changes…")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
-                .help("Discard unsaved changes after confirmation")
-            }
-
-            Button(action: onSave) {
-                Text("Save changes")
-            }
-            .buttonStyle(SlabButtonStyle(tint: isDirty ? Palette.accent : Palette.textDim, filled: isDirty))
-            .keyboardShortcut("s")
-            .disabled(!isDirty || !draft.isValid || !serverUp)
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
 }
 
 // MARK: - Optional integer field
 
-/// An integer field where empty means "unset".
-///
-/// The value is held as text while focused so a half-typed number is not
-/// pushed through `Int(_:)` and turned into nil behind the user's back; the
-/// parse happens on blur.
 private struct IntField: View {
     @Binding var value: Int?
     @State private var text: String = ""
@@ -1898,18 +1848,19 @@ private struct IntField: View {
             .foregroundStyle(Palette.text)
             .multilineTextAlignment(.trailing)
             .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Palette.inset)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
             .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(focused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
             )
+            .contentShape(Rectangle())
+            .onTapGesture { focused = true }
             .focused($focused)
             .onAppear(perform: syncFromValue)
             .onChange(of: value) { syncFromValue() }
             .onChange(of: text) { _, _ in
-                // Commit valid numbers while typing so ⌘S / Save with focus
-                // still in the field persists the new geometry, not the prior value.
                 guard focused else { return }
                 commitLive()
             }
@@ -1930,7 +1881,6 @@ private struct IntField: View {
         } else if let parsed = Int(trimmed), parsed > 0 {
             value = parsed
         }
-        // Partial / non-numeric text keeps the last good value until blur.
     }
 
     private func commit() {
@@ -1940,14 +1890,12 @@ private struct IntField: View {
         } else if let parsed = Int(trimmed), parsed > 0 {
             value = parsed
         } else {
-            // Not a positive number: restore the last good value rather than
-            // silently clearing the field.
             syncFromValue()
         }
     }
 }
 
-// MARK: - User Agent Switcher
+// MARK: - User Agent Switcher (Preserved for contract & studio reuse)
 
 struct UserAgentPreset: Identifiable, Hashable, Sendable {
     let id: String
@@ -2107,243 +2055,18 @@ struct UserAgentStudio: View {
     var currentRenderer: String? = nil
     var onApplyFootprint: ((HardwareFootprintPreset) -> Void)? = nil
     var onResetFootprint: (() -> Void)? = nil
-    @State private var copied: Bool = false
-
-    private var isOverridden: Binding<Bool> {
-        Binding(
-            get: { userAgent != nil && !(userAgent?.isEmpty ?? true) },
-            set: { enabled in
-                withAnimation(Harmonica.spring()) {
-                    if enabled {
-                        if userAgent == nil || (userAgent?.isEmpty ?? true) {
-                            let common = HardwareFootprintPreset.randomCommon(
-                                for: claimedOs,
-                                avoidingUserAgent: userAgent,
-                                avoidingRenderer: currentRenderer
-                            )
-                            if let onApplyFootprint {
-                                onApplyFootprint(common)
-                            } else {
-                                userAgent = common.userAgent
-                            }
-                        }
-                    } else if let onResetFootprint {
-                        onResetFootprint()
-                    } else {
-                        userAgent = nil
-                    }
-                }
-            }
-        )
-    }
-
-    private var matchingPreset: UserAgentPreset? {
-        guard let ua = userAgent, !ua.isEmpty else { return nil }
-        if let r = currentRenderer, !r.isEmpty,
-           let exact = UserAgentPreset.all.first(where: { $0.userAgent == ua && $0.footprint.webglRenderer == r }) {
-            return exact
-        }
-        return UserAgentPreset.all.first { $0.userAgent == ua }
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            // Mode Header Row
-            HStack(spacing: 8) {
-                Toggle("Override user agent string", isOn: isOverridden)
-                    .toggleStyle(.switch)
-                    .font(Typo.body)
-                    .foregroundStyle(Palette.text)
-
-                Spacer()
-
-                Button {
-                    withAnimation(Harmonica.spring()) {
-                        let common = HardwareFootprintPreset.randomCommon(
-                            for: claimedOs,
-                            avoidingUserAgent: userAgent,
-                            avoidingRenderer: currentRenderer
-                        )
-                        if let onApplyFootprint {
-                            onApplyFootprint(common)
-                        } else {
-                            userAgent = common.userAgent
-                        }
-                    }
-                } label: {
-                    Label("Randomize Common", systemImage: "dice")
-                        .font(Typo.monoSmall)
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-
-                if isOverridden.wrappedValue {
-                    Button {
-                        withAnimation(Harmonica.spring()) {
-                            if let onResetFootprint {
-                                onResetFootprint()
-                            } else {
-                                userAgent = nil
-                            }
-                        }
-                    } label: {
-                        Label("Reset to Default", systemImage: "arrow.counterclockwise")
-                            .font(Typo.monoSmall)
-                    }
-                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
-                }
-            }
-
-            // Presets Bar (always visible for quick one-click switching)
-            VStack(alignment: .leading, spacing: 7) {
-                Text("PRESETS")
-                    .font(Typo.heading)
-                    .foregroundStyle(Palette.textFaint)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        let isDefault = userAgent == nil || (userAgent?.isEmpty ?? true)
-                        Button {
-                            withAnimation(Harmonica.spring()) {
-                                if let onResetFootprint {
-                                    onResetFootprint()
-                                } else {
-                                    userAgent = nil
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 11))
-                                Text("Default Engine")
-                                    .font(Typo.small)
-                                if isDefault {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 9, weight: .bold))
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                        }
-                        .buttonStyle(SlabButtonStyle(
-                            tint: isDefault ? Palette.accent : Palette.textDim
-                        ))
-
-                        ForEach(UserAgentPreset.all) { preset in
-                            let isSelected = matchingPreset?.id == preset.id
-                            Button {
-                                withAnimation(Harmonica.spring()) {
-                                    if let onApplyFootprint {
-                                        onApplyFootprint(preset.footprint)
-                                    } else {
-                                        userAgent = preset.userAgent
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: preset.icon)
-                                        .font(.system(size: 11))
-                                    Text("\(preset.platform) · \(preset.name)")
-                                        .font(Typo.small)
-                                    if isSelected {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 9, weight: .bold))
-                                    }
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                            }
-                            .buttonStyle(SlabButtonStyle(
-                                tint: isSelected ? Palette.accent : Palette.textDim
-                            ))
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-
-            // String Inspector / Text Editor
-            if isOverridden.wrappedValue {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack {
-                        if let preset = matchingPreset {
-                            Text(preset.platform.uppercased() + " · " + preset.name.uppercased())
-                                .font(Typo.monoSmall)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Palette.accent.opacity(0.18))
-                                .foregroundStyle(Palette.accent)
-                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        } else {
-                            Text("CUSTOM UA")
-                                .font(Typo.monoSmall)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Palette.textDim.opacity(0.18))
-                                .foregroundStyle(Palette.textDim)
-                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        }
-
-                        if let count = userAgent?.count {
-                            Text("\(count) characters")
-                                .font(Typo.monoSmall)
-                                .foregroundStyle(Palette.textFaint)
-                        }
-
-                        Spacer()
-
-                        Button {
-                            if let text = userAgent {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(text, forType: .string)
-                                copied = true
-                                Task {
-                                    try? await Task.sleep(for: .seconds(2))
-                                    copied = false
-                                }
-                            }
-                        } label: {
-                            Label(copied ? "Copied" : "Copy UA", systemImage: copied ? "checkmark" : "doc.on.doc")
-                                .font(Typo.monoSmall)
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: copied ? Palette.live : Palette.textDim))
-                    }
-
-                    TextField(
-                        "User agent string",
-                        text: Binding(
-                            get: { userAgent ?? "" },
-                            set: { userAgent = $0.isEmpty ? nil : $0 }
-                        ),
-                        axis: .vertical
-                    )
-                    .textFieldStyle(.plain)
-                    .font(Typo.monoSmall)
-                    .foregroundStyle(Palette.text)
-                    .lineLimit(2...5)
-                    .padding(8)
-                    .background(Palette.inset)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(Palette.strokeStrong, lineWidth: 1)
-                    )
-                }
-                .padding(10)
-                .background(Palette.inset.opacity(0.6))
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            } else {
-                HStack(spacing: 8) {
-                    Image(systemName: "info.circle")
-                        .foregroundStyle(Palette.textDim)
-                    Text("Chrome default user agent is active. Client hints and architecture signals are matched automatically.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                }
-                .padding(.vertical, 2)
-            }
-
-            Text("Overrides navigator.userAgent and CDP Network/Emulation domains with matching Sec-CH-UA client hints.")
-                .font(Typo.small)
-                .foregroundStyle(Palette.textFaint)
+        VStack(alignment: .leading, spacing: 8) {
+            MonoMultilineField(
+                placeholder: "User agent string",
+                text: Binding(
+                    get: { userAgent ?? "" },
+                    set: { userAgent = $0.isEmpty ? nil : $0 }
+                ),
+                minHeight: 54,
+                maxHeight: 84
+            )
         }
     }
 }

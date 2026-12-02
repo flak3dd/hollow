@@ -40,6 +40,77 @@ enum WorkspaceDataState: Equatable {
     case notLoaded, loading, loaded, failed
 }
 
+/// Right edge-to-edge Inspector Drawer lenses (`370pt`, toggled via `⌘I`, switched via `⌘1`–`⌘5`).
+enum InspectorLens: String, CaseIterable, Hashable, Identifiable {
+    case route
+    case hardware
+    case coherence
+    case cookies
+    case agentMemory
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .route: "Route"
+        case .hardware: "Hardware"
+        case .coherence: "Coherence"
+        case .cookies: "Cookies"
+        case .agentMemory: "Agent & Mem"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .route: "Route"
+        case .hardware: "Hardware"
+        case .coherence: "Coherence"
+        case .cookies: "Cookies"
+        case .agentMemory: "Agent"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .route: "network"
+        case .hardware: "cpu"
+        case .coherence: "checkmark.shield"
+        case .cookies: "tray.full"
+        case .agentMemory: "brain.head.profile"
+        }
+    }
+
+    var shortcut: String {
+        switch self {
+        case .route: "⌘1"
+        case .hardware: "⌘2"
+        case .coherence: "⌘3"
+        case .cookies: "⌘4"
+        case .agentMemory: "⌘5"
+        }
+    }
+
+    init(tab: ProfileDetailTab) {
+        switch tab {
+        case .overview: self = .route
+        case .browser: self = .hardware
+        case .fingerprint: self = .coherence
+        case .cookies: self = .cookies
+        case .agent: self = .agentMemory
+        }
+    }
+
+    var profileDetailTab: ProfileDetailTab {
+        switch self {
+        case .route: .overview
+        case .hardware: .browser
+        case .coherence: .fingerprint
+        case .cookies: .cookies
+        case .agentMemory: .agent
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -98,6 +169,8 @@ final class AppModel {
     var batchAnchorId: String?
     /// ContentView presents the create-profile sheet when true.
     var presentCreateProfile = false
+    /// ContentView presents the universal ⌘K Command Palette overlay when true.
+    var presentCommandPalette = false
     /// ContentView presents the first-run tour when true (set once if never dismissed).
     var presentFirstRunTour = false
     /// ContentView observes this and selects the Agents sidebar item, then clears it.
@@ -106,6 +179,16 @@ final class AppModel {
     var pendingAgentPrompt: String?
     /// Profile id whose Agent subnav should open; ProfileDetailView consumes and clears.
     var pendingOpenProfileAgent: String?
+    /// Target ProfileDetailTab requested from CommandDeck or CommandPalette; ProfileDetailView consumes and clears.
+    var pendingProfileDetailTab: (profileId: String, tab: ProfileDetailTab)?
+    /// Collapsible right edge-to-edge Inspector Drawer (`370pt`, toggled via `⌘I`).
+    var inspectorOpen: Bool = false
+    /// Active lens inside the right Inspector Drawer (`⌘1`–`⌘5`).
+    var activeInspectorLens: InspectorLens = .route
+    /// Optional full-canvas expansion for dense lenses (`Coherence` / `Cookies`) in the Split-Bench.
+    var inspectorExpandedCanvas: Bool = false
+    /// ContentView observes this to jump straight to the Multi-Session Fleet Operations Grid (`⌘0`).
+    var pendingOpenFleetGrid: Bool = false
     /// Proxy id whose editor ProxiesView should open with the password field
     /// focused. Set when a launch is blocked by a stored password that no longer
     /// opens; ProxiesView consumes and clears.
@@ -117,7 +200,9 @@ final class AppModel {
     private(set) var dirtyProfileDraftId: String?
     /// Latest valid unsaved spec for `dirtyProfileDraftId`, auto-saved before
     /// launching from any entry point (sidebar, context menu, cookies tab).
-    private(set) var dirtyProfileDraftSpec: ProfileSpec?
+    /// Marked `@ObservationIgnored` so keystroke updates inside ProfileDetailView
+    /// do not invalidate `ContentView` and drop `NSTextField`/`NSTextView` focus.
+    @ObservationIgnored private(set) var dirtyProfileDraftSpec: ProfileSpec?
     /// True while ProxiesView or IdentitiesView holds unsaved draft edits.
     private(set) var hasDirtyProxyDraft = false
     private(set) var hasDirtyIdentityDraft = false
@@ -167,7 +252,11 @@ final class AppModel {
         cookieInspections: [String: CookieJarInspection] = [:],
         agentMirrorFrames: [String: AgentMirrorFrameModel] = [:],
         agentMemoryBank: AgentMemoryBankModel? = nil,
-        simulateRunningServer: Bool = false
+        simulateRunningServer: Bool = false,
+        inspectorOpen: Bool? = nil,
+        activeInspectorLens: InspectorLens? = nil,
+        inspectorExpandedCanvas: Bool? = nil,
+        batchSelectedIds: Set<String>? = nil
     ) {
         self.profiles = profiles
         self.proxies = proxies
@@ -184,6 +273,10 @@ final class AppModel {
         self.agentMemoryBank = agentMemoryBank
         self.workspaceDataState = .loaded
         self.selectedProfileId = profiles.first?.id
+        if let inspectorOpen { self.inspectorOpen = inspectorOpen }
+        if let activeInspectorLens { self.activeInspectorLens = activeInspectorLens }
+        if let inspectorExpandedCanvas { self.inspectorExpandedCanvas = inspectorExpandedCanvas }
+        if let batchSelectedIds { self.batchSelectedIds = batchSelectedIds }
         if simulateRunningServer {
             self.server.seedRunningForPreview()
         }
@@ -320,9 +413,45 @@ final class AppModel {
         selectedProfileId = profileId
     }
 
+    /// Open a profile directly at a specific pipeline stage / detail tab.
+    func openProfileStage(profileId: String, tab: ProfileDetailTab) {
+        if tab == .agent {
+            pendingOpenProfileAgent = profileId
+            inspectorExpandedCanvas = false
+        } else {
+            activeInspectorLens = InspectorLens(tab: tab)
+            inspectorOpen = true
+            inspectorExpandedCanvas = false
+        }
+        pendingProfileDetailTab = (profileId: profileId, tab: tab)
+        selectedProfileId = profileId
+    }
+
+    /// Toggle the collapsible 370pt Right Inspector Drawer (`⌘I`).
+    func toggleInspector() {
+        inspectorOpen.toggle()
+        if !inspectorOpen {
+            inspectorExpandedCanvas = false
+        }
+    }
+
+    /// Open a specific Inspector Drawer lens (`⌘1`–`⌘5`), optionally expanding dense lenses to full canvas.
+    func openInspector(lens: InspectorLens, expanded: Bool = false) {
+        activeInspectorLens = lens
+        inspectorOpen = true
+        inspectorExpandedCanvas = expanded
+    }
+
+    /// Toggle the universal ⌘K Command Palette overlay.
+    func toggleCommandPalette() {
+        presentCommandPalette.toggle()
+    }
+
     func noteProfileDraftDirty(profileId: String, dirty: Bool, spec: ProfileSpec? = nil) {
         if dirty {
-            dirtyProfileDraftId = profileId
+            if dirtyProfileDraftId != profileId {
+                dirtyProfileDraftId = profileId
+            }
             dirtyProfileDraftSpec = spec
         } else if dirtyProfileDraftId == profileId {
             dirtyProfileDraftId = nil
@@ -432,6 +561,65 @@ final class AppModel {
             batchSelectedIds.insert(id)
         }
         batchAnchorId = id
+    }
+
+    /// Launches all selected stopped profiles sequentially without blocking on one failure.
+    func launchProfiles(ids: Set<String>, themed: Bool = false) async {
+        guard server.api != nil else {
+            banner = Banner(level: .failure, text: "Start the local server before launching profiles.")
+            return
+        }
+        let targets = profiles.filter { ids.contains($0.id) && running[$0.id] == nil }
+        guard !targets.isEmpty else {
+            banner = Banner(level: .info, text: "All selected profiles are already running.")
+            return
+        }
+        for profile in targets {
+            await launch(profileId: profile.id, themed: themed)
+        }
+    }
+
+    /// Runs 10-gate coherence audits across the selected profiles.
+    func auditCoherenceBatch(ids: Set<String>) async {
+        guard server.api != nil else {
+            banner = Banner(level: .failure, text: "Start the local server to audit coherence.")
+            return
+        }
+        let targets = profiles.filter { ids.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        for profile in targets {
+            await auditCoherence(profileId: profile.id)
+        }
+        banner = Banner(
+            level: .success,
+            text: "Completed coherence audits for \(targets.count) profile\(targets.count == 1 ? "" : "s")."
+        )
+    }
+
+    /// Dispatches an autonomous mission prompt in parallel across all selected profiles.
+    func dispatchBatchMission(ids: Set<String>, prompt: String) async {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard server.api != nil else {
+            banner = Banner(level: .failure, text: "Start the local server to dispatch fleet missions.")
+            return
+        }
+        let targets = profiles.filter { ids.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        for profile in targets {
+            await startAgentTask(
+                profileId: profile.id,
+                task: trimmed,
+                url: nil,
+                maxSteps: nil,
+                credentials: [],
+                requireActionApproval: false
+            )
+        }
+        banner = Banner(
+            level: .success,
+            text: "Dispatched autonomous mission to \(targets.count) profile\(targets.count == 1 ? "" : "s")."
+        )
     }
 
     /// Stops only the given profile ids that are currently live.
@@ -2509,6 +2697,7 @@ struct ProfileDraft: Equatable {
     var proxyId: String?
     var identityId: String?
     var proxyRequired: Bool = false
+    var engine: ProfileEngine = .vendored
 
     init() {}
 
@@ -2521,6 +2710,7 @@ struct ProfileDraft: Equatable {
         proxyId = profile.proxyId
         identityId = profile.identityId
         proxyRequired = profile.proxyRequired
+        engine = profile.engine
     }
 
     mutating func selectProxy(_ next: String?) {
@@ -2549,7 +2739,8 @@ struct ProfileDraft: Equatable {
             settings: settings,
             proxyId: proxyId,
             identityId: identityId,
-            proxyRequired: proxyId != nil ? true : proxyRequired
+            proxyRequired: proxyId != nil ? true : proxyRequired,
+            engine: engine
         )
     }
 

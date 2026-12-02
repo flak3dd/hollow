@@ -89,7 +89,7 @@ struct PreferencesView: View {
                                     .accessibilityLabel("Visual effects")
                                     .frame(maxWidth: 150)
                                 }
-                                Text("Off pauses the background animation. The system Reduce Motion setting also reduces motion.")
+                                Text("Controls tactical status-lamp glow pulses and spring motion across the studio. System Reduce Motion is always respected.")
                                     .font(Typo.small)
                                     .foregroundStyle(Palette.textDim)
                                     .fixedSize(horizontal: false, vertical: true)

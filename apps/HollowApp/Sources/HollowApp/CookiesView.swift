@@ -45,7 +45,10 @@ struct CookiesView: View {
     var inspection: CookieJarInspection? = nil
     var isGrading: Bool = false
     var onInspect: ((Data) -> Void)? = nil
+    var compact: Bool = false
+    var onToggleExpand: (() -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showingFilePicker = false
     @State private var showingGradePicker = false
     @State private var showingClearConfirm = false
@@ -54,6 +57,10 @@ struct CookiesView: View {
     @State private var isExporting = false
     @State private var copiedCookieKey: String? = nil
     @State private var visibleRows = CookiesView.visibleRowLimit
+
+    private func ink(_ tint: Color) -> Color {
+        Palette.readableInk(for: tint, scheme: colorScheme)
+    }
 
     /// Cookie rows rendered per chunk. The jar of an actively used profile
     /// easily holds hundreds to thousands of cookies, and this list lives in
@@ -124,6 +131,121 @@ struct CookiesView: View {
     }
 
     private var liveBody: some View {
+        Group {
+            if compact {
+                compactLiveBody
+            } else {
+                fullLiveBody
+            }
+        }
+        .task(id: "\(profileId)-\(isRunning)") {
+            if isRunning && cookies.isEmpty && !isLoading && !isImporting {
+                onLoad()
+            }
+        }
+        .onChange(of: profileId) { _, _ in
+            searchText = ""
+            showSkipped = false
+            copiedCookieKey = nil
+            visibleRows = Self.visibleRowLimit
+        }
+        .onChange(of: cookies.isEmpty) { _, isEmpty in
+            if isEmpty {
+                visibleRows = Self.visibleRowLimit
+            }
+        }
+        // A new filter re-ranks which rows matter; the cap starts over so the
+        // matches the user is hunting for are on screen immediately.
+        .onChange(of: searchText) { _, _ in
+            visibleRows = Self.visibleRowLimit
+        }
+    }
+
+    private var detectedWafCookies: [CookieItem] {
+        let wafNames: Set<String> = ["cf_clearance", "_abck", "datadome", "_px3", "bm_sz", "ak_bmsc"]
+        return cookies.filter { wafNames.contains($0.name.lowercased()) }
+    }
+
+    private var compactLiveBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Text("Browser cookies")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.textDim)
+                    Spacer()
+                    PillBadge(
+                        text: isRunning ? "\(cookies.count) live" : "Stopped",
+                        tint: isRunning ? Palette.live : Palette.textFaint
+                    )
+                    if let onToggleExpand {
+                        Button(action: onToggleExpand) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(ink(Palette.accent))
+                                .frame(width: 22, height: 20)
+                                .background(Palette.accent.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Expand to full canvas")
+                    }
+                }
+
+                // WAF Clearance Badge Strip
+                if !detectedWafCookies.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("WAF tokens")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Palette.textFaint)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 5) {
+                                ForEach(detectedWafCookies) { c in
+                                    PillBadge(text: c.name, tint: Palette.live)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                toolbar
+            }
+            .padding(14)
+
+            HairlineDivider()
+
+            VStack(alignment: .leading, spacing: 10) {
+                if isRunning && !isLoading && !isImporting && !cookies.isEmpty {
+                    summaryBar
+                }
+
+                if isImporting {
+                    loading
+                } else if !isRunning {
+                    notRunning
+                } else if isLoading {
+                    loading
+                } else if cookies.isEmpty {
+                    empty
+                } else if filtered.isEmpty {
+                    noFilterMatches
+                } else {
+                    cookieList
+                }
+
+                if !isImporting, let result = importResult {
+                    importReport(result)
+                }
+
+                if let inspection {
+                    inspectionReport(inspection)
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    private var fullLiveBody: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel(text: "Cookies", trailing: isRunning ? "Browser running" : "Browser stopped")
 
@@ -169,27 +291,6 @@ struct CookiesView: View {
                     }
                 }
             }
-        }
-        .task(id: "\(profileId)-\(isRunning)") {
-            if isRunning && cookies.isEmpty && !isLoading && !isImporting {
-                onLoad()
-            }
-        }
-        .onChange(of: profileId) { _, _ in
-            searchText = ""
-            showSkipped = false
-            copiedCookieKey = nil
-            visibleRows = Self.visibleRowLimit
-        }
-        .onChange(of: cookies.isEmpty) { _, isEmpty in
-            if isEmpty {
-                visibleRows = Self.visibleRowLimit
-            }
-        }
-        // A new filter re-ranks which rows matter; the cap starts over so the
-        // matches the user is hunting for are on screen immediately.
-        .onChange(of: searchText) { _, _ in
-            visibleRows = Self.visibleRowLimit
         }
     }
 
@@ -448,7 +549,7 @@ struct CookiesView: View {
                 Text("Show \(min(hidden, Self.visibleRowLimit)) more of \(filtered.count)")
                     .font(Typo.small)
             }
-            .foregroundStyle(Palette.accent)
+            .foregroundStyle(ink(Palette.accent))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 7)
             .contentShape(Rectangle())
@@ -494,7 +595,7 @@ struct CookiesView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(tint.opacity(0.16), in: Capsule())
-                    .foregroundStyle(tint)
+                    .foregroundStyle(ink(tint))
                 Text(String(format: "%.1f / 100 · %@ · %d valid (%d domains)", info.score, info.format.uppercased(), info.validCookies, info.distinctDomains))
                     .font(Typo.small.weight(.medium))
                     .foregroundStyle(Palette.text)
@@ -516,7 +617,7 @@ struct CookiesView: View {
             ForEach(info.warnings, id: \.self) { warning in
                 Text("• \(warning)")
                     .font(Typo.small)
-                    .foregroundStyle(Palette.starting)
+                    .foregroundStyle(ink(Palette.starting))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -652,7 +753,7 @@ struct CookiesView: View {
                     copiedCookieKey = rowKey
                 } label: {
                     Image(systemName: copiedCookieKey == rowKey ? "checkmark" : "doc.on.doc")
-                        .foregroundStyle(copiedCookieKey == rowKey ? Palette.live : Palette.textDim)
+                        .foregroundStyle(copiedCookieKey == rowKey ? ink(Palette.live) : Palette.textDim)
                         .frame(width: 26, height: 26)
                         .contentShape(Rectangle())
                 }
@@ -687,7 +788,7 @@ struct CookiesView: View {
             }
             Text("\(cookie.isExpired ? "Expired · " : "Expires: ")\(cookie.expiryLabel)")
                 .font(Typo.small)
-                .foregroundStyle(cookie.isExpired ? Palette.failed : Palette.textDim)
+                .foregroundStyle(cookie.isExpired ? ink(Palette.failed) : Palette.textDim)
             Text(cookieFlags(cookie))
                 .font(Typo.small)
                 .foregroundStyle(Palette.textDim)
@@ -722,7 +823,7 @@ struct CookiesView: View {
                     Text("\(skipped.count) cookie\(skipped.count == 1 ? "" : "s") skipped")
                         .font(Typo.small)
                 }
-                .foregroundStyle(Palette.starting)
+                .foregroundStyle(ink(Palette.starting))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(skipped.count) skipped cookies")
@@ -748,7 +849,7 @@ struct CookiesView: View {
                             }
                             Text(skip.reason)
                                 .font(Typo.monoSmall)
-                                .foregroundStyle(Palette.failed)
+                                .foregroundStyle(ink(Palette.failed))
                                 .lineLimit(2)
                         }
                     }

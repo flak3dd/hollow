@@ -143,6 +143,90 @@ struct APIClient: Sendable {
         return res.nonce
     }
 
+    struct CompanionPairResponse: Decodable, Sendable {
+        let v: Int
+        let tokenId: String
+        let token: String
+        let deviceName: String
+        let baseUrl: String
+        let hostName: String
+        let certSha256: String?
+        let pairingUri: String
+        let expiresAt: String?
+        let tunnelActive: Bool?
+    }
+
+    struct TunnelProviderInfo: Decodable, Sendable, Identifiable, Equatable {
+        let id: String
+        let label: String
+        let available: Bool
+        let requiresUrl: Bool
+        let requiresToken: Bool
+        let detail: String
+    }
+
+    struct TunnelStatus: Decodable, Sendable, Equatable {
+        let active: Bool
+        let provider: String?
+        let publicUrl: String?
+        let host: String?
+        let localPort: Int
+        let startedAt: String?
+        let pid: Int?
+        let lastError: String?
+        let availableProviders: [TunnelProviderInfo]
+    }
+
+    /// Mints a least-privilege `hlw_tok_` companion token (`POST /companion/pair`)
+    /// and returns a QR-ready `hollow://pair?...` URI for Hollow iOS / iPadOS.
+    func pairCompanionDevice(
+        deviceName: String,
+        baseUrl: String? = nil,
+        hostName: String? = nil
+    ) async throws -> CompanionPairResponse {
+        struct PairBody: Encodable {
+            let deviceName: String
+            let baseUrl: String?
+            let hostName: String?
+        }
+        return try await send(
+            path: "/companion/pair",
+            method: "POST",
+            body: try encoder.encode(PairBody(deviceName: deviceName, baseUrl: baseUrl, hostName: hostName))
+        )
+    }
+
+    func getTunnelStatus() async throws -> TunnelStatus {
+        try await send(path: "/tunnel/status", method: "GET", body: Optional<Data>.none)
+    }
+
+    func startTunnel(
+        provider: String = "cloudflared_quick",
+        publicUrl: String? = nil,
+        tunnelToken: String? = nil
+    ) async throws -> TunnelStatus {
+        struct StartBody: Encodable {
+            let provider: String
+            let publicUrl: String?
+            let tunnelToken: String?
+        }
+        return try await send(
+            path: "/tunnel/start",
+            method: "POST",
+            body: try encoder.encode(StartBody(provider: provider, publicUrl: publicUrl, tunnelToken: tunnelToken)),
+            longRunning: true
+        )
+    }
+
+    func stopTunnel() async throws -> TunnelStatus {
+        try await send(
+            path: "/tunnel/stop",
+            method: "POST",
+            body: Optional<Data>.none,
+            longRunning: true
+        )
+    }
+
     // MARK: - Profiles
 
     func listProfiles() async throws -> [Profile] {

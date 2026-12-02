@@ -225,12 +225,10 @@ struct AgentsView: View {
             SubnavTabBar(items: studioTabItems, selection: $studioTab)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     headline
 
-                    studioSummaryStrip
-
-                    connectionCard
+                    studioStatusStrip
 
                     switch studioTab {
                     case .providers:
@@ -307,208 +305,120 @@ struct AgentsView: View {
         }
     }
 
-    // MARK: - Headline & Persistent Studio Summary Strip (#10)
+    // MARK: - Headline & Compact Studio Status Strip
 
     private var headline: some View {
         HStack(spacing: 12) {
-            Image(systemName: "brain.head.profile")
-                .font(.system(size: 22))
-                .foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text("Agents Studio")
-                        .font(Typo.title)
+                        .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(Palette.text)
                     if model.isAgentSSEConnected {
-                        PillBadge(text: "SSE STREAM LIVE", tint: Palette.live)
+                        PillBadge(text: "SSE LIVE", tint: Palette.live)
                     }
                 }
-                Text("Manage local & cloud model providers, inspect live tasks & replays, curate playbooks, seal Vault handles, and orchestrate fleet runs.")
-                    .font(Typo.small)
+                Text("Models, live tasks, playbooks, vault secrets, and fleet runs.")
+                    .font(.system(size: 13))
                     .foregroundStyle(Palette.textDim)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             if model.serverState.isRunning {
                 Button {
                     showQuickConnectSheet = true
                 } label: {
-                    Label("Quick Connect Model…", systemImage: "bolt.horizontal.circle.fill")
+                    Label("Connect Model…", systemImage: "bolt.horizontal.circle.fill")
                 }
                 .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
             }
         }
     }
 
-    private var studioSummaryStrip: some View {
-        let activeModel = (model.agentConfig?.model.isEmpty == false) ? (model.agentConfig?.model ?? "Unset") : "Unconfigured"
-        let liveCount = model.agentTasks.filter(\.isLive).count
-        let healCount = model.savedPlaybooks.reduce(0) { $0 + ($1.pendingHeals?.count ?? 0) }
-        let activeSchedules = model.agentSchedules.filter(\.active).count
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                summaryChip(
-                    tab: .providers,
-                    icon: "cpu",
-                    label: "MODEL",
-                    value: activeModel,
-                    tint: activeModel == "Unconfigured" ? Palette.starting : Palette.accent
-                )
-                summaryChip(
-                    tab: .tasks,
-                    icon: "bolt.horizontal.circle",
-                    label: "TASKS",
-                    value: liveCount > 0 ? "\(liveCount) live · \(model.agentTasks.count) total" : "\(model.agentTasks.count) recorded",
-                    tint: liveCount > 0 ? Palette.live : Palette.textDim
-                )
-                summaryChip(
-                    tab: .playbooks,
-                    icon: "play.square.stack",
-                    label: "PLAYBOOKS",
-                    value: healCount > 0 ? "\(model.savedPlaybooks.count) · \(healCount) heal" : "\(model.savedPlaybooks.count) saved",
-                    tint: healCount > 0 ? Palette.starting : Palette.accent
-                )
-                summaryChip(
-                    tab: .vault,
-                    icon: "lock.shield",
-                    label: "VAULT",
-                    value: "\(model.vaultSecretChips.count) secrets · \(model.scopedTokens.count) tokens",
-                    tint: Palette.accent
-                )
-                summaryChip(
-                    tab: .fleet,
-                    icon: "calendar.badge.clock",
-                    label: "FLEET",
-                    value: "\(model.fleetBatches.count) batches · \(activeSchedules) active sched",
-                    tint: Palette.textDim
-                )
-            }
-        }
-    }
+    private var studioStatusStrip: some View {
+        let activeModel = (model.agentConfig?.model.isEmpty == false)
+            ? (model.agentConfig?.model ?? "Unset")
+            : "No model"
+        let totalTok = model.agentBudget?.totalTokens ?? 0
+        let estUsd = model.agentBudget?.estimatedCostUsd ?? 0.0
+        let usageText: String = {
+            let tokStr = totalTok >= 1_000
+                ? String(format: "%.1fk tok", Double(totalTok) / 1_000.0)
+                : "\(totalTok) tok"
+            return estUsd > 0 ? "\(tokStr) · \(String(format: "$%.4f", estUsd))" : tokStr
+        }()
 
-    private func summaryChip(
-        tab: AgentsStudioTab,
-        icon: String,
-        label: String,
-        value: String,
-        tint: Color
-    ) -> some View {
-        let isSelected = studioTab == tab
-        return Button {
-            studioTab = tab
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(tint)
-                Text(label)
-                    .font(Typo.monoSmall)
-                    .foregroundStyle(Palette.textFaint)
-                Text(value)
-                    .font(Typo.monoSmall.weight(.semibold))
-                    .foregroundStyle(Palette.text)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(isSelected ? Palette.accent.opacity(0.14) : Palette.inset)
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(isSelected ? Palette.accent.opacity(0.55) : Palette.stroke, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Connection & Budget Telemetry (#6)
-
-    private var connectionCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Local connection & token telemetry")
-            Card {
-                if case let .running(port) = model.serverState {
-                    LazyVGrid(
-                        columns: [
-                            GridItem(.flexible(), spacing: 10),
-                            GridItem(.flexible(), spacing: 10),
-                            GridItem(.flexible(), spacing: 10),
-                            GridItem(.flexible(), spacing: 10),
-                        ],
-                        spacing: 10
-                    ) {
-                        MetricTile(
-                            icon: "circle.fill",
-                            label: "Status",
-                            value: model.isAgentSSEConnected ? "Online · SSE" : "Online",
-                            detail: "Local daemon active",
-                            tint: Palette.live
-                        )
-                        MetricTile(
-                            icon: "network",
-                            label: "HTTP API",
-                            value: "127.0.0.1:\(port)",
-                            detail: "Bearer authenticated",
-                            tint: Palette.accent
-                        )
-                        MetricTile(
-                            icon: "terminal",
-                            label: "MCP",
-                            value: "\(Self.mcpTools.count) tools",
-                            detail: "hollow-mcp stdio",
-                            tint: Palette.accent
-                        )
-                        let totalTok = model.agentBudget?.totalTokens ?? 0
-                        let estUsd = model.agentBudget?.estimatedCostUsd ?? 0.0
-                        MetricTile(
-                            icon: "gauge.with.dots.needle.33percent",
-                            label: "Session Usage",
-                            value: totalTok > 0 ? "\(totalTok) tok" : "0 tok",
-                            detail: estUsd > 0 ? String(format: "$%.4f est. spend", estUsd) : "$0.00 local / idle",
-                            tint: Palette.live
-                        )
-                    }
-                    if let b = model.agentBudget {
-                        HStack(spacing: 8) {
-                            PillBadge(
-                                text: "TASKS \(b.activeTasks)/\(b.maxConcurrentTasks)",
-                                tint: b.activeTasks > 0 ? Palette.live : Palette.textDim
-                            )
-                            PillBadge(
-                                text: "SESSIONS \(b.openSessions)/\(b.maxConcurrentSessions)",
-                                tint: b.openSessions > 0 ? Palette.accent : Palette.textDim
-                            )
-                            PillBadge(
-                                text: "BATCH \(b.batchConcurrency)/\(b.batchConcurrencyMax)",
-                                tint: Palette.textDim
-                            )
-                            if let doneCnt = b.completedTasks, let failCnt = b.failedTasks, (doneCnt + failCnt) > 0 {
-                                PillBadge(
-                                    text: "\(doneCnt) DONE · \(failCnt) FAILED",
-                                    tint: failCnt > 0 ? Palette.starting : Palette.live
-                                )
-                            }
-                            Spacer(minLength: 8)
-                            Button {
-                                Task { await model.loadAgentsStudioData() }
-                            } label: {
-                                Label("Refresh studio", systemImage: "arrow.clockwise")
-                            }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+        return HStack(spacing: 10) {
+            if case let .running(port) = model.serverState {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            StatusDot(color: Palette.live, size: 6.5, glow: model.isAgentSSEConnected)
+                            Text("127.0.0.1:\(port)")
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(Palette.text)
                         }
-                        .padding(.top, 4)
-                    }
-                } else {
-                    HStack(spacing: 10) {
-                        Image(systemName: "exclamationmark.circle")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Palette.textFaint)
-                        Text("Server not running. Start it to use local agent connections and settings.")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textFaint)
+
+                        Text("·").foregroundStyle(Palette.textFaint)
+
+                        Button {
+                            studioTab = .providers
+                        } label: {
+                            Text(activeModel)
+                                .font(Typo.monoSmall.weight(.medium))
+                                .foregroundStyle(activeModel == "No model" ? Palette.starting : Palette.textDim)
+                        }
+                        .buttonStyle(.plain)
+
+                        Text("·").foregroundStyle(Palette.textFaint)
+
+                        Text("\(Self.mcpTools.count) MCP tools")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+
+                        Text("·").foregroundStyle(Palette.textFaint)
+
+                        Text(usageText)
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+
+                        if let b = model.agentBudget {
+                            Text("·").foregroundStyle(Palette.textFaint)
+                            Text("\(b.activeTasks)/\(b.maxConcurrentTasks) tasks · \(b.openSessions)/\(b.maxConcurrentSessions) sessions")
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(b.activeTasks > 0 ? Palette.live : Palette.textFaint)
+                        }
                     }
                 }
+
+                Button {
+                    Task { await model.loadAgentsStudioData() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Palette.textDim)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Refresh studio data")
+                .accessibilityLabel("Refresh studio")
+            } else {
+                Image(systemName: "exclamationmark.circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.textFaint)
+                Text("Server offline — start the local server to run agents and manage studio settings.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textFaint)
+                Spacer(minLength: 0)
             }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Palette.stroke, lineWidth: 1)
+        )
     }
 
     // MARK: - Task history & Workspaces (all profiles)
@@ -920,18 +830,20 @@ struct AgentsView: View {
     }
 
     func loadBuConfig() {
+        let isIsolatedTempRoot = model.server.dataRoot.standardizedFileURL.path
+            .hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path)
         var loaded = BrowserUseConfig()
         var migratedLegacyPlaintext = false
         if let data = try? Data(contentsOf: buConfigURL),
            let decoded = try? JSONDecoder().decode(BrowserUseConfig.self, from: data) {
             loaded = decoded
-            if !decoded.apiKey.isEmpty {
+            if !isIsolatedTempRoot, !decoded.apiKey.isEmpty {
                 if BrowserUseKeychain.save(decoded.apiKey) {
                     migratedLegacyPlaintext = true
                 }
             }
         }
-        if let keychainKey = BrowserUseKeychain.load(), !keychainKey.isEmpty {
+        if !isIsolatedTempRoot, let keychainKey = BrowserUseKeychain.load(), !keychainKey.isEmpty {
             loaded.apiKey = keychainKey
         } else if loaded.apiKey.isEmpty,
                   let envKey = ProcessInfo.processInfo.environment["BROWSER_USE_API_KEY"],

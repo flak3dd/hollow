@@ -2011,4 +2011,103 @@ struct WireContractTests {
         #expect(draft.spec.geometry?.maxHeight == 1080)
     }
 
+    @Test("Advanced hardware and WebGL edits mark ProfileDraft dirty and round-trip over JSON")
+    func advancedHardwareAndWebglDraftEditsRoundTripAndMarkDirty() throws {
+        let baseProfile = Profile(
+            id: "prof-hw-1",
+            name: "GPU Customizer",
+            color: "#7496ff",
+            geometry: WindowGeometry(maxWidth: 1512, maxHeight: 982, minWidth: nil, minHeight: nil),
+            settings: .default,
+            createdAt: "2026-11-30T00:00:00Z",
+            updatedAt: "2026-11-30T00:00:00Z"
+        )
+        let baseline = ProfileDraft(profile: baseProfile)
+        var draft = baseline
+        draft.settings.webglVendor = "Google Inc. (AMD)"
+        draft.settings.webglRenderer = "ANGLE (AMD, AMD Radeon RX 7900 XTX Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        draft.settings.userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+        draft.settings.hardwareConcurrency = 16
+        draft.settings.deviceMemory = 32
+        draft.settings.screenWidth = 2560
+        draft.settings.screenHeight = 1440
+        draft.settings.canvasNoise = true
+        draft.settings.noiseSeed = 0x1234_5678
+
+        #expect(draft != baseline)
+        #expect(draft.isValid)
+
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+
+        let encoded = try encoder.encode(draft.spec)
+        let decoded = try decoder.decode(ProfileSpec.self, from: encoded)
+        let s = try #require(decoded.settings)
+        #expect(s.webglVendor == "Google Inc. (AMD)")
+        #expect(s.webglRenderer == "ANGLE (AMD, AMD Radeon RX 7900 XTX Direct3D11 vs_5_0 ps_5_0, D3D11)")
+        #expect(s.hardwareConcurrency == 16)
+        #expect(s.deviceMemory == 32)
+        #expect(s.screenWidth == 2560)
+        #expect(s.screenHeight == 1440)
+        #expect(s.canvasNoise == true)
+        #expect(s.noiseSeed == 0x1234_5678)
+
+        // Clearing fields back to host defaults encodes cleanly as absent/nil.
+        draft.settings.clearHardwareFootprint()
+        let cleared = try decoder.decode(ProfileSpec.self, from: try encoder.encode(draft.spec))
+        #expect(cleared.settings?.webglVendor == nil)
+        #expect(cleared.settings?.webglRenderer == nil)
+        #expect(cleared.settings?.hardwareConcurrency == nil)
+        #expect(cleared.settings?.deviceMemory == nil)
+        #expect(cleared.settings?.screenWidth == nil)
+        #expect(cleared.settings?.screenHeight == nil)
+    }
+
+    @Test("TaskRecipeCatalog enforces 8×5 hard caps, verb+noun search, and TaskSpec prelude mapping")
+    @MainActor
+    func taskRecipeCatalogEnforcesHardCapsSearchAndTaskSpecMapping() throws {
+        // Hard caps: <= 9 families (8 verbs), <= 5 recipes per family (40 total), single-line blurb.
+        #expect(TaskRecipeFamily.allCases.count == 8)
+        #expect(TaskRecipeCatalog.all.count == 40)
+        #expect(Set(TaskRecipeCatalog.all.map(\.id)).count == 40)
+
+        for family in TaskRecipeFamily.allCases {
+            let items = TaskRecipeCatalog.recipes(in: family)
+            #expect(items.count == 5, "family \(family.verb) must hold exactly 5 recipes")
+            for recipe in items {
+                #expect(!recipe.name.isEmpty)
+                #expect(!recipe.blurb.isEmpty && !recipe.blurb.contains("\n"))
+                #expect(!recipe.prompt.isEmpty)
+                #expect(["auto", "skim", "human_gate"].contains(recipe.suggests.closureTier))
+                #expect(["profile_default", "natural_seeded", "instant"].contains(recipe.suggests.inputRealism))
+                #expect(recipe.suggests.parsedProofs.count == recipe.suggests.proofs.count)
+            }
+        }
+
+        // Verb + noun search
+        #expect(TaskRecipeCatalog.search("watch price").contains { $0.id == "watch-price-stock" })
+        #expect(TaskRecipeCatalog.search("fill form").contains { $0.id == "fill-web-form" })
+        #expect(TaskRecipeCatalog.search("buy checkout").contains { $0.id == "buy-cart-checkout" })
+
+        // Applying a recipe maps cleanly onto AgentMissionOptions (TaskSpec prelude)
+        let checkout = try #require(TaskRecipeCatalog.all.first { $0.id == "buy-cart-checkout" })
+        #expect(checkout.needsHumanConfirm)
+        let options = AgentMissionOptions()
+        checkout.applySettings(to: options)
+        #expect(options.closureTierSelection == "human_gate")
+        #expect(options.inputRealismSelection == "natural_seeded")
+        #expect(options.proofEntries.count == 1)
+        #expect(options.proofEntries.first?.type == "url_matches")
+        #expect(options.proofEntries.first?.pattern == "*order-confirmed*")
+
+        // Placeholder extraction finds single-brace tokens and ignores double-brace vault handles.
+        let mixed = "On {site}, buy {items} using {{secret:payment.card}} and verify {site} receipt."
+        #expect(TaskRecipeCatalog.extractPlaceholders(from: mixed) == ["site", "items"])
+        let substituted = TaskRecipeCatalog.replacePlaceholder("site", in: mixed, with: "store.test")
+        #expect(substituted == "On store.test, buy {items} using {{secret:payment.card}} and verify store.test receipt.")
+        #expect(TaskRecipeCatalog.extractPlaceholders(from: substituted) == ["items"])
+    }
+
 }

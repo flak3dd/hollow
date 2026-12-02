@@ -38,12 +38,25 @@ enum ProfileLifecycleState: String, Codable, Hashable, CaseIterable, Sendable {
     }
 }
 
+enum ProfileEngine: String, Codable, Hashable, CaseIterable, Sendable {
+    case vendored
+    case hollow
+
+    var label: String {
+        switch self {
+        case .vendored: "Standard (Vendored)"
+        case .hollow: "Hollow Fork (Native)"
+        }
+    }
+}
+
 struct Profile: Codable, Identifiable, Hashable, Sendable {
     let id: String
     var name: String
     let identityId: String?
     var proxyId: String?
     var proxyRequired: Bool
+    var engine: ProfileEngine
     var color: String
     var geometry: WindowGeometry
     var settings: BrowserSettings
@@ -54,7 +67,7 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
     let updatedAt: String
 
     enum CodingKeys: String, CodingKey {
-        case id, name, identityId, proxyId, proxyRequired
+        case id, name, identityId, proxyId, proxyRequired, engine
         case color, geometry, settings, observedEgressIp
         case lifecycleState, cooldownUntil, createdAt, updatedAt
     }
@@ -65,6 +78,7 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
         identityId: String? = nil,
         proxyId: String? = nil,
         proxyRequired: Bool = false,
+        engine: ProfileEngine = .vendored,
         color: String,
         geometry: WindowGeometry,
         settings: BrowserSettings,
@@ -79,6 +93,7 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
         self.identityId = identityId
         self.proxyId = proxyId
         self.proxyRequired = proxyRequired
+        self.engine = engine
         self.color = color
         self.geometry = geometry
         self.settings = settings
@@ -96,6 +111,7 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
         identityId = try c.decodeIfPresent(String.self, forKey: .identityId)
         proxyId = try c.decodeIfPresent(String.self, forKey: .proxyId)
         proxyRequired = try c.decodeIfPresent(Bool.self, forKey: .proxyRequired) ?? false
+        engine = try c.decodeIfPresent(ProfileEngine.self, forKey: .engine) ?? .vendored
         color = try c.decode(String.self, forKey: .color)
         geometry = try c.decode(WindowGeometry.self, forKey: .geometry)
         settings = try c.decode(BrowserSettings.self, forKey: .settings)
@@ -124,9 +140,11 @@ struct ProfileSpec: Codable, Sendable {
     var identityId: String? = nil
     /// Whether direct launches are blocked when `proxyId` is nil.
     var proxyRequired: Bool? = nil
+    /// Per-profile engine preference (`vendored` default, `hollow` opt-in).
+    var engine: ProfileEngine? = nil
 
     enum CodingKeys: String, CodingKey {
-        case name, color, geometry, settings, proxyId, identityId, proxyRequired
+        case name, color, geometry, settings, proxyId, identityId, proxyRequired, engine
     }
 
     init(
@@ -136,7 +154,8 @@ struct ProfileSpec: Codable, Sendable {
         settings: BrowserSettings? = nil,
         proxyId: String? = nil,
         identityId: String? = nil,
-        proxyRequired: Bool? = nil
+        proxyRequired: Bool? = nil,
+        engine: ProfileEngine? = nil
     ) {
         self.name = name
         self.color = color
@@ -145,6 +164,7 @@ struct ProfileSpec: Codable, Sendable {
         self.proxyId = proxyId
         self.identityId = identityId
         self.proxyRequired = proxyRequired
+        self.engine = engine
     }
 
     init(from decoder: Decoder) throws {
@@ -156,6 +176,7 @@ struct ProfileSpec: Codable, Sendable {
         proxyId = try c.decodeIfPresent(String.self, forKey: .proxyId)
         identityId = try c.decodeIfPresent(String.self, forKey: .identityId)
         proxyRequired = try c.decodeIfPresent(Bool.self, forKey: .proxyRequired)
+        engine = try c.decodeIfPresent(ProfileEngine.self, forKey: .engine)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -169,6 +190,7 @@ struct ProfileSpec: Codable, Sendable {
         try c.encode(proxyId, forKey: .proxyId)
         try c.encode(identityId, forKey: .identityId)
         try c.encodeIfPresent(proxyRequired, forKey: .proxyRequired)
+        try c.encodeIfPresent(engine, forKey: .engine)
     }
 }
 
@@ -1607,13 +1629,22 @@ struct Launched: Codable, Sendable {
     let debugPort: Int
     let themed: Bool
     let egressIp: String?
+    let fingerprintAppliedBy: String?
 
-    init(profileId: String, engine: String, debugPort: Int, themed: Bool, egressIp: String? = nil) {
+    init(
+        profileId: String,
+        engine: String,
+        debugPort: Int,
+        themed: Bool,
+        egressIp: String? = nil,
+        fingerprintAppliedBy: String? = nil
+    ) {
         self.profileId = profileId
         self.engine = engine
         self.debugPort = debugPort
         self.themed = themed
         self.egressIp = egressIp
+        self.fingerprintAppliedBy = fingerprintAppliedBy
     }
 }
 
@@ -2293,6 +2324,7 @@ struct ProofSpecInputModel: Codable, Hashable, Sendable {
     var substring: String? = nil
     var selector: String? = nil
     var name: String? = nil
+    var requiredKeys: [String]? = nil
 
     var summaryLabel: String {
         switch type {
@@ -2303,6 +2335,12 @@ struct ProofSpecInputModel: Codable, Hashable, Sendable {
         case "selector_present": "Selector present \(selector ?? "")"
         case "selector_absent": "Selector absent \(selector ?? "")"
         case "cookie_present": "Cookie \(name ?? "")"
+        case "result_json":
+            if let keys = requiredKeys, !keys.isEmpty {
+                "JSON keys: \(keys.joined(separator: ", "))"
+            } else {
+                "Valid JSON result"
+            }
         default: type
         }
     }
@@ -2538,7 +2576,7 @@ struct AgentTaskView: Codable, Identifiable, Sendable {
         switch failureKind {
         case "provider_error": "PROVIDER ERROR"
         case "model_refused": "MODEL DECLINED"
-        case "budget_exhausted": "STEP LIMIT"
+        case "budget_exhausted": "BUDGET LIMIT"
         case "proof_failed": "PROOF FAILED"
         case "browser_error": "BROWSER ERROR"
         case "gate_timeout": "GATE EXPIRED"

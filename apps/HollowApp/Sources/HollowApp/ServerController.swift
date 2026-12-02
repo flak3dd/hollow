@@ -113,6 +113,62 @@ final class ServerController {
     private var process: Process?
     private var pipes: [Pipe] = []
     private var client: APIClient?
+    private(set) var tunnelStatus: APIClient.TunnelStatus?
+
+    func pairCompanionDevice(
+        deviceName: String,
+        baseUrl: String? = nil,
+        hostName: String? = nil
+    ) async throws -> APIClient.CompanionPairResponse {
+        guard let client else {
+            throw HollowAPIError.transport("Start the local Hollow server first.")
+        }
+        return try await client.pairCompanionDevice(
+            deviceName: deviceName,
+            baseUrl: baseUrl,
+            hostName: hostName
+        )
+    }
+
+    @discardableResult
+    func refreshTunnelStatus() async -> APIClient.TunnelStatus? {
+        guard let client, state.isRunning else {
+            tunnelStatus = nil
+            return nil
+        }
+        if let status = try? await client.getTunnelStatus() {
+            tunnelStatus = status
+            return status
+        }
+        return tunnelStatus
+    }
+
+    func startTunnel(
+        provider: String = "cloudflared_quick",
+        publicUrl: String? = nil,
+        tunnelToken: String? = nil
+    ) async throws -> APIClient.TunnelStatus {
+        guard let client else {
+            throw HollowAPIError.transport("Start the local Hollow server first.")
+        }
+        let status = try await client.startTunnel(
+            provider: provider,
+            publicUrl: publicUrl,
+            tunnelToken: tunnelToken
+        )
+        tunnelStatus = status
+        return status
+    }
+
+    func stopTunnel() async throws -> APIClient.TunnelStatus {
+        guard let client else {
+            tunnelStatus = nil
+            throw HollowAPIError.transport("Start the local Hollow server first.")
+        }
+        let status = try await client.stopTunnel()
+        tunnelStatus = status
+        return status
+    }
     private var port: Int = 0
     private var startGeneration: UInt64 = 0
     private var stopping = false
@@ -405,6 +461,7 @@ final class ServerController {
         pipes.removeAll()
         process = nil
         client = nil
+        tunnelStatus = nil
     }
 
     // MARK: - Access

@@ -29,11 +29,9 @@ struct HollowApp: App {
                     }
                 }
         }
-        .defaultSize(width: 1180, height: 720)
-        // The app draws its own title strip, so the system one is removed.
-        // Window dragging is owned by StatusBand (WindowDragGesture /
-        // performDrag) — never isMovableByWindowBackground, which steals
-        // mouseDown from SwiftUI ButtonStyle/Menu controls on the Profiles tab.
+        .defaultSize(width: 1280, height: 780)
+        // The app draws its own clean sidebar and header drag regions, so the system title bar is hidden.
+        // Never set isMovableByWindowBackground, which steals mouseDown from SwiftUI controls.
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -44,6 +42,23 @@ struct HollowApp: App {
                 .disabled(!delegate.model.serverState.isRunning)
             }
             CommandGroup(after: .newItem) {
+                Button("Quick Jump…") {
+                    delegate.model.toggleCommandPalette()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+
+                Button("All Profiles") {
+                    delegate.model.pendingOpenFleetGrid = true
+                }
+                .keyboardShortcut("0", modifiers: .command)
+
+                Button("Toggle Profile Settings") {
+                    delegate.model.toggleInspector()
+                }
+                .keyboardShortcut("i", modifiers: .command)
+
+                Divider()
+
                 Button("Refresh") {
                     Task { await delegate.model.refresh() }
                 }

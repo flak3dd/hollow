@@ -57,6 +57,20 @@ enum Palette {
         dark: (0.102, 0.125, 0.176, 1.0),
         light: (0.957, 0.969, 0.984, 1.0)
     )
+    /// Deep structural rail tokens from `design/tokens.json` (`bg.deep` & `bg.deep.raised`).
+    static let deep = adaptive(
+        dark: (0.043, 0.055, 0.098, 1.0),
+        light: (0.886, 0.910, 0.941, 1.0)
+    )
+    static let deepRaised = adaptive(
+        dark: (0.055, 0.075, 0.125, 1.0),
+        light: (0.918, 0.937, 0.961, 1.0)
+    )
+
+    /// Semantic aliases matching `design/tokens.json` (`bg.base`, `bg.surface`, `bg.deep.raised`).
+    static var base: Color { void }
+    static var surface: Color { panel }
+    static var well: Color { deepRaised }
 
     static let stroke = adaptive(
         dark: (1.0, 1.0, 1.0, 0.11),
@@ -117,6 +131,36 @@ enum Palette {
             + 0.0722 * linear(rgb.blueComponent)
         return luminance > 0.179 ? Color(red: 0.035, green: 0.055, blue: 0.09) : .white
     }
+
+    /// Resolves a WCAG AA (`>= 5.0:1`) foreground ink for semantic tints (`live`,
+    /// `starting`, `failed`, `accent`) when used as text/icons on light surfaces
+    /// or light tinted pills, while keeping canonical `tokens.json` colors untouched
+    /// for dark mode, dots, borders, and solid button fills.
+    static func readableInk(for tint: Color, scheme: ColorScheme) -> Color {
+        guard scheme == .light else { return tint }
+        guard let appearance = NSAppearance(named: .aqua) else { return tint }
+        var resolved: NSColor?
+        appearance.performAsCurrentDrawingAppearance {
+            resolved = NSColor(tint).usingColorSpace(.sRGB)
+        }
+        guard let rgb = resolved else { return tint }
+        func linear(_ component: CGFloat) -> CGFloat {
+            component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(rgb.redComponent)
+            + 0.7152 * linear(rgb.greenComponent)
+            + 0.0722 * linear(rgb.blueComponent)
+        guard luminance > 0.095 else { return tint }
+        let targetLuminance: CGFloat = 0.078
+        let scale = pow(targetLuminance / max(luminance, 0.001), 1.0 / 2.2)
+        return Color(
+            .sRGB,
+            red: Double(max(0, min(1, rgb.redComponent * scale))),
+            green: Double(max(0, min(1, rgb.greenComponent * scale))),
+            blue: Double(max(0, min(1, rgb.blueComponent * scale))),
+            opacity: 1
+        )
+    }
 }
 
 extension ServerState {
@@ -136,16 +180,48 @@ extension ServerState {
 
 enum Typo {
     static let title = Font.system(size: 16, weight: .semibold)
-    static let heading = Font.system(size: 11, weight: .semibold)
+    static let heading = Font.system(size: 10.5, weight: .semibold)
     static let body = Font.system(size: 13)
     static let small = Font.system(size: 12)
-    static let value = Font.system(size: 13, weight: .medium)
+    static let micro = Font.system(size: 10.5, weight: .medium)
+    static let value = Font.system(size: 13, weight: .semibold).monospacedDigit()
+    static let metric = Font.system(size: 17, weight: .semibold).monospacedDigit()
 
     /// Identifiers, ports, paths and log lines. Anything a user might have to
     /// read aloud or type back in.
-    static let mono = Font.system(size: 12, design: .monospaced)
-    static let monoSmall = Font.system(size: 11, design: .monospaced)
-    static let monoLarge = Font.system(size: 13, weight: .medium, design: .monospaced)
+    static let mono = Font.system(size: 12, design: .monospaced).monospacedDigit()
+    static let monoSmall = Font.system(size: 11, design: .monospaced).monospacedDigit()
+    static let monoMicro = Font.system(size: 10, weight: .medium, design: .monospaced).monospacedDigit()
+    static let monoLarge = Font.system(size: 13, weight: .medium, design: .monospaced).monospacedDigit()
+}
+
+// MARK: - Keyboard shortcut badge
+
+/// Crisp Raycast/Linear-style keyboard shortcut keycap pill (`⌘K`, `⌘1`, `ESC`).
+struct KbdBadge: View {
+    let keys: String
+    var tint: Color = Palette.textDim
+
+    init(_ keys: String, tint: Color = Palette.textDim) {
+        self.keys = keys
+        self.tint = tint
+    }
+
+    var body: some View {
+        Text(keys)
+            .font(Typo.monoMicro)
+            .foregroundStyle(tint)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(Palette.inset)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
+            )
+    }
 }
 
 // MARK: - Section label
@@ -162,12 +238,12 @@ struct SectionLabel: View {
         HStack(spacing: 6) {
             Text(text.uppercased())
                 .font(Typo.heading)
-                .tracking(0.8)
+                .tracking(0.85)
                 .foregroundStyle(Palette.textFaint)
             Spacer(minLength: 4)
             if let trailing {
                 Text(trailing)
-                    .font(Typo.monoSmall)
+                    .font(Typo.monoMicro)
                     .foregroundStyle(Palette.textFaint)
             }
         }
@@ -177,9 +253,10 @@ struct SectionLabel: View {
 
 // MARK: - Card
 
-/// A raised panel with a hairline border and subtle elevation.
+/// A raised panel with a crisp 1px border and tactical studio corner geometry.
 struct Card<Content: View>: View {
-    var padding: CGFloat = 16
+    var padding: CGFloat = 15
+    var strokeColor: Color = Palette.stroke
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -188,14 +265,14 @@ struct Card<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Palette.raised)
             .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(Palette.stroke, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(strokeColor, lineWidth: 1)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 }
 
-/// Compact elevated metric tile used in summary grids (Overview, Browser, Fingerprint).
+/// Compact elevated metric tile used in summary grids (Command Deck, Browser, Coherence).
 struct MetricTile: View {
     let icon: String
     let label: String
@@ -205,37 +282,44 @@ struct MetricTile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Image(systemName: icon)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(tint)
+                    .frame(width: 18, height: 18)
+                    .background(tint.opacity(0.13))
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 Text(label.uppercased())
-                    .font(Typo.monoSmall)
-                    .tracking(0.6)
+                    .font(Typo.monoMicro)
+                    .tracking(0.65)
                     .foregroundStyle(Palette.textFaint)
+                    .lineLimit(1)
                 Spacer(minLength: 0)
             }
             Text(value)
                 .font(Typo.value)
+                .monospacedDigit()
                 .foregroundStyle(Palette.text)
                 .lineLimit(1)
                 .truncationMode(.tail)
             if let detail, !detail.isEmpty {
                 Text(detail)
                     .font(Typo.monoSmall)
+                    .monospacedDigit()
                     .foregroundStyle(Palette.textDim)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(.tail)
             }
         }
-        .padding(10)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.elevated.opacity(0.65))
+        .background(Palette.raised)
         .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(Palette.stroke, lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 
@@ -317,20 +401,28 @@ struct SlabButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: compact ? 6 : 8, style: .continuous)
+        let activeFg: Color = filled
+            ? Palette.contrastingInk(on: tint, scheme: colorScheme)
+            : Palette.readableInk(for: tint, scheme: colorScheme)
+        let fg: Color = isEnabled ? activeFg : Palette.textFaint
+        let bg: Color = isEnabled
+            ? (filled ? tint : Palette.elevated.opacity(configuration.isPressed ? 0.96 : 0.78))
+            : Palette.inset
+        let border: Color = isEnabled
+            ? (filled ? tint.opacity(0.45) : tint.opacity(colorScheme == .light ? 0.42 : 0.32))
+            : Palette.strokeStrong
+
         configuration.label
             .font((compact ? Typo.small : Typo.body).weight(.medium))
-            .foregroundStyle(filled ? Palette.contrastingInk(on: tint, scheme: colorScheme) : tint)
-            .padding(.horizontal, compact ? 10 : 13)
-            .padding(.vertical, compact ? 5 : 7)
-            .background(
-                shape.fill(filled ? tint : Palette.elevated.opacity(configuration.isPressed ? 0.95 : 0.65))
-            )
-            .overlay(
-                shape.strokeBorder(filled ? tint.opacity(0.4) : tint.opacity(0.32), lineWidth: 1)
-            )
-            .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.45)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1.0)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
+            .monospacedDigit()
+            .foregroundStyle(fg)
+            .padding(.horizontal, compact ? 10 : 12.5)
+            .padding(.vertical, compact ? 5 : 6.5)
+            .background(shape.fill(bg))
+            .overlay(shape.strokeBorder(border, lineWidth: 1))
+            .opacity(isEnabled && configuration.isPressed ? 0.86 : 1.0)
+            .scaleEffect(isEnabled && configuration.isPressed && !reduceMotion ? 0.985 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
             .contentShape(shape)
     }
 }
@@ -342,26 +434,30 @@ struct SlabButtonStyle: ButtonStyle {
 struct SlabMenuLabelStyle: ViewModifier {
     var tint: Color = Palette.text
     var filled = false
+    var compact = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var isEnabled
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: compact ? 6 : 8, style: .continuous)
+        let activeFg: Color = filled
+            ? Palette.contrastingInk(on: tint, scheme: colorScheme)
+            : Palette.readableInk(for: tint, scheme: colorScheme)
         content
-            .font(Typo.body.weight(.medium))
-            .foregroundStyle(filled ? Palette.contrastingInk(on: tint, scheme: colorScheme) : tint)
-            .padding(.horizontal, 13)
-            .padding(.vertical, 7)
-            .background(shape.fill(filled ? tint : Palette.elevated.opacity(0.65)))
-            .overlay(shape.strokeBorder(filled ? tint.opacity(0.4) : tint.opacity(0.32), lineWidth: 1))
-            .opacity(isEnabled ? 1 : 0.45)
+            .font((compact ? Typo.small : Typo.body).weight(.medium))
+            .monospacedDigit()
+            .foregroundStyle(isEnabled ? activeFg : Palette.textFaint)
+            .padding(.horizontal, compact ? 10 : 12.5)
+            .padding(.vertical, compact ? 5 : 6.5)
+            .background(shape.fill(isEnabled ? (filled ? tint : Palette.elevated.opacity(0.78)) : Palette.inset))
+            .overlay(shape.strokeBorder(isEnabled ? (filled ? tint.opacity(0.45) : tint.opacity(colorScheme == .light ? 0.42 : 0.32)) : Palette.strokeStrong, lineWidth: 1))
             .contentShape(shape)
     }
 }
 
 extension View {
-    func slabMenuLabel(tint: Color = Palette.text, filled: Bool = false) -> some View {
-        modifier(SlabMenuLabelStyle(tint: tint, filled: filled))
+    func slabMenuLabel(tint: Color = Palette.text, filled: Bool = false, compact: Bool = false) -> some View {
+        modifier(SlabMenuLabelStyle(tint: tint, filled: filled, compact: compact))
     }
 }
 
@@ -413,6 +509,7 @@ struct MonoField: View {
             .focused($focused)
             .font(Typo.mono)
             .foregroundStyle(Palette.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
@@ -420,6 +517,8 @@ struct MonoField: View {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(focused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
             )
+            .contentShape(Rectangle())
+            .onTapGesture { focused = true }
     }
 }
 
@@ -439,6 +538,7 @@ struct SecureMonoField: View {
             .focused($focused)
             .font(Typo.mono)
             .foregroundStyle(Palette.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
@@ -446,6 +546,149 @@ struct SecureMonoField: View {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(focused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
             )
+            .contentShape(Rectangle())
+            .onTapGesture { focused = true }
+    }
+}
+
+/// A reliable macOS multiline monospaced editor backed by `TextEditor` (`NSTextView`).
+///
+/// Used inside `ScrollView` drawers for long single-value strings such as WebGL
+/// renderer strings and User-Agents where `TextField(..., axis: .vertical)` with
+/// `.textFieldStyle(.plain)` drops clicks and selection on macOS.
+struct MonoMultilineField: View {
+    let placeholder: String
+    @Binding var text: String
+    var minHeight: CGFloat = 58
+    var maxHeight: CGFloat = 92
+    /// Strip line breaks on edit so HTTP headers / GL renderer strings stay single-line values.
+    var stripNewlines: Bool = true
+
+    @FocusState private var focused: Bool
+
+    private var sanitizedBinding: Binding<String> {
+        Binding(
+            get: { text },
+            set: { incoming in
+                if stripNewlines {
+                    let cleaned = incoming
+                        .replacingOccurrences(of: "\r\n", with: " ")
+                        .replacingOccurrences(of: "\n", with: " ")
+                        .replacingOccurrences(of: "\r", with: " ")
+                    if cleaned != text {
+                        text = cleaned
+                    }
+                } else {
+                    text = incoming
+                }
+            }
+        )
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if text.isEmpty {
+                Text(placeholder)
+                    .font(Typo.monoSmall)
+                    .foregroundStyle(Palette.textFaint)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                    .allowsHitTesting(false)
+            }
+            TextEditor(text: sanitizedBinding)
+                .font(Typo.monoSmall)
+                .foregroundStyle(Palette.text)
+                .scrollContentBackground(.hidden)
+                .focused($focused)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 5)
+                .frame(minHeight: minHeight, maxHeight: maxHeight)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(focused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { focused = true }
+    }
+}
+
+/// Full-row clickable disclosure control for macOS SwiftUI drawers.
+///
+/// Native macOS `DisclosureGroup` inside a `ScrollView` only responds to clicks on
+/// its tiny leading chevron triangle, making the label row appear dead. `CalmDisclosure`
+/// makes the entire header row a first-class interactive button with hover feedback.
+struct CalmDisclosure<Content: View>: View {
+    let title: String
+    var detail: String? = nil
+    var titleSize: CGFloat = 13
+    var titleColor: Color = Palette.text
+    @Binding var isExpanded: Bool
+    @ViewBuilder var content: () -> Content
+
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if reduceMotion {
+                    isExpanded.toggle()
+                } else {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        isExpanded.toggle()
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(isExpanded ? Palette.accent : Palette.textFaint)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 12, height: 12)
+
+                    Text(title)
+                        .font(.system(size: titleSize, weight: .medium))
+                        .foregroundStyle(titleColor)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 8)
+
+                    if let detail, !detail.isEmpty {
+                        Text(detail)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Palette.textFaint)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(
+                            hovering
+                                ? Palette.elevated.opacity(0.65)
+                                : (isExpanded ? Palette.inset.opacity(0.75) : Palette.inset.opacity(0.40))
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(isExpanded ? Palette.strokeStrong : Palette.stroke.opacity(hovering ? 1 : 0.7), lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .accessibilityLabel(title)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+
+            if isExpanded {
+                content()
+            }
+        }
     }
 }
 
@@ -535,19 +778,131 @@ struct SearchField: View {
 
 // MARK: - Pill badge
 
-/// Compact status / count chip used in section headers and lists.
+/// Compact status / count chip used in section headers, pipeline stages, and lists.
 struct PillBadge: View {
     let text: String
     var tint: Color = Palette.textDim
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let ink = Palette.readableInk(for: tint, scheme: colorScheme)
         Text(text)
-            .font(Typo.monoSmall)
-            .padding(.horizontal, 7)
+            .font(Typo.monoMicro.weight(.semibold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .padding(.horizontal, 6.5)
             .padding(.vertical, 2)
-            .background(tint.opacity(0.16))
-            .foregroundStyle(tint)
-            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .background(tint.opacity(colorScheme == .light ? 0.12 : 0.14))
+            .foregroundStyle(ink)
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(tint.opacity(colorScheme == .light ? 0.34 : 0.26), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+// MARK: - 3-Stage Pipeline Strip
+
+struct PipelineStageItem: Identifiable {
+    let id: String
+    let step: String
+    let title: String
+    let icon: String
+    let statusTint: Color
+    var statusGlow: Bool = false
+    let badge: String
+    let badgeTint: Color
+    let shortcut: String
+    let isActive: Bool
+    let accessibilityLabel: String
+    let action: () -> Void
+}
+
+/// Reusable interactive 3-stage horizontal pipeline bar (`01 Identity & Route` ──▶ `02 Coherence Gate` ──▶ `03 Live Agent`).
+struct PipelineStageStrip: View {
+    let items: [PipelineStageItem]
+
+    @State private var hoveredId: String? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                stageButton(item)
+                if index < items.count - 1 {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Palette.textFaint)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Palette.panel)
+        .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
+    }
+
+    private func stageButton(_ item: PipelineStageItem) -> some View {
+        let isHovered = hoveredId == item.id
+        return Button(action: item.action) {
+            HStack(spacing: 6.5) {
+                Text(item.step)
+                    .font(Typo.monoMicro.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(item.isActive ? Palette.accent : Palette.textFaint)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(item.isActive ? Palette.accent.opacity(0.16) : Palette.inset)
+                    )
+
+                StatusDot(color: item.statusTint, size: 6, glow: item.statusGlow)
+                    .accessibilityHidden(true)
+
+                Text(item.title)
+                    .font(Typo.small.weight(item.isActive ? .semibold : .medium))
+                    .foregroundStyle(item.isActive ? Palette.text : Palette.textDim)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                PillBadge(text: item.badge, tint: item.badgeTint)
+
+                KbdBadge(item.shortcut, tint: item.isActive ? Palette.accent : Palette.textDim)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        item.isActive
+                            ? Palette.raised
+                            : (isHovered ? Palette.elevated.opacity(0.45) : Palette.inset.opacity(0.55))
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(item.isActive ? Palette.accent.opacity(0.58) : Palette.stroke, lineWidth: 1)
+            )
+            .overlay(alignment: .bottom) {
+                Capsule()
+                    .fill(Palette.accent)
+                    .frame(height: 2)
+                    .padding(.horizontal, 10)
+                    .opacity(item.isActive ? 1 : 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hoveredId = $0 ? item.id : (hoveredId == item.id ? nil : hoveredId) }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: item.isActive)
+        .accessibilityLabel(item.accessibilityLabel)
+        .accessibilityAddTraits(item.isActive ? [.isSelected] : [])
     }
 }
 
@@ -561,7 +916,7 @@ struct SubnavTabItem<Tab: Hashable> {
     var badgeTint: Color = Palette.textDim
 }
 
-/// Horizontal segmented subnav for profile detail (and similar panes).
+/// Horizontal segmented subnav for studios and multi-lens panes.
 struct SubnavTabBar<Tab: Hashable>: View {
     let items: [SubnavTabItem<Tab>]
     @Binding var selection: Tab
@@ -578,53 +933,59 @@ struct SubnavTabBar<Tab: Hashable>: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 4) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                let isOn = selection == item.tab
-                Button {
-                    selection = item.tab
-                } label: {
-                    HStack(spacing: 6) {
-                        if let icon = item.icon {
-                            Image(systemName: icon)
-                                .font(.system(size: 11, weight: isOn ? .semibold : .regular))
-                                .foregroundStyle(isOn ? Palette.accent : Palette.textFaint)
+            HStack(spacing: 5) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    let isOn = selection == item.tab
+                    Button {
+                        selection = item.tab
+                    } label: {
+                        HStack(spacing: 6) {
+                            if let icon = item.icon {
+                                Image(systemName: icon)
+                                    .font(.system(size: 11, weight: isOn ? .semibold : .regular))
+                                    .foregroundStyle(isOn ? Palette.accent : Palette.textFaint)
+                            }
+                            Text(item.title)
+                                .font(Typo.small.weight(isOn ? .semibold : .medium))
+                                .foregroundStyle(isOn ? Palette.text : Palette.textDim)
+                            if let badge = item.badge {
+                                Text(badge)
+                                    .font(Typo.monoMicro)
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(item.badgeTint.opacity(0.16))
+                                    .foregroundStyle(item.badgeTint)
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
                         }
-                        Text(item.title)
-                            .font(Typo.small.weight(isOn ? .semibold : .medium))
-                            .foregroundStyle(isOn ? Palette.text : Palette.textDim)
-                        if let badge = item.badge {
-                            Text(badge)
-                                .font(Typo.monoSmall)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(item.badgeTint.opacity(0.18))
-                                .foregroundStyle(item.badgeTint)
-                                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isOn ? Palette.raised : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(isOn ? Palette.strokeStrong : Color.clear, lineWidth: 1)
+                        )
+                        .overlay(alignment: .bottom) {
+                            Capsule()
+                                .fill(Palette.accent)
+                                .frame(height: 2)
+                                .padding(.horizontal, 8)
+                                .opacity(isOn ? 1 : 0)
                         }
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(isOn ? Palette.elevated.opacity(0.85) : Color.clear)
-                    )
-                    .overlay(alignment: .bottom) {
-                        Rectangle()
-                            .fill(Palette.accent)
-                            .frame(height: 2)
-                            .opacity(isOn ? 1 : 0)
-                    }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(item.title)
+                    .accessibilityAddTraits(isOn ? [.isSelected] : [])
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(item.title)
-                .accessibilityAddTraits(isOn ? [.isSelected] : [])
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 5)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
         }
         .background(Palette.panel)
         .overlay(alignment: .bottom) {
@@ -811,4 +1172,136 @@ extension Color {
 func profileLamp(_ hex: String, running: Bool, size: CGFloat = 9) -> some View {
     let base = Color(hex: hex) ?? Palette.textFaint
     return StatusDot(color: base, size: size, glow: running)
+}
+
+// MARK: - Precision Instrument Workbench Primitives
+
+/// Edge-to-edge 1pt hairline divider replacing nested card borders.
+struct HairlineDivider: View {
+    enum Axis { case horizontal, vertical }
+    var axis: Axis = .horizontal
+    var strong: Bool = false
+
+    var body: some View {
+        Rectangle()
+            .fill(strong ? Palette.strokeStrong : Palette.stroke)
+            .frame(
+                width: axis == .vertical ? 1 : nil,
+                height: axis == .horizontal ? 1 : nil
+            )
+    }
+}
+
+/// Flush uppercase instrument section header strip for the Right Inspector Drawer and Split Bench.
+struct WorkbenchSectionHeader<Trailing: View>: View {
+    let title: String
+    var icon: String? = nil
+    @ViewBuilder var trailing: Trailing
+
+    init(_ title: String, icon: String? = nil, @ViewBuilder trailing: () -> Trailing) {
+        self.title = title
+        self.icon = icon
+        self.trailing = trailing()
+    }
+
+    init(_ title: String, icon: String? = nil) where Trailing == EmptyView {
+        self.title = title
+        self.icon = icon
+        self.trailing = EmptyView()
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Palette.accent)
+            }
+            Text(title.uppercased())
+                .font(Typo.monoMicro.weight(.semibold))
+                .tracking(0.8)
+                .foregroundStyle(Palette.textFaint)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            trailing
+        }
+    }
+}
+
+/// Stacked inspector field tailored for the 370pt edge-to-edge drawer so inputs stay full-width.
+struct InspectorField<Content: View>: View {
+    let label: String
+    var detail: String? = nil
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4.5) {
+            HStack(spacing: 6) {
+                Text(label.uppercased())
+                    .font(Typo.monoMicro)
+                    .tracking(0.6)
+                    .foregroundStyle(Palette.textFaint)
+                Spacer(minLength: 4)
+                if let detail {
+                    Text(detail)
+                        .font(Typo.monoMicro)
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(1)
+                }
+            }
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// Compact clickable readout pill for the 34pt permanent bottom telemetry strip.
+struct TelemetryStripPill: View {
+    let icon: String
+    let text: String
+    var tint: Color = Palette.textDim
+    var dotColor: Color? = nil
+    var dotGlow: Bool = false
+    var highlighted: Bool = false
+    var action: () -> Void
+
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let ink = Palette.readableInk(for: tint, scheme: colorScheme)
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let dotColor {
+                    StatusDot(color: dotColor, size: 6, glow: dotGlow)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(ink)
+                }
+                Text(text)
+                    .font(Typo.monoMicro.weight(highlighted ? .semibold : .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(highlighted ? ink : Palette.text)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 7.5)
+            .padding(.vertical, 3.5)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(
+                        highlighted
+                            ? tint.opacity(colorScheme == .light ? 0.12 : 0.14)
+                            : (hovering ? Palette.elevated.opacity(0.7) : Palette.surface.opacity(0.85))
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(highlighted ? tint.opacity(colorScheme == .light ? 0.36 : 0.32) : Palette.stroke, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
 }

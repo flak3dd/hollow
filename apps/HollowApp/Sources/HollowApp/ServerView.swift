@@ -5,6 +5,7 @@
 //  Server status, diagnostics and controls.
 //
 
+import AppKit
 import SwiftUI
 
 struct ServerView: View {
@@ -12,6 +13,13 @@ struct ServerView: View {
     @State private var confirmStopServer = false
     @State private var confirmRestartServer = false
     @State private var confirmStopAllBrowsers = false
+    @State private var showPairiOSSheet = false
+    @State private var tunnelProvider = "cloudflared_quick"
+    @State private var tunnelPublicUrl = ""
+    @State private var tunnelToken = ""
+    @State private var tunnelBusy = false
+    @State private var tunnelError: String?
+    @State private var copiedTunnelUrl = false
 
     var body: some View {
         ScrollView {
@@ -42,12 +50,18 @@ struct ServerView: View {
 
                 controlsCard
                 endpointsCard
+                tunnelCard
                 agentCard
                 dataCard
             }
             .frame(maxWidth: 900, alignment: .leading)
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task(id: model.serverState) {
+            if model.serverState.isRunning {
+                await model.server.refreshTunnelStatus()
+            }
         }
     }
 
@@ -225,6 +239,156 @@ struct ServerView: View {
         }
     }
 
+    private var tunnelCard: some View {
+        let status = model.server.tunnelStatus
+        let selectedInfo = status?.availableProviders.first(where: { $0.id == tunnelProvider })
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "HTTPS tunnel (iPhone & iPad companion)")
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    if !model.serverState.isRunning {
+                        Text("Start the local server to launch an HTTPS tunnel for your iPhone or iPad.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                    } else {
+                        HStack(alignment: .center, spacing: 10) {
+                            StatusDot(
+                                color: (status?.active == true) ? Palette.live : Palette.textFaint,
+                                size: 9,
+                                glow: status?.active == true
+                            )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(status?.active == true ? "HTTPS Tunnel Active" : "Tunnel Offline (Loopback Only)")
+                                    .font(Typo.value)
+                                    .foregroundStyle(Palette.text)
+                                Text("Admits least-privilege hlw_tok_ companion tokens only. /panel and root api.token stay strictly loopback-only.")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                        }
+
+                        if let url = status?.publicUrl, status?.active == true {
+                            endpoint("Public HTTPS URL", url)
+                            HStack(spacing: 8) {
+                                Button {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(url, forType: .string)
+                                    copiedTunnelUrl = true
+                                } label: {
+                                    Label(copiedTunnelUrl ? "Copied HTTPS URL" : "Copy HTTPS URL", systemImage: copiedTunnelUrl ? "checkmark" : "doc.on.doc")
+                                }
+                                .buttonStyle(SlabButtonStyle())
+
+                                Button {
+                                    showPairiOSSheet = true
+                                } label: {
+                                    Label("Pair iPhone QR", systemImage: "qrcode")
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+
+                                Button {
+                                    Task { await stopTunnel() }
+                                } label: {
+                                    Label(tunnelBusy ? "Stopping…" : "Stop Tunnel", systemImage: "stop.fill")
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+                                .disabled(tunnelBusy)
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Picker("Provider", selection: $tunnelProvider) {
+                                    Text("Cloudflare Quick Tunnel (Zero-Account HTTPS)").tag("cloudflared_quick")
+                                    Text("Cloudflare Named Tunnel (Custom Domain)").tag("cloudflared_token")
+                                    Text("Tailscale Serve (Private Tailnet HTTPS)").tag("tailscale_serve")
+                                    Text("Tailscale Funnel (Public HTTPS)").tag("tailscale_funnel")
+                                    Text("Custom HTTPS Reverse Proxy").tag("custom_https")
+                                }
+                                .pickerStyle(.menu)
+
+                                if let detail = selectedInfo?.detail {
+                                    Text(detail)
+                                        .font(Typo.small)
+                                        .foregroundStyle(selectedInfo?.available == false ? Palette.starting : Palette.textDim)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+
+                                if tunnelProvider == "cloudflared_token" || tunnelProvider == "custom_https" {
+                                    TextField("Public HTTPS URL (e.g. https://hollow.yourdomain.com)", text: $tunnelPublicUrl)
+                                        .textFieldStyle(.roundedBorder)
+                                }
+                                if tunnelProvider == "cloudflared_token" {
+                                    SecureField("Cloudflare Tunnel Token (passed via TUNNEL_TOKEN env)", text: $tunnelToken)
+                                        .textFieldStyle(.roundedBorder)
+                                }
+
+                                HStack(spacing: 8) {
+                                    Button {
+                                        Task { await startTunnel() }
+                                    } label: {
+                                        Label(tunnelBusy ? "Starting HTTPS Tunnel…" : "Start HTTPS Tunnel", systemImage: "lock.shield.fill")
+                                    }
+                                    .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+                                    .disabled(tunnelBusy)
+
+                                    Button {
+                                        Task {
+                                            tunnelError = nil
+                                            await model.server.refreshTunnelStatus()
+                                        }
+                                    } label: {
+                                        Label("Refresh", systemImage: "arrow.clockwise")
+                                    }
+                                    .buttonStyle(SlabButtonStyle())
+                                    .disabled(tunnelBusy)
+                                }
+                            }
+                        }
+
+                        if let err = tunnelError ?? status?.lastError {
+                            Text(err)
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.failed)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func startTunnel() async {
+        tunnelBusy = true
+        tunnelError = nil
+        copiedTunnelUrl = false
+        defer { tunnelBusy = false }
+        do {
+            let trimmedUrl = tunnelPublicUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedTok = tunnelToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = try await model.server.startTunnel(
+                provider: tunnelProvider,
+                publicUrl: trimmedUrl.isEmpty ? nil : trimmedUrl,
+                tunnelToken: trimmedTok.isEmpty ? nil : trimmedTok
+            )
+            tunnelToken = ""
+        } catch {
+            tunnelError = error.localizedDescription
+        }
+    }
+
+    private func stopTunnel() async {
+        tunnelBusy = true
+        tunnelError = nil
+        copiedTunnelUrl = false
+        defer { tunnelBusy = false }
+        do {
+            _ = try await model.server.stopTunnel()
+        } catch {
+            tunnelError = error.localizedDescription
+        }
+    }
+
     private var agentCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel(text: "Agent diagnostics")
@@ -284,8 +448,20 @@ struct ServerView: View {
                         }
                         .buttonStyle(SlabButtonStyle())
                         .disabled(!model.serverState.isRunning)
+
+                        Button {
+                            showPairiOSSheet = true
+                        } label: {
+                            Label("Pair iPhone / iPad", systemImage: "qrcode")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent))
+                        .disabled(!model.serverState.isRunning)
                     }
                 }
+            }
+            .sheet(isPresented: $showPairiOSSheet) {
+                CompanionPairingSheet(model: model)
             }
         }
     }

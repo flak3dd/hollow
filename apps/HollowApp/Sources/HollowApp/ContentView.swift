@@ -2,12 +2,13 @@
 //  ContentView.swift
 //  Hollow
 //
-//  The window shell: a status band, a hand-built sidebar, and a detail pane.
-//
-//  The sidebar is drawn rather than being a `List` because a control room wants
-//  hover states, a running-lamp glow and a tighter row than AppKit's list gives
-//  up without a fight. The trade is that selection and keyboard navigation are
-//  re-implemented by hand below, so they are kept minimal and obvious.
+//  Hollow Calm shell — ONLY TWO REGIONS:
+//  - Left Calm Profile Sidebar (220pt, bg.deep, 1pt right hairline):
+//    Quiet brand mark + "+" new profile button, clean single-line profile list,
+//    and quiet 1-click footer hubs (All Profiles, Proxies, Agents, Vault, Settings)
+//    with ⌘K search and Light/Dark toggle.
+//  - Spacious Main Canvas (bg.base):
+//    Active profile workspace, All Profiles overview, or calm consolidated hubs.
 //
 
 import SwiftUI
@@ -26,11 +27,39 @@ enum NavItem: Hashable {
     case preferences
     case log
     case help
+
+    var isSystemItem: Bool {
+        switch self {
+        case .server, .appearance, .preferences, .log, .help:
+            true
+        default:
+            false
+        }
+    }
+
+    var isInfrastructureItem: Bool {
+        switch self {
+        case .proxies, .identities, .archives, .cloudVault:
+            true
+        default:
+            false
+        }
+    }
+
+    var isNetworkHubItem: Bool {
+        switch self {
+        case .proxies, .identities, .archives:
+            true
+        default:
+            false
+        }
+    }
 }
 
 struct ContentView: View {
     @Bindable var model: AppModel
-    @State private var nav: NavItem? = .overview
+    @State private var nav: NavItem?
+    @State private var userChoseNonProfileNav: Bool
     @State private var showBanner = true
     @State private var pendingNav: NavItem?
     @State private var showDiscardConfirm = false
@@ -40,74 +69,190 @@ struct ContentView: View {
     @AppStorage(HollowPrefs.hasSeenFirstRunTour) private var hasSeenFirstRunTour = false
     @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
 
+    init(model: AppModel, initialNav: NavItem? = nil) {
+        self.model = model
+        if let initialNav {
+            _nav = State(initialValue: initialNav)
+            if case .profile = initialNav {
+                _userChoseNonProfileNav = State(initialValue: false)
+            } else {
+                _userChoseNonProfileNav = State(initialValue: true)
+            }
+        } else if let defaultProfile = Self.preferredOpeningProfile(in: model) {
+            _nav = State(initialValue: .profile(defaultProfile.id))
+            _userChoseNonProfileNav = State(initialValue: false)
+        } else {
+            _nav = State(initialValue: .overview)
+            _userChoseNonProfileNav = State(initialValue: false)
+        }
+    }
+
+    private static func preferredOpeningProfile(in model: AppModel) -> Profile? {
+        if let selected = model.selectedProfile {
+            return selected
+        }
+        if let runningFirst = model.profiles.first(where: { model.running[$0.id] != nil }) {
+            return runningFirst
+        }
+        return model.profiles.first
+    }
+
+    private var activeProfileId: String? {
+        if case let .profile(id) = nav {
+            return id
+        }
+        return nil
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            StatusBand(
-                model: model,
-                showBanner: $showBanner,
-                banner: model.banner,
-                onBannerAction: { action in
-                    if let dest = model.handleBannerAction(action) {
-                        switch dest {
-                        case .proxies: requestNav(.proxies)
-                        case .preferences: requestNav(.preferences)
-                        case .help: requestNav(.help)
-                        }
-                    }
-                },
-                onNavigate: { item in
-                    requestNav(item)
-                }
-            )
+        ZStack {
             HStack(spacing: 0) {
-                Sidebar(model: model, nav: navBinding, onRequestBatchDelete: {
-                    showBatchDeleteConfirm = true
-                }, onRequestStopAll: {
-                    showStopAllConfirm = true
-                })
-                    .frame(width: 244)
-                Rectangle()
-                    .fill(Palette.stroke)
-                    .frame(width: 1)
-                detail
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background {
-                        ZStack {
-                            Palette.void
-                            if !lightColorScheme {
-                                MatrixRainBackground()
-                                    .opacity(0.35)
-                            }
+                CalmProfileSidebar(
+                    model: model,
+                    nav: nav,
+                    onSelectProfile: { id in
+                        userChoseNonProfileNav = false
+                        requestNav(.profile(id))
+                    },
+                    onSelectNav: { item in
+                        if case .profile = item {
+                            userChoseNonProfileNav = false
+                        } else {
+                            userChoseNonProfileNav = true
                         }
-                        // Decorative only — must not steal clicks from detail controls
-                        // (ProfileHeader Launch/Save/Stop, SubnavTabBar, Export, …).
-                        .allowsHitTesting(false)
+                        requestNav(item)
+                    },
+                    onOpenCommandPalette: {
+                        model.presentCommandPalette = true
                     }
+                )
+                .frame(width: 220)
+
+                HairlineDivider(axis: .vertical)
+
+                VStack(spacing: 0) {
+                    if let banner = model.banner, showBanner {
+                        InlineBannerStrip(
+                            banner: banner,
+                            dismiss: { showBanner = false },
+                            onAction: { action in
+                                if let dest = model.handleBannerAction(action) {
+                                    switch dest {
+                                    case .proxies:
+                                        userChoseNonProfileNav = true
+                                        requestNav(.proxies)
+                                    case .preferences:
+                                        userChoseNonProfileNav = true
+                                        requestNav(.preferences)
+                                    case .help:
+                                        userChoseNonProfileNav = true
+                                        requestNav(.help)
+                                    }
+                                }
+                            }
+                        )
+                    }
+
+                    detail
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Palette.base.allowsHitTesting(false))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            // Hidden keyboard shortcuts so ⌘K / ⌘I / ⌘0 / ⌘1–⌘5 always respond regardless of focus
+            HStack(spacing: 0) {
+                Button("") { model.toggleCommandPalette() }
+                    .keyboardShortcut("k", modifiers: .command)
+                Button("") {
+                    if activeProfileId == nil, let target = Self.preferredOpeningProfile(in: model) {
+                        userChoseNonProfileNav = false
+                        model.inspectorOpen = true
+                        requestNav(.profile(target.id))
+                    } else {
+                        model.toggleInspector()
+                    }
+                }
+                .keyboardShortcut("i", modifiers: .command)
+                Button("") {
+                    userChoseNonProfileNav = true
+                    requestNav(.overview)
+                }
+                .keyboardShortcut("0", modifiers: .command)
+                Button("") { jumpToInspectorLens(.route) }
+                    .keyboardShortcut("1", modifiers: .command)
+                Button("") { jumpToInspectorLens(.hardware) }
+                    .keyboardShortcut("2", modifiers: .command)
+                Button("") { jumpToInspectorLens(.coherence) }
+                    .keyboardShortcut("3", modifiers: .command)
+                Button("") { jumpToInspectorLens(.cookies) }
+                    .keyboardShortcut("4", modifiers: .command)
+                Button("") { jumpToInspectorLens(.agentMemory) }
+                    .keyboardShortcut("5", modifiers: .command)
+            }
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .accessibilityHidden(true)
+
+            if model.presentCommandPalette {
+                CommandPaletteView(
+                    model: model,
+                    currentNav: nav,
+                    onSelectNav: { dest in
+                        if case .profile = dest {
+                            userChoseNonProfileNav = false
+                        } else {
+                            userChoseNonProfileNav = true
+                        }
+                        requestNav(dest)
+                    },
+                    onSelectProfileTab: { profileId, targetTab in
+                        userChoseNonProfileNav = false
+                        model.openProfileStage(profileId: profileId, tab: targetTab)
+                        requestNav(.profile(profileId))
+                    },
+                    onRequestStopAll: {
+                        showStopAllConfirm = true
+                    },
+                    onDismiss: {
+                        model.presentCommandPalette = false
+                    }
+                )
+                .zIndex(20)
             }
         }
-        .background(Palette.void.allowsHitTesting(false))
+        .background(Palette.base.allowsHitTesting(false))
         .environment(\.colorScheme, lightColorScheme ? .light : .dark)
         .preferredColorScheme(lightColorScheme ? .light : .dark)
         .onChange(of: model.profiles) { _, profiles in
-            // A profile deleted elsewhere must not stay selected, leaving the
-            // detail pane editing something that is gone.
             if case let .profile(id) = nav, !profiles.contains(where: { $0.id == id }) {
-                applyNav(profiles.first.map { .profile($0.id) } ?? .overview)
+                applyNav(Self.preferredOpeningProfile(in: model).map { .profile($0.id) } ?? .overview)
+            } else if nav == .overview, !userChoseNonProfileNav, let first = Self.preferredOpeningProfile(in: model) {
+                applyNav(.profile(first.id))
             }
         }
         .onChange(of: model.selectedProfileId) { oldId, id in
-            // Create / import / select from model should open the profile pane.
-            // The model also picks the first profile during its initial refresh;
-            // that implicit choice should not hide the new workspace overview.
-            if oldId == nil, nav == .overview, !model.presentCreateProfile { return }
+            if oldId == nil, nav == .overview, userChoseNonProfileNav,
+               !model.presentCreateProfile, model.pendingProfileDetailTab == nil, model.pendingOpenProfileAgent == nil {
+                return
+            }
             if let id, model.profiles.contains(where: { $0.id == id }) {
-                requestNav(.profile(id))
+                if !userChoseNonProfileNav || model.pendingProfileDetailTab != nil || model.pendingOpenProfileAgent != nil {
+                    requestNav(.profile(id))
+                }
             }
         }
         .onChange(of: model.pendingOpenAgentsHub) { _, pending in
             guard pending else { return }
             model.pendingOpenAgentsHub = false
+            userChoseNonProfileNav = true
             requestNav(.agents)
+        }
+        .onChange(of: model.pendingOpenFleetGrid) { _, pending in
+            guard pending else { return }
+            model.pendingOpenFleetGrid = false
+            userChoseNonProfileNav = true
+            requestNav(.overview)
         }
         .confirmationDialog(
             "Unsaved changes",
@@ -146,8 +291,8 @@ struct ContentView: View {
         } message: {
             Text(
                 model.dirtyProfileDraftSpec != nil
-                    ? "You have unsaved edits on this profile. Save them before leaving or discard them."
-                    : "You have unsaved edits on this screen. Leaving now drops them."
+                    ? "Save or discard edits before leaving."
+                    : "Leaving now discards your unsaved edits."
             )
         }
         .confirmationDialog(
@@ -161,10 +306,10 @@ struct ContentView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Running browsers among the selection will be stopped first. This cannot be undone.")
+            Text("Running browsers stop first. This cannot be undone.")
         }
         .confirmationDialog(
-            "Stop all tracked browsers?",
+            "Stop all running browsers?",
             isPresented: $showStopAllConfirm,
             titleVisibility: .visible
         ) {
@@ -173,7 +318,7 @@ struct ContentView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This requests a stop for \(model.running.count) tracked browser\(model.running.count == 1 ? "" : "s"). Unsaved changes may be lost, and stop failures may not be reported.")
+            Text("Stops \(model.running.count) running browser\(model.running.count == 1 ? "" : "s").")
         }
         .sheet(isPresented: Binding(
             get: { model.presentCreateProfile },
@@ -182,6 +327,7 @@ struct ContentView: View {
             CreateProfileSheet(model: model) {
                 model.presentCreateProfile = false
             }
+            .frame(minWidth: 560, idealWidth: 600, minHeight: 650)
         }
         .sheet(
             isPresented: Binding(
@@ -216,11 +362,14 @@ struct ContentView: View {
         }
     }
 
-    private var navBinding: Binding<NavItem?> {
-        Binding(
-            get: { nav },
-            set: { requestNav($0) }
-        )
+    private func jumpToInspectorLens(_ lens: InspectorLens) {
+        if activeProfileId != nil {
+            model.openInspector(lens: lens, expanded: false)
+        } else if let target = Self.preferredOpeningProfile(in: model) {
+            userChoseNonProfileNav = false
+            model.openInspector(lens: lens, expanded: false)
+            requestNav(.profile(target.id))
+        }
     }
 
     private func requestNav(_ new: NavItem?) {
@@ -263,278 +412,521 @@ struct ContentView: View {
     private var detail: some View {
         switch nav ?? .overview {
         case .overview:
-            WorkspaceOverview(model: model, onNavigate: { requestNav($0) })
-        case .server:
-            ServerView(model: model)
+            WorkspaceOverview(
+                model: model,
+                onNavigate: { dest in
+                    if case .profile = dest {
+                        userChoseNonProfileNav = false
+                    } else {
+                        userChoseNonProfileNav = true
+                    }
+                    requestNav(dest)
+                },
+                onRequestBatchDelete: { showBatchDeleteConfirm = true },
+                onRequestStopAll: { showStopAllConfirm = true }
+            )
         case let .profile(id):
-            ProfileDetailView(model: model, profileId: id)
-        case .proxies:
-            ProxiesView(model: model)
-        case .identities:
-            IdentitiesView(model: model)
-        case .archives:
-            ArchivesView(model: model)
+            ProfileDetailView(
+                model: model,
+                profileId: id,
+                initialTab: .agent,
+                followModelInspector: true
+            )
+        case .proxies, .identities, .archives:
+            CalmHubContainer(
+                title: "Network & Profiles",
+                tabs: [
+                    (.proxies, "Proxies"),
+                    (.identities, "Identities"),
+                    (.archives, "Archives"),
+                ],
+                selection: nav ?? .proxies,
+                onSelect: { dest in
+                    userChoseNonProfileNav = true
+                    requestNav(dest)
+                }
+            ) {
+                switch nav {
+                case .identities:
+                    IdentitiesView(model: model)
+                case .archives:
+                    ArchivesView(model: model)
+                default:
+                    ProxiesView(model: model)
+                }
+            }
         case .cloudVault:
             CloudVaultView(model: model)
         case .agents:
             AgentsView(model: model)
-        case .appearance:
-            AppearanceView(model: model)
-        case .preferences:
-            PreferencesView(model: model)
-        case .log:
-            LogView(model: model)
-        case .help:
-            HelpView()
+        case .preferences, .appearance, .server, .log, .help:
+            CalmHubContainer(
+                title: "Settings",
+                tabs: [
+                    (.preferences, "Preferences"),
+                    (.appearance, "Appearance"),
+                    (.server, "Server"),
+                    (.log, "Logs"),
+                    (.help, "Help"),
+                ],
+                selection: nav ?? .preferences,
+                onSelect: { dest in
+                    userChoseNonProfileNav = true
+                    requestNav(dest)
+                }
+            ) {
+                switch nav {
+                case .appearance:
+                    AppearanceView(model: model)
+                case .server:
+                    ServerView(model: model)
+                case .log:
+                    LogView(model: model)
+                case .help:
+                    HelpView()
+                default:
+                    PreferencesView(model: model)
+                }
+            }
         }
     }
 }
 
-// MARK: - Status band
+// MARK: - Left Calm Profile Sidebar (220pt)
 
-/// The top strip: window title on the left, live server facts on the right.
-///
-/// Leading padding clears the traffic lights, which a hidden title bar leaves
-/// floating over the content.
-private struct StatusBand: View {
+private struct CalmProfileSidebar: View {
     @Bindable var model: AppModel
-    @Binding var showBanner: Bool
-    let banner: Banner?
-    var onBannerAction: ((Banner.Action) -> Void)? = nil
-    var onNavigate: ((NavItem) -> Void)? = nil
+    let nav: NavItem?
+    let onSelectProfile: (String) -> Void
+    let onSelectNav: (NavItem) -> Void
+    let onOpenCommandPalette: () -> Void
+
+    @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
+    @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var activeProfileId: String? {
+        if case let .profile(id) = nav { return id }
+        return nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // macOS .hiddenTitleBar traffic-light clearance strip (close/minimize/zoom sit at ~x:14..70, y:12..26)
+            Color.clear
+                .frame(height: 34)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .modifier(TitlebarDragModifier())
+
+            // Brand Row (40pt height, 16pt horizontal padding — cleanly below traffic lights)
+            HStack(spacing: 8) {
+                Button {
+                    onSelectNav(.server)
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "circle.hexagongrid.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Palette.accent)
+                        Text("Hollow")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Palette.text)
+                            .lineLimit(1)
+                        StatusDot(
+                            color: model.serverState.isRunning ? Palette.live : Palette.textFaint,
+                            size: 6,
+                            glow: model.serverState.isRunning
+                        )
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .help(model.serverState.isRunning ? "Server online" : "Server offline")
+
+                // Explicit drag zone between brand and '+'
+                Spacer(minLength: 8)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .modifier(TitlebarDragModifier())
+
+                Button {
+                    model.requestCreateProfile()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(model.serverState.isRunning ? Palette.textDim : Palette.textFaint.opacity(0.5))
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Palette.surface.opacity(0.65))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.serverState.isRunning)
+                .help("New profile (⌘N)")
+                .accessibilityLabel("New profile")
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 40)
+
+            // Calm Single-Line Profile List
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    if model.profiles.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(model.serverState.isRunning ? "No profiles yet" : "Server offline")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Palette.textFaint)
+                            if model.serverState.isRunning {
+                                Button("Create profile") {
+                                    model.requestCreateProfile()
+                                }
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Palette.readableInk(for: Palette.accent, scheme: colorScheme))
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 12)
+                    } else {
+                        ForEach(model.profiles) { profile in
+                            CalmSidebarProfileRow(
+                                profile: profile,
+                                isSelected: activeProfileId == profile.id,
+                                isRunning: model.running[profile.id] != nil,
+                                isBusy: model.busy.contains(profile.id),
+                                coherence: model.coherenceReports[profile.id],
+                                serverRunning: model.serverState.isRunning,
+                                onSelect: { onSelectProfile(profile.id) },
+                                onLaunchOrStop: {
+                                    if model.running[profile.id] != nil {
+                                        Task { await model.stop(profileId: profile.id) }
+                                    } else {
+                                        Task { await model.launch(profileId: profile.id, themed: defaultLaunchThemed) }
+                                    }
+                                },
+                                onOpenLens: { lens in
+                                    model.openInspector(lens: lens)
+                                    onSelectProfile(profile.id)
+                                },
+                                onDuplicate: {
+                                    Task { await model.duplicateProfile(id: profile.id) }
+                                },
+                                onExport: {
+                                    Task { _ = await model.exportArchive(profileId: profile.id) }
+                                }
+                            )
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 4)
+                .padding(.bottom, 12)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            HairlineDivider()
+
+            // Quiet 1-Click Footer Hubs + ⌘K & Appearance Toggle
+            VStack(alignment: .leading, spacing: 2) {
+                CalmSidebarFooterItem(
+                    title: "All Profiles",
+                    icon: "square.grid.2x2",
+                    isSelected: nav == .overview,
+                    action: { onSelectNav(.overview) }
+                )
+
+                CalmSidebarFooterItem(
+                    title: "Proxies",
+                    icon: "network",
+                    isSelected: nav?.isNetworkHubItem == true,
+                    action: { onSelectNav(.proxies) }
+                )
+
+                CalmSidebarFooterItem(
+                    title: "Agents",
+                    icon: "sparkles",
+                    isSelected: nav == .agents,
+                    action: { onSelectNav(.agents) }
+                )
+
+                CalmSidebarFooterItem(
+                    title: "Vault",
+                    icon: "icloud",
+                    isSelected: nav == .cloudVault,
+                    action: { onSelectNav(.cloudVault) }
+                )
+
+                HStack(spacing: 4) {
+                    CalmSidebarFooterItem(
+                        title: "Settings",
+                        icon: "gearshape",
+                        isSelected: nav?.isSystemItem == true,
+                        action: { onSelectNav(model.serverState.isRunning ? .preferences : .server) }
+                    )
+
+                    Button(action: onOpenCommandPalette) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Palette.textFaint)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Quick jump (⌘K)")
+                    .accessibilityLabel("Quick jump")
+
+                    Button {
+                        lightColorScheme.toggle()
+                    } label: {
+                        Image(systemName: lightColorScheme ? "sun.max" : "moon")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Palette.textFaint)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(lightColorScheme ? "Switch to Dark mode" : "Switch to Light mode")
+                    .accessibilityLabel(lightColorScheme ? "Switch to Dark mode" : "Switch to Light mode")
+                }
+            }
+            .padding(12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Palette.deep)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Profiles Sidebar")
+    }
+}
+
+private struct CalmSidebarProfileRow: View {
+    let profile: Profile
+    let isSelected: Bool
+    let isRunning: Bool
+    let isBusy: Bool
+    let coherence: CoherenceReport?
+    let serverRunning: Bool
+    let onSelect: () -> Void
+    let onLaunchOrStop: () -> Void
+    let onOpenLens: (InspectorLens) -> Void
+    let onDuplicate: () -> Void
+    let onExport: () -> Void
+
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var dotColor: Color {
+        if isBusy { return Palette.starting }
+        if isRunning { return Palette.live }
+        if coherence?.band == .veto { return Palette.failed }
+        return Palette.textFaint.opacity(0.48)
+    }
+
+    private var statusWord: (text: String, color: Color)? {
+        if isRunning {
+            return ("Live", Palette.readableInk(for: Palette.live, scheme: colorScheme))
+        }
+        if coherence?.band == .veto {
+            return ("Fix", Palette.readableInk(for: Palette.failed, scheme: colorScheme))
+        }
+        return nil
+    }
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 9) {
+                StatusDot(color: dotColor, size: 7, glow: isRunning)
+
+                Text(profile.name)
+                    .font(.system(size: 13.5, weight: isSelected ? .medium : .regular))
+                    .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 4)
+
+                if let status = statusWord {
+                    Text(status.text)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(status.color)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? Palette.surface
+                            : (hovering ? Palette.surface.opacity(0.45) : Color.clear)
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel("\(profile.name), \(isRunning ? "running" : (coherence?.band == .veto ? "needs fix" : "idle"))")
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .contextMenu {
+            Button(isRunning ? "Stop Browser" : "Launch Browser", action: onLaunchOrStop)
+                .disabled(!serverRunning || isBusy)
+            Divider()
+            Button("Route Settings (⌘1)") { onOpenLens(.route) }
+            Button("Device Settings (⌘2)") { onOpenLens(.hardware) }
+            Button("Health & Cookies (⌘3)") { onOpenLens(.coherence) }
+            Button("Agent Settings (⌘5)") { onOpenLens(.agentMemory) }
+            Divider()
+            Button("Clone Profile", action: onDuplicate)
+                .disabled(!serverRunning || isBusy)
+            Button("Export Archive", action: onExport)
+                .disabled(!serverRunning || isRunning || isBusy)
+        }
+    }
+}
+
+private struct CalmSidebarFooterItem: View {
+    let title: String
+    let icon: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
+                    .foregroundStyle(isSelected ? Palette.text : Palette.textFaint)
+                    .frame(width: 16, alignment: .center)
+                Text(title)
+                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                    .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? Palette.surface
+                            : (hovering ? Palette.surface.opacity(0.45) : Color.clear)
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+}
+
+// MARK: - Calm Consolidated Hub Shell (Network & Settings)
+
+private struct CalmHubContainer<Content: View>: View {
+    let title: String
+    let tabs: [(NavItem, String)]
+    let selection: NavItem
+    let onSelect: (NavItem) -> Void
+    @ViewBuilder var content: Content
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                HStack(spacing: 9) {
-                    Image(systemName: "circle.hexagongrid.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Palette.accent)
-                        .frame(width: 30, height: 30)
-                        .background(Palette.accent.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Hollow")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Palette.text)
-                        Text("BROWSER WORKSPACE")
-                            .font(.system(size: 9, weight: .medium))
-                            .tracking(0.8)
-                            .foregroundStyle(Palette.textFaint)
+            HStack(spacing: 16) {
+                Text(title)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+
+                HStack(spacing: 2) {
+                    ForEach(tabs, id: \.0) { item, label in
+                        let selected = selection == item
+                        Button {
+                            onSelect(item)
+                        } label: {
+                            Text(label)
+                                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? Palette.text : Palette.textDim)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(selected ? Palette.raised : Color.clear)
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .modifier(TitlebarDragModifier())
+                .padding(3)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Palette.inset)
+                )
 
-                // The drag surface is deliberately separate from controls.
-                // On macOS 14 the fallback modifier disables hit testing on
-                // its content; applying it to the entire bar disables buttons.
-                Spacer(minLength: 12)
-                    .frame(height: 34)
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
                     .modifier(TitlebarDragModifier())
-                ViewThatFits(in: .horizontal) {
-                    facts
-                    compactFacts
-                }
             }
-            .padding(.leading, 82)
-            .padding(.trailing, 18)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 28)
+            .frame(height: 56)
+            .background(Palette.base)
 
-            if let banner, showBanner {
-                BannerStrip(banner: banner, dismiss: { showBanner = false }, onAction: onBannerAction)
-            }
+            HairlineDivider()
+
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Palette.panel)
-        .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
-    }
-
-    @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
-
-    private var facts: some View {
-        HStack(spacing: 12) {
-            serverStatusButton
-
-            if case let .running(port) = model.serverState {
-                Button {
-                    onNavigate?(.server)
-                } label: {
-                    fact("PORT", "\(port)")
-                }
-                .buttonStyle(.plain)
-                .help("Open Server status")
-            }
-
-            fact("PROFILES", model.hasCurrentWorkspaceData ? "\(model.profiles.count)" : "—")
-            fact("LIVE", model.hasCurrentWorkspaceData ? "\(model.running.count)" : "—")
-                .foregroundStyle(model.running.isEmpty ? Palette.textFaint : Palette.live)
-            let awaiting = model.awaitingHumanTasks
-            if let firstGated = awaiting.first {
-                Button {
-                    model.openProfileAgent(profileId: firstGated.profileId)
-                    onNavigate?(.profile(firstGated.profileId))
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "hand.raised.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("\(awaiting.count) Awaiting Review")
-                            .font(Typo.monoSmall.weight(.semibold))
-                    }
-                    .foregroundStyle(Palette.starting)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Palette.starting.opacity(0.14))
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("A browser task is paused awaiting your approval or input — click to open")
-            }
-
-            let agentLive = model.agentTasks.filter { $0.isLive }.count
-            if agentLive > 0 {
-                Button {
-                    onNavigate?(.agents)
-                } label: {
-                    fact("AGENT", "\(agentLive) running")
-                        .foregroundStyle(Palette.starting)
-                }
-                .buttonStyle(.plain)
-                .help("Open Agents hub")
-            }
-
-            Rectangle().fill(Palette.stroke).frame(width: 1, height: 18)
-            appearanceButton
-            newProfileButton
-        }
-    }
-
-    private var compactFacts: some View {
-        HStack(spacing: 9) {
-            if let firstGated = model.awaitingHumanTasks.first {
-                Button {
-                    model.openProfileAgent(profileId: firstGated.profileId)
-                    onNavigate?(.profile(firstGated.profileId))
-                } label: {
-                    Image(systemName: "hand.raised.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Palette.starting)
-                        .frame(width: 28, height: 28)
-                        .background(Palette.starting.opacity(0.14))
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Task awaiting human review")
-            }
-            serverStatusButton
-            appearanceButton
-            newProfileButton
-        }
-    }
-
-    private var serverStatusButton: some View {
-        Button {
-            onNavigate?(.server)
-        } label: {
-            HStack(spacing: 6) {
-                StatusDot(color: model.serverState.tint, size: 7, glow: model.serverState.isRunning)
-                Text("Server \(stateLabel)")
-                    .font(Typo.small.weight(.medium))
-                    .foregroundStyle(Palette.text)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(model.serverState.tint.opacity(0.10))
-            .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .help("Open server status")
-        .accessibilityLabel("Server \(stateLabel). Open server status")
-    }
-
-    private var appearanceButton: some View {
-        Button {
-            lightColorScheme.toggle()
-        } label: {
-            Image(systemName: lightColorScheme ? "sun.max" : "moon.stars")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Palette.textDim)
-                .frame(width: 30, height: 30)
-                .background(Palette.elevated.opacity(0.65))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .help(lightColorScheme ? "Switch to dark appearance" : "Switch to light appearance")
-        .accessibilityLabel(lightColorScheme ? "Switch to dark appearance" : "Switch to light appearance")
-    }
-
-    private var newProfileButton: some View {
-        Button {
-            model.requestCreateProfile()
-        } label: {
-            Label("New profile", systemImage: "plus")
-        }
-        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-        .disabled(!model.serverState.isRunning)
-        .help("Create a new browser profile (⌘N)")
-    }
-
-    private func fact(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .font(Typo.monoSmall)
-                .tracking(0.8)
-                .foregroundStyle(Palette.textFaint)
-            Text(value)
-                .font(Typo.monoSmall)
-                .foregroundStyle(Palette.textDim)
-        }
-    }
-
-    private var stateLabel: String {
-        switch model.serverState {
-        case .running: "online"
-        case .starting: "starting"
-        case .stopped: "offline"
-        case .failed: "needs attention"
-        }
+        .background(Palette.base)
     }
 }
 
-// MARK: - Banner
+// MARK: - Slim Inline Status Banner Strip (Transient Only)
 
-private struct BannerStrip: View {
+private struct InlineBannerStrip: View {
     let banner: Banner
     let dismiss: () -> Void
     var onAction: ((Banner.Action) -> Void)? = nil
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let readableTint = Palette.readableInk(for: tint, scheme: colorScheme)
         HStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 11))
-                .foregroundStyle(tint)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(readableTint)
             Text(banner.text)
-                .font(Typo.small)
+                .font(.system(size: 12.5))
                 .foregroundStyle(Palette.text)
+                .lineLimit(1)
                 .textSelection(.enabled)
             Spacer(minLength: 8)
             if let action = banner.action {
                 Button(action.title) {
                     onAction?(action)
                 }
-                .buttonStyle(SlabButtonStyle(tint: tint, filled: true))
+                .buttonStyle(SlabButtonStyle(tint: tint, filled: true, compact: true))
             }
             Button(action: dismiss) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Palette.textFaint)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss banner")
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 6)
+        .frame(height: 32)
         .background(tint.opacity(0.10))
-        .overlay(alignment: .bottom) { Rectangle().fill(Palette.stroke).frame(height: 1) }
+        .overlay(alignment: .bottom) { HairlineDivider() }
     }
 
     private var tint: Color {
@@ -547,562 +939,9 @@ private struct BannerStrip: View {
 
     private var icon: String {
         switch banner.level {
-        case .info: "info.circle"
-        case .success: "checkmark.circle"
-        case .failure: "exclamationmark.triangle"
+        case .info: "info.circle.fill"
+        case .success: "checkmark.circle.fill"
+        case .failure: "exclamationmark.triangle.fill"
         }
-    }
-}
-
-// MARK: - Sidebar
-
-private struct Sidebar: View {
-    @Bindable var model: AppModel
-    @Binding var nav: NavItem?
-    var onRequestBatchDelete: () -> Void = {}
-    var onRequestStopAll: () -> Void = {}
-    @State private var profileQuery = ""
-    @FocusState private var sidebarFocused: Bool
-
-    private var filteredProfiles: [Profile] {
-        let q = profileQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return model.profiles }
-        return model.profiles.filter { profile in
-            let state = model.running[profile.id] != nil ? "running live" : "stopped"
-            let proxy = profile.proxyId != nil ? "proxy configured" : "no proxy configured"
-            return [profile.name, profileOsBadge(profile), state, proxy]
-                .contains { $0.localizedCaseInsensitiveContains(q) }
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    group("Workspace") {
-                        row(.overview, "Overview", "square.grid.2x2")
-                        agentRow
-                    }
-
-                    group(
-                        model.hasCurrentWorkspaceData || model.profiles.isEmpty ? "Profiles" : "Profiles (cached)",
-                        trailing: model.hasCurrentWorkspaceData
-                            ? "\(filteredProfiles.count)\(profileQuery.isEmpty ? "" : "/\(model.profiles.count)")"
-                            : "—",
-                        headerActionTitle: "+ New",
-                        headerAction: model.serverState.isRunning ? { model.requestCreateProfile() } : nil
-                    ) {
-                        SearchField(placeholder: "Search profiles", text: $profileQuery)
-                            .padding(.bottom, 4)
-                            .accessibilityLabel("Filter profiles")
-
-                        LazyVStack(alignment: .leading, spacing: 3) {
-                            ForEach(filteredProfiles) { profile in
-                                profileRow(profile)
-                            }
-                        }
-                        if model.profiles.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(profileEmptyMessage)
-                                    .font(Typo.small)
-                                    .foregroundStyle(Palette.textFaint)
-                                if model.hasCurrentWorkspaceData {
-                                    Button("Create profile") {
-                                        model.requestCreateProfile()
-                                    }
-                                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-                                    .accessibilityLabel("Create profile")
-                                }
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                        } else if filteredProfiles.isEmpty {
-                            Text("No profiles match your search")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                        }
-                    }
-
-                    group("Library") {
-                        row(.proxies, "Proxies", "network", badge: model.proxies.isEmpty ? nil : "\(model.proxies.count)")
-                        row(.identities, "Identities", "globe", badge: model.identities.isEmpty ? nil : "\(model.identities.count)")
-                        row(.archives, "Archives", "archivebox")
-                        row(.cloudVault, "Cloud Vault", "lock.icloud", badge: model.cloudSyncStatus?.enabled == true ? "E2EE" : nil)
-                    }
-
-                    group("System") {
-                        row(.server, "Server", "server.rack")
-                        row(.appearance, "Appearance", "paintpalette")
-                        row(.preferences, "Preferences", "gearshape")
-                        row(.log, "Server log", "text.alignleft")
-                        row(.help, "Help", "questionmark.circle")
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.top, 14)
-                .padding(.bottom, 12)
-            }
-
-            Spacer(minLength: 0)
-            footer
-        }
-        .background(Palette.panel)
-        .focusable()
-        .focused($sidebarFocused)
-        .onAppear { sidebarFocused = true }
-        .onMoveCommand(perform: moveSelection)
-        .onExitCommand {
-            // Escape clears the filter when the sidebar owns focus.
-            if !profileQuery.isEmpty { profileQuery = "" }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Sidebar")
-    }
-
-    private var profileEmptyMessage: String {
-        guard model.serverState.isRunning else { return "Start server to load profiles" }
-        switch model.workspaceDataState {
-        case .notLoaded, .loading: return "Loading profiles…"
-        case .failed: return "Could not load profiles"
-        case .loaded: return "No profiles yet"
-        }
-    }
-
-    // MARK: Keyboard
-
-    private func moveSelection(_ direction: MoveCommandDirection) {
-        let list = filteredProfiles
-        guard !list.isEmpty else { return }
-        let currentId: String? = {
-            if case let .profile(id) = nav { return id }
-            return model.selectedProfileId
-        }()
-        let idx = currentId.flatMap { id in list.firstIndex(where: { $0.id == id }) } ?? -1
-        let next: Int
-        switch direction {
-        case .up, .left:
-            next = max(0, idx <= 0 ? 0 : idx - 1)
-        case .down, .right:
-            next = min(list.count - 1, idx < 0 ? 0 : idx + 1)
-        default:
-            return
-        }
-        let profile = list[next]
-        nav = .profile(profile.id)
-    }
-
-    // MARK: Groups and rows
-
-    private func group<Content: View>(
-        _ title: String,
-        trailing: String? = nil,
-        headerActionTitle: String? = nil,
-        headerAction: (() -> Void)? = nil,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                SectionLabel(text: title, trailing: trailing)
-                if let headerActionTitle, let headerAction {
-                    Button(action: headerAction) {
-                        Text(headerActionTitle)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.accent)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Palette.accent.opacity(0.14))
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.bottom, 2)
-            content()
-        }
-    }
-
-    private func row(_ item: NavItem, _ title: String, _ icon: String, badge: String? = nil) -> some View {
-        SidebarRow(
-            title: title,
-            subtitle: badge,
-            icon: icon,
-            lamp: nil,
-            isSelected: nav == item,
-            accessibilityHint: title
-        ) {
-            nav = item
-        }
-    }
-
-    private var agentRow: some View {
-        let agentLive = model.agentTasks.filter { $0.isLive }.count
-        return SidebarRow(
-            title: "Agents",
-            subtitle: agentLive > 0 ? "\(agentLive) live" : nil,
-            icon: "brain.head.profile",
-            lamp: nil,
-            isSelected: nav == .agents,
-            accessibilityHint: "Agents"
-        ) {
-            nav = .agents
-        }
-    }
-
-    private func profileOsBadge(_ profile: Profile) -> String {
-        if let ua = profile.settings.userAgent?.lowercased(), !ua.isEmpty {
-            if ua.contains("windows") { return "Win" }
-            if ua.contains("android") { return "Android" }
-            if ua.contains("x11") || ua.contains("linux") { return "Linux" }
-            if ua.contains("macintosh") || ua.contains("mac os x") { return "Mac" }
-        }
-        if let identityId = profile.identityId,
-           let identity = model.identities.first(where: { $0.id == identityId }) {
-            switch identity.claimedOs {
-            case .macos: return "Mac"
-            case .windows: return "Win"
-            case .linux: return "Linux"
-            }
-        }
-        return "Host"
-    }
-
-    private func profileRow(_ profile: Profile) -> some View {
-        let isRunning = model.running[profile.id] != nil
-        let isBusy = model.busy.contains(profile.id)
-        let inBatch = model.batchSelectedIds.contains(profile.id)
-        let osTag = profileOsBadge(profile)
-        let hasProxy = profile.proxyId != nil
-        let a11y = "\(profile.name), \(isBusy ? "busy" : (isRunning ? "running" : "stopped")), \(hasProxy ? "proxy configured" : "no proxy configured")"
-        let badgeText = isBusy ? "BUSY" : (isRunning ? "LIVE" : (hasProxy ? "Proxy set" : osTag))
-        return SidebarRow(
-            title: profile.name,
-            subtitle: badgeText,
-            subtitleTint: isRunning ? Palette.live : Palette.textFaint,
-            icon: nil,
-            lamp: profileLamp(profile.color, running: isRunning),
-            isSelected: nav == .profile(profile.id),
-            isBatchSelected: inBatch,
-            quickActionIcon: model.serverState.isRunning && !isBusy ? (isRunning ? "stop.fill" : "play.fill") : nil,
-            quickActionTint: isRunning ? Palette.failed : Palette.live,
-            quickActionHelp: isRunning ? "Stop browser" : "Launch browser",
-            onQuickAction: {
-                if isRunning {
-                    Task { await model.stop(profileId: profile.id) }
-                } else {
-                    let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
-                    Task { await model.launch(profileId: profile.id, themed: themed) }
-                }
-            },
-            accessibilityHint: a11y
-        ) {
-            handleProfileClick(profile)
-        }
-        .contextMenu {
-            Button(isRunning ? "Stop" : "Launch") {
-                if isRunning {
-                    Task { await model.stop(profileId: profile.id) }
-                } else {
-                    let themed = UserDefaults.standard.bool(forKey: HollowPrefs.defaultLaunchThemed)
-                    Task { await model.launch(profileId: profile.id, themed: themed) }
-                }
-            }
-            Button("Duplicate") {
-                Task { await model.duplicateProfile(id: profile.id) }
-            }
-            Button("Export archive") {
-                Task { _ = await model.exportArchive(profileId: profile.id) }
-            }
-            .disabled(isRunning)
-            Divider()
-            Button(inBatch ? "Deselect" : "Add to selection") {
-                model.toggleBatchSelection(id: profile.id)
-            }
-        }
-    }
-
-    private func handleProfileClick(_ profile: Profile) {
-        let flags = NSEvent.modifierFlags
-        let list = filteredProfiles
-        if flags.contains(.shift), let anchor = model.batchAnchorId ?? {
-            if case let .profile(id) = nav { return id }
-            return model.selectedProfileId
-        }() {
-            guard let a = list.firstIndex(where: { $0.id == anchor }),
-                  let b = list.firstIndex(where: { $0.id == profile.id }) else {
-                model.setBatchSelection([profile.id], anchor: profile.id)
-                nav = .profile(profile.id)
-                return
-            }
-            let lo = min(a, b), hi = max(a, b)
-            let ids = Set(list[lo...hi].map(\.id))
-            model.setBatchSelection(ids, anchor: anchor)
-            nav = .profile(profile.id)
-        } else if flags.contains(.command) {
-            model.toggleBatchSelection(id: profile.id)
-            nav = .profile(profile.id)
-        } else {
-            model.clearBatchSelection()
-            nav = .profile(profile.id)
-        }
-    }
-
-    // MARK: Footer
-
-    private var batchBar: some View {
-        let ids = model.batchSelectedIds
-        let live = ids.filter { model.running[$0] != nil }.count
-        return VStack(spacing: 6) {
-            Text("\(ids.count) selected")
-                .font(Typo.monoSmall)
-                .foregroundStyle(Palette.textDim)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 6) {
-                Button {
-                    Task { await model.stopProfiles(ids: ids) }
-                } label: {
-                    Label("Stop", systemImage: "stop.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.starting))
-                .disabled(live == 0)
-                .accessibilityLabel("Stop selected browsers")
-
-                Button {
-                    onRequestBatchDelete()
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.failed))
-                .accessibilityLabel("Delete selected profiles")
-            }
-            Button("Clear selection") {
-                model.clearBatchSelection()
-            }
-            .buttonStyle(SlabButtonStyle())
-            .frame(maxWidth: .infinity)
-            .accessibilityLabel("Clear profile selection")
-        }
-    }
-
-    private var footer: some View {
-        VStack(spacing: 7) {
-            Rectangle().fill(Palette.stroke).frame(height: 1)
-
-            if !model.batchSelectedIds.isEmpty {
-                batchBar
-            }
-
-            if !model.serverState.isRunning {
-                Button {
-                    Task { await model.startServer() }
-                } label: {
-                    Label(
-                        model.serverState.isStarting ? "Starting…" : "Start server",
-                        systemImage: "play.fill"
-                    )
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
-                .disabled(model.serverState.isStarting)
-                .accessibilityLabel(model.serverState.isStarting ? "Starting server" : "Start server")
-            } else if !model.running.isEmpty {
-                Button(action: onRequestStopAll) {
-                    Label("Stop all browsers", systemImage: "stop.circle")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.starting))
-                .accessibilityLabel("Stop all browsers")
-            }
-
-            HStack(spacing: 6) {
-                Button {
-                    Task { await model.refresh() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(SlabButtonStyle())
-                .help("Refresh (⌘R)")
-                .disabled(!model.serverState.isRunning)
-                .accessibilityLabel("Refresh")
-
-                Button {
-                    model.server.openPanel()
-                } label: {
-                    Image(systemName: "safari")
-                }
-                .buttonStyle(SlabButtonStyle())
-                .help("Open the web panel")
-                .disabled(!model.serverState.isRunning)
-                .accessibilityLabel("Open web panel")
-
-                Button {
-                    model.requestCreateProfile()
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .buttonStyle(SlabButtonStyle())
-                .help("New profile (⌘N)")
-                .disabled(!model.serverState.isRunning)
-                .accessibilityLabel("New profile")
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.top, 9)
-        .padding(.bottom, 10)
-    }
-}
-
-/// One sidebar row, with hover, quick action, and selection.
-private struct SidebarRow: View {
-    let title: String
-    var subtitle: String? = nil
-    var subtitleTint: Color = Palette.textFaint
-    let icon: String?
-    let lamp: AnyView?
-    let isSelected: Bool
-    var isBatchSelected: Bool = false
-    var quickActionIcon: String? = nil
-    var quickActionTint: Color = Palette.live
-    var quickActionHelp: String = ""
-    var onQuickAction: (() -> Void)? = nil
-    let accessibilityHint: String
-    let action: () -> Void
-
-    @State private var hovering = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(
-        title: String,
-        subtitle: String? = nil,
-        subtitleTint: Color = Palette.textFaint,
-        icon: String,
-        lamp: AnyView? = nil,
-        isSelected: Bool,
-        isBatchSelected: Bool = false,
-        accessibilityHint: String? = nil,
-        action: @escaping () -> Void
-    ) {
-        self.title = title
-        self.subtitle = subtitle
-        self.subtitleTint = subtitleTint
-        self.icon = icon
-        self.lamp = lamp.map { AnyView($0) }
-        self.isSelected = isSelected
-        self.isBatchSelected = isBatchSelected
-        self.accessibilityHint = accessibilityHint ?? title
-        self.action = action
-    }
-
-    init(
-        title: String,
-        subtitle: String? = nil,
-        subtitleTint: Color = Palette.textFaint,
-        icon: String? = nil,
-        lamp: (some View)? = nil,
-        isSelected: Bool,
-        isBatchSelected: Bool = false,
-        quickActionIcon: String? = nil,
-        quickActionTint: Color = Palette.live,
-        quickActionHelp: String = "",
-        onQuickAction: (() -> Void)? = nil,
-        accessibilityHint: String? = nil,
-        action: @escaping () -> Void
-    ) {
-        self.title = title
-        self.subtitle = subtitle
-        self.subtitleTint = subtitleTint
-        self.icon = icon
-        self.lamp = lamp.map { AnyView($0) }
-        self.isSelected = isSelected
-        self.isBatchSelected = isBatchSelected
-        self.quickActionIcon = quickActionIcon
-        self.quickActionTint = quickActionTint
-        self.quickActionHelp = quickActionHelp
-        self.onQuickAction = onQuickAction
-        self.accessibilityHint = accessibilityHint ?? title
-        self.action = action
-    }
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Button(action: action) {
-                HStack(spacing: 8) {
-                    if let lamp {
-                        lamp.frame(width: 12, height: 12)
-                    } else if let icon {
-                        Image(systemName: icon)
-                            .font(.system(size: 11))
-                            .foregroundStyle(isSelected ? Palette.accent : Palette.textDim)
-                            .frame(width: 12)
-                    }
-                    Text(title)
-                        .font(Typo.body.weight(isSelected ? .medium : .regular))
-                        .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    if let subtitle {
-                        Text(subtitle)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(subtitleTint)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(subtitleTint.opacity(0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                    }
-                    if isBatchSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Palette.accent)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(accessibilityHint)
-            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-
-            if let quickActionIcon, let onQuickAction, (hovering || isSelected) {
-                Button(action: onQuickAction) {
-                    Image(systemName: quickActionIcon)
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(quickActionTint)
-                        .frame(width: 18, height: 18)
-                        .background(quickActionTint.opacity(0.16))
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .help(quickActionHelp)
-                .accessibilityLabel("\(quickActionHelp): \(title)")
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(background)
-        )
-        .overlay(alignment: .leading) {
-            // A selection bar rather than a fill, so the row's own lamp
-            // keeps its colour.
-            Rectangle()
-                .fill(Palette.accent)
-                .frame(width: 2.5, height: isSelected ? 18 : 0)
-                .opacity(isSelected ? 1 : 0)
-                .clipShape(RoundedRectangle(cornerRadius: 1))
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isSelected)
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
-    }
-
-    private var background: Color {
-        if isSelected { Palette.elevated.opacity(0.85) }
-        else if isBatchSelected { Palette.accent.opacity(0.15) }
-        else if hovering { Palette.elevated.opacity(0.45) }
-        else { .clear }
     }
 }
