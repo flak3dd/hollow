@@ -65,6 +65,7 @@ struct ContentView: View {
     @State private var showDiscardConfirm = false
     @State private var showBatchDeleteConfirm = false
     @State private var showStopAllConfirm = false
+    @State private var showActivateSheet = false
     @State private var createProfileAfterTourDismiss = false
     @AppStorage(HollowPrefs.hasSeenFirstRunTour) private var hasSeenFirstRunTour = false
     @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
@@ -106,7 +107,7 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-            if model.isLicensed {
+            if model.canUseApp {
                 workspaceShell
             } else {
                 LicenseLoginView(model: model)
@@ -144,6 +145,12 @@ struct ContentView: View {
                 HairlineDivider(axis: .vertical)
 
                 VStack(spacing: 0) {
+                    if !model.isLicensed, case let .active(expiresAt) = model.trialState {
+                        TrialStrip(expiresAt: expiresAt, now: model.now) {
+                            showActivateSheet = true
+                        }
+                    }
+
                     if let banner = model.banner, showBanner {
                         InlineBannerStrip(
                             banner: banner,
@@ -258,6 +265,12 @@ struct ContentView: View {
             userChoseNonProfileNav = true
             requestNav(.agents)
         }
+        .onChange(of: model.pendingOpenPreferences) { _, pending in
+            guard pending else { return }
+            model.pendingOpenPreferences = false
+            userChoseNonProfileNav = true
+            requestNav(.preferences)
+        }
         .onChange(of: model.pendingOpenFleetGrid) { _, pending in
             guard pending else { return }
             model.pendingOpenFleetGrid = false
@@ -344,6 +357,19 @@ struct ContentView: View {
             set: { model.presentPairiOSSheet = $0 }
         )) {
             CompanionPairingSheet(model: model)
+        }
+        .sheet(isPresented: $showActivateSheet) {
+            LicenseLoginView(model: model, presentedAsSheet: true)
+                .frame(width: 560, height: 700)
+        }
+        .task {
+            while !Task.isCancelled {
+                await model.enforceTrial()
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        .onChange(of: model.isLicensed) { _, licensed in
+            if licensed { showActivateSheet = false }
         }
         .sheet(
             isPresented: Binding(
@@ -510,20 +536,73 @@ struct ContentView: View {
 
 // MARK: - Left Calm Profile Sidebar (220pt)
 
-private struct CalmProfileSidebar: View {
+struct CalmProfileSidebar: View {
     @Bindable var model: AppModel
-    let nav: NavItem?
-    let onSelectProfile: (String) -> Void
-    let onSelectNav: (NavItem) -> Void
-    let onOpenCommandPalette: () -> Void
+    var nav: NavItem? = .overview
+    var onSelectProfile: (String) -> Void = { _ in }
+    var onSelectNav: (NavItem) -> Void = { _ in }
+    var onOpenCommandPalette: () -> Void = {}
 
     @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
     @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
+    /// Collapsed sidebar folders, newline-separated (folder names may hold commas).
+    @AppStorage("hollow.sidebar.collapsedFolders") private var collapsedFoldersRaw = ""
+    @State private var newFolderFor: Set<String>?
+    @State private var newFolderName = ""
+    @State private var newTagFor: Set<String>?
+    @State private var newTagName = ""
     @Environment(\.colorScheme) private var colorScheme
 
     private var activeProfileId: String? {
         if case let .profile(id) = nav { return id }
         return nil
+    }
+
+    private var collapsedFolders: Set<String> {
+        Set(collapsedFoldersRaw.split(separator: "\n").map(String.init))
+    }
+
+    private func toggleFolder(_ folder: String) {
+        var set = collapsedFolders
+        if set.contains(folder) { set.remove(folder) } else { set.insert(folder) }
+        collapsedFoldersRaw = set.sorted().joined(separator: "\n")
+    }
+
+    private var profileGroups: [ProfileOrganisation.Group] {
+        ProfileOrganisation.grouped(model.profiles)
+    }
+
+    private func isCollapsed(_ group: ProfileOrganisation.Group) -> Bool {
+        guard let f = group.folder else { return false }
+        return collapsedFolders.contains(f)
+    }
+
+    @ViewBuilder
+    private func folderHeader(_ group: ProfileOrganisation.Group) -> some View {
+        let collapsed = isCollapsed(group)
+        Button {
+            if let f = group.folder { toggleFolder(f) }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: group.folder == nil ? "tray" : (collapsed ? "chevron.right" : "chevron.down"))
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 10)
+                Text(group.title)
+                    .font(Typo.small.weight(.semibold))
+                    .lineLimit(1)
+                Spacer()
+                Text("\(group.profiles.count)")
+                    .font(Typo.small)
+            }
+            .foregroundStyle(Palette.textFaint)
+            .padding(.horizontal, 10)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(group.folder == nil)
+        .accessibilityLabel("\(group.title) folder, \(group.profiles.count) profiles\(collapsed ? ", collapsed" : "")")
     }
 
     var body: some View {
@@ -608,33 +687,60 @@ private struct CalmProfileSidebar: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 12)
                     } else {
-                        ForEach(model.profiles) { profile in
-                            CalmSidebarProfileRow(
-                                profile: profile,
-                                isSelected: activeProfileId == profile.id,
-                                isRunning: model.running[profile.id] != nil,
-                                isBusy: model.busy.contains(profile.id),
-                                coherence: model.coherenceReports[profile.id],
-                                serverRunning: model.serverState.isRunning,
-                                onSelect: { onSelectProfile(profile.id) },
-                                onLaunchOrStop: {
-                                    if model.running[profile.id] != nil {
-                                        Task { await model.stop(profileId: profile.id) }
-                                    } else {
-                                        Task { await model.launch(profileId: profile.id, themed: defaultLaunchThemed) }
-                                    }
-                                },
-                                onOpenLens: { lens in
-                                    model.openInspector(lens: lens)
-                                    onSelectProfile(profile.id)
-                                },
-                                onDuplicate: {
-                                    Task { await model.duplicateProfile(id: profile.id) }
-                                },
-                                onExport: {
-                                    Task { _ = await model.exportArchive(profileId: profile.id) }
+                        let groups = profileGroups
+                        let showHeaders = groups.contains { $0.folder != nil }
+                        let folders = ProfileOrganisation.folders(in: model.profiles)
+                        let allTags = ProfileOrganisation.tags(in: model.profiles)
+                        ForEach(groups) { group in
+                            if showHeaders {
+                                folderHeader(group)
+                            }
+                            if !isCollapsed(group) {
+                                ForEach(group.profiles) { profile in
+                                    CalmSidebarProfileRow(
+                                        profile: profile,
+                                        isSelected: activeProfileId == profile.id,
+                                        isRunning: model.running[profile.id] != nil,
+                                        isBusy: model.busy.contains(profile.id),
+                                        coherence: model.coherenceReports[profile.id],
+                                        serverRunning: model.serverState.isRunning,
+                                        allFolders: folders,
+                                        allTags: allTags,
+                                        onSelect: { onSelectProfile(profile.id) },
+                                        onLaunchOrStop: {
+                                            if model.running[profile.id] != nil {
+                                                Task { await model.stop(profileId: profile.id) }
+                                            } else {
+                                                Task { await model.launch(profileId: profile.id, themed: defaultLaunchThemed) }
+                                            }
+                                        },
+                                        onOpenLens: { lens in
+                                            model.openInspector(lens: lens)
+                                            onSelectProfile(profile.id)
+                                        },
+                                        onMoveToFolder: { target in
+                                            Task { await model.moveProfiles([profile.id], toFolder: target) }
+                                        },
+                                        onNewFolder: {
+                                            newFolderName = ""
+                                            newFolderFor = [profile.id]
+                                        },
+                                        onToggleTag: { tag, present in
+                                            Task { await model.setTag(tag, on: [profile.id], present: present) }
+                                        },
+                                        onNewTag: {
+                                            newTagName = ""
+                                            newTagFor = [profile.id]
+                                        },
+                                        onDuplicate: {
+                                            Task { await model.duplicateProfile(id: profile.id) }
+                                        },
+                                        onExport: {
+                                            Task { _ = await model.exportArchive(profileId: profile.id) }
+                                        }
+                                    )
                                 }
-                            )
+                            }
                         }
                     }
                 }
@@ -737,6 +843,28 @@ private struct CalmProfileSidebar: View {
         .background(Palette.deep)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Profiles Sidebar")
+        .alert("New folder", isPresented: Binding(get: { newFolderFor != nil }, set: { if !$0 { newFolderFor = nil } })) {
+            TextField("Folder name", text: $newFolderName)
+            Button("Move") {
+                if let ids = newFolderFor {
+                    let name = newFolderName
+                    Task { await model.moveProfiles(ids, toFolder: name) }
+                }
+                newFolderFor = nil
+            }
+            Button("Cancel", role: .cancel) { newFolderFor = nil }
+        }
+        .alert("New tag", isPresented: Binding(get: { newTagFor != nil }, set: { if !$0 { newTagFor = nil } })) {
+            TextField("Tag", text: $newTagName)
+            Button("Add") {
+                if let ids = newTagFor {
+                    let name = newTagName
+                    Task { await model.setTag(name, on: ids, present: true) }
+                }
+                newTagFor = nil
+            }
+            Button("Cancel", role: .cancel) { newTagFor = nil }
+        }
     }
 }
 
@@ -747,9 +875,15 @@ private struct CalmSidebarProfileRow: View {
     let isBusy: Bool
     let coherence: CoherenceReport?
     let serverRunning: Bool
+    let allFolders: [String]
+    let allTags: [(tag: String, count: Int)]
     let onSelect: () -> Void
     let onLaunchOrStop: () -> Void
     let onOpenLens: (InspectorLens) -> Void
+    let onMoveToFolder: (String?) -> Void
+    let onNewFolder: () -> Void
+    let onToggleTag: (String, Bool) -> Void
+    let onNewTag: () -> Void
     let onDuplicate: () -> Void
     let onExport: () -> Void
 
@@ -817,6 +951,28 @@ private struct CalmSidebarProfileRow: View {
             Button("Device Settings (⌘2)") { onOpenLens(.hardware) }
             Button("Health & Cookies (⌘3)") { onOpenLens(.coherence) }
             Button("Agent Settings (⌘5)") { onOpenLens(.agentMemory) }
+            Divider()
+            Menu("Move to Folder") {
+                Button("Unfiled") { onMoveToFolder(nil) }
+                if !allFolders.isEmpty { Divider() }
+                ForEach(allFolders, id: \.self) { folder in
+                    Button(folder) { onMoveToFolder(folder) }
+                }
+                Divider()
+                Button("New Folder…", action: onNewFolder)
+            }
+            .disabled(!serverRunning || isBusy)
+            Menu("Tags") {
+                ForEach(allTags, id: \.tag) { item in
+                    let hasTag = profile.tags.contains { $0.lowercased() == item.tag.lowercased() }
+                    Button(hasTag ? "Remove \(item.tag)" : "Add \(item.tag)") {
+                        onToggleTag(item.tag, !hasTag)
+                    }
+                }
+                Divider()
+                Button("New Tag…", action: onNewTag)
+            }
+            .disabled(!serverRunning || isBusy)
             Divider()
             Button("Clone Profile", action: onDuplicate)
                 .disabled(!serverRunning || isBusy)

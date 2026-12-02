@@ -90,13 +90,30 @@ enum AgentsStudioTab: String, CaseIterable, Hashable, Sendable {
 struct AgentsView: View {
     @Bindable var model: AppModel
     @State var studioTab: AgentsStudioTab
+    /// Home folder whose Claude Desktop / Cursor configs the install buttons
+    /// read and write. nil means the user's home; tests pass a temp folder.
+    var installerHome: URL? = nil
+    /// Shown until the server answers; render tests use it for demo rows.
+    var seededClients: [MCPClientSeen] = []
 
-    init(model: AppModel, initialStudioTab: AgentsStudioTab = .providers) {
+    init(
+        model: AppModel,
+        initialStudioTab: AgentsStudioTab = .providers,
+        installerHome: URL? = nil,
+        seededClients: [MCPClientSeen] = []
+    ) {
         self.model = model
         self._studioTab = State(initialValue: initialStudioTab)
+        self.installerHome = installerHome
+        self.seededClients = seededClients
     }
 
     @State var presets: [AgentPreset] = []
+    /// AI apps hollow-mcp has recorded; refreshed while this screen is open.
+    @State var mcpSeen: [MCPClientSeen] = []
+    @State var installPlan: MCPClientInstaller.Plan?
+    @State var installMessage: String?
+    @State var installRefresh = 0
     @State var selectedPresetId: UUID?
     @State var showingDeleteConfirm = false
     @State var copiedField: String?
@@ -302,6 +319,21 @@ struct AgentsView: View {
                 profileName: pName,
                 onDismiss: { replayTaskTarget = nil }
             )
+        }
+        .task {
+            // Poll gently so "Connected" follows the AI app opening and closing.
+            while !Task.isCancelled {
+                if let list = try? await model.server.api?.mcpClients() {
+                    mcpSeen = list.clients
+                }
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
+        .sheet(item: Binding(
+            get: { installPlan.map { IdentifiedPlan(plan: $0) } },
+            set: { installPlan = $0?.plan }
+        )) { item in
+            installConfirmSheet(item.plan)
         }
     }
 

@@ -176,6 +176,8 @@ final class AppModel {
     var presentFirstRunTour = false
     /// ContentView observes this and selects the Agents sidebar item, then clears it.
     var pendingOpenAgentsHub = false
+    /// ContentView observes this and selects Preferences (including Autofill Vault), then clears it.
+    var pendingOpenPreferences = false
     /// Prefill for Profile → Agent composer; ProfileAgentPane consumes and clears.
     var pendingAgentPrompt: String?
     /// Profile id whose Agent subnav should open; ProfileDetailView consumes and clears.
@@ -228,6 +230,29 @@ final class AppModel {
         licenseSession?.isWithinOfflineGracePeriod == true
     }
 
+    // MARK: - Free Trial
+
+    /// Earliest known trial start (Keychain, data root and server merged).
+    private(set) var trialRecord: TrialRecord?
+    /// Keychain stand-in when `useSystemKeychain` is false (unit tests).
+    private var inMemoryTrialRecord: TrialRecord?
+    private(set) var startingTrial = false
+    /// Injected so tests can move the clock; the app uses the real time.
+    var now: () -> Date = { Date() }
+    /// Hash of this Mac's hardware UUID; tests pass a fixed value.
+    var trialDeviceId: () -> String = { DeviceIdentity.trialDeviceId() }
+
+    var trialState: TrialState {
+        TrialPolicy.state(record: trialRecord, now: now())
+    }
+
+    /// The workspace opens for a verified licence or a running free trial.
+    /// After the trial ends the gate asks for a purchase or an Access Key;
+    /// profiles and data are left exactly as they were.
+    var canUseApp: Bool {
+        isLicensed || trialState.isActive
+    }
+
     /// Injection keeps previews and UI tests away from the user's real data
     /// directory while preserving the normal application default.
     init(server: ServerController = ServerController(), useSystemKeychain: Bool? = nil) {
@@ -249,6 +274,8 @@ final class AppModel {
                 }
             }
         }
+
+        loadTrialRecord()
 
         server.onUnexpectedExit = { [weak self] message in
             guard let self else { return }
@@ -384,6 +411,100 @@ final class AppModel {
                     reason: "Offline grace period expired. Connect to the internet to verify your Access Key."
                 )
             }
+        }
+    }
+
+    private func loadTrialRecord() {
+        let keychainCopy = useSystemKeychain ? TrialKeychain.load() : inMemoryTrialRecord
+        trialRecord = TrialPolicy.merge([TrialPersistence.load(from: server.dataRoot), keychainCopy])
+        if trialRecord != nil { touchTrial() }
+    }
+
+    private func persistTrial(_ record: TrialRecord) {
+        trialRecord = record
+        TrialPersistence.save(record, in: server.dataRoot)
+        if useSystemKeychain {
+            TrialKeychain.save(record)
+        } else {
+            inMemoryTrialRecord = record
+        }
+    }
+
+    /// Moves lastSeenAt forward (never back), so a rolled-back clock can't
+    /// buy extra trial time.
+    func touchTrial() {
+        guard var record = trialRecord else { return }
+        let current = now()
+        guard current > record.lastSeenAt else { return }
+        record.lastSeenAt = current
+        persistTrial(record)
+    }
+
+    /// Starts the 2-day trial (no card). The local start is written first so
+    /// the trial works offline; the server's first-seen time for this Mac then
+    /// wins if it is earlier, which is what stops a reinstall restarting it.
+    @discardableResult
+    func startTrial(
+        endpoint: URL = TrialClient.defaultStartURL,
+        session: URLSession = .shared
+    ) async -> Bool {
+        guard !isLicensed else { return true }
+        startingTrial = true
+        defer { startingTrial = false }
+        if trialRecord == nil {
+            let start = now()
+            persistTrial(TrialRecord(startedAt: start, lastSeenAt: start))
+        }
+        await syncTrialWithServer(endpoint: endpoint, session: session)
+        guard trialState.isActive else {
+            licenseError = "The free trial on this Mac has already ended. Buy Hollow or enter your Access Key to continue."
+            return false
+        }
+        licenseError = nil
+        if case let .active(expiresAt) = trialState {
+            banner = Banner(
+                level: .success,
+                text: "Free trial started: \(TrialPolicy.remainingLabel(until: expiresAt, now: now()))."
+            )
+        }
+        let autoStart = UserDefaults.standard.object(forKey: HollowPrefs.autoStartServer) as? Bool ?? true
+        if autoStart && !serverState.isRunning {
+            await startServer()
+        }
+        return true
+    }
+
+    /// Best effort: offline or a server error keeps the local record.
+    func syncTrialWithServer(
+        endpoint: URL = TrialClient.defaultStartURL,
+        session: URLSession = .shared
+    ) async {
+        guard let local = trialRecord, !isLicensed else { return }
+        guard let reply = try? await TrialClient.start(
+            deviceId: trialDeviceId(),
+            endpoint: endpoint,
+            session: session
+        ), let serverStart = reply.startedDate else { return }
+        let serverSeen = reply.serverDate ?? now()
+        guard let merged = TrialPolicy.merge([
+            local,
+            // The server's clock counts as a sighting, so winding the Mac's
+            // clock back doesn't extend the trial while online.
+            TrialRecord(startedAt: serverStart, lastSeenAt: serverSeen),
+        ]) else { return }
+        if merged != local { persistTrial(merged) }
+    }
+
+    /// Called on a timer while the workspace is open. When the trial runs out
+    /// the browsers and server stop and the gate appears; nothing is deleted.
+    func enforceTrial() async {
+        touchTrial()
+        guard !isLicensed, trialRecord != nil, !trialState.isActive else { return }
+        if licenseError == nil {
+            licenseError = "Your 2-day free trial has ended. Your profiles and data are kept. Buy Hollow or enter your Access Key to continue."
+        }
+        if serverState.isRunning {
+            await shutdown()
         }
     }
 
@@ -868,6 +989,39 @@ final class AppModel {
                 text: "Deleted \(deleted) profile\(deleted == 1 ? "" : "s")."
             )
         }
+    }
+
+    /// Moves profiles into a folder (nil = unfiled). Works on running profiles
+    /// too: a folder changes nothing about the browser.
+    func moveProfiles(_ ids: Set<String>, toFolder folder: String?) async {
+        let target = folder.flatMap(ProfileOrganisation.cleanFolder)
+        let targetIds = profiles.filter { ids.contains($0.id) }.map(\.id)
+        var changed = 0
+        for id in targetIds {
+            guard let profile = profiles.first(where: { $0.id == id }), profile.folder != target else { continue }
+            var draft = ProfileDraft(profile: profile)
+            draft.folder = target
+            if await save(profileId: id, spec: draft.spec) { changed += 1 }
+        }
+        banner = Banner(level: .success, text: "Moved \(changed) profile\(changed == 1 ? "" : "s") to \(target ?? "Unfiled").")
+    }
+
+    /// Adds or removes one tag on several profiles.
+    func setTag(_ tag: String, on ids: Set<String>, present: Bool) async {
+        guard let clean = ProfileOrganisation.parseTags(tag).first else { return }
+        let targetIds = profiles.filter { ids.contains($0.id) }.map(\.id)
+        var changed = 0
+        for id in targetIds {
+            guard let profile = profiles.first(where: { $0.id == id }) else { continue }
+            let next = present
+                ? ProfileOrganisation.normalizeTags(profile.tags + [clean])
+                : profile.tags.filter { $0.lowercased() != clean.lowercased() }
+            guard next != profile.tags else { continue }
+            var draft = ProfileDraft(profile: profile)
+            draft.tags = next
+            if await save(profileId: id, spec: draft.spec) { changed += 1 }
+        }
+        banner = Banner(level: .success, text: "\(present ? "Tagged" : "Untagged") \(changed) profile\(changed == 1 ? "" : "s") \(present ? "with" : "from") \(clean).")
     }
 
     /// Client-side clone: create a new profile from an existing one's spec.
@@ -1932,6 +2086,15 @@ final class AppModel {
         }
     }
 
+    func replaceAgentTask(_ task: AgentTaskView) {
+        if let i = agentTasks.firstIndex(where: { $0.id == task.id }) {
+            agentTasks[i] = task
+        } else {
+            agentTasks.insert(task, at: 0)
+        }
+        ensureAgentTaskPolling()
+    }
+
     /// Starts a local agent task on hollow-api.
     ///
     /// Ownership: the API process runs the loop (`tokio::spawn`). This app only
@@ -1947,7 +2110,8 @@ final class AppModel {
         targetTabId: String? = nil,
         closureTier: String? = nil,
         inputRealism: String? = nil,
-        proofs: [ProofSpecInputModel]? = nil
+        proofs: [ProofSpecInputModel]? = nil,
+        humanTimeoutSecs: Int? = nil
     ) async {
         guard let api = server.api else {
             banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
@@ -1960,6 +2124,9 @@ final class AppModel {
         agentBusy.insert(profileId)
         defer { agentBusy.remove(profileId) }
         do {
+            let timeout = humanTimeoutSecs
+                ?? (UserDefaults.standard.object(forKey: HollowPrefs.agentHumanTimeoutSecs) as? Int)
+                ?? 3600
             let spec = AgentTaskSpec(
                 task: task,
                 url: url,
@@ -1969,7 +2136,8 @@ final class AppModel {
                 inputRealism: inputRealism,
                 proofs: (proofs?.isEmpty == false) ? proofs : nil,
                 requireActionApproval: requireActionApproval,
-                targetTabId: targetTabId
+                targetTabId: targetTabId,
+                humanTimeoutSecs: timeout
             )
             let created = try await api.startTask(profileId: profileId, spec: spec)
             if let i = agentTasks.firstIndex(where: { $0.id == created.id }) {
@@ -2981,10 +3149,28 @@ struct ProfileDraft: Equatable {
     var identityId: String?
     var proxyRequired: Bool = false
     var engine: ProfileEngine = .vendored
+    /// What the tag and folder fields hold while typing; cleaned on save.
+    var tagsText = ""
+    var folderText = ""
+    var tags: [String] {
+        get { ProfileOrganisation.parseTags(tagsText) }
+        set { tagsText = newValue.joined(separator: ", ") }
+    }
+    var folder: String? {
+        get { ProfileOrganisation.cleanFolder(folderText) }
+        set { folderText = newValue ?? "" }
+    }
+    /// What the server last had, so tags/folder are only sent when changed.
+    private var savedTags: [String] = []
+    private var savedFolder: String?
 
     init() {}
 
     init(profile: Profile) {
+        tags = profile.tags
+        folder = profile.folder
+        savedTags = profile.tags
+        savedFolder = profile.folder
         id = profile.id
         name = profile.name
         color = profile.color
@@ -3015,7 +3201,7 @@ struct ProfileDraft: Equatable {
             minWidth: geometry.minWidth.flatMap { $0 > 0 ? $0 : nil },
             minHeight: geometry.minHeight.flatMap { $0 > 0 ? $0 : nil }
         )
-        return ProfileSpec(
+        var spec = ProfileSpec(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             color: color.isEmpty ? nil : color,
             geometry: sanitizedGeometry,
@@ -3025,6 +3211,12 @@ struct ProfileDraft: Equatable {
             proxyRequired: proxyId != nil ? true : proxyRequired,
             engine: engine
         )
+        if tags != savedTags { spec.tags = tags }
+        if folder != savedFolder {
+            spec.sendsFolder = true
+            spec.folder = folder
+        }
+        return spec
     }
 
     var isValid: Bool {

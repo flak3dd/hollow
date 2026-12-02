@@ -23,8 +23,13 @@ struct HollowApp: App {
             ContentView(model: delegate.model)
                 .frame(minWidth: 980, minHeight: 600)
                 .task {
-                    if delegate.model.isLicensed {
-                        Task { await delegate.model.verifyStoredLicenseInBackground() }
+                    if !delegate.model.isLicensed, delegate.model.trialRecord != nil {
+                        await delegate.model.syncTrialWithServer()
+                    }
+                    if delegate.model.canUseApp {
+                        if delegate.model.isLicensed {
+                            Task { await delegate.model.verifyStoredLicenseInBackground() }
+                        }
                         let autoStart = UserDefaults.standard.object(forKey: HollowPrefs.autoStartServer) as? Bool ?? true
                         if autoStart {
                             await delegate.model.startServer()
@@ -42,23 +47,26 @@ struct HollowApp: App {
                     delegate.model.requestCreateProfile()
                 }
                 .keyboardShortcut("n", modifiers: .command)
-                .disabled(!delegate.model.isLicensed || !delegate.model.serverState.isRunning)
+                .disabled(!delegate.model.canUseApp || !delegate.model.serverState.isRunning)
             }
             CommandGroup(after: .newItem) {
                 Button("Quick Jump…") {
                     delegate.model.toggleCommandPalette()
                 }
                 .keyboardShortcut("k", modifiers: .command)
+                .disabled(!delegate.model.canUseApp)
 
                 Button("All Profiles") {
                     delegate.model.pendingOpenFleetGrid = true
                 }
                 .keyboardShortcut("0", modifiers: .command)
+                .disabled(!delegate.model.canUseApp)
 
                 Button("Toggle Profile Settings") {
                     delegate.model.toggleInspector()
                 }
                 .keyboardShortcut("i", modifiers: .command)
+                .disabled(!delegate.model.canUseApp)
 
                 Divider()
 
@@ -66,8 +74,11 @@ struct HollowApp: App {
                     Task { await delegate.model.refresh() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(!delegate.model.isLicensed || !delegate.model.serverState.isRunning)
+                .disabled(!delegate.model.canUseApp || !delegate.model.serverState.isRunning)
             }
+        }
+        MenuBarExtra("Hollow agent", systemImage: "sparkle") {
+            AgentNeedsYouMenu(model: delegate.model)
         }
     }
 }
@@ -81,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let shutdownGrace: Duration = .seconds(8)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AgentNeedsYou.shared.start(observing: model)
         for window in NSApp.windows {
             // Do NOT set isMovableByWindowBackground. With hidden titlebar +
             // custom SlabButtonStyle / Menu labels, AppKit treats control

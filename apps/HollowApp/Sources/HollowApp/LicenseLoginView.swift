@@ -2,8 +2,8 @@
 //  LicenseLoginView.swift
 //  Hollow
 //
-//  Full-window login & Access Key activation gate shown on first launch
-//  (or after sign-out / revocation) before unlocking the Hollow workspace.
+//  Full-window login, 2-day free trial start, & Access Key activation gate shown
+//  on first launch (or as an activation sheet while trialling).
 //
 
 import SwiftUI
@@ -11,8 +11,11 @@ import AppKit
 
 struct LicenseLoginView: View {
     @Bindable var model: AppModel
+    var presentedAsSheet: Bool = false
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) private var dismiss
 
     @State private var emailInput: String = ""
     @State private var accessKeyInput: String = ""
@@ -29,31 +32,39 @@ struct LicenseLoginView: View {
             && !accessKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var showTrialSection: Bool {
+        !presentedAsSheet && model.trialState == .notStarted
+    }
+
     var body: some View {
         ZStack {
             Palette.void
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
 
-            if colorScheme == .dark {
+            if colorScheme == .dark && !presentedAsSheet {
                 MatrixRainBackground()
                     .opacity(0.35)
                     .allowsHitTesting(false)
             }
 
             VStack(spacing: 0) {
-                // Hidden-titlebar drag strip (keeps buttons interactive).
-                HStack {
-                    Spacer()
+                if !presentedAsSheet {
+                    // Hidden-titlebar drag strip (keeps buttons interactive).
+                    HStack {
+                        Spacer()
+                    }
+                    .frame(height: 36)
+                    .background(WindowDragHandle())
+
+                    Spacer(minLength: 16)
+                } else {
+                    Spacer(minLength: 12)
                 }
-                .frame(height: 36)
-                .background(WindowDragHandle())
 
-                Spacer(minLength: 16)
-
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 18) {
                     // Header brand block
-                    HStack(spacing: 14) {
+                    HStack(alignment: .top, spacing: 14) {
                         Image(systemName: "shield.lefthalf.filled")
                             .font(.system(size: 26, weight: .semibold))
                             .foregroundStyle(Palette.accent)
@@ -71,12 +82,63 @@ struct LicenseLoginView: View {
                                 Text("Hollow")
                                     .font(.system(.title2, weight: .semibold))
                                     .foregroundStyle(Palette.text)
-                                PillBadge(text: "SIGN IN", tint: Palette.accent)
+                                PillBadge(text: presentedAsSheet ? "ACTIVATE" : "SIGN IN", tint: Palette.accent)
+                                Spacer(minLength: 4)
+                                if presentedAsSheet {
+                                    Button("Close") {
+                                        dismiss()
+                                    }
+                                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                                    .keyboardShortcut(.cancelAction)
+                                }
                             }
-                            Text("Enter your billing email and the Access Key you received after purchase to unlock Hollow.")
+                            Text("Enter your billing email and Access Key to unlock Hollow, or start a 2-day free trial.")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textDim)
                                 .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    if showTrialSection {
+                        Rectangle().fill(Palette.stroke).frame(height: 1)
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "hourglass")
+                                    .font(.system(.subheadline, weight: .semibold))
+                                    .foregroundStyle(Palette.live)
+                                Text("TRY HOLLOW FREE FOR 2 DAYS")
+                                    .font(Typo.monoSmall)
+                                    .tracking(0.6)
+                                    .foregroundStyle(Palette.live)
+                            }
+
+                            Text("Full local workspace, isolated profiles, proxies, and browser agents — no card or account required.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            Button {
+                                Task { _ = await model.startTrial() }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Spacer(minLength: 0)
+                                    if model.startingTrial {
+                                        ProgressView()
+                                            .scaleEffect(0.6)
+                                            .frame(width: 14, height: 14)
+                                        Text("Starting trial…")
+                                    } else {
+                                        Image(systemName: "sparkles")
+                                            .font(.system(.subheadline))
+                                        Text("Start 2-day free trial")
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.vertical, 3)
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
+                            .disabled(model.startingTrial || model.verifyingLicense)
                         }
                     }
 
@@ -209,16 +271,16 @@ struct LicenseLoginView: View {
                             .tracking(0.6)
                             .foregroundStyle(Palette.textFaint)
 
-                        Text("Subscribe on hollowbrowser.com (US$9.99 / month via Stripe). Your unique Access Key is issued immediately after payment confirmation.")
+                        Text("Get an access key at hollowbrowser.com. Your unique Access Key is issued immediately after checkout.")
                             .font(Typo.small)
                             .foregroundStyle(Palette.textDim)
                             .fixedSize(horizontal: false, vertical: true)
 
                         HStack(spacing: 10) {
                             Button {
-                                openURL(LicenseClient.subscribeURL)
+                                openURL(LicenseClient.buyURL)
                             } label: {
-                                Label("Get Access Key — US$9.99 / mo", systemImage: "arrow.up.right")
+                                Label("Get an access key at hollowbrowser.com", systemImage: "arrow.up.right")
                             }
                             .buttonStyle(SlabButtonStyle(tint: Palette.accent))
 
@@ -237,7 +299,7 @@ struct LicenseLoginView: View {
                     }
                 }
                 .padding(24)
-                .frame(maxWidth: 480)
+                .frame(maxWidth: 500)
                 .background(Palette.panel)
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -247,7 +309,7 @@ struct LicenseLoginView: View {
                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.12), radius: 28, y: 12)
                 .padding(.horizontal, 24)
 
-                Spacer(minLength: 24)
+                Spacer(minLength: presentedAsSheet ? 12 : 24)
             }
         }
         .onAppear {

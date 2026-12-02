@@ -25,7 +25,7 @@ struct LicenseSession: Codable, Equatable, Sendable {
     let lastVerifiedAt: Date
 
     var isActiveStatus: Bool {
-        status == "active" || status == "trialing"
+        status == "active" || status == "trialing" || status == "paid"
     }
 
     var isWithinOfflineGracePeriod: Bool {
@@ -123,6 +123,7 @@ enum LicenseKeychain {
 
 enum LicenseClient {
     static let subscribeURL = URL(string: "https://hollowbrowser.com/#availability")!
+    static let buyURL = subscribeURL
     static let ordersURL = URL(string: "https://hollowbrowser.com/orders")!
 
     static var defaultVerifyURL: URL {

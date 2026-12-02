@@ -2274,4 +2274,88 @@ struct WireContractTests {
         #expect(approval.fields.first?.fieldKey == "card_number")
     }
 
+    @Test("decodes agent workflow task controls, step presentation, recipes, and open-window contracts")
+    func agentWorkflowContractsDecodeAndExport() throws {
+        let decoder = HollowWireCoding.makeDecoder()
+        let encoder = HollowWireCoding.makeEncoder()
+
+        let spec = AgentTaskSpec(
+            task: "Inspect pricing table",
+            url: "https://example.com",
+            maxSteps: 12,
+            credentials: [],
+            humanTimeoutSecs: 3600,
+            outputFormat: "json"
+        )
+        let encodedSpec = try JSONSerialization.jsonObject(with: encoder.encode(spec)) as? [String: Any]
+        #expect(encodedSpec?["human_timeout_secs"] as? Int == 3600)
+        #expect(encodedSpec?["output_format"] as? String == "json")
+
+        let taskJSON = """
+        {
+          "id": "task-wf-1",
+          "profile_id": "prof-1",
+          "state": "awaiting_human",
+          "task": "Submit checkout order",
+          "steps": [
+            {
+              "index": 1,
+              "action": { "action": "click", "reference": "@e5", "thought": "Clicking continue" },
+              "outcome": "Paused before purchase",
+              "label": "Clicked Continue to payment",
+              "screenshot": "step-01.png",
+              "elapsed_ms": 480
+            }
+          ],
+          "result": null,
+          "error": null,
+          "human_gate": null,
+          "proof_results": null,
+          "control": "takeover",
+          "phase": "awaiting_confirmation",
+          "live_screenshot": "live.png",
+          "error_class": null,
+          "error_message": null,
+          "pending_approval": {
+            "risk": "high_stakes",
+            "label": "Place order ($49.00)",
+            "url": "https://example.com/checkout"
+          },
+          "usage": {
+            "prompt_tokens": 310,
+            "completion_tokens": 90,
+            "total_tokens": 400,
+            "estimated_cost_usd": 0.0021
+          },
+          "created_at": "2026-12-02T00:00:00Z",
+          "updated_at": "2026-12-02T00:01:00Z"
+        }
+        """
+        let task = try decoder.decode(AgentTaskView.self, from: Data(taskJSON.utf8))
+        #expect(task.isPaused)
+        #expect(task.isTakeover)
+        #expect(task.isAwaitingHuman)
+        #expect(task.pendingApproval?.label == "Place order ($49.00)")
+        #expect(task.usage?.totalTokens == 400)
+        #expect(task.steps.first?.plainTitle == "Clicked Continue to payment")
+        #expect(task.totalDurationMs == 480)
+
+        let exportedJSON = AgentRunView.exportText(for: task, json: true)
+        #expect(exportedJSON.contains("Clicked Continue to payment"))
+        let exportedTSV = AgentRunView.exportText(for: task, json: false)
+        #expect(exportedTSV.contains("480"))
+
+        let recipe = try decoder.decode(
+            AgentRecipe.self,
+            from: Data(#"{"id":"rec-1","name":"Daily check","prompt":"Open dashboard"}"#.utf8)
+        )
+        #expect(recipe.id == "rec-1" && recipe.name == "Daily check")
+
+        let win = try decoder.decode(
+            OpenWindowView.self,
+            from: Data(#"{"mode":"headed","headless":false,"pid":12345}"#.utf8)
+        )
+        #expect(!win.headless && win.pid == 12345)
+    }
+
 }

@@ -314,10 +314,21 @@ extension AgentsView {
             SectionLabel(text: "MCP Server")
             Card {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("The MCP server speaks stdio. An AI client launches it as a child process, so the process boundary is the trust boundary — no token is needed.")
+                    Text("Let Claude Desktop or Cursor drive your profiles. Hollow adds itself to the app's MCP settings after you confirm, and keeps a backup of the old file. The MCP server speaks stdio — no token is needed.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    installButtons
+                    connectionRows
+
+                    if let installMessage {
+                        Text(installMessage)
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
 
                     Rectangle().fill(Palette.stroke).frame(height: 1)
 
@@ -362,6 +373,119 @@ extension AgentsView {
                 }
             }
         }
+    }
+
+    private var installer: MCPClientInstaller? {
+        guard let binary = ServerController.resolveMcpBinary()?.path else { return nil }
+        return MCPClientInstaller(
+            home: installerHome ?? FileManager.default.homeDirectoryForCurrentUser,
+            mcpBinary: binary,
+            dataRoot: model.server.dataRoot.path
+        )
+    }
+
+    private var installButtons: some View {
+        let _ = installRefresh
+        return HStack(spacing: 8) {
+            ForEach(MCPClientInstaller.Client.allCases) { client in
+                let installed = installer?.isInstalled(client) ?? false
+                Button {
+                    guard let installer else { return }
+                    do {
+                        installPlan = try installer.plan(for: client)
+                    } catch {
+                        installMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    }
+                } label: {
+                    Label(installed ? "In \(client.rawValue) · update" : "Add to \(client.rawValue)",
+                          systemImage: installed ? "checkmark.circle.fill" : "plus.circle")
+                }
+                .buttonStyle(SlabButtonStyle(tint: installed ? Palette.live : Palette.accent, filled: !installed))
+                .disabled(installer == nil)
+                .help(installer == nil
+                      ? "hollow-mcp wasn't found next to the app, so there's nothing to point \(client.rawValue) at."
+                      : "Shows the exact change before anything is written")
+            }
+        }
+    }
+
+    /// One line per AI app that has used hollow-mcp: "Connected · last seen …".
+    @ViewBuilder
+    var connectionRows: some View {
+        let now = MCPConnectionStatus.nowSeconds()
+        let seenList = self.mcpSeen.isEmpty ? seededClients : self.mcpSeen
+        let rows: [(String, MCPClientSeen)] =
+            MCPClientInstaller.Client.allCases.compactMap { client in
+                MCPConnectionStatus.latest(for: client, in: seenList).map { (client.rawValue, $0) }
+            } + MCPConnectionStatus.others(in: seenList).map { ($0.name, $0) }
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(rows, id: \.1.id) { title, seen in
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(seen.connected ? Palette.live : Palette.textFaint)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                        Text(title)
+                            .font(Typo.small.weight(.medium))
+                            .foregroundStyle(Palette.text)
+                        Text(MCPConnectionStatus.label(seen, now: now))
+                            .font(Typo.small)
+                            .foregroundStyle(seen.connected ? Palette.live : Palette.textDim)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .help(seen.version.map { "\(seen.name) \($0)" } ?? seen.name)
+                }
+            }
+        }
+    }
+
+    func installConfirmSheet(_ plan: MCPClientInstaller.Plan) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(plan.alreadyInstalled ? "Update Hollow in \(plan.client.rawValue)?" : "Add Hollow to \(plan.client.rawValue)?")
+                .font(Typo.title)
+                .foregroundStyle(Palette.text)
+            Text(plan.existed
+                 ? "This rewrites \(plan.url.path). The current file is copied next to it as a .hollow-backup first. Other servers in it are kept."
+                 : "This creates \(plan.url.path).")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                Text(plan.newContents)
+                    .font(Typo.mono)
+                    .foregroundStyle(Palette.text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .frame(height: 220)
+            .background(Palette.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Text("Restart \(plan.client.rawValue) afterwards so it picks up the change.")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+            HStack {
+                Spacer()
+                Button("Cancel") { installPlan = nil }
+                    .buttonStyle(SlabButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+                Button(plan.alreadyInstalled ? "Update" : "Add") {
+                    do {
+                        let backup = try installer?.apply(plan)
+                        installMessage = "Added Hollow to \(plan.client.rawValue)." + (backup.map { " Backup: \($0.path)" } ?? "") + " Restart \(plan.client.rawValue) to use it."
+                    } catch {
+                        installMessage = "Couldn't write \(plan.url.path): \(error.localizedDescription)"
+                    }
+                    installPlan = nil
+                    installRefresh += 1
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 560)
+        .background(Palette.panel)
     }
 
     private var claudeDesktopConfig: String {

@@ -31,6 +31,13 @@ struct WorkspaceOverview: View {
 
     @State private var filter: ProfileOverviewFilter = .all
     @State private var searchQuery: String = ""
+    @State private var folderFilter: String? = nil
+    @State private var tagFilter: String? = nil
+    @AppStorage("hollow.fleet.groupByFolder") private var groupByFolder = false
+    @State private var newFolderFor: Set<String>? = nil
+    @State private var newFolderName = ""
+    @State private var newTagFor: Set<String>? = nil
+    @State private var newTagName = ""
     @State private var showBatchPrompt = false
     @State private var batchMissionPrompt: String = ""
     @State private var isDispatchingBatch = false
@@ -63,33 +70,63 @@ struct WorkspaceOverview: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.base)
         .accessibilityLabel("All Profiles")
+        .alert("New folder", isPresented: Binding(get: { newFolderFor != nil }, set: { if !$0 { newFolderFor = nil } })) {
+            TextField("Folder name", text: $newFolderName)
+            Button("Move") {
+                if let ids = newFolderFor {
+                    let name = newFolderName
+                    Task { await model.moveProfiles(ids, toFolder: name) }
+                }
+                newFolderFor = nil
+            }
+            Button("Cancel", role: .cancel) { newFolderFor = nil }
+        }
+        .alert("New tag", isPresented: Binding(get: { newTagFor != nil }, set: { if !$0 { newTagFor = nil } })) {
+            TextField("Tag", text: $newTagName)
+            Button("Add") {
+                if let ids = newTagFor {
+                    let name = newTagName
+                    Task { await model.setTag(name, on: ids, present: true) }
+                }
+                newTagFor = nil
+            }
+            Button("Cancel", role: .cancel) { newTagFor = nil }
+        }
     }
 
     // MARK: - Filtering
 
     private var filteredProfiles: [Profile] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return model.profiles.filter { profile in
+        let statusFiltered = model.profiles.filter { profile in
             switch filter {
             case .all:
-                break
+                return true
             case .running:
-                guard model.running[profile.id] != nil else { return false }
+                return model.running[profile.id] != nil
             case .needsFix:
                 let b = model.coherenceReports[profile.id]?.band
-                guard b == .veto || b == .caution else { return false }
+                return b == .veto || b == .caution
             case .macos:
-                guard osName(for: profile) == "macOS" else { return false }
+                return osName(for: profile) == "macOS"
             case .windows:
-                guard osName(for: profile) == "Windows 11" else { return false }
+                return osName(for: profile) == "Windows 11"
             case .android:
-                guard osName(for: profile) == "Android" else { return false }
+                return osName(for: profile) == "Android"
             }
-
-            guard !q.isEmpty else { return true }
+        }
+        let orgFiltered = ProfileOrganisation.apply(folder: folderFilter, tag: tagFilter, to: statusFiltered)
+        guard !q.isEmpty else { return orgFiltered }
+        return orgFiltered.filter { profile in
             let proxyName = profile.proxyId.flatMap { pid in model.proxies.first(where: { $0.id == pid })?.name } ?? ""
-            return [profile.name, osName(for: profile), proxyName, profile.observedEgressIp ?? ""]
-                .contains { $0.lowercased().contains(q) }
+            let searchable = [
+                profile.name,
+                osName(for: profile),
+                proxyName,
+                profile.observedEgressIp ?? "",
+                profile.folder ?? "",
+            ] + profile.tags
+            return searchable.contains { $0.lowercased().contains(q) }
         }
     }
 
@@ -178,6 +215,55 @@ struct WorkspaceOverview: View {
                         .buttonStyle(.plain)
                     }
 
+                    let folders = ProfileOrganisation.folders(in: model.profiles)
+                    let allTags = ProfileOrganisation.tags(in: model.profiles)
+                    if !folders.isEmpty || folderFilter != nil {
+                        Menu {
+                            Button("All folders") { folderFilter = nil }
+                            Button("Unfiled") { folderFilter = "" }
+                            if !folders.isEmpty { Divider() }
+                            ForEach(folders, id: \.self) { f in
+                                Button(f) { folderFilter = f }
+                            }
+                            if !folders.isEmpty {
+                                Divider()
+                                Toggle("Group by folder", isOn: $groupByFolder)
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "folder")
+                                    .font(.system(size: 11, weight: .medium))
+                                Text(folderFilter == nil ? "Folder" : (folderFilter?.isEmpty == true ? "Unfiled" : folderFilter!))
+                                    .font(.system(size: 12.5, weight: folderFilter == nil ? .regular : .semibold))
+                            }
+                            .foregroundStyle(folderFilter == nil ? Palette.textFaint : Palette.text)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .accessibilityLabel("Filter by folder")
+                    }
+
+                    if !allTags.isEmpty || tagFilter != nil {
+                        Menu {
+                            Button("Any tag") { tagFilter = nil }
+                            if !allTags.isEmpty { Divider() }
+                            ForEach(allTags, id: \.tag) { t in
+                                Button("\(t.tag) (\(t.count))") { tagFilter = t.tag }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "tag")
+                                    .font(.system(size: 11, weight: .medium))
+                                Text(tagFilter ?? "Tags")
+                                    .font(.system(size: 12.5, weight: tagFilter == nil ? .regular : .semibold))
+                            }
+                            .foregroundStyle(tagFilter == nil ? Palette.textFaint : Palette.text)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .accessibilityLabel("Filter by tag")
+                    }
+
                     Spacer()
 
                     if model.running.count >= 2 {
@@ -201,6 +287,8 @@ struct WorkspaceOverview: View {
                             .foregroundStyle(Palette.text)
                         Button("Clear filter") {
                             filter = .all
+                            folderFilter = nil
+                            tagFilter = nil
                             searchQuery = ""
                         }
                         .font(.system(size: 13, weight: .medium))
@@ -210,9 +298,36 @@ struct WorkspaceOverview: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 56)
                 } else {
-                    LazyVGrid(columns: cols, alignment: .leading, spacing: 14) {
-                        ForEach(visible) { profile in
-                            calmProfileCard(profile)
+                    let groups = ProfileOrganisation.grouped(visible)
+                    let showGroups = groupByFolder && groups.contains { $0.folder != nil }
+                    if showGroups {
+                        VStack(alignment: .leading, spacing: 18) {
+                            ForEach(groups) { group in
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: group.folder == nil ? "tray" : "folder")
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text(group.title)
+                                            .font(.system(size: 13, weight: .semibold))
+                                        Text("\(group.profiles.count)")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Palette.textFaint)
+                                    }
+                                    .foregroundStyle(Palette.textDim)
+
+                                    LazyVGrid(columns: cols, alignment: .leading, spacing: 14) {
+                                        ForEach(group.profiles) { profile in
+                                            calmProfileCard(profile)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        LazyVGrid(columns: cols, alignment: .leading, spacing: 14) {
+                            ForEach(visible) { profile in
+                                calmProfileCard(profile)
+                            }
                         }
                     }
                 }
@@ -246,6 +361,9 @@ struct WorkspaceOverview: View {
 
         let metadataLine: String = {
             var parts: [String] = []
+            if let folder = profile.folder, !folder.isEmpty {
+                parts.append(folder)
+            }
             if let proxy {
                 parts.append(proxy.name)
                 if let cc = proxy.expectedCountry, !cc.isEmpty {
@@ -255,6 +373,9 @@ struct WorkspaceOverview: View {
                 parts.append(profile.proxyRequired ? "Proxy required" : "Direct")
             }
             parts.append(osName(for: profile))
+            if !profile.tags.isEmpty {
+                parts.append(profile.tags.joined(separator: ", "))
+            }
             return parts.joined(separator: " · ")
         }()
 
@@ -390,6 +511,35 @@ struct WorkspaceOverview: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(isSelected ? Palette.accent : Palette.stroke, lineWidth: isSelected ? 1.5 : 1)
         )
+        .contextMenu {
+            organiseMenus([profile.id])
+        }
+    }
+
+    @ViewBuilder
+    private func organiseMenus(_ ids: Set<String>) -> some View {
+        Menu("Move to Folder") {
+            Button("Unfiled") { Task { await model.moveProfiles(ids, toFolder: nil) } }
+            let folders = ProfileOrganisation.folders(in: model.profiles)
+            if !folders.isEmpty { Divider() }
+            ForEach(folders, id: \.self) { f in
+                Button(f) { Task { await model.moveProfiles(ids, toFolder: f) } }
+            }
+            Divider()
+            Button("New Folder…") { newFolderName = ""; newFolderFor = ids }
+        }
+        Menu("Tags") {
+            ForEach(ProfileOrganisation.tags(in: model.profiles), id: \.tag) { t in
+                let allHave = ids.allSatisfy { id in
+                    model.profiles.first { $0.id == id }?.tags.contains { $0.lowercased() == t.tag.lowercased() } ?? false
+                }
+                Button(allHave ? "Remove \(t.tag)" : "Add \(t.tag)") {
+                    Task { await model.setTag(t.tag, on: ids, present: !allHave) }
+                }
+            }
+            Divider()
+            Button("New Tag…") { newTagName = ""; newTagFor = ids }
+        }
     }
 
     // MARK: - Quiet Floating Batch Pill (Only when >= 1 profile selected)
@@ -466,6 +616,34 @@ struct WorkspaceOverview: View {
                 .foregroundStyle(Palette.textDim)
                 .buttonStyle(.plain)
 
+                Menu("Folder") {
+                    Button("Unfiled") { Task { await model.moveProfiles(selectedIds, toFolder: nil) } }
+                    let folders = ProfileOrganisation.folders(in: model.profiles)
+                    if !folders.isEmpty { Divider() }
+                    ForEach(folders, id: \.self) { f in
+                        Button(f) { Task { await model.moveProfiles(selectedIds, toFolder: f) } }
+                    }
+                    Divider()
+                    Button("New Folder…") { newFolderName = ""; newFolderFor = selectedIds }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
+                Menu("Tags") {
+                    ForEach(ProfileOrganisation.tags(in: model.profiles), id: \.tag) { t in
+                        let allHave = selectedIds.allSatisfy { id in
+                            model.profiles.first { $0.id == id }?.tags.contains { $0.lowercased() == t.tag.lowercased() } ?? false
+                        }
+                        Button(allHave ? "Remove \(t.tag)" : "Add \(t.tag)") {
+                            Task { await model.setTag(t.tag, on: selectedIds, present: !allHave) }
+                        }
+                    }
+                    Divider()
+                    Button("New Tag…") { newTagName = ""; newTagFor = selectedIds }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
                 Button("Delete") {
                     if let onRequestBatchDelete {
                         onRequestBatchDelete()
@@ -491,7 +669,7 @@ struct WorkspaceOverview: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .frame(maxWidth: 580)
+        .frame(maxWidth: 680)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Palette.raised)

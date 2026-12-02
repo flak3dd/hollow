@@ -400,6 +400,12 @@ struct APIClient: Sendable {
         try await send(path: "/appearance", method: "PUT", body: try encoder.encode(skin))
     }
 
+    /// AI apps hollow-mcp has seen, with last-seen times (`GET /mcp/clients`).
+    /// Older servers don't have this route; callers show nothing.
+    func mcpClients() async throws -> MCPClientList {
+        try await send(path: "/mcp/clients", method: "GET", body: Optional<Data>.none)
+    }
+
     /// Maps every live profile ID to its CDP debug port (`GET /running`).
     func listRunning() async throws -> [String: Int] {
         try await send(path: "/running", method: "GET", body: Optional<Data>.none)
@@ -563,6 +569,74 @@ struct APIClient: Sendable {
             method: "POST",
             body: try encoder.encode(NudgeTaskBody(message: message))
         )
+    }
+
+    func pauseTask(id: String) async throws -> AgentTaskView {
+        try await send(path: "/tasks/\(id)/pause", method: "POST", body: Optional<Data>.none)
+    }
+
+    func takeoverTask(id: String) async throws -> AgentTaskView {
+        try await send(path: "/tasks/\(id)/takeover", method: "POST", body: Optional<Data>.none)
+    }
+
+    func handbackTask(id: String, operatorNote: String? = nil) async throws -> AgentTaskView {
+        try await send(
+            path: "/tasks/\(id)/handback",
+            method: "POST",
+            body: try encoder.encode(ResumeTaskBody(operatorNote: operatorNote))
+        )
+    }
+
+    func messageTask(id: String, text: String) async throws -> AgentTaskView {
+        try await send(
+            path: "/tasks/\(id)/message",
+            method: "POST",
+            body: try encoder.encode(TaskMessageBody(text: text))
+        )
+    }
+
+    func extendTask(id: String, extraSecs: UInt64 = 900) async throws -> AgentTaskView {
+        try await send(
+            path: "/tasks/\(id)/extend",
+            method: "POST",
+            body: try encoder.encode(TaskExtendBody(extraSecs: extraSecs))
+        )
+    }
+
+    func approveTask(id: String) async throws -> AgentTaskView {
+        try await send(path: "/tasks/\(id)/approve", method: "POST", body: Optional<Data>.none)
+    }
+
+    func skipTask(id: String) async throws -> AgentTaskView {
+        try await send(path: "/tasks/\(id)/skip", method: "POST", body: Optional<Data>.none)
+    }
+
+    func continueTask(id: String, extraSteps: Int? = nil) async throws -> AgentTaskView {
+        try await send(
+            path: "/tasks/\(id)/continue",
+            method: "POST",
+            body: try encoder.encode(TaskContinueBody(extraSteps: extraSteps))
+        )
+    }
+
+    func taskArtifact(id: String, name: String) async throws -> Data {
+        try await raw(path: "/tasks/\(id)/artifacts/\(name)", method: "GET", body: Optional<Data>.none)
+    }
+
+    func openProfileWindow(profileId: String) async throws -> OpenWindowView {
+        try await send(
+            path: "/profiles/\(profileId)/open-window",
+            method: "POST",
+            body: Optional<Data>.none
+        )
+    }
+
+    func listRecipes() async throws -> [AgentRecipe] {
+        try await send(path: "/agent/recipes", method: "GET", body: Optional<Data>.none)
+    }
+
+    func upsertRecipe(_ input: AgentRecipeInput) async throws -> AgentRecipe {
+        try await send(path: "/agent/recipes", method: "POST", body: try encoder.encode(input))
     }
 
     /// Streams workspace-wide live agent SSE events (`GET /agent/events`).

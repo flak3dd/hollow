@@ -65,11 +65,16 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
     var cooldownUntil: String?
     let createdAt: String
     let updatedAt: String
+    /// Labels for finding and filtering. Empty on servers without tags.
+    var tags: [String] = []
+    /// One-level folder; nil is unfiled (and what older servers report).
+    var folder: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, name, identityId, proxyId, proxyRequired, engine
         case color, geometry, settings, observedEgressIp
         case lifecycleState, cooldownUntil, createdAt, updatedAt
+        case tags, folder
     }
 
     init(
@@ -86,7 +91,9 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
         lifecycleState: ProfileLifecycleState = .quarantined,
         cooldownUntil: String? = nil,
         createdAt: String,
-        updatedAt: String
+        updatedAt: String,
+        tags: [String] = [],
+        folder: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -102,6 +109,8 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
         self.cooldownUntil = cooldownUntil
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.tags = tags
+        self.folder = folder
     }
 
     init(from decoder: Decoder) throws {
@@ -120,6 +129,8 @@ struct Profile: Codable, Identifiable, Hashable, Sendable {
         cooldownUntil = try c.decodeIfPresent(String.self, forKey: .cooldownUntil)
         createdAt = try c.decode(String.self, forKey: .createdAt)
         updatedAt = try c.decode(String.self, forKey: .updatedAt)
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        folder = try c.decodeIfPresent(String.self, forKey: .folder)
     }
 }
 
@@ -142,9 +153,16 @@ struct ProfileSpec: Codable, Sendable {
     var proxyRequired: Bool? = nil
     /// Per-profile engine preference (`vendored` default, `hollow` opt-in).
     var engine: ProfileEngine? = nil
+    /// Replacement tag list; nil leaves the tags alone (and keeps the request
+    /// valid on servers that predate tags, which refuse unknown keys).
+    var tags: [String]? = nil
+    /// When true, `folder` is sent (nil → JSON null, which clears it).
+    var sendsFolder = false
+    var folder: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case name, color, geometry, settings, proxyId, identityId, proxyRequired, engine
+        case tags, folder
     }
 
     init(
@@ -155,7 +173,10 @@ struct ProfileSpec: Codable, Sendable {
         proxyId: String? = nil,
         identityId: String? = nil,
         proxyRequired: Bool? = nil,
-        engine: ProfileEngine? = nil
+        engine: ProfileEngine? = nil,
+        tags: [String]? = nil,
+        sendsFolder: Bool = false,
+        folder: String? = nil
     ) {
         self.name = name
         self.color = color
@@ -165,6 +186,9 @@ struct ProfileSpec: Codable, Sendable {
         self.identityId = identityId
         self.proxyRequired = proxyRequired
         self.engine = engine
+        self.tags = tags
+        self.sendsFolder = sendsFolder
+        self.folder = folder
     }
 
     init(from decoder: Decoder) throws {
@@ -177,6 +201,9 @@ struct ProfileSpec: Codable, Sendable {
         identityId = try c.decodeIfPresent(String.self, forKey: .identityId)
         proxyRequired = try c.decodeIfPresent(Bool.self, forKey: .proxyRequired)
         engine = try c.decodeIfPresent(ProfileEngine.self, forKey: .engine)
+        tags = try c.decodeIfPresent([String].self, forKey: .tags)
+        sendsFolder = c.contains(.folder)
+        folder = try c.decodeIfPresent(String.self, forKey: .folder)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -191,6 +218,8 @@ struct ProfileSpec: Codable, Sendable {
         try c.encode(identityId, forKey: .identityId)
         try c.encodeIfPresent(proxyRequired, forKey: .proxyRequired)
         try c.encodeIfPresent(engine, forKey: .engine)
+        try c.encodeIfPresent(tags, forKey: .tags)
+        if sendsFolder { try c.encode(folder, forKey: .folder) }
     }
 }
 
@@ -2169,6 +2198,24 @@ struct ResumeTaskBody: Codable, Sendable {
     var operatorNote: String?
 }
 
+struct TaskMessageBody: Codable, Sendable {
+    var text: String
+}
+
+struct TaskExtendBody: Codable, Sendable {
+    var extraSecs: UInt64
+}
+
+struct TaskContinueBody: Codable, Sendable {
+    var extraSteps: Int?
+}
+
+struct OpenWindowView: Codable, Sendable {
+    var mode: String
+    var headless: Bool
+    var pid: UInt32? = nil
+}
+
 /// Payload for `POST /tasks/{id}/yield` (Zero-Friction Co-Pilot Shared Control).
 struct YieldTaskBody: Codable, Sendable {
     var reason: String?
@@ -2359,6 +2406,7 @@ struct PendingFillApprovalViewModel: Codable, Identifiable, Hashable, Sendable {
     let origin: String
     var formAction: String? = nil
     var frameOrigin: String? = nil
+    var frameOrigins: [String]? = nil
     var visibleTotal: String? = nil
     var currency: String? = nil
     let domFormHash: String
@@ -2708,6 +2756,8 @@ struct AgentTaskSpec: Codable, Sendable {
     var selectedText: String? = nil
     var scopeSelector: String? = nil
     var pinnedLocator: String? = nil
+    var humanTimeoutSecs: Int? = nil
+    var outputFormat: String? = nil
 }
 
 /// One task, as the server returns it.
@@ -2727,6 +2777,13 @@ struct AgentTaskView: Codable, Identifiable, Sendable {
     var recalledMemories: [String]? = nil
     let createdAt: String
     let updatedAt: String
+    var errorClass: String? = nil
+    var errorMessage: String? = nil
+    var phase: String? = nil
+    var liveScreenshot: String? = nil
+    var control: String? = nil
+    var pendingApproval: PendingApprovalModel? = nil
+    var outputFormat: String? = nil
 
     var isLive: Bool {
         state == "queued"
@@ -2737,6 +2794,8 @@ struct AgentTaskView: Codable, Identifiable, Sendable {
     }
 
     var isAwaitingHuman: Bool { state == "awaiting_human" }
+    var isPaused: Bool { control == "pause" || control == "takeover" }
+    var isTakeover: Bool { control == "takeover" }
     var isDone: Bool { state == "done" }
     var isFailed: Bool { state == "failed" || state == "cancelled" || state == "detached" }
 
@@ -2753,15 +2812,18 @@ struct AgentTaskView: Codable, Identifiable, Sendable {
     }
 
     var totalDurationMs: Int {
-        steps.compactMap(\.durationMs).reduce(0, +)
+        steps.compactMap { $0.durationMs ?? $0.elapsedMs }.reduce(0, +)
     }
 
     var summary: String {
+        if let approval = pendingApproval, isAwaitingHuman {
+            return "Awaiting confirmation: \(approval.label)"
+        }
         if let gate = humanGate, isAwaitingHuman {
             return "Awaiting operator (\(gate.kind)): \(gate.reason)"
         }
         if let r = result, !r.isEmpty { return r }
-        if let e = error, !e.isEmpty { return "Failed: \(e)" }
+        if let e = errorMessage ?? error, !e.isEmpty { return "Failed: \(e)" }
         if let last = steps.last { return last.outcome }
         return state
     }
@@ -2775,6 +2837,37 @@ struct AgentStep: Codable, Sendable {
     var durationMs: Int? = nil
     var usage: StepTokenUsageModel? = nil
     var screenshotDataUrl: String? = nil
+    var label: String? = nil
+    var screenshot: String? = nil
+    var elapsedMs: Int? = nil
+
+    var plainTitle: String {
+        if let label, !label.isEmpty { return label }
+        return action.action
+    }
+}
+
+struct PendingApprovalModel: Codable, Sendable, Equatable {
+    var risk: String
+    var label: String
+    var url: String
+}
+
+struct AgentRecipe: Codable, Identifiable, Sendable {
+    var id: String
+    var name: String
+    var prompt: String
+    var variablesJson: String? = nil
+    var guardrailsJson: String? = nil
+    var createdAt: String? = nil
+    var updatedAt: String? = nil
+}
+
+struct AgentRecipeInput: Codable, Sendable {
+    var id: String? = nil
+    var name: String
+    var prompt: String
+    var variables: [String] = []
 }
 
 struct StagedFieldPreviewModel: Codable, Hashable, Sendable {

@@ -547,6 +547,33 @@ struct ProfileDetailView: View {
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
             }
 
+            // Folder & Tags
+            calmField("Folder") {
+                TextField("Unfiled", text: draft.folderText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(Palette.text)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+                    .accessibilityLabel("Profile folder")
+                    .help("One level of folders to group profiles in the sidebar and All Profiles. Leave blank for Unfiled.")
+            }
+
+            calmField("Tags") {
+                TextField("client-a, warm-up", text: draft.tagsText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(Palette.text)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+                    .accessibilityLabel("Profile tags, comma separated")
+                    .help("Comma-separated labels for filtering. Up to 20, 32 characters each.")
+            }
+
             // Proxy Selector
             calmField("Proxy", detail: isRunning ? "Locked while running" : nil) {
                 if isRunning {

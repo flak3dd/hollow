@@ -69,6 +69,12 @@ struct ProfileAgentPane: View {
     @State private var placeholderDrafts: [String: String] = [:]
     @State private var lastAutoExpandedTaskId: String? = nil
     @State private var replayTaskTarget: AgentTaskView? = nil
+    @State private var showingSaveRecipe = false
+    @State private var recipeName = ""
+    @State private var showingSchedule = false
+    @State private var scheduleName = ""
+    @State private var scheduleCron = "0 9 * * *"
+    @State private var workflowSheetTaskPrompt = ""
 
     @FocusState private var promptFocused: Bool
     @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
@@ -177,8 +183,8 @@ struct ProfileAgentPane: View {
                         .frame(height: viewportHeight)
 
                     // Inline pause bar ONLY when agent asks for human input
-                    if let gateTask = liveTask, gateTask.isAwaitingHuman, let gate = gateTask.humanGate {
-                        inlineHumanGateBar(task: gateTask, gate: gate)
+                    if let gateTask = liveTask, gateTask.isAwaitingHuman {
+                        inlineHumanGateBar(task: gateTask)
                             .padding(.top, 12)
                     }
 
@@ -249,6 +255,64 @@ struct ProfileAgentPane: View {
                 profileName: profile?.name ?? "Profile",
                 onDismiss: { replayTaskTarget = nil }
             )
+        }
+        .sheet(isPresented: $showingSaveRecipe) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Save as recipe").font(Typo.small.weight(.semibold))
+                TextField("Name", text: $recipeName)
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { showingSaveRecipe = false }
+                    Button("Save") {
+                        let name = recipeName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !name.isEmpty else { return }
+                        let promptToSave = workflowSheetTaskPrompt
+                        Task {
+                            await model.saveAgentRecipe(name: name, prompt: promptToSave)
+                            showingSaveRecipe = false
+                        }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(16)
+            .frame(width: 360)
+        }
+        .sheet(isPresented: $showingSchedule) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Schedule this task").font(Typo.small.weight(.semibold))
+                TextField("Name", text: $scheduleName)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Cron (five fields, or hourly / daily)", text: $scheduleCron)
+                    .textFieldStyle(.roundedBorder)
+                Text("Uses the same prompt on this profile. Nothing is auto-submitted, purchased or posted.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { showingSchedule = false }
+                    Button("Schedule") {
+                        let name = scheduleName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cron = scheduleCron.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !name.isEmpty, !cron.isEmpty else { return }
+                        let promptToSchedule = workflowSheetTaskPrompt
+                        Task {
+                            await model.scheduleAgentTask(
+                                name: name,
+                                profileId: profileId,
+                                task: promptToSchedule,
+                                cronish: cron
+                            )
+                            showingSchedule = false
+                        }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(16)
+            .frame(width: 400)
         }
     }
 
@@ -686,11 +750,16 @@ struct ProfileAgentPane: View {
 
     // MARK: - Inline Human Gate Bar (Only when awaiting_human)
 
-    private func inlineHumanGateBar(task: AgentTaskView, gate: HumanGateModel) -> some View {
+    private func inlineHumanGateBar(task: AgentTaskView) -> some View {
         let warnInk = Palette.readableInk(for: Palette.starting, scheme: colorScheme)
-        let isApprovalGate = gate.kind == "high_stakes_commit"
-            || gate.kind == "action_approval"
-            || gate.kind == "closure_approval"
+        let gate = task.humanGate
+        let isAutofillGate = gate?.kind == "autofill_approval"
+        let matchingFill = model.pendingFillApprovals.first(where: { $0.taskId == task.id })
+            ?? model.pendingFillApprovals.first(where: { $0.profileId == profileId })
+        let isApprovalGate = task.pendingApproval != nil
+            || gate?.kind == "high_stakes_commit"
+            || gate?.kind == "action_approval"
+            || gate?.kind == "closure_approval"
         let continueLabel = isApprovalGate ? "Approve & Continue" : "Continue"
         let submitResume = {
             let note = operatorResumeNote
@@ -700,35 +769,127 @@ struct ProfileAgentPane: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 9) {
-                Image(systemName: isApprovalGate ? "checkmark.shield.fill" : "hand.raised.fill")
+                Image(systemName: isAutofillGate ? "creditcard.and.123" : (isApprovalGate ? "checkmark.shield.fill" : "hand.raised.fill"))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(warnInk)
                     .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(isApprovalGate ? "Confirmation required" : "Agent paused for your input")
+                    Text(isAutofillGate
+                         ? "Autofill approval required"
+                         : (isApprovalGate ? "Confirmation required" : "Agent paused for your input"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(warnInk)
-                    Text(gate.reason)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if let approval = task.pendingApproval {
+                        Text(approval.label)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Palette.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(approval.url)
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textFaint)
+                            .lineLimit(2)
+                            .textSelection(.enabled)
+                    } else if let gate {
+                        Text(gate.reason)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Palette.text)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if isAutofillGate, let fill = matchingFill {
+                        Text("\(fill.presetLabel) · \(fill.presetSummary) → \(fill.origin)")
+                            .font(Typo.monoSmall)
+                            .foregroundStyle(Palette.textDim)
+                    }
                 }
                 Spacer(minLength: 4)
             }
 
-            HStack(spacing: 8) {
-                MonoField(placeholder: "Optional instruction for the agent…", text: $operatorResumeNote)
-                    .onSubmit(submitResume)
+            if isAutofillGate {
+                HStack(spacing: 8) {
+                    if let fill = matchingFill, !fill.hardBlocked {
+                        Button("Approve Fill") {
+                            let keys = fill.fields.filter(\.selectedByDefault).map(\.fieldKey)
+                            Task { _ = await model.approvePendingFill(fill, selectedFields: keys) }
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
 
-                Button(continueLabel, action: submitResume)
+                        Button("Decline") {
+                            Task { await model.rejectPendingFill(fill) }
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                    }
+
+                    Button("Autofill Vault…") {
+                        model.pendingOpenPreferences = true
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: matchingFill == nil, compact: true))
+
+                    Spacer(minLength: 4)
+
+                    Button("Extend 1h") {
+                        Task { await model.extendAgentTask(id: task.id, extraSecs: 3_600) }
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
+                    Button("Stop") {
+                        cancelTask(id: task.id)
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                }
+            } else if task.pendingApproval != nil {
+                HStack(spacing: 8) {
+                    Button("Approve") {
+                        Task { await model.approveAgentTask(id: task.id) }
+                    }
                     .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
 
-                Button("Stop") {
-                    cancelTask(id: task.id)
+                    Button("Skip step") {
+                        Task { await model.skipAgentTask(id: task.id) }
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
+                    Button("Extend 1h") {
+                        Task { await model.extendAgentTask(id: task.id, extraSecs: 3_600) }
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
+                    Button("Open window") {
+                        Task { await model.openAgentProfileWindow(profileId: profileId) }
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
+                    Spacer(minLength: 4)
+
+                    Button("Stop") {
+                        cancelTask(id: task.id)
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
                 }
-                .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+            } else {
+                HStack(spacing: 8) {
+                    MonoField(placeholder: "Optional instruction for the agent…", text: $operatorResumeNote)
+                        .onSubmit(submitResume)
+
+                    Button(continueLabel, action: submitResume)
+                        .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+
+                    Button("Extend 1h") {
+                        Task { await model.extendAgentTask(id: task.id, extraSecs: 3_600) }
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
+                    Button("Open window") {
+                        Task { await model.openAgentProfileWindow(profileId: profileId) }
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
+                    Button("Stop") {
+                        cancelTask(id: task.id)
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                }
             }
         }
         .padding(.horizontal, 14)
@@ -741,6 +902,11 @@ struct ProfileAgentPane: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Palette.starting.opacity(0.35), lineWidth: 1)
         )
+        .task(id: "\(task.id)-\(gate?.kind ?? "")") {
+            if isAutofillGate {
+                await model.refreshAutofillVault()
+            }
+        }
     }
 
     // MARK: - Focal Element 3: Adaptive Agent Prompt / Live Steer Bar
@@ -823,10 +989,46 @@ struct ProfileAgentPane: View {
                             .buttonStyle(.plain)
                             .disabled(operatorNudgeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                        Button("Pause") {
-                            Task {
-                                await model.yieldAgentTask(id: live.id, reason: "Paused by operator")
+                        if live.isTakeover {
+                            Button("Hand back") {
+                                Task { await model.handbackAgentTask(id: live.id) }
                             }
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(liveInk)
+                            .buttonStyle(.plain)
+                        } else if live.isPaused {
+                            Button("Resume") {
+                                Task { await model.resumeAgentTask(id: live.id) }
+                            }
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(liveInk)
+                            .buttonStyle(.plain)
+                        } else {
+                            Button("Pause") {
+                                Task { await model.pauseAgentTask(id: live.id) }
+                            }
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Palette.textDim)
+                            .buttonStyle(.plain)
+
+                            Button("Take over") {
+                                Task { await model.takeoverAgentTask(id: live.id) }
+                            }
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Palette.textDim)
+                            .buttonStyle(.plain)
+                        }
+
+                        Button("Tell agent") {
+                            AgentAskPanel.present(taskId: live.id, model: model)
+                        }
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Palette.textDim)
+                        .buttonStyle(.plain)
+                        .help("Open floating Tell the agent panel")
+
+                        Button("Open window") {
+                            Task { await model.openAgentProfileWindow(profileId: profileId) }
                         }
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(Palette.textDim)
@@ -1280,7 +1482,7 @@ struct ProfileAgentPane: View {
                     ?? "Working on task…"
                 return "Step \(stepNum) · \(note)"
             }
-            if let err = task.error, !err.isEmpty {
+            if let err = task.errorMessage ?? task.error, !err.isEmpty {
                 return err
             }
             if let res = task.result, !res.isEmpty {
@@ -1367,6 +1569,39 @@ struct ProfileAgentPane: View {
                     .buttonStyle(.plain)
                     .disabled(!model.serverState.isRunning || isAgentRunning || activeEndpoint == nil)
                     .help("Run this task again")
+
+                    Menu {
+                        if task.isDone || task.isFailed {
+                            Button("Continue run") {
+                                Task { await model.continueAgentTask(id: task.id) }
+                            }
+                            Button("Save as recipe…") {
+                                workflowSheetTaskPrompt = task.task
+                                recipeName = String(task.task.prefix(48))
+                                showingSaveRecipe = true
+                            }
+                            Button("Schedule…") {
+                                workflowSheetTaskPrompt = task.task
+                                scheduleName = String(task.task.prefix(48))
+                                showingSchedule = true
+                            }
+                            Divider()
+                        }
+                        Button("Export JSON…") {
+                            AgentRunView.export(task: task, json: true)
+                        }
+                        Button("Export table…") {
+                            AgentRunView.export(task: task, json: false)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Palette.textDim)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Continue, save as recipe, schedule, or export")
                 }
 
                 Button {
@@ -1439,7 +1674,7 @@ struct ProfileAgentPane: View {
                                         .foregroundStyle(Palette.textFaint)
                                         .frame(width: 24, alignment: .leading)
 
-                                    Text(step.action.action)
+                                    Text(step.plainTitle)
                                         .font(Typo.monoMicro.weight(.semibold))
                                         .foregroundStyle(accentInk)
 
@@ -1449,7 +1684,7 @@ struct ProfileAgentPane: View {
                                         .lineLimit(expanded ? 4 : 1)
                                         .frame(maxWidth: .infinity, alignment: .leading)
 
-                                    if let ms = step.durationMs {
+                                    if let ms = step.durationMs ?? step.elapsedMs {
                                         Text("\(ms)ms")
                                             .font(Typo.monoMicro)
                                             .foregroundStyle(Palette.textFaint)

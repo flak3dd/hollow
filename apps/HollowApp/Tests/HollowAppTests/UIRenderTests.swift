@@ -446,8 +446,16 @@ struct UIRenderTests {
             ), 1140, 880),
             ("screen-agents-tasks.png", AnyView(AgentsView(model: model, initialStudioTab: .tasks)), 1080, 760),
             ("screen-agents-playbooks.png", AnyView(AgentsView(model: model, initialStudioTab: .playbooks)), 1080, 760),
-            ("screen-agents-vault.png", AnyView(AgentsView(model: model, initialStudioTab: .vault)), 1080, 760),
-            ("screen-agents-fleet.png", AnyView(AgentsView(model: model, initialStudioTab: .fleet)), 1080, 760),
+            ("screen-agents-vault.png", AnyView(AgentsView(model: model, initialStudioTab: .vault, installerHome: root)), 1080, 760),
+            ("screen-agents-fleet.png", AnyView(AgentsView(
+                model: model,
+                initialStudioTab: .fleet,
+                installerHome: root,
+                seededClients: [
+                    MCPClientSeen(name: "claude-ai", version: "0.14.0", firstSeen: 1_700_000_000, lastSeen: MCPConnectionStatus.nowSeconds() - 20, connected: true),
+                    MCPClientSeen(name: "cursor-vscode", version: "1.0.0", firstSeen: 1_700_000_000, lastSeen: MCPConnectionStatus.nowSeconds() - 3_600, connected: false),
+                ]
+            )), 1080, 760),
         ]
         for (name, view, w, h) in shots {
             let image = try capture(view.background(Palette.void).environment(\.colorScheme, .dark), width: w, height: h)
@@ -3237,6 +3245,138 @@ struct UIRenderTests {
             let light = try capture(view.environment(\.colorScheme, .light), width: 396, height: 424, appearance: .aqua)
             #expect(try sampledColorCount(light) >= 5)
         }
+    }
+
+    @Test("Sidebar folders, WorkspaceOverview tags, TrialStrip, LicenseLoginView sheet, and AgentRunView render cleanly")
+    func foldersTrialAndRunViewsRender() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "hollow-trackb-render-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let model = AppModel(server: ServerController(dataRoot: root), useSystemKeychain: false)
+        func demo(_ id: String, _ name: String, _ color: String, folder: String?, tags: [String]) -> Profile {
+            Profile(
+                id: id,
+                name: name,
+                color: color,
+                geometry: WindowGeometry(maxWidth: 1440, maxHeight: 900, minWidth: 1024, minHeight: 700),
+                settings: .default,
+                createdAt: "2026-11-30T00:00:00Z",
+                updatedAt: "2026-12-01T00:00:00Z",
+                tags: tags,
+                folder: folder
+            )
+        }
+
+        let autofillApproval = PendingFillApprovalViewModel(
+            id: "af-1",
+            nonce: "nonce-123",
+            presetId: "preset-card-1",
+            presetAlias: "studio_visa",
+            presetKind: "card",
+            presetLabel: "Studio Visa",
+            presetSummary: "Visa •••• 4242",
+            tier: 3,
+            profileId: "p-1",
+            taskId: "t-autofill",
+            origin: "https://shop.example.com",
+            domFormHash: "hash-1",
+            fields: [
+                ProposedFillFieldModel(
+                    fieldKey: "card_number",
+                    label: "Card number",
+                    selector: "#cc-num",
+                    required: true,
+                    maskedPreview: "•••• 4242",
+                    selectedByDefault: true
+                ),
+            ],
+            guardrails: [],
+            hardBlocked: false,
+            nonSubmitEnforced: true,
+            createdAt: "2026-12-01T00:00:00Z",
+            expiresAt: "2026-12-01T01:00:00Z"
+        )
+
+        var gateTask = AgentTaskView(
+            id: "t-autofill",
+            profileId: "p-1",
+            state: "awaiting_human",
+            task: "Complete checkout details using saved card",
+            steps: [
+                AgentStep(
+                    index: 1,
+                    action: AgentAction(action: "navigate", url: "https://shop.example.com", thought: "Opening checkout"),
+                    outcome: "Loaded checkout form",
+                    label: "Opened checkout",
+                    elapsedMs: 320
+                ),
+            ],
+            result: nil,
+            error: nil,
+            humanGate: HumanGateModel(
+                kind: "autofill_approval",
+                reason: "Approve filling Studio Visa into fields hosted by js.stripe.com",
+                observedUrl: "https://shop.example.com/checkout",
+                triggeredAt: "2026-12-01T00:00:00Z",
+                leaseExpiresAt: "2026-12-01T01:00:00Z",
+                timeoutPolicy: "pause"
+            ),
+            proofResults: nil,
+            usage: TaskUsageViewModel(promptTokens: 420, completionTokens: 80, totalTokens: 500, estimatedCostUsd: 0.0012),
+            createdAt: "2026-12-01T00:00:00Z",
+            updatedAt: "2026-12-01T00:01:00Z"
+        )
+        gateTask.phase = "awaiting_human"
+
+        model.seedPreviewState(
+            profiles: [
+                demo("p-1", "Berlin Research", "#6370F4", folder: "Client A", tags: ["research", "de"]),
+                demo("p-2", "Berlin Checkout", "#22C55E", folder: "Client A", tags: ["checkout"]),
+                demo("p-3", "Tokyo Storefront", "#F59E0B", folder: "Client B", tags: ["research"]),
+                demo("p-4", "Scratch", "#94A3B8", folder: nil, tags: []),
+            ],
+            agentTasks: [gateTask],
+            pendingFillApprovals: [autofillApproval],
+            simulateRunningServer: true
+        )
+
+        let sidebarImg = try capture(
+            CalmProfileSidebar(model: model, nav: .overview).background(Palette.deep).environment(\.colorScheme, .dark),
+            width: 220, height: 720
+        )
+        #expect(try sampledColorCount(sidebarImg) > 20)
+
+        let overviewImg = try capture(
+            WorkspaceOverview(model: model, onNavigate: { _ in }).background(Palette.base).environment(\.colorScheme, .dark),
+            width: 1080, height: 720
+        )
+        #expect(try sampledColorCount(overviewImg) > 30)
+
+        let runImg = try capture(
+            AgentRunView(model: model, profileId: "p-1", task: gateTask).padding(20).background(Palette.base).environment(\.colorScheme, .dark),
+            width: 820, height: 520
+        )
+        #expect(try sampledColorCount(runImg) > 25)
+
+        let now = Date()
+        let stripImg = try capture(
+            TrialStrip(expiresAt: now.addingTimeInterval(36 * 3600), now: { now }, onEnterKey: {})
+                .background(Palette.base)
+                .environment(\.colorScheme, .dark),
+            width: 980, height: 56
+        )
+        #expect(try sampledColorCount(stripImg) > 10)
+
+        let sheetImg = try capture(
+            LicenseLoginView(model: model, presentedAsSheet: true)
+                .background(Palette.void)
+                .environment(\.colorScheme, .dark),
+            width: 560, height: 700
+        )
+        #expect(try sampledColorCount(sheetImg) > 25)
+        await Task.yield()
     }
 
     private func capture<Content: View>(
