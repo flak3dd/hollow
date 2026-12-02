@@ -973,6 +973,25 @@ pub struct StoredStepRow {
     pub url_after: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Plain-language label for the UI (optional, v16+).
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Screenshot filename under the task artifact directory (optional, v16+).
+    #[serde(default)]
+    pub screenshot: Option<String>,
+    #[serde(default)]
+    pub elapsed_ms: Option<i64>,
+}
+
+/// What [`TaskJournalStore::scrub_history`] found (and, unless a dry run, fixed).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryScrubReport {
+    pub dry_run: bool,
+    pub secrets_checked: usize,
+    pub task_rows_scanned: usize,
+    pub task_rows_changed: usize,
+    pub step_rows_scanned: usize,
+    pub step_rows_changed: usize,
 }
 
 pub struct TaskJournalStore<'a> {
@@ -982,6 +1001,110 @@ pub struct TaskJournalStore<'a> {
 impl<'a> TaskJournalStore<'a> {
     pub fn new(conn: &'a Connection) -> Self {
         Self { conn }
+    }
+
+    /// Replaces every occurrence of each of `values` with `marker` in stored
+    /// task history: `automation_tasks` (task, spec_json, result, error) and
+    /// `automation_steps` (action_json, outcome, url_before, url_after).
+    pub fn scrub_history(
+        &self,
+        values: &[String],
+        marker: &str,
+        min_len: usize,
+        dry_run: bool,
+    ) -> Result<HistoryScrubReport, StoreError> {
+        let mut vals: Vec<&String> = values
+            .iter()
+            .filter(|v| v.chars().count() >= min_len)
+            .collect();
+        vals.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        vals.dedup();
+        let scrub = |t: &str| -> String {
+            let mut out = t.to_string();
+            for v in &vals {
+                if out.contains(v.as_str()) {
+                    out = out.replace(v.as_str(), marker);
+                }
+            }
+            out
+        };
+        let mut report = HistoryScrubReport {
+            dry_run,
+            secrets_checked: vals.len(),
+            ..Default::default()
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt =
+                tx.prepare("SELECT id, task, spec_json, result, error FROM automation_tasks")?;
+            #[allow(clippy::type_complexity)]
+            let rows: Vec<(String, String, String, Option<String>, Option<String>)> = stmt
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            report.task_rows_scanned = rows.len();
+            for (id, task, spec, result, error) in rows {
+                let (t2, s2) = (scrub(&task), scrub(&spec));
+                let r2 = result.as_deref().map(&scrub);
+                let e2 = error.as_deref().map(&scrub);
+                if t2 != task || s2 != spec || r2 != result || e2 != error {
+                    report.task_rows_changed += 1;
+                    if !dry_run {
+                        tx.execute(
+                            "UPDATE automation_tasks SET task = ?1, spec_json = ?2, result = ?3, error = ?4 WHERE id = ?5",
+                            params![t2, s2, r2, e2, id],
+                        )?;
+                    }
+                }
+            }
+        }
+        {
+            let mut stmt = tx.prepare(
+                "SELECT task_id, step_index, action_json, outcome, url_before, url_after FROM automation_steps",
+            )?;
+            #[allow(clippy::type_complexity)]
+            let rows: Vec<(
+                String,
+                i64,
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+            )> = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                })?
+                .collect::<Result<_, _>>()?;
+            report.step_rows_scanned = rows.len();
+            for (tid, idx, action, outcome, ub, ua) in rows {
+                let (a2, o2) = (scrub(&action), scrub(&outcome));
+                let ub2 = ub.as_deref().map(&scrub);
+                let ua2 = ua.as_deref().map(&scrub);
+                if a2 != action || o2 != outcome || ub2 != ub || ua2 != ua {
+                    report.step_rows_changed += 1;
+                    if !dry_run {
+                        tx.execute(
+                            "UPDATE automation_steps SET action_json = ?1, outcome = ?2, url_before = ?3, url_after = ?4 WHERE task_id = ?5 AND step_index = ?6",
+                            params![a2, o2, ub2, ua2, tid, idx],
+                        )?;
+                    }
+                }
+            }
+        }
+        if dry_run {
+            tx.rollback()?;
+        } else {
+            tx.commit()?;
+        }
+        Ok(report)
     }
 
     pub fn get_by_idempotency_key(&self, key: &str) -> Result<Option<StoredTaskRow>, StoreError> {
@@ -1102,9 +1225,32 @@ impl<'a> TaskJournalStore<'a> {
         Ok(())
     }
 
+    /// Attaches presentation metadata to a step (plain label, screenshot file, timing).
+    pub fn complete_step_meta(
+        &self,
+        task_id: &str,
+        step_index: u32,
+        label: Option<&str>,
+        screenshot: Option<&str>,
+        elapsed_ms: Option<i64>,
+    ) -> Result<(), StoreError> {
+        let now = now_rfc3339();
+        self.conn.execute(
+            "UPDATE automation_steps
+             SET label = COALESCE(?1, label),
+                 screenshot = COALESCE(?2, screenshot),
+                 elapsed_ms = COALESCE(?3, elapsed_ms),
+                 updated_at = ?4
+             WHERE task_id = ?5 AND step_index = ?6",
+            params![label, screenshot, elapsed_ms, now, task_id, step_index],
+        )?;
+        Ok(())
+    }
+
     pub fn list_steps(&self, task_id: &str) -> Result<Vec<StoredStepRow>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT task_id, step_index, phase, action_json, outcome, url_before, url_after, created_at, updated_at
+            "SELECT task_id, step_index, phase, action_json, outcome, url_before, url_after, created_at, updated_at,
+                    label, screenshot, elapsed_ms
              FROM automation_steps WHERE task_id = ?1 ORDER BY step_index ASC",
         )?;
         let rows = stmt.query_map([task_id], |r| {
@@ -1118,6 +1264,9 @@ impl<'a> TaskJournalStore<'a> {
                 url_after: r.get(6)?,
                 created_at: r.get(7)?,
                 updated_at: r.get(8)?,
+                label: r.get(9)?,
+                screenshot: r.get(10)?,
+                elapsed_ms: r.get(11)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1127,21 +1276,45 @@ impl<'a> TaskJournalStore<'a> {
         Ok(out)
     }
 
-    /// Cold-Wake reconciliation (`reliable-autonomy` invariant + Decision A3):
-    /// - Tasks in `queued` / `launching` / `running` / `verifying` from a dead
-    ///   daemon process are never blindly replayed over mutating `intent_logged`
-    ///   steps; they transition to `failed` with an explicit crash-recovery diagnostic.
-    /// - Tasks in `awaiting_human` whose lease expired transition to `detached`
-    ///   (`detach_keep_browser`) so live user sessions are never killed.
+    /// Bumps `updated_at` on the named tasks that are still live.
+    pub fn heartbeat_tasks(&self, ids: &[String]) -> Result<usize, StoreError> {
+        let now = now_rfc3339();
+        let mut n = 0;
+        for id in ids {
+            n += self.conn.execute(
+                "UPDATE automation_tasks SET updated_at = ?1
+                 WHERE id = ?2 AND state IN ('queued', 'launching', 'running', 'verifying', 'awaiting_human')",
+                params![now, id],
+            )?;
+        }
+        Ok(n)
+    }
+
+    /// Cold-Wake reconciliation (`reliable-autonomy` invariant + Decision A3).
     pub fn reconcile_cold_wake(&self) -> Result<usize, StoreError> {
+        self.reconcile_cold_wake_after(std::time::Duration::ZERO)
+    }
+
+    /// Marks orphaned in-flight tasks failed when untouched for `stale_after`.
+    pub fn reconcile_cold_wake_after(
+        &self,
+        stale_after: std::time::Duration,
+    ) -> Result<usize, StoreError> {
         let live = self.list_tasks(500)?;
         let now = OffsetDateTime::now_utc();
         let now_str = now_rfc3339();
         let mut updated = 0usize;
+        let cutoff = now - stale_after;
+        let is_stale = |updated_at: &str| {
+            stale_after.is_zero()
+                || OffsetDateTime::parse(updated_at, &time::format_description::well_known::Rfc3339)
+                    .map(|t| t <= cutoff)
+                    .unwrap_or(true)
+        };
 
         for t in live {
             match t.state.as_str() {
-                "queued" | "launching" | "running" | "verifying" => {
+                "queued" | "launching" | "running" | "verifying" if is_stale(&t.updated_at) => {
                     let steps = self.list_steps(&t.id)?;
                     let diag = if let Some(last) =
                         steps.last().filter(|s| s.phase == "intent_logged")

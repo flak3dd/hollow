@@ -24,8 +24,8 @@ pub use geo_locale::{
 };
 pub use identity::{ClaimedOs, GeoIdentity, IdentityId};
 pub use profile::{
-    Profile, ProfileEngine, ProfileId, ProfileLifecycleState, ProfileSummary, WindowColor,
-    WindowGeometry,
+    normalize_folder, normalize_tags, Profile, ProfileEngine, ProfileId, ProfileLifecycleState,
+    ProfileSummary, WindowColor, WindowGeometry, MAX_FOLDER_CHARS, MAX_TAGS, MAX_TAG_CHARS,
 };
 pub use proxy::{ProxyConfig, ProxyCredentials, ProxyId, ProxyKind};
 pub use skin::{Accent, Density, Radius, Skin, Theme};
@@ -118,6 +118,12 @@ pub enum DomainError {
 
     #[error("screen dimension must be between {min} and {max} pixels (got {got})")]
     InvalidScreenDimension { min: u32, max: u32, got: u32 },
+
+    #[error("tag is invalid: {reason}")]
+    InvalidTag { reason: String },
+
+    #[error("folder name is invalid: {reason}")]
+    InvalidFolder { reason: String },
 
     #[error("fingerprint spec is version {found}, this build reads version {expected}")]
     FingerprintSpecVersion { found: u32, expected: u32 },

@@ -238,6 +238,93 @@ pub struct Profile {
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
+    /// Free-form labels for finding and filtering profiles. Normalised by
+    /// [`normalize_tags`]; empty for profiles that predate tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// One level of grouping. `None` means "no folder", which is also what
+    /// every profile that predates folders reads as.
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+/// Most tags one profile may carry.
+pub const MAX_TAGS: usize = 20;
+/// Longest tag, in characters.
+pub const MAX_TAG_CHARS: usize = 32;
+/// Longest folder name, in characters.
+pub const MAX_FOLDER_CHARS: usize = 64;
+
+/// Trims and collapses inner whitespace to single spaces.
+fn tidy(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Normalises a tag list: trims, collapses spaces, drops empties and
+/// case-insensitive duplicates (the first spelling wins), keeps order.
+/// Refuses control characters, commas (they read as separators), over-long
+/// tags and more than [`MAX_TAGS`].
+pub fn normalize_tags<I, S>(raw: I) -> Result<Vec<String>, DomainError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out: Vec<String> = Vec::new();
+    for t in raw {
+        let t = tidy(t.as_ref());
+        if t.is_empty() {
+            continue;
+        }
+        if t.chars().any(|c| c.is_control()) {
+            return Err(DomainError::InvalidTag {
+                reason: "control characters are not allowed".into(),
+            });
+        }
+        if t.contains(',') {
+            return Err(DomainError::InvalidTag {
+                reason: format!("`{t}` contains a comma; send tags as a list"),
+            });
+        }
+        if t.chars().count() > MAX_TAG_CHARS {
+            return Err(DomainError::InvalidTag {
+                reason: format!("`{t}` is longer than {MAX_TAG_CHARS} characters"),
+            });
+        }
+        if !out.iter().any(|o| o.to_lowercase() == t.to_lowercase()) {
+            out.push(t);
+        }
+    }
+    if out.len() > MAX_TAGS {
+        return Err(DomainError::InvalidTag {
+            reason: format!("at most {MAX_TAGS} tags per profile (got {})", out.len()),
+        });
+    }
+    Ok(out)
+}
+
+/// Normalises a folder name. Blank means no folder. Folders are one level,
+/// so `/` is refused rather than silently read as nesting.
+pub fn normalize_folder(raw: &str) -> Result<Option<String>, DomainError> {
+    let f = tidy(raw);
+    if f.is_empty() {
+        return Ok(None);
+    }
+    if f.chars().any(|c| c.is_control()) {
+        return Err(DomainError::InvalidFolder {
+            reason: "control characters are not allowed".into(),
+        });
+    }
+    if f.contains('/') {
+        return Err(DomainError::InvalidFolder {
+            reason: "folders are one level; `/` is not allowed".into(),
+        });
+    }
+    if f.chars().count() > MAX_FOLDER_CHARS {
+        return Err(DomainError::InvalidFolder {
+            reason: format!("longer than {MAX_FOLDER_CHARS} characters"),
+        });
+    }
+    Ok(Some(f))
 }
 
 impl Profile {
@@ -268,6 +355,8 @@ impl Profile {
             cooldown_until: None,
             created_at: now,
             updated_at: now,
+            tags: Vec::new(),
+            folder: None,
         })
     }
 
@@ -352,5 +441,46 @@ mod tests {
     fn non_hex_color_falls_back_to_default() {
         assert_eq!(WindowColor::parse("#ZZZZZZ"), WindowColor::default());
         assert_eq!(WindowColor::parse("#4f8ef7").as_str(), "#4f8ef7");
+    }
+}
+
+#[cfg(test)]
+mod tag_folder_tests {
+    use super::*;
+
+    #[test]
+    fn tags_are_tidied_deduped_and_ordered() {
+        let t = normalize_tags(["  Work ", "work", "", "client   A", "Shop"]).unwrap();
+        assert_eq!(t, ["Work", "client A", "Shop"]);
+    }
+
+    #[test]
+    fn bad_tags_are_refused() {
+        assert!(normalize_tags(["a,b"]).is_err());
+        assert!(normalize_tags(["x".repeat(MAX_TAG_CHARS + 1)]).is_err());
+        assert!(normalize_tags(["bell\u{7}"]).is_err());
+        let many: Vec<String> = (0..=MAX_TAGS).map(|i| format!("t{i}")).collect();
+        assert!(normalize_tags(&many).is_err());
+    }
+
+    #[test]
+    fn folders_are_one_level_and_blank_means_none() {
+        assert_eq!(
+            normalize_folder("  Clients  ").unwrap().as_deref(),
+            Some("Clients")
+        );
+        assert_eq!(normalize_folder("   ").unwrap(), None);
+        assert!(normalize_folder("a/b").is_err());
+        assert!(normalize_folder(&"f".repeat(MAX_FOLDER_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn profiles_without_tags_or_folder_still_deserialise() {
+        let mut v = serde_json::to_value(Profile::new("old".into()).unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("tags");
+        v.as_object_mut().unwrap().remove("folder");
+        let p: Profile = serde_json::from_value(v).unwrap();
+        assert!(p.tags.is_empty());
+        assert_eq!(p.folder, None);
     }
 }

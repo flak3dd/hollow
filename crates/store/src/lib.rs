@@ -20,6 +20,7 @@ mod identity;
 mod keys;
 mod memory;
 mod proxy;
+mod workflow;
 
 pub use cloud_crypto::{
     derive_cloud_vault_keys, generate_vault_secret_key, hkdf_sha256, hmac_sha256, hmac_sha256_hex,
@@ -33,11 +34,14 @@ pub use autofill::{
 pub use automation::{
     decode_totp_secret, generate_totp_at, is_ugc_or_multitenant_origin, normalize_strict_origin,
     now_rfc3339, sha256_bytes, sha256_hex, totp_from_key_bytes, validate_vault_alias, BatchStore,
-    OriginAutonomyTier, OriginTrustStore, PendingSelectorHeal, PlaybookStore,
+    HistoryScrubReport, OriginAutonomyTier, OriginTrustStore, PendingSelectorHeal, PlaybookStore,
     ProfileOriginTrustRow, ScheduleStore, ScopedTokenRecord, ScopedTokenStore, SealedVaultMaterial,
     StoredBatchRow, StoredPlaybookRow, StoredScheduleRow, StoredStepRow, StoredTaskRow,
     StoredTaskWorkspaceRow, TaskJournalStore, TaskWorkspaceStore, TokenCapabilities,
     VaultSecretRecord, VaultStore, WorkspaceEntityFact, WorkspaceMilestone,
+};
+pub use workflow::{
+    ActivityStore, RecipeStore, StoredActivity, StoredRecipe, StoredTaskCommand, TaskCommandStore,
 };
 pub use cookies::{CookieStagingStore, StagedCookieImport};
 pub use crypto::{CryptoError, MasterKey, SecretBox};
@@ -746,7 +750,172 @@ const MIGRATIONS: &[Migration] = &[
         "autofill_vault_and_receipts",
         V14_AUTOFILL_VAULT_AND_RECEIPTS,
     ),
+    Migration::with_data(
+        15,
+        "profile_tags_folders",
+        "",
+        ensure_v15_tags_folders_and_backfill,
+        "CREATE INDEX IF NOT EXISTS idx_profiles_folder ON profiles(folder);",
+    ),
+    Migration::with_data(
+        16,
+        "agent_workflow",
+        V16_AGENT_WORKFLOW_TABLES,
+        ensure_v16_step_presentation_columns,
+        "",
+    ),
 ];
+
+fn has_column(conn: &Connection, table: &str, col: &str) -> Result<bool, StoreError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    for n in names {
+        if n? == col {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Idempotent v15 migration: adds `tags` and `folder` to `profiles`, and
+/// reconciles any missing v10..v14 tables/columns if a database previously
+/// opened under `release-1.0-prep` (which wrote `user_version = 11` before
+/// `atlas` added `lifecycle_state`, `engine`, `agent_memories`, and `autofill_presets`).
+fn ensure_v15_tags_folders_and_backfill(
+    conn: &Connection,
+    _secrets: &SecretBox,
+) -> Result<(), StoreError> {
+    if !has_column(conn, "profiles", "lifecycle_state")? {
+        conn.execute_batch(
+            "ALTER TABLE profiles ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'quarantined';",
+        )?;
+    }
+    if !has_column(conn, "profiles", "cooldown_until")? {
+        conn.execute_batch("ALTER TABLE profiles ADD COLUMN cooldown_until TEXT;")?;
+    }
+    if !has_column(conn, "profiles", "engine")? {
+        conn.execute_batch(
+            "ALTER TABLE profiles ADD COLUMN engine TEXT NOT NULL DEFAULT 'vendored';",
+        )?;
+    }
+    if !has_column(conn, "profiles", "tags")? {
+        conn.execute_batch("ALTER TABLE profiles ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';")?;
+    }
+    if !has_column(conn, "profiles", "folder")? {
+        conn.execute_batch("ALTER TABLE profiles ADD COLUMN folder TEXT;")?;
+    }
+
+    // All CREATE TABLE / CREATE INDEX blocks in V10..V14 use IF NOT EXISTS,
+    // except V10's two ALTER TABLE lines handled above.
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS matrix_runs (
+            id              TEXT PRIMARY KEY NOT NULL,
+            profile_id      TEXT NOT NULL,
+            created_at      TEXT NOT NULL,
+            mode            TEXT NOT NULL,
+            score           REAL NOT NULL,
+            band            TEXT NOT NULL,
+            l1              REAL NOT NULL,
+            l2              REAL NOT NULL,
+            l3              REAL NOT NULL,
+            l4              REAL NOT NULL,
+            gate_multiplier REAL NOT NULL,
+            card_term       REAL NOT NULL,
+            short_report    TEXT NOT NULL,
+            report_json     TEXT NOT NULL,
+            FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_matrix_runs_profile_created
+            ON matrix_runs(profile_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS proxy_probes (
+            proxy_id       TEXT PRIMARY KEY NOT NULL,
+            tested_at      TEXT NOT NULL,
+            ok             INTEGER NOT NULL,
+            stage          TEXT NOT NULL,
+            tcp_ms         INTEGER,
+            total_ms       INTEGER NOT NULL,
+            egress_ip      TEXT,
+            egress_country TEXT,
+            egress_city    TEXT,
+            egress_asn     TEXT,
+            ip_class       TEXT,
+            message        TEXT NOT NULL,
+            report_json    TEXT NOT NULL,
+            FOREIGN KEY (proxy_id) REFERENCES proxies(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS profile_velocity_events (
+            id         TEXT PRIMARY KEY NOT NULL,
+            profile_id TEXT NOT NULL,
+            kind       TEXT NOT NULL,
+            outcome    TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_profile_velocity_profile_created
+            ON profile_velocity_events(profile_id, created_at DESC);
+        "#,
+    )?;
+    conn.execute_batch(V11_CALM_AGENT_WORKSPACES_AND_TRUST)?;
+    conn.execute_batch(V12_AGENT_MEMORIES)?;
+    conn.execute_batch(V14_AUTOFILL_VAULT_AND_RECEIPTS)?;
+    Ok(())
+}
+
+const V16_AGENT_WORKFLOW_TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_recipes (
+    id               TEXT PRIMARY KEY NOT NULL,
+    name             TEXT NOT NULL,
+    prompt           TEXT NOT NULL,
+    variables_json   TEXT NOT NULL DEFAULT '[]',
+    guardrails_json  TEXT,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_activity (
+    id          TEXT PRIMARY KEY NOT NULL,
+    source      TEXT NOT NULL,
+    profile_id  TEXT,
+    task_id     TEXT,
+    action      TEXT NOT NULL,
+    page        TEXT,
+    detail      TEXT,
+    created_at  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_activity_created ON agent_activity(created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_activity_profile ON agent_activity(profile_id);
+CREATE INDEX IF NOT EXISTS idx_agent_activity_source ON agent_activity(source);
+
+CREATE TABLE IF NOT EXISTS task_commands (
+    id           TEXT PRIMARY KEY NOT NULL,
+    task_id      TEXT NOT NULL,
+    command      TEXT NOT NULL,
+    payload_json TEXT,
+    created_at   TEXT NOT NULL,
+    consumed_at  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_commands_pending
+    ON task_commands(task_id, consumed_at);
+"#;
+
+fn ensure_v16_step_presentation_columns(
+    conn: &Connection,
+    _secrets: &SecretBox,
+) -> Result<(), StoreError> {
+    if !has_column(conn, "automation_steps", "label")? {
+        conn.execute_batch("ALTER TABLE automation_steps ADD COLUMN label TEXT;")?;
+    }
+    if !has_column(conn, "automation_steps", "screenshot")? {
+        conn.execute_batch("ALTER TABLE automation_steps ADD COLUMN screenshot TEXT;")?;
+    }
+    if !has_column(conn, "automation_steps", "elapsed_ms")? {
+        conn.execute_batch("ALTER TABLE automation_steps ADD COLUMN elapsed_ms INTEGER;")?;
+    }
+    Ok(())
+}
 
 /// v14 adds encrypted Saved Cards, Personal Detail Presets, Business/Tax Entity
 /// packs, Blind Document presets (`autofill_presets`), and immutable
@@ -1036,8 +1205,9 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
                                max_width, max_height, min_width, min_height,
                                observed_egress_ip, created_at, updated_at,
                                browser_settings, proxy_required,
-                               lifecycle_state, cooldown_until, engine)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+                               lifecycle_state, cooldown_until, engine,
+                               tags, folder)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
          ON CONFLICT(id) DO UPDATE SET
              name=excluded.name, identity_id=excluded.identity_id,
              proxy_id=excluded.proxy_id,
@@ -1050,6 +1220,8 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
              lifecycle_state=excluded.lifecycle_state,
              cooldown_until=excluded.cooldown_until,
              engine=excluded.engine,
+             tags=excluded.tags,
+             folder=excluded.folder,
              updated_at=excluded.updated_at",
         params![
             p.id.to_string(),
@@ -1072,6 +1244,8 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
             p.lifecycle_state.as_str(),
             p.cooldown_until,
             p.engine.as_str(),
+            serde_json::to_string(&p.tags).unwrap_or_else(|_| "[]".to_string()),
+            p.folder,
         ],
     )?;
     Ok(())
@@ -1092,7 +1266,8 @@ pub fn get_profile(conn: &Connection, id: &ProfileId) -> Result<Profile, StoreEr
         "SELECT id, name, identity_id, proxy_id, color,
                 max_width, max_height, min_width, min_height,
                 observed_egress_ip, created_at, updated_at, browser_settings,
-                proxy_required, lifecycle_state, cooldown_until, engine
+                proxy_required, lifecycle_state, cooldown_until, engine,
+                tags, folder
          FROM profiles WHERE id = ?1",
     )?;
     let row = stmt
@@ -1120,7 +1295,8 @@ pub fn list_profiles(conn: &Connection) -> Result<Vec<Profile>, StoreError> {
         "SELECT id, name, identity_id, proxy_id, color,
                 max_width, max_height, min_width, min_height,
                 observed_egress_ip, created_at, updated_at, browser_settings,
-                proxy_required, lifecycle_state, cooldown_until, engine
+                proxy_required, lifecycle_state, cooldown_until, engine,
+                tags, folder
          FROM profiles ORDER BY name COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([], row_to_profile)?;
@@ -1188,6 +1364,8 @@ fn row_to_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
         cooldown_until: row.get(15)?,
         created_at: parse_ts(&row.get::<_, String>(10)?),
         updated_at: parse_ts(&row.get::<_, String>(11)?),
+        tags: serde_json::from_str(&row.get::<_, String>(17)?).unwrap_or_default(),
+        folder: row.get(18)?,
     })
 }
 
@@ -1801,5 +1979,103 @@ mod tests {
         let listed = list_profiles(&conn).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].engine, hollow_core::ProfileEngine::Hollow);
+    }
+
+    #[test]
+    fn v9_v11_release_prep_and_v13_live_databases_all_upgrade_cleanly_to_v16() {
+        let secrets = test_secrets();
+
+        // 1. Live v13 database (`atlas` shape before autofill/tags/workflow)
+        {
+            let dir = TempDir::new("v13-live-upgrade");
+            let db = dir.join("hollow.db");
+            let id = ProfileId::new();
+            {
+                let conn = Connection::open(&db).unwrap();
+                for sql in [
+                    SCHEMA,
+                    V2_ADD,
+                    V2_DROP,
+                    V3_SETTINGS,
+                    V4_COOKIE_STAGING,
+                    V5_STORE_META,
+                    V6_DROP_PERSONAS,
+                    V7_PROXY_REQUIRED,
+                    V8_AUTOMATION_EXPANSION,
+                    V9_AUTOMATION_SCHEDULES,
+                    V10_DIAGNOSTICS_AND_LIFECYCLE,
+                    V11_CALM_AGENT_WORKSPACES_AND_TRUST,
+                    V12_AGENT_MEMORIES,
+                    V13_PROFILE_ENGINE,
+                ] {
+                    conn.execute_batch(sql).unwrap();
+                }
+                conn.execute_batch("PRAGMA user_version = 13").unwrap();
+                conn.execute(
+                    "INSERT INTO profiles (id, name, color, max_width, max_height, created_at, updated_at)
+                     VALUES (?1, 'Giftcard', '#adb1eb', 1512, 982, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    params![id.to_string()],
+                )
+                .unwrap();
+            }
+            let conn = open(&db, &secrets).unwrap();
+            assert_eq!(schema_version(&conn).unwrap(), 16);
+            let mut p = get_profile(&conn, &id).unwrap();
+            assert_eq!(p.name, "Giftcard");
+            assert!(p.tags.is_empty());
+            assert_eq!(p.folder, None);
+            p.tags = vec!["VIP".into()];
+            p.folder = Some("Shopping".into());
+            upsert_profile(&conn, &p).unwrap();
+            let back = get_profile(&conn, &id).unwrap();
+            assert_eq!(back.tags, ["VIP"]);
+            assert_eq!(back.folder.as_deref(), Some("Shopping"));
+        }
+
+        // 2. Diverged `release-1.0-prep` v11 database (already has `tags`, `folder`, `agent_recipes`,
+        //    `automation_steps.label`, but lacks `lifecycle_state`, `engine`, `autofill_presets`)
+        {
+            let dir = TempDir::new("v11-prep-upgrade");
+            let db = dir.join("hollow.db");
+            let id = ProfileId::new();
+            {
+                let conn = Connection::open(&db).unwrap();
+                for sql in [
+                    SCHEMA,
+                    V2_ADD,
+                    V2_DROP,
+                    V3_SETTINGS,
+                    V4_COOKIE_STAGING,
+                    V5_STORE_META,
+                    V6_DROP_PERSONAS,
+                    V7_PROXY_REQUIRED,
+                    V8_AUTOMATION_EXPANSION,
+                    V9_AUTOMATION_SCHEDULES,
+                ] {
+                    conn.execute_batch(sql).unwrap();
+                }
+                conn.execute_batch(
+                    "ALTER TABLE profiles ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';
+                     ALTER TABLE profiles ADD COLUMN folder TEXT;
+                     ALTER TABLE automation_steps ADD COLUMN label TEXT;
+                     ALTER TABLE automation_steps ADD COLUMN screenshot TEXT;
+                     ALTER TABLE automation_steps ADD COLUMN elapsed_ms INTEGER;
+                     PRAGMA user_version = 11;",
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO profiles (id, name, color, max_width, max_height, tags, folder, created_at, updated_at)
+                     VALUES (?1, 'PrepUser', '#adb1eb', 1512, 982, '[\"Work\"]', 'Clients', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    params![id.to_string()],
+                )
+                .unwrap();
+            }
+            let conn = open(&db, &secrets).unwrap();
+            assert_eq!(schema_version(&conn).unwrap(), 16);
+            let p = get_profile(&conn, &id).unwrap();
+            assert_eq!(p.tags, ["Work"]);
+            assert_eq!(p.folder.as_deref(), Some("Clients"));
+            assert_eq!(p.engine, hollow_core::ProfileEngine::Vendored);
+        }
     }
 }
