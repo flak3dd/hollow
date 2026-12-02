@@ -1,0 +1,539 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		D5807730C6CD1B84B32DD1DE /* HollowAgentActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1BEA40656D8A77B7FAF01D6 /* HollowAgentActivityAttributes.swift */; };
+		AB162AE0D64DA6511C69A4F0 /* HollowAppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9FCCFF72491647516893788 /* HollowAppStore.swift */; };
+		42DBAF184FCE38043BA9BB04 /* HollowiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CED0D262303C8C561621ADA /* HollowiOSApp.swift */; };
+		D3DD0D97D5004702793EB195 /* RootShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F8AC78BAA4295D993671B1D /* RootShellView.swift */; };
+		C7371AC2B8C51070926354F1 /* FleetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1889EE06C323E7B4F628B81 /* FleetView.swift */; };
+		19C95C7A35FB84D29A805B11 /* AgentCockpitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C03BC601797EAC652779C76 /* AgentCockpitView.swift */; };
+		C0BFBE21F57ADD992014EEC4 /* IsolatedBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6DC6B8F9503E32E3FFBD813 /* IsolatedBrowserView.swift */; };
+		D8ECBACF42AA3BBF34D95157 /* VaultSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A88A1F1410044E1F236A6781 /* VaultSettingsView.swift */; };
+		AE55477C84B38EB243FB1D23 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5D439B5CCB384AB668351DD /* QRScannerView.swift */; };
+		EEA45972F6890D5F9F428BCB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 808BE6E2597B1EBD134F7CE9 /* Assets.xcassets */; };
+		779DEAE076292FD610EDC996 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A3B48A0B2B1D448EE37BDA9C /* PrivacyInfo.xcprivacy */; };
+		E96562DABBF9BEE9CDE3F0F5 /* HollowAgentActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1BEA40656D8A77B7FAF01D6 /* HollowAgentActivityAttributes.swift */; };
+		CE35E6D1E2EBD62518A6CDFD /* HollowLiveActivityBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4BF09AFAD87A3F35E7300FA /* HollowLiveActivityBundle.swift */; };
+		C774DA928C65EEAA97AFF92E /* HollowiOSTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B66234A3175B1885381A756A /* HollowiOSTests.swift */; };
+		1BCB8C400E4A855D2CF03CC0 /* HollowKit in Frameworks */ = {isa = PBXBuildFile; productRef = 16176FD0AAFBA539529582B5 /* HollowKit */; };
+		88D6A3E7FB36D2FDD02C639D /* HollowKit in Frameworks */ = {isa = PBXBuildFile; productRef = 73364EBA5E9E634AC90D67B1 /* HollowKit */; };
+		7C4EC72117E42D3AADEA5D94 /* HollowKit in Frameworks */ = {isa = PBXBuildFile; productRef = B234A60BA2F1478D74C378A3 /* HollowKit */; };
+		6F3CD489584BD2362598D91F /* HollowLiveActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 53896BC9608E377582C34A6F /* HollowLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		0DD22CB6C2E8E29B0AF6C12D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B64FF79DF4A0970B3802DEC6 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C95696A40FEA910E43CF89C4;
+			remoteInfo = HollowLiveActivity;
+		};
+		D36D33020B6BB89396BD1B34 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B64FF79DF4A0970B3802DEC6 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 796C7F11BB94384EE0E9226F;
+			remoteInfo = HollowiOS;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		FCABB7EA00D8E3D668EADF9E /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				6F3CD489584BD2362598D91F /* HollowLiveActivity.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		A4BF09AFAD87A3F35E7300FA /* HollowLiveActivityBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HollowLiveActivityBundle.swift"; path = "HollowLiveActivity/HollowLiveActivityBundle.swift"; sourceTree = "<group>"; };
+		E2F9150D9D75D2E1E77B1FEA /* WidgetInfo.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "WidgetInfo.plist"; path = "HollowLiveActivity/Info.plist"; sourceTree = "<group>"; };
+		D9FCCFF72491647516893788 /* HollowAppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HollowAppStore.swift"; path = "HollowiOS/App/HollowAppStore.swift"; sourceTree = "<group>"; };
+		4CED0D262303C8C561621ADA /* HollowiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HollowiOSApp.swift"; path = "HollowiOS/App/HollowiOSApp.swift"; sourceTree = "<group>"; };
+		9F8AC78BAA4295D993671B1D /* RootShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RootShellView.swift"; path = "HollowiOS/App/RootShellView.swift"; sourceTree = "<group>"; };
+		808BE6E2597B1EBD134F7CE9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = "Assets.xcassets"; path = "HollowiOS/Assets.xcassets"; sourceTree = "<group>"; };
+		D6DC6B8F9503E32E3FFBD813 /* IsolatedBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IsolatedBrowserView.swift"; path = "HollowiOS/Browser/IsolatedBrowserView.swift"; sourceTree = "<group>"; };
+		3C03BC601797EAC652779C76 /* AgentCockpitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentCockpitView.swift"; path = "HollowiOS/Cockpit/AgentCockpitView.swift"; sourceTree = "<group>"; };
+		A1889EE06C323E7B4F628B81 /* FleetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FleetView.swift"; path = "HollowiOS/Fleet/FleetView.swift"; sourceTree = "<group>"; };
+		9FE4284325264D5DEFC2AA2B /* AppInfo.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "AppInfo.plist"; path = "HollowiOS/Info.plist"; sourceTree = "<group>"; };
+		A3B48A0B2B1D448EE37BDA9C /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = "PrivacyInfo.xcprivacy"; path = "HollowiOS/PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
+		F5D439B5CCB384AB668351DD /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "QRScannerView.swift"; path = "HollowiOS/Vault/QRScannerView.swift"; sourceTree = "<group>"; };
+		A88A1F1410044E1F236A6781 /* VaultSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "VaultSettingsView.swift"; path = "HollowiOS/Vault/VaultSettingsView.swift"; sourceTree = "<group>"; };
+		B66234A3175B1885381A756A /* HollowiOSTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HollowiOSTests.swift"; path = "HollowiOSTests/HollowiOSTests.swift"; sourceTree = "<group>"; };
+		A1BEA40656D8A77B7FAF01D6 /* HollowAgentActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HollowAgentActivityAttributes.swift"; path = "Shared/HollowAgentActivityAttributes.swift"; sourceTree = "<group>"; };
+		63FC201700F0DE16075FE85E /* HollowiOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HollowiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		53896BC9608E377582C34A6F /* HollowLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = HollowLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C12A714B0B8B3B8761748BF7 /* HollowiOSTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HollowiOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		F001BC2AF9EB5498B3360756 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1BCB8C400E4A855D2CF03CC0 /* HollowKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C86C06E737A2123D76E2FABB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				88D6A3E7FB36D2FDD02C639D /* HollowKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D6B208DB47DA230159E08E40 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7C4EC72117E42D3AADEA5D94 /* HollowKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		ADCF10F76EBF2A74473E9DC4 = {
+			isa = PBXGroup;
+			children = (
+				9642F1047C1002A1EE72F0DB /* Sources */,
+				00C45FD35CB0F9C5F764F070 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		9642F1047C1002A1EE72F0DB /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				A4BF09AFAD87A3F35E7300FA /* HollowLiveActivityBundle.swift */,
+				E2F9150D9D75D2E1E77B1FEA /* WidgetInfo.plist */,
+				D9FCCFF72491647516893788 /* HollowAppStore.swift */,
+				4CED0D262303C8C561621ADA /* HollowiOSApp.swift */,
+				9F8AC78BAA4295D993671B1D /* RootShellView.swift */,
+				808BE6E2597B1EBD134F7CE9 /* Assets.xcassets */,
+				D6DC6B8F9503E32E3FFBD813 /* IsolatedBrowserView.swift */,
+				3C03BC601797EAC652779C76 /* AgentCockpitView.swift */,
+				A1889EE06C323E7B4F628B81 /* FleetView.swift */,
+				9FE4284325264D5DEFC2AA2B /* AppInfo.plist */,
+				A3B48A0B2B1D448EE37BDA9C /* PrivacyInfo.xcprivacy */,
+				F5D439B5CCB384AB668351DD /* QRScannerView.swift */,
+				A88A1F1410044E1F236A6781 /* VaultSettingsView.swift */,
+				B66234A3175B1885381A756A /* HollowiOSTests.swift */,
+				A1BEA40656D8A77B7FAF01D6 /* HollowAgentActivityAttributes.swift */,
+			);
+			name = Sources;
+			sourceTree = "<group>";
+		};
+		00C45FD35CB0F9C5F764F070 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				63FC201700F0DE16075FE85E /* HollowiOS.app */,
+				53896BC9608E377582C34A6F /* HollowLiveActivity.appex */,
+				C12A714B0B8B3B8761748BF7 /* HollowiOSTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		796C7F11BB94384EE0E9226F /* HollowiOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 23746EFE221170E24101FE05 /* Build configuration list for PBXNativeTarget "HollowiOS" */;
+			buildPhases = (
+				8682261519D15BD64A9E5D31 /* Sources */,
+				F001BC2AF9EB5498B3360756 /* Frameworks */,
+				E28FAD8F60ECDED9B4AD087A /* Resources */,
+				FCABB7EA00D8E3D668EADF9E /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A2C9D56BDB8FCA27D6C3FB12 /* PBXTargetDependency */,
+			);
+			name = HollowiOS;
+			packageProductDependencies = (
+				16176FD0AAFBA539529582B5 /* HollowKit */,
+			);
+			productName = HollowiOS;
+			productReference = 63FC201700F0DE16075FE85E /* HollowiOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+		C95696A40FEA910E43CF89C4 /* HollowLiveActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3830FEBA1CBED008B7D01379 /* Build configuration list for PBXNativeTarget "HollowLiveActivity" */;
+			buildPhases = (
+				85B53C7A615CCE39E04693F3 /* Sources */,
+				C86C06E737A2123D76E2FABB /* Frameworks */,
+				A0AD9CEC41780F670929E69C /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = HollowLiveActivity;
+			packageProductDependencies = (
+				73364EBA5E9E634AC90D67B1 /* HollowKit */,
+			);
+			productName = HollowLiveActivity;
+			productReference = 53896BC9608E377582C34A6F /* HollowLiveActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		D163BC7254FEBEACBAF23B6F /* HollowiOSTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 48751F087EE6031B0313610C /* Build configuration list for PBXNativeTarget "HollowiOSTests" */;
+			buildPhases = (
+				29BEEA3D856852A8CC3247ED /* Sources */,
+				D6B208DB47DA230159E08E40 /* Frameworks */,
+				96B4702EF39C73C4DCF44E6C /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				0EFA2CA4A4707C3AF6D6BC16 /* PBXTargetDependency */,
+			);
+			name = HollowiOSTests;
+			packageProductDependencies = (
+				B234A60BA2F1478D74C378A3 /* HollowKit */,
+			);
+			productName = HollowiOSTests;
+			productReference = C12A714B0B8B3B8761748BF7 /* HollowiOSTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B64FF79DF4A0970B3802DEC6 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2630;
+				LastUpgradeCheck = 2630;
+			};
+			buildConfigurationList = 3D29D9F3A882C4202964FB56 /* Build configuration list for PBXProject "HollowiOS" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = ADCF10F76EBF2A74473E9DC4;
+			packageReferences = (
+				FF902212ACBBED6196760266 /* XCLocalSwiftPackageReference "../../packages/HollowKit" */,
+			);
+			productRefGroup = 00C45FD35CB0F9C5F764F070 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				796C7F11BB94384EE0E9226F /* HollowiOS */,
+				C95696A40FEA910E43CF89C4 /* HollowLiveActivity */,
+				D163BC7254FEBEACBAF23B6F /* HollowiOSTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		E28FAD8F60ECDED9B4AD087A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EEA45972F6890D5F9F428BCB /* Assets.xcassets in Resources */,
+				779DEAE076292FD610EDC996 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A0AD9CEC41780F670929E69C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		96B4702EF39C73C4DCF44E6C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		8682261519D15BD64A9E5D31 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D5807730C6CD1B84B32DD1DE /* HollowAgentActivityAttributes.swift in Sources */,
+				AB162AE0D64DA6511C69A4F0 /* HollowAppStore.swift in Sources */,
+				42DBAF184FCE38043BA9BB04 /* HollowiOSApp.swift in Sources */,
+				D3DD0D97D5004702793EB195 /* RootShellView.swift in Sources */,
+				C7371AC2B8C51070926354F1 /* FleetView.swift in Sources */,
+				19C95C7A35FB84D29A805B11 /* AgentCockpitView.swift in Sources */,
+				C0BFBE21F57ADD992014EEC4 /* IsolatedBrowserView.swift in Sources */,
+				D8ECBACF42AA3BBF34D95157 /* VaultSettingsView.swift in Sources */,
+				AE55477C84B38EB243FB1D23 /* QRScannerView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		85B53C7A615CCE39E04693F3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E96562DABBF9BEE9CDE3F0F5 /* HollowAgentActivityAttributes.swift in Sources */,
+				CE35E6D1E2EBD62518A6CDFD /* HollowLiveActivityBundle.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		29BEEA3D856852A8CC3247ED /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C774DA928C65EEAA97AFF92E /* HollowiOSTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A2C9D56BDB8FCA27D6C3FB12 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C95696A40FEA910E43CF89C4 /* HollowLiveActivity */;
+			targetProxy = 0DD22CB6C2E8E29B0AF6C12D /* PBXContainerItemProxy */;
+		};
+		0EFA2CA4A4707C3AF6D6BC16 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 796C7F11BB94384EE0E9226F /* HollowiOS */;
+			targetProxy = D36D33020B6BB89396BD1B34 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		855D4B0C75ECD556474FD8F5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		4E74312DBBD620AE1CB5D771 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_STYLE = Automatic;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		967DE5DAE8F9C3546488D3FD /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HollowiOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.hollowbrowser.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Debug;
+		};
+		70A5F3AAC43D0790B57ED51A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HollowiOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.hollowbrowser.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Release;
+		};
+		28D84A730E4B4D8D7388922C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HollowLiveActivity/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.hollowbrowser.ios.liveactivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		9751983A8C4272365709CF59 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HollowLiveActivity/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.hollowbrowser.ios.liveactivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		616BE68C55EDB13288068B2F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.hollowbrowser.ios.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HollowiOS.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HollowiOS";
+			};
+			name = Debug;
+		};
+		E78E6D81968C56020FDC7FF2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.hollowbrowser.ios.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HollowiOS.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HollowiOS";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		3D29D9F3A882C4202964FB56 /* Build configuration list for PBXProject "HollowiOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				855D4B0C75ECD556474FD8F5 /* Debug */,
+				4E74312DBBD620AE1CB5D771 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		23746EFE221170E24101FE05 /* Build configuration list for PBXNativeTarget "HollowiOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				967DE5DAE8F9C3546488D3FD /* Debug */,
+				70A5F3AAC43D0790B57ED51A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		3830FEBA1CBED008B7D01379 /* Build configuration list for PBXNativeTarget "HollowLiveActivity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				28D84A730E4B4D8D7388922C /* Debug */,
+				9751983A8C4272365709CF59 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		48751F087EE6031B0313610C /* Build configuration list for PBXNativeTarget "HollowiOSTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				616BE68C55EDB13288068B2F /* Debug */,
+				E78E6D81968C56020FDC7FF2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		FF902212ACBBED6196760266 /* XCLocalSwiftPackageReference "../../packages/HollowKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../../packages/HollowKit";
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		16176FD0AAFBA539529582B5 /* HollowKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FF902212ACBBED6196760266 /* XCLocalSwiftPackageReference "../../packages/HollowKit" */;
+			productName = HollowKit;
+		};
+		73364EBA5E9E634AC90D67B1 /* HollowKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FF902212ACBBED6196760266 /* XCLocalSwiftPackageReference "../../packages/HollowKit" */;
+			productName = HollowKit;
+		};
+		B234A60BA2F1478D74C378A3 /* HollowKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FF902212ACBBED6196760266 /* XCLocalSwiftPackageReference "../../packages/HollowKit" */;
+			productName = HollowKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+
+	};
+	rootObject = B64FF79DF4A0970B3802DEC6 /* Project object */;
+}
