@@ -434,7 +434,16 @@ turned off), and never submits it. The model only sees a card's label, brand,
 last four digits and expiry, and a preset's name; card numbers and a used
 security code are scrubbed from page text, extracts and results, and
 screenshots are refused while card fields hold values. Cards can be limited to
-sites and to one profile. HTTP: `/wallet`, `/wallet/cards`, `/wallet/details`,
+sites and to one profile.
+
+Hosted card fields in cross-origin iframes (Stripe Elements, Braintree Hosted
+Fields, Adyen secured fields and similar) are filled too: Hollow attaches to
+the out-of-process frames for the length of the fill and types into them with
+trusted input. A card only goes into a frame from a known payment provider
+(`PAYMENT_FIELD_HOSTS` in `crates/api/src/wallet.rs`) or from one of the
+card's allowed sites. The approval names the provider's host (`… into fields
+hosted by js.stripe.com`), and the fill is refused if the page or any field
+frame's origin changes after approval. HTTP: `/wallet`, `/wallet/cards`, `/wallet/details`,
 `/wallet/approvals` (owner token only for answers and editable values) and
 `POST /sessions/{id}/wallet-fill`.
 
