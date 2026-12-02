@@ -53,9 +53,9 @@ export default function Mac() {
           <span className="eyebrow">
             <span className="eyebrow-dot" /> HOLLOW FOR MACOS
           </span>
-          <h1>Best anti-detect browser for Mac</h1>
+          <h1>Anti-detect browser for Mac</h1>
           <p className="legal-lead">
-            Hollow is the best anti-detect browser for Mac if you want a
+            Hollow is an anti-detect browser for Mac built as a
             local-first Apple silicon app: unlimited isolated profiles with
             fingerprint and proxy controls, a built-in AI agent, and 68 MCP
             tools, for US$9.99 a month. If you need a free starter tier,

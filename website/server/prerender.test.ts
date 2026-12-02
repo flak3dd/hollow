@@ -104,7 +104,7 @@ describe("prerendered route HTML", () => {
     );
 
     const mac = renderRouteMarkup("/antidetect-browser-for-mac");
-    expect(mac).toContain("Best anti-detect browser for Mac");
+    expect(mac).toContain("Anti-detect browser for Mac");
     expect(mac).toContain("does not guarantee anonymity");
     expect(mac).toContain("does not certify stealth");
     expect(mac.match(/<h1[\s>]/g)?.length).toBe(1);
@@ -168,7 +168,7 @@ describe("prerendered route HTML", () => {
       "/antidetect-browser-for-mac",
       mac
     );
-    expect(macDoc).toContain("Best anti-detect browser for Mac");
+    expect(macDoc).toContain("Anti-detect browser for Mac");
     expect(macDoc).not.toContain("Your browser.");
   });
 
