@@ -17,6 +17,7 @@ rusqlite = { workspace = true, features = ["bundled"] }
 tracing.workspace = true
 chacha20poly1305.workspace = true
 zeroize.workspace = true
+schemars.workspace = true
 
 # Keychain access shells out to `/usr/bin/security` on macOS. It is only pulled
 # in on that platform, and only as a default: a build that has no usable

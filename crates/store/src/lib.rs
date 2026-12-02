@@ -16,6 +16,7 @@ mod crypto;
 mod identity;
 mod keys;
 mod proxy;
+mod wallet;
 
 pub use automation::{
     decode_totp_secret, generate_totp_at, normalize_strict_origin, now_rfc3339, sha256_bytes,
@@ -32,6 +33,11 @@ pub use keys::{
     KeySource, MemoryKeySource, ResolvedKey, NO_KEYCHAIN,
 };
 pub use proxy::{ProxyStore, ProxySummary, StoredProxy};
+pub use wallet::{
+    brand_display, card_brand, card_digits, domain_matches, last4, luhn_valid,
+    normalize_wallet_domain, ApprovalStatus, CardSecret, CardView, CustomField, DetailsSecret,
+    DetailsView, FillApproval, PostalAddress, WalletItemMeta, WalletStore,
+};
 
 #[cfg(all(target_os = "macos", feature = "keychain"))]
 pub use keys::KeychainKeySource;
@@ -382,6 +388,22 @@ pub fn rebind_master_key(
             }
         }
 
+        // Wallet rows that cannot open under the new key are dropped the same way.
+        let has_wallet: bool = conn
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'wallet_items'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if has_wallet {
+            let dead = WalletStore::new(&conn, new_secrets).unreadable_ids()?;
+            for wid in dead {
+                conn.execute("DELETE FROM wallet_items WHERE id = ?1", [&wid])?;
+                cleared_total += 1;
+            }
+        }
+
         write_key_proof(&conn, new_secrets)?;
         Ok(cleared_total)
     })();
@@ -682,7 +704,51 @@ const MIGRATIONS: &[Migration] = &[
     Migration::sql_only(7, "proxy_required", V7_PROXY_REQUIRED),
     Migration::sql_only(8, "automation_expansion", V8_AUTOMATION_EXPANSION),
     Migration::sql_only(9, "automation_schedules", V9_AUTOMATION_SCHEDULES),
+    Migration::sql_only(10, "wallet", V10_WALLET),
 ];
+
+/// v10 adds the wallet: saved payment cards and personal-detail presets for
+/// agent form filling, plus the single-use fill approvals a person answers.
+///
+/// Every typed-in value is inside `sealed_payload` (see `wallet.rs`); the
+/// clear columns are routing only. `kind` is constrained so a row can never
+/// be read as the other kind, and a card's billing preset link is cleared,
+/// not cascaded, when the preset is deleted.
+const V10_WALLET: &str = r#"
+CREATE TABLE IF NOT EXISTS wallet_items (
+    id                 TEXT PRIMARY KEY NOT NULL,
+    kind               TEXT NOT NULL CHECK (kind IN ('card', 'details')),
+    label              TEXT NOT NULL,
+    profile_id         TEXT,
+    allowed_domains    TEXT NOT NULL DEFAULT '[]',
+    require_approval   INTEGER NOT NULL DEFAULT 1,
+    billing_details_id TEXT,
+    sealed_payload     TEXT NOT NULL,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE,
+    FOREIGN KEY (billing_details_id) REFERENCES wallet_items(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_wallet_items_kind ON wallet_items(kind);
+
+CREATE TABLE IF NOT EXISTS wallet_fill_approvals (
+    id           TEXT PRIMARY KEY NOT NULL,
+    kind         TEXT NOT NULL,
+    item_id      TEXT NOT NULL,
+    summary      TEXT NOT NULL,
+    domain       TEXT NOT NULL,
+    profile_id   TEXT,
+    requested_by TEXT NOT NULL,
+    task_id      TEXT,
+    status       TEXT NOT NULL DEFAULT 'pending',
+    created_at   TEXT NOT NULL,
+    expires_at   TEXT NOT NULL,
+    resolved_at  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_wallet_fill_approvals_status ON wallet_fill_approvals(status);
+"#;
 
 /// Recurring schedule rows. The full [`crate::automation::ScheduleSpec`] is
 /// kept as JSON in one column rather than flattened: a schedule is read and
