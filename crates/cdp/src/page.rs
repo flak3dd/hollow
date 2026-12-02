@@ -66,6 +66,11 @@ pub struct Ref {
     pub tag: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    /// `password` or `card` when the field holds a credential or payment-card
+    /// value. Such a field's value is never read into a snapshot: `value` is
+    /// [`HIDDEN_VALUE`] when it is non-empty and absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitive: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -315,6 +320,25 @@ const SNAPSHOT_SCRIPT: &str = r#"
         && r.left < (window.innerWidth || 0);
   };
 
+  // A field whose value is a credential or payment-card data. Its value is
+  // never read into a snapshot - not as `value`, and not as a fallback
+  // accessible name - so a password or a card number typed (or autofilled)
+  // into it cannot ride the next observation back to a model. Keep in step
+  // with `SENSITIVE_KIND_JS` in autofill.rs, which is the same rule.
+  const sensitiveKind = (n) => {
+    if (!n) return null;
+    const tag = (n.tagName || '').toLowerCase();
+    if (tag !== 'input' && tag !== 'select' && tag !== 'textarea') return null;
+    const attr = (k) => ((n.getAttribute && n.getAttribute(k)) || '').toLowerCase();
+    if (tag === 'input' && attr('type') === 'password') return 'password';
+    const ac = attr('autocomplete').split(/\s+/);
+    if (ac.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code')) return 'password';
+    if (ac.some((t) => t === 'cc-number' || t === 'cc-csc' || t === 'cc-exp' || t === 'cc-exp-month' || t === 'cc-exp-year')) return 'card';
+    const hint = (attr('name') + ' ' + attr('id') + ' ' + attr('data-elements-stable-field-name') + ' ' + attr('aria-label') + ' ' + attr('placeholder')).replace(/[\s_\-.]+/g, '');
+    if (/cardnumber|ccnumber|ccnum|creditcardnumber|cardno|cvc|cvv|cvn|csc|securitycode|cardcode|cardverification/.test(hint)) return 'card';
+    return null;
+  };
+
   // The accessible name, simplified to the sources that carry almost all of
   // it. A full ARIA name computation is a large piece of code to get subtly
   // wrong; this covers label, aria-label, aria-labelledby, alt, title,
@@ -351,6 +375,7 @@ const SNAPSHOT_SCRIPT: &str = r#"
     }
     const title = n.getAttribute && n.getAttribute('title');
     if (title && title.trim()) return title.trim();
+    if (sensitiveKind(n)) return (n.getAttribute && n.getAttribute('name')) || '';
     return (n.innerText || n.value || n.textContent || '').trim();
   };
 
@@ -445,7 +470,9 @@ const SNAPSHOT_SCRIPT: &str = r#"
         role,
         name,
         tag: (n.tagName || '').toLowerCase(),
-        value: (typeof n.value === 'string' && n.value) ? cut(n.value, NAME_LIMIT) : null,
+        value: (typeof n.value === 'string' && n.value)
+          ? (sensitiveKind(n) ? '[hidden]' : cut(n.value, NAME_LIMIT)) : null,
+        sensitive: sensitiveKind(n),
         checked: (typeof n.checked === 'boolean') ? n.checked : null,
         disabled: n.disabled === true ? true : null,
         expanded: n.getAttribute && n.getAttribute('aria-expanded') !== null
@@ -488,6 +515,9 @@ const SNAPSHOT_SCRIPT: &str = r#"
   });
 })()
 "#;
+
+/// What a sensitive field's non-empty value reads as in a snapshot.
+pub const HIDDEN_VALUE: &str = "[hidden]";
 
 /// Fills the script's placeholders with JSON literals.
 ///
@@ -656,6 +686,7 @@ impl CdpClient {
                     name: e["name"].as_str().unwrap_or_default().to_string(),
                     tag: e["tag"].as_str().unwrap_or_default().to_string(),
                     value: e["value"].as_str().map(str::to_string),
+                    sensitive: e["sensitive"].as_str().map(str::to_string),
                     checked: e["checked"].as_bool(),
                     disabled: e["disabled"].as_bool(),
                     expanded: e["expanded"].as_bool(),
@@ -1641,6 +1672,7 @@ mod tests {
             name: "Sign in".into(),
             tag: "button".into(),
             value: None,
+            sensitive: None,
             checked: None,
             disabled: Some(false),
             expanded: None,

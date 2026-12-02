@@ -20,6 +20,7 @@
 //! connection: leaving a half-dead socket in place would let later commands
 //! hang forever behind it.
 
+pub mod autofill;
 mod client;
 mod cookies;
 mod dialog;
@@ -35,6 +36,7 @@ mod types;
 mod verbs;
 mod wait;
 
+pub use autofill::{AutofillReport, AutofillScan, FillWrite, ScannedField, ScannedFrame};
 pub use client::{list_targets, CdpClient, CdpEvent, EventHandler};
 pub use cookies::{clear_cookies, delete_cookie, enable_network, get_all_cookies, set_cookie};
 pub use dialog::{Dialog, DialogPolicy, DialogRecord, DialogWatcher};
@@ -48,7 +50,7 @@ pub use locate::{Locator, LocatorError, Resolution, Strategy};
 pub use network::{NetworkCapturedEntry, NetworkTap, NetworkWatchSpec};
 pub use page::{
     InputRealism, ObserveOptions, PageSnapshot, Ref, RefError, RefInputMeta, RefTable,
-    DEFAULT_ELEMENT_LIMIT, DEFAULT_TEXT_LIMIT,
+    DEFAULT_ELEMENT_LIMIT, DEFAULT_TEXT_LIMIT, HIDDEN_VALUE,
 };
 pub use tabs::{attach_tab, Tab};
 pub use target::{attach_first_page, browser_endpoint, BrowserInfo, PageTarget};
