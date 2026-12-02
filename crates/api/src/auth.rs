@@ -65,8 +65,14 @@ pub enum AuthError {
 #[derive(Clone)]
 pub struct Auth {
     token: String,
-    /// The `Host` values this server answers to, e.g. `127.0.0.1:8787`.
+    /// The loopback `Host` values this server answers to, e.g. `127.0.0.1:8787`.
     allowed_hosts: Vec<String>,
+    /// Explicit opt-in companion `Host` values (e.g. Cloudflare HTTPS Tunnel,
+    /// Tailscale Serve/Funnel, or LAN TLS hostname) that may ONLY authenticate
+    /// using least-privilege `hlw_tok_` scoped tokens — never the root
+    /// `api.token` and never `/panel`. Stored behind a mutex so the runtime
+    /// HTTPS tunnel coordinator can admit and revoke tunnel hosts dynamically.
+    companion_hosts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// Single-use, short-lived bootstrap nonces minted by authenticated
     /// native clients (`POST /panel/bootstrap`) to unlock the web panel without
     /// embedding `api.token` in any HTTP response or URL history.
@@ -89,9 +95,64 @@ impl Auth {
             // reached by. A rebinding attack can set any Host it likes, so this
             // list is deliberately not a pattern.
             allowed_hosts: vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")],
+            companion_hosts: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             bootstrap_nonces: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             panel_sessions: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         }
+    }
+
+    /// Registers explicit opt-in companion `Host` headers (for example a
+    /// Cloudflare HTTPS tunnel, Tailscale MagicDNS hostname, or reverse-proxied
+    /// LAN TLS host) that may present scoped `hlw_tok_` bearer tokens.
+    /// Wildcards (`*`) and malformed entries are ignored.
+    pub fn with_companion_hosts(self, hosts: impl IntoIterator<Item = String>) -> Self {
+        for raw in hosts {
+            let _ = self.add_companion_host(&raw);
+        }
+        self
+    }
+
+    /// Dynamically registers a companion/tunnel `Host` header for scoped
+    /// `hlw_tok_` bearer tokens. Rejects wildcards, paths, whitespace, control
+    /// characters, and loopback hostnames (which are already handled by
+    /// `allowed_hosts`).
+    pub fn add_companion_host(&self, raw: &str) -> Result<String, AuthError> {
+        let normalized = sanitize_companion_host(raw)?;
+        let host_only = strip_port_for_loopback_check(&normalized);
+        if matches!(host_only, "localhost" | "127.0.0.1" | "0.0.0.0" | "::1") {
+            return Err(AuthError::BadHost(normalized));
+        }
+        let mut guard = self
+            .companion_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !guard.iter().any(|h| h.eq_ignore_ascii_case(&normalized)) {
+            guard.push(normalized.clone());
+        }
+        Ok(normalized)
+    }
+
+    /// Immediately revokes a dynamically registered companion/tunnel `Host`
+    /// header so subsequent requests over that host return `403`.
+    pub fn remove_companion_host(&self, raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut guard = self
+            .companion_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let before = guard.len();
+        guard.retain(|h| !companion_host_matches(h, trimmed));
+        guard.len() < before
+    }
+
+    pub fn companion_hosts(&self) -> Vec<String> {
+        self.companion_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Mints a single-use, 30-second nonce for unlocking the web panel.
@@ -211,15 +272,16 @@ impl Auth {
         self.authorize_host(host)
     }
 
-    /// Validates `Host` and extracts a `hlw_tok_...` scoped automation bearer
-    /// token when present so `http::admit` can enforce SQLite token scopes and
-    /// per-minute rate limits.
+    /// Validates `Host` (allowing loopback OR explicitly configured companion
+    /// hosts) and extracts a `hlw_tok_...` scoped automation bearer token when
+    /// present so `http::admit` can enforce SQLite token scopes and per-minute
+    /// rate limits.
     pub fn presented_scoped_bearer<'h>(
         &self,
         headers: &'h axum::http::HeaderMap,
     ) -> Result<Option<&'h str>, AuthError> {
         let (host, authorization) = sole_headers(headers)?;
-        self.authorize_host(host)?;
+        self.authorize_scoped_host(host)?;
         let Some(raw) = authorization else {
             return Ok(None);
         };
@@ -248,7 +310,7 @@ impl Auth {
         self.authorize_token(authorization)
     }
 
-    /// The `Host` check on its own. See [`Auth::authorize_host_headers`].
+    /// The loopback `Host` check on its own. See [`Auth::authorize_host_headers`].
     pub fn authorize_host(&self, host: Option<&str>) -> Result<(), AuthError> {
         let host = host.ok_or_else(|| AuthError::BadHost("<absent>".into()))?;
         if !self
@@ -256,6 +318,29 @@ impl Auth {
             .iter()
             .any(|h| h.eq_ignore_ascii_case(host))
         {
+            return Err(AuthError::BadHost(host.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Checks `Host` against either loopback or explicitly allowlisted
+    /// companion/tunnel hosts (for scoped `hlw_tok_` bearers only).
+    pub fn authorize_scoped_host(&self, host: Option<&str>) -> Result<(), AuthError> {
+        let host = host.ok_or_else(|| AuthError::BadHost("<absent>".into()))?;
+        if self
+            .allowed_hosts
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(host))
+        {
+            return Ok(());
+        }
+        let ok = self
+            .companion_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|h| companion_host_matches(h, host));
+        if !ok {
             return Err(AuthError::BadHost(host.to_string()));
         }
         Ok(())
@@ -287,6 +372,48 @@ impl Auth {
         } else {
             Err(AuthError::Invalid)
         }
+    }
+}
+
+/// Normalizes and validates a companion/tunnel `Host` header value.
+/// Rejects wildcards, slashes, whitespace, control characters, and empty values.
+fn sanitize_companion_host(raw: &str) -> Result<String, AuthError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('*')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('@')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(AuthError::BadHost(trimmed.to_string()));
+    }
+    Ok(trimmed.to_ascii_lowercase())
+}
+
+fn strip_port_for_loopback_check(host: &str) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(host)
+    } else if let Some((h, _)) = host.rsplit_once(':') {
+        h
+    } else {
+        host
+    }
+}
+
+/// Matches a registered companion/tunnel host against an incoming HTTP `Host`
+/// header, allowing standard HTTPS default-port equivalence (`host` <-> `host:443`)
+/// without opening any other port.
+fn companion_host_matches(registered: &str, incoming: &str) -> bool {
+    if registered.eq_ignore_ascii_case(incoming) {
+        return true;
+    }
+    let reg_bare = registered.strip_suffix(":443");
+    let inc_bare = incoming.strip_suffix(":443");
+    match (reg_bare, inc_bare) {
+        (Some(rb), None) => !incoming.contains(':') && rb.eq_ignore_ascii_case(incoming),
+        (None, Some(ib)) => !registered.contains(':') && registered.eq_ignore_ascii_case(ib),
+        _ => false,
     }
 }
 
@@ -553,5 +680,100 @@ mod tests {
             .mode();
         assert_eq!(mode & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn companion_hosts_admit_only_scoped_bearers_and_reject_wildcards() {
+        let a = auth().with_companion_hosts([
+            "mac-studio.tailnet.ts.net:8787".to_string(),
+            "*".to_string(),
+            "*.ts.net".to_string(),
+            "bad host/path".to_string(),
+        ]);
+        assert_eq!(a.companion_hosts(), vec!["mac-studio.tailnet.ts.net:8787"]);
+
+        // Root token and panel host-only checks stay strictly loopback-only.
+        let mut root_hdrs = axum::http::HeaderMap::new();
+        root_hdrs.insert(
+            axum::http::header::HOST,
+            "mac-studio.tailnet.ts.net:8787".parse().unwrap(),
+        );
+        root_hdrs.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {TOKEN}").parse().unwrap(),
+        );
+        assert!(matches!(
+            a.authorize_headers(&root_hdrs),
+            Err(AuthError::BadHost(_))
+        ));
+        assert!(matches!(
+            a.authorize_host_headers(&root_hdrs),
+            Err(AuthError::BadHost(_))
+        ));
+
+        // Scoped hlw_tok_ bearer succeeds on the explicitly allowed companion host.
+        let mut scoped_hdrs = axum::http::HeaderMap::new();
+        scoped_hdrs.insert(
+            axum::http::header::HOST,
+            "mac-studio.tailnet.ts.net:8787".parse().unwrap(),
+        );
+        scoped_hdrs.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer hlw_tok_companion_test".parse().unwrap(),
+        );
+        assert_eq!(
+            a.presented_scoped_bearer(&scoped_hdrs).unwrap(),
+            Some("hlw_tok_companion_test")
+        );
+
+        // Unlisted hosts remain rejected even with a scoped bearer.
+        let mut evil_hdrs = axum::http::HeaderMap::new();
+        evil_hdrs.insert(axum::http::header::HOST, "evil.com:8787".parse().unwrap());
+        evil_hdrs.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer hlw_tok_companion_test".parse().unwrap(),
+        );
+        assert!(matches!(
+            a.presented_scoped_bearer(&evil_hdrs),
+            Err(AuthError::BadHost(_))
+        ));
+    }
+
+    #[test]
+    fn dynamic_tunnel_hosts_add_match_443_and_revoke_immediately() {
+        let a = auth();
+        let added = a
+            .add_companion_host("Hollow-Edge-42.TryCloudflare.com")
+            .unwrap();
+        assert_eq!(added, "hollow-edge-42.trycloudflare.com");
+
+        // Loopback spoofing and wildcards are rejected.
+        assert!(a.add_companion_host("127.0.0.1:8787").is_err());
+        assert!(a.add_companion_host("localhost").is_err());
+        assert!(a.add_companion_host("*.trycloudflare.com").is_err());
+
+        // Scoped host check accepts both bare HTTPS hostname and explicit :443,
+        // while rejecting arbitrary ports like :80 or :8787.
+        assert!(a
+            .authorize_scoped_host(Some("hollow-edge-42.trycloudflare.com"))
+            .is_ok());
+        assert!(a
+            .authorize_scoped_host(Some("hollow-edge-42.trycloudflare.com:443"))
+            .is_ok());
+        assert!(a
+            .authorize_scoped_host(Some("hollow-edge-42.trycloudflare.com:8787"))
+            .is_err());
+
+        // Root loopback check STILL rejects the tunnel host.
+        assert!(a
+            .authorize_host(Some("hollow-edge-42.trycloudflare.com"))
+            .is_err());
+
+        // Revoking immediately blocks subsequent requests.
+        assert!(a.remove_companion_host("hollow-edge-42.trycloudflare.com"));
+        assert!(a
+            .authorize_scoped_host(Some("hollow-edge-42.trycloudflare.com"))
+            .is_err());
+        assert!(a.companion_hosts().is_empty());
     }
 }

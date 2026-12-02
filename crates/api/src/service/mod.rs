@@ -84,6 +84,10 @@ pub struct ProfileSpec {
     /// (which defaults `proxy_required` to `true`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_required: Option<bool>,
+    /// Per-profile browser engine preference (`vendored` default, `hollow` opt-in).
+    /// Omitted leaves the current choice unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<hollow_core::ProfileEngine>,
 }
 
 /// A proxy as the outside world is allowed to see it.
@@ -992,6 +996,9 @@ impl Service {
         }
         if let Some(identity_id) = spec.identity_id {
             profile.identity_id = identity_id;
+        }
+        if let Some(engine) = spec.engine {
+            profile.engine = engine;
         }
         if let Some(settings) = &spec.settings {
             // Validated here, not on launch. A browser that refuses to start

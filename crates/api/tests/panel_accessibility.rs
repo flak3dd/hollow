@@ -46,8 +46,15 @@ fn every_form_control_has_a_label() {
         if attr(c, "type") == Some("hidden") || attr(c, "aria-label").is_some() {
             continue;
         }
-        let labelled =
-            attr(c, "id").is_some_and(|id| PANEL.contains(&format!("<label for=\"{id}\"")));
+        // A label counts however its attributes are ordered - a wrapping
+        // `<label class=... for="id">` labels its control just as well as
+        // the minimal `<label for="id">`.
+        let labelled = attr(c, "id").is_some_and(|id| {
+            let needle = format!("for=\"{id}\"");
+            opening_tags(PANEL, "label")
+                .iter()
+                .any(|l| l.contains(&needle))
+        });
         if !labelled {
             missing.push(c.trim().to_string());
         }
@@ -94,4 +101,50 @@ fn lists_have_loading_empty_and_error_states() {
 fn sign_in_uses_plain_words() {
     assert!(!PANEL.contains("Paste bearer token"));
     assert!(PANEL.contains("Unlock the control panel"));
+}
+
+#[test]
+fn advanced_hardware_and_webgl_controls_are_editable() {
+    for id in [
+        "stage1-webgl-vendor",
+        "stage1-webgl-renderer",
+        "stage1-ua",
+        "stage1-cpu",
+        "stage1-ram",
+        "stage1-screen-w",
+        "stage1-screen-h",
+        "stage1-canvas-noise",
+        "stage1-audio-noise",
+        "stage1-rects-noise",
+        "stage1-media-spoof",
+        "stage1-hide-automation",
+        "stage1-headless",
+    ] {
+        assert!(
+            PANEL.contains(&format!("id=\"{id}\"")),
+            "expected editable advanced hardware/WebGL control #{id} in panel.html"
+        );
+    }
+}
+
+#[test]
+fn task_recipes_popover_and_catalog_are_present() {
+    for needle in [
+        "id=\"btn-toggle-recipes\"",
+        "id=\"tray-recipes\"",
+        "id=\"recipe-search-input\"",
+        "id=\"composer-placeholders\"",
+        "id=\"activity-result-box\"",
+        "id=\"edit-task-btn\"",
+        "id=\"rerun-task-btn\"",
+        "const TASK_RECIPE_FAMILIES =",
+        "const TASK_RECIPES =",
+        "id: \"buy-cart-checkout\"",
+        "id: \"gather-page-links-brief\"",
+    ] {
+        assert!(
+            PANEL.contains(needle),
+            "expected Task Recipes element {needle} in panel.html"
+        );
+    }
 }

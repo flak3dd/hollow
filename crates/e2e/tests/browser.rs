@@ -1308,3 +1308,367 @@ fn cross_os_identity_footprint_passes_live_browser_and_validator_audit() {
         let _ = &mut adjusted_settings;
     });
 }
+
+/// Discovers a pinned Hollow Engine fork from `HOLLOW_ENGINE_DATA_DIR` or
+/// `HOLLOW_DATA_DIR`. Returns `None` when no fork is installed and
+/// `HOLLOW_E2E_REQUIRE_HOLLOW != "1"` so local `just e2e` on stock-engine
+/// machines skips gracefully while fork CI sets `HOLLOW_E2E_REQUIRE_HOLLOW=1`.
+fn discover_hollow_fork_for_e2e() -> Option<Engine> {
+    let require = std::env::var("HOLLOW_E2E_REQUIRE_HOLLOW")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let data_root = std::env::var("HOLLOW_ENGINE_DATA_DIR")
+        .or_else(|_| std::env::var("HOLLOW_DATA_DIR"))
+        .map(PathBuf::from)
+        .ok();
+    match data_root.as_deref().map(Engine::discover_hollow) {
+        Some(Ok(engine)) => Some(engine),
+        other => {
+            if require {
+                panic!(
+                    "HOLLOW_E2E_REQUIRE_HOLLOW=1 but no Hollow engine fork was found: {other:?}"
+                );
+            }
+            eprintln!(
+                "skipping engine=hollow E2E (no pinned Hollow fork under HOLLOW_ENGINE_DATA_DIR/HOLLOW_DATA_DIR; \
+                 set HOLLOW_E2E_REQUIRE_HOLLOW=1 on fork builds)"
+            );
+            None
+        }
+    }
+}
+
+/// Phase 3 E2E: launches a pinned `EngineKind::Hollow` fork with
+/// `--hollow-fingerprint=<path>` and keeps the gateway completely idle (no
+/// `apply_overrides`, no `Page.addScriptToEvaluateOnNewDocument`). Asserts spec
+/// conformance exclusively through `hollow_validator::collect` + `check` and
+/// verifies the unchanged 10-gate coherence audit returns `Ready`.
+#[test]
+#[ignore = "launches a pinned Hollow engine fork; run with --ignored --test-threads=1"]
+fn hollow_engine_conformance_via_validator_with_gateway_idle() {
+    let Some(engine) = discover_hollow_fork_for_e2e() else {
+        return;
+    };
+    assert_eq!(engine.kind, EngineKind::Hollow);
+    assert_eq!(
+        hollow_gateway::OverrideMode::from_engine_kind(engine.kind),
+        hollow_gateway::OverrideMode::Native
+    );
+
+    let sandbox = Sandbox::new().expect("sandbox");
+    let fixture_url = sandbox.write_fixture().expect("write fixture");
+    let secrets = hollow_store::SecretBox::new(&hollow_store::MasterKey::generate());
+    let conn = hollow_store::open_in_memory(&secrets).unwrap();
+    let mgr = ProfileManager::new(&conn, sandbox.path());
+    let profile = mgr.create("hollow-native-e2e".into(), None).unwrap();
+
+    let settings = BrowserSettings {
+        headless: true,
+        hide_automation: true,
+        user_agent: Some(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/146.0.7680.31 Safari/537.36"
+                .into(),
+        ),
+        accept_languages: Some("de-DE,de;q=0.9,en-US;q=0.8".into()),
+        timezone: Some("Europe/Berlin".into()),
+        hardware_concurrency: Some(8),
+        device_memory: Some(8),
+        webgl_vendor: Some("Google Inc. (NVIDIA)".into()),
+        webgl_renderer: Some(
+            "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)".into(),
+        ),
+        canvas_noise: true,
+        audio_noise: true,
+        client_rects_noise: true,
+        media_devices_spoof: true,
+        noise_seed: Some(0x1234_5678_9ABC_DEF0),
+        screen_width: Some(1920),
+        screen_height: Some(1080),
+        ..Default::default()
+    };
+    let mut identity =
+        hollow_core::GeoIdentity::new("Europe/Berlin", "de-DE,de;q=0.9,en-US;q=0.8", 52.52, 13.405);
+    identity.claimed_os = hollow_core::ClaimedOs::Windows;
+    let overrides =
+        hollow_core::resolve_post_launch_overrides(&settings, Some(&identity), Some("DE"));
+    assert!(!hollow_gateway::needs_footprint_script(
+        &overrides,
+        hollow_gateway::OverrideMode::Native
+    ));
+
+    let spec = hollow_core::FingerprintSpec::from_overrides(&overrides);
+    mgr.write_fingerprint_spec(&profile.id, &spec)
+        .expect("write fingerprint.json");
+    let spec_path = mgr.fingerprint_spec_path(&profile.id);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&spec_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "fingerprint.json must stay 0600");
+    }
+
+    let udd = mgr.user_data_dir(&profile.id);
+    let port = free_port();
+    let args = engine.launch_args(
+        &LaunchOptions::new(&udd, port)
+            .initial_url(&fixture_url)
+            .window(1920, 1080)
+            .settings(&settings)
+            .fingerprint_spec(&spec_path),
+    );
+    assert!(args
+        .iter()
+        .any(|a| a == &format!("--hollow-fingerprint={}", spec_path.display())));
+    assert!(
+        !args
+            .iter()
+            .any(|a| a.contains("Windows NT") || a.starts_with("--user-agent")),
+        "UA must never appear on the command line: {args:?}"
+    );
+
+    let mut child = std::process::Command::new(&engine.binary)
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn Hollow engine");
+
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        shared_rt().block_on(async {
+            let page = attach_first_page(port, STARTUP_GRACE)
+                .await
+                .expect("attach Hollow engine");
+            let client = CdpClient::connect(&page.ws_url).await.expect("connect");
+            client.setup().await.expect("setup");
+            client
+                .navigate(&fixture_url, Duration::from_secs(20))
+                .await
+                .expect("navigate");
+
+            // Gateway stays completely idle: NO `apply_overrides` and NO document-start script.
+            let snap = hollow_validator::collect::collect(&client)
+                .await
+                .expect("collect validator snapshot");
+
+            assert_eq!(snap.user_agent.as_deref(), spec.user_agent.as_deref());
+            assert_eq!(snap.platform.as_deref(), Some("Win32"));
+            assert_eq!(snap.ua_platform.as_deref(), Some("Windows"));
+            assert_eq!(snap.ua_mobile, Some(false));
+            assert_eq!(snap.hardware_concurrency, Some(8));
+            assert_eq!(snap.device_memory, Some(8.0));
+            assert_eq!(snap.max_touch_points, Some(0));
+            assert_eq!(snap.webgl_vendor.as_deref(), spec.webgl_vendor.as_deref());
+            assert_eq!(
+                snap.webgl_renderer.as_deref(),
+                spec.webgl_renderer.as_deref()
+            );
+            assert_eq!(snap.screen_width, Some(1920));
+            assert_eq!(snap.screen_height, Some(1080));
+            assert_eq!(snap.timezone.as_deref(), Some("Europe/Berlin"));
+            assert!(snap.function_tostring_symbols.is_empty());
+            assert!(!snap.iframe_tostring_leak);
+
+            let report = hollow_validator::check(
+                &snap,
+                &hollow_validator::Expectation {
+                    host_os: "windows".into(),
+                    headless_expected: true,
+                    software_gpu_expected: false,
+                    engine_major: Some(146),
+                    proxied: false,
+                },
+            );
+            assert!(
+                report.findings.is_empty(),
+                "validator reported findings on Hollow engine with gateway idle: {:?}",
+                report.findings
+            );
+
+            // Judge the fork by the exact unchanged 10-gate coherence court.
+            let coherence = hollow_validator::coherence::evaluate_coherence(
+                &hollow_validator::coherence::CoherenceInput {
+                    has_proxy: true,
+                    proxy_required: true,
+                    observed_egress_ip: Some("185.220.101.42".into()),
+                    live_report: Some(report),
+                    storage: hollow_validator::coherence::StorageForensics {
+                        cookies_db_found: true,
+                        total_cookies: 30,
+                        distinct_hosts: 10,
+                        cookie_age_span_hours: 96.0,
+                        updated_cookie_count: 12,
+                        local_storage_present: true,
+                        indexed_db_present: true,
+                        ..Default::default()
+                    },
+                    crowd_similarity_pct: Some(88.0),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                coherence.band,
+                hollow_validator::coherence::CoherenceBand::Ready,
+                "expected 10-gate Ready band on Hollow engine, got score={} gates={:?}",
+                coherence.score,
+                coherence.gates
+            );
+            client.close().await;
+        });
+    }));
+
+    let _ = child.kill();
+    let _ = child.wait();
+    if let Err(payload) = res {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+/// Phase 3 E2E: proves byte-identical Canvas 2D, Web Audio, and ClientRects
+/// outputs under (a) injected JS on Vendored/System Chrome and (b) native
+/// Hollow engine fork with the same `noise_seed` and gateway idle.
+#[test]
+#[ignore = "launches stock Chrome and Hollow engine fork; run with --ignored --test-threads=1"]
+fn hollow_engine_vs_vendored_injected_canvas_audio_rects_byte_parity() {
+    let Some(hollow_engine) = discover_hollow_fork_for_e2e() else {
+        return;
+    };
+
+    let seed64 = 0x1234_5678_9ABC_DEF0u64;
+    let settings = BrowserSettings {
+        headless: true,
+        hide_automation: true,
+        canvas_noise: true,
+        audio_noise: true,
+        client_rects_noise: true,
+        media_devices_spoof: true,
+        noise_seed: Some(seed64),
+        ..Default::default()
+    };
+    let overrides = settings.post_launch_overrides();
+    let spec = hollow_core::FingerprintSpec::from_overrides(&overrides);
+
+    const PARITY_PROBE_JS: &str = r#"(() => {
+        const fnv1a = (bytes) => {
+            let h = 2166136261 >>> 0;
+            for (let i = 0; i < bytes.length; i++) {
+                h ^= bytes[i];
+                h = Math.imul(h, 16777619) >>> 0;
+            }
+            return h;
+        };
+        const c = document.createElement('canvas');
+        c.width = 64; c.height = 32;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#335dcc';
+        ctx.fillRect(0, 0, 64, 32);
+        ctx.fillStyle = '#33dd9d';
+        ctx.fillRect(10, 6, 44, 20);
+        const img = ctx.getImageData(0, 0, 64, 32);
+        const canvasFnv = fnv1a(img.data);
+        const dataUrl = c.toDataURL('image/png');
+
+        const ac = new OfflineAudioContext(1, 512, 44100);
+        const buf = ac.createBuffer(1, 512, 44100);
+        const ch = buf.getChannelData(0);
+        const audioFnv = fnv1a(new Uint8Array(ch.buffer, ch.byteOffset, ch.byteLength));
+
+        const el = document.createElement('div');
+        el.style.cssText = 'position:fixed;left:12px;top:34px;width:240px;height:48px;';
+        document.body.appendChild(el);
+        const r = el.getBoundingClientRect();
+        el.remove();
+        return { canvasFnv, dataUrl, audioFnv, rx: r.x, ry: r.y, rw: r.width, rh: r.height };
+    })()"#;
+
+    // (a) Stock Chrome + Injected JS mode
+    let stock_harness = harness_with_settings(settings.clone());
+    let stock_out = shared_rt().block_on(async {
+        hollow_gateway::apply_overrides(&stock_harness.client, &overrides)
+            .await
+            .expect("apply injected overrides");
+        stock_harness
+            .client
+            .send("Page.reload", serde_json::json!({}))
+            .await
+            .expect("reload");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        stock_harness
+            .client
+            .evaluate(PARITY_PROBE_JS)
+            .await
+            .expect("eval parity probe on stock")
+            .value
+            .expect("stock probe value")
+    });
+    drop(stock_harness);
+
+    // (b) Hollow Engine fork (Native mode, gateway completely idle)
+    let sandbox = Sandbox::new().expect("sandbox");
+    let fixture_url = sandbox.write_fixture().expect("fixture");
+    let secrets = hollow_store::SecretBox::new(&hollow_store::MasterKey::generate());
+    let conn = hollow_store::open_in_memory(&secrets).unwrap();
+    let mgr = ProfileManager::new(&conn, sandbox.path());
+    let profile = mgr.create("hollow-parity-fork".into(), None).unwrap();
+    mgr.write_fingerprint_spec(&profile.id, &spec).unwrap();
+    let spec_path = mgr.fingerprint_spec_path(&profile.id);
+    let udd = mgr.user_data_dir(&profile.id);
+    let port = free_port();
+    let args = hollow_engine.launch_args(
+        &LaunchOptions::new(&udd, port)
+            .initial_url(&fixture_url)
+            .window(1280, 900)
+            .settings(&settings)
+            .fingerprint_spec(&spec_path),
+    );
+    let mut child = std::process::Command::new(&hollow_engine.binary)
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn Hollow engine");
+
+    let fork_out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        shared_rt().block_on(async {
+            let page = attach_first_page(port, STARTUP_GRACE)
+                .await
+                .expect("attach");
+            let client = CdpClient::connect(&page.ws_url).await.expect("connect");
+            client.setup().await.expect("setup");
+            client
+                .navigate(&fixture_url, Duration::from_secs(20))
+                .await
+                .expect("navigate");
+            let val = client
+                .evaluate(PARITY_PROBE_JS)
+                .await
+                .expect("eval parity probe on fork")
+                .value
+                .expect("fork probe value");
+            client.close().await;
+            val
+        })
+    }));
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let fork_out = fork_out.unwrap_or_else(|p| std::panic::resume_unwind(p));
+
+    assert_eq!(
+        stock_out["canvasFnv"], fork_out["canvasFnv"],
+        "Canvas getImageData mismatch"
+    );
+    assert_eq!(
+        stock_out["dataUrl"], fork_out["dataUrl"],
+        "Canvas toDataURL mismatch"
+    );
+    assert_eq!(
+        stock_out["audioFnv"], fork_out["audioFnv"],
+        "AudioBuffer getChannelData mismatch"
+    );
+    assert!((stock_out["rx"].as_f64().unwrap() - fork_out["rx"].as_f64().unwrap()).abs() < 1e-9);
+    assert!((stock_out["rw"].as_f64().unwrap() - fork_out["rw"].as_f64().unwrap()).abs() < 1e-9);
+}

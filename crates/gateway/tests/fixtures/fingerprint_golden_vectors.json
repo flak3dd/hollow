@@ -1,0 +1,535 @@
+{
+  "schema_version": 1,
+  "description": "Canonical Phase 3 golden vectors proving bit-exact parity across Hollow injected JS, Rust overrides, and Hollow Engine C++20 fork.",
+  "noise_vectors": [
+    {
+      "label": "zero_default_fallback",
+      "noise_seed_u64": "0",
+      "effective_seed_u32": 2654435769,
+      "canvas": {
+        "width": 64,
+        "height": 32,
+        "modified_pixels": 28,
+        "fnv1a": 121125273,
+        "sha256": "0a3e63d009c6decf06eb7791d5b2f6b46417cb1b349b4f033d0d0681fba223ea",
+        "subregion": {
+          "x": 8,
+          "y": 4,
+          "width": 24,
+          "height": 16,
+          "fnv1a": 561844361,
+          "sha256": "27a28628b1bfdc5921c4a4bffcb88928db00194dc791af6ebbcb47d22966599e"
+        }
+      },
+      "audio": {
+        "length": 512,
+        "fnv1a": 3508137045,
+        "sha256": "b7d79242f51ffacd54a5de0395b9f1548a61aff3bad403b73b90d5405d1774f3"
+      },
+      "client_rect": {
+        "input": {
+          "x": 12.5,
+          "y": 34.25,
+          "width": 240,
+          "height": 48
+        },
+        "delta": 0.000056999999999999996,
+        "output": {
+          "x": 12.500057,
+          "y": 34.250057,
+          "width": 240.000057,
+          "height": 48.000057
+        }
+      }
+    },
+    {
+      "label": "rect_delta_128_fallback",
+      "noise_seed_u64": "128",
+      "effective_seed_u32": 128,
+      "canvas": {
+        "width": 64,
+        "height": 32,
+        "modified_pixels": 30,
+        "fnv1a": 2952142737,
+        "sha256": "8e41500f0af0078352bb368a0f1eadb7109efd1c7337d132252052ec4dc6a532",
+        "subregion": {
+          "x": 8,
+          "y": 4,
+          "width": 24,
+          "height": 16,
+          "fnv1a": 57086236,
+          "sha256": "f565601b773a37be41ebef4d0b2cf6e070fb3874a7413bafbb847ca62da044b8"
+        }
+      },
+      "audio": {
+        "length": 512,
+        "fnv1a": 2377050226,
+        "sha256": "e5872a36fe1b55ebf34a160059ada2a01bb6e54059510b61a6750a1525add801"
+      },
+      "client_rect": {
+        "input": {
+          "x": 12.5,
+          "y": 34.25,
+          "width": 240,
+          "height": 48
+        },
+        "delta": 0.000007,
+        "output": {
+          "x": 12.500007,
+          "y": 34.250007,
+          "width": 240.000007,
+          "height": 48.000007
+        }
+      }
+    },
+    {
+      "label": "golden_ratio_default",
+      "noise_seed_u64": "2654435769",
+      "effective_seed_u32": 2654435769,
+      "canvas": {
+        "width": 64,
+        "height": 32,
+        "modified_pixels": 28,
+        "fnv1a": 121125273,
+        "sha256": "0a3e63d009c6decf06eb7791d5b2f6b46417cb1b349b4f033d0d0681fba223ea",
+        "subregion": {
+          "x": 8,
+          "y": 4,
+          "width": 24,
+          "height": 16,
+          "fnv1a": 561844361,
+          "sha256": "27a28628b1bfdc5921c4a4bffcb88928db00194dc791af6ebbcb47d22966599e"
+        }
+      },
+      "audio": {
+        "length": 512,
+        "fnv1a": 3508137045,
+        "sha256": "b7d79242f51ffacd54a5de0395b9f1548a61aff3bad403b73b90d5405d1774f3"
+      },
+      "client_rect": {
+        "input": {
+          "x": 12.5,
+          "y": 34.25,
+          "width": 240,
+          "height": 48
+        },
+        "delta": 0.000056999999999999996,
+        "output": {
+          "x": 12.500057,
+          "y": 34.250057,
+          "width": 240.000057,
+          "height": 48.000057
+        }
+      }
+    },
+    {
+      "label": "hi_lo_xor_zero_fallback",
+      "noise_seed_u64": "1234605615291183940",
+      "effective_seed_u32": 2654435769,
+      "canvas": {
+        "width": 64,
+        "height": 32,
+        "modified_pixels": 28,
+        "fnv1a": 121125273,
+        "sha256": "0a3e63d009c6decf06eb7791d5b2f6b46417cb1b349b4f033d0d0681fba223ea",
+        "subregion": {
+          "x": 8,
+          "y": 4,
+          "width": 24,
+          "height": 16,
+          "fnv1a": 561844361,
+          "sha256": "27a28628b1bfdc5921c4a4bffcb88928db00194dc791af6ebbcb47d22966599e"
+        }
+      },
+      "audio": {
+        "length": 512,
+        "fnv1a": 3508137045,
+        "sha256": "b7d79242f51ffacd54a5de0395b9f1548a61aff3bad403b73b90d5405d1774f3"
+      },
+      "client_rect": {
+        "input": {
+          "x": 12.5,
+          "y": 34.25,
+          "width": 240,
+          "height": 48
+        },
+        "delta": 0.000056999999999999996,
+        "output": {
+          "x": 12.500057,
+          "y": 34.250057,
+          "width": 240.000057,
+          "height": 48.000057
+        }
+      }
+    },
+    {
+      "label": "canonical_64bit_mixed",
+      "noise_seed_u64": "1311768467463790320",
+      "effective_seed_u32": 2290649224,
+      "canvas": {
+        "width": 64,
+        "height": 32,
+        "modified_pixels": 30,
+        "fnv1a": 2952142737,
+        "sha256": "8e41500f0af0078352bb368a0f1eadb7109efd1c7337d132252052ec4dc6a532",
+        "subregion": {
+          "x": 8,
+          "y": 4,
+          "width": 24,
+          "height": 16,
+          "fnv1a": 57086236,
+          "sha256": "f565601b773a37be41ebef4d0b2cf6e070fb3874a7413bafbb847ca62da044b8"
+        }
+      },
+      "audio": {
+        "length": 512,
+        "fnv1a": 3962909171,
+        "sha256": "b81a7eb5f0f256f8825d2dd600dabb7b0eefbf61ab9804025d2518b093234928"
+      },
+      "client_rect": {
+        "input": {
+          "x": 12.5,
+          "y": 34.25,
+          "width": 240,
+          "height": 48
+        },
+        "delta": 0.000008,
+        "output": {
+          "x": 12.500008,
+          "y": 34.250008,
+          "width": 240.000008,
+          "height": 48.000008
+        }
+      }
+    },
+    {
+      "label": "max_u64",
+      "noise_seed_u64": "18446744073709551615",
+      "effective_seed_u32": 2654435769,
+      "canvas": {
+        "width": 64,
+        "height": 32,
+        "modified_pixels": 28,
+        "fnv1a": 121125273,
+        "sha256": "0a3e63d009c6decf06eb7791d5b2f6b46417cb1b349b4f033d0d0681fba223ea",
+        "subregion": {
+          "x": 8,
+          "y": 4,
+          "width": 24,
+          "height": 16,
+          "fnv1a": 561844361,
+          "sha256": "27a28628b1bfdc5921c4a4bffcb88928db00194dc791af6ebbcb47d22966599e"
+        }
+      },
+      "audio": {
+        "length": 512,
+        "fnv1a": 3508137045,
+        "sha256": "b7d79242f51ffacd54a5de0395b9f1548a61aff3bad403b73b90d5405d1774f3"
+      },
+      "client_rect": {
+        "input": {
+          "x": 12.5,
+          "y": 34.25,
+          "width": 240,
+          "height": 48
+        },
+        "delta": 0.000056999999999999996,
+        "output": {
+          "x": 12.500057,
+          "y": 34.250057,
+          "width": 240.000057,
+          "height": 48.000057
+        }
+      }
+    },
+    {
+      "label": "small_seed_42",
+      "noise_seed_u64": "42",
+      "effective_seed_u32": 42,
+      "canvas": {
+        "width": 64,
+        "height": 32,
+        "modified_pixels": 29,
+        "fnv1a": 2188179260,
+        "sha256": "830e6dadb6982818303c2d8b84278914443d002fafc967c4c05abc007f5872fe",
+        "subregion": {
+          "x": 8,
+          "y": 4,
+          "width": 24,
+          "height": 16,
+          "fnv1a": 2319892304,
+          "sha256": "7c7e3592d2efdb956269b2a223d518b5e8d619c848838ca6c240a1449ccd3614"
+        }
+      },
+      "audio": {
+        "length": 512,
+        "fnv1a": 3983083914,
+        "sha256": "66f73ee8d382cf6aa5aa024644c1fc4520dddc9cbdccaf8297a8f446e4c293c3"
+      },
+      "client_rect": {
+        "input": {
+          "x": 12.5,
+          "y": 34.25,
+          "width": 240,
+          "height": 48
+        },
+        "delta": -0.00008599999999999999,
+        "output": {
+          "x": 12.499914,
+          "y": 34.249914,
+          "width": 239.999914,
+          "height": 47.999914
+        }
+      }
+    }
+  ],
+  "ua_vectors": [
+    {
+      "label": "windows11_chrome146",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.7680.31 Safari/537.36",
+      "platform": "Win32",
+      "metadata": {
+        "platform": "Windows",
+        "platformVersion": "10.0.0",
+        "architecture": "x86",
+        "model": "",
+        "mobile": false,
+        "bitness": "64",
+        "wow64": false,
+        "fullVersion": "146.0.7680.31",
+        "brands": [
+          {
+            "brand": "Chromium",
+            "version": "146"
+          },
+          {
+            "brand": "Not-A.Brand",
+            "version": "24"
+          },
+          {
+            "brand": "Google Chrome",
+            "version": "146"
+          }
+        ],
+        "fullVersionList": [
+          {
+            "brand": "Chromium",
+            "version": "146.0.7680.31"
+          },
+          {
+            "brand": "Not-A.Brand",
+            "version": "24.0.0.0"
+          },
+          {
+            "brand": "Google Chrome",
+            "version": "146.0.7680.31"
+          }
+        ]
+      }
+    },
+    {
+      "label": "macos_chrome146_frozen_10_15_7",
+      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+      "platform": "MacIntel",
+      "metadata": {
+        "platform": "macOS",
+        "platformVersion": "15.3.0",
+        "architecture": "arm",
+        "model": "",
+        "mobile": false,
+        "bitness": "64",
+        "wow64": false,
+        "fullVersion": "146.0.0.0",
+        "brands": [
+          {
+            "brand": "Chromium",
+            "version": "146"
+          },
+          {
+            "brand": "Not-A.Brand",
+            "version": "24"
+          },
+          {
+            "brand": "Google Chrome",
+            "version": "146"
+          }
+        ],
+        "fullVersionList": [
+          {
+            "brand": "Chromium",
+            "version": "146.0.0.0"
+          },
+          {
+            "brand": "Not-A.Brand",
+            "version": "24.0.0.0"
+          },
+          {
+            "brand": "Google Chrome",
+            "version": "146.0.0.0"
+          }
+        ]
+      }
+    },
+    {
+      "label": "android15_pixel9_chrome146",
+      "user_agent": "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+      "platform": "Linux armv8l",
+      "metadata": {
+        "platform": "Android",
+        "platformVersion": "15.0.0",
+        "architecture": "arm",
+        "model": "Pixel 9",
+        "mobile": true,
+        "bitness": "64",
+        "wow64": false,
+        "fullVersion": "146.0.0.0",
+        "brands": [
+          {
+            "brand": "Chromium",
+            "version": "146"
+          },
+          {
+            "brand": "Not-A.Brand",
+            "version": "24"
+          },
+          {
+            "brand": "Google Chrome",
+            "version": "146"
+          }
+        ],
+        "fullVersionList": [
+          {
+            "brand": "Chromium",
+            "version": "146.0.0.0"
+          },
+          {
+            "brand": "Not-A.Brand",
+            "version": "24.0.0.0"
+          },
+          {
+            "brand": "Google Chrome",
+            "version": "146.0.0.0"
+          }
+        ]
+      }
+    },
+    {
+      "label": "linux_chrome134",
+      "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.88 Safari/537.36",
+      "platform": "Linux x86_64",
+      "metadata": {
+        "platform": "Linux",
+        "platformVersion": "",
+        "architecture": "x86",
+        "model": "",
+        "mobile": false,
+        "bitness": "64",
+        "wow64": false,
+        "fullVersion": "134.0.6998.88",
+        "brands": [
+          {
+            "brand": "Chromium",
+            "version": "134"
+          },
+          {
+            "brand": "Not:A-Brand",
+            "version": "24"
+          },
+          {
+            "brand": "Google Chrome",
+            "version": "134"
+          }
+        ],
+        "fullVersionList": [
+          {
+            "brand": "Chromium",
+            "version": "134.0.6998.88"
+          },
+          {
+            "brand": "Not:A-Brand",
+            "version": "24.0.0.0"
+          },
+          {
+            "brand": "Google Chrome",
+            "version": "134.0.6998.88"
+          }
+        ]
+      }
+    },
+    {
+      "label": "windows7_edge131",
+      "user_agent": "Mozilla/5.0 (Windows NT 6.1; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.2903.51",
+      "platform": "Win32",
+      "metadata": {
+        "platform": "Windows",
+        "platformVersion": "6.1.0",
+        "architecture": "x86",
+        "model": "",
+        "mobile": false,
+        "bitness": "64",
+        "wow64": false,
+        "fullVersion": "131.0.2903.51",
+        "brands": [
+          {
+            "brand": "Microsoft Edge",
+            "version": "131"
+          },
+          {
+            "brand": "Chromium",
+            "version": "131"
+          },
+          {
+            "brand": "Not_A Brand",
+            "version": "24"
+          }
+        ],
+        "fullVersionList": [
+          {
+            "brand": "Microsoft Edge",
+            "version": "131.0.2903.51"
+          },
+          {
+            "brand": "Chromium",
+            "version": "131.0.2903.51"
+          },
+          {
+            "brand": "Not_A Brand",
+            "version": "24.0.0.0"
+          }
+        ]
+      }
+    },
+    {
+      "label": "headless_chrome_excluded",
+      "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/146.0.0.0 Safari/537.36",
+      "platform": "Linux x86_64",
+      "metadata": null
+    },
+    {
+      "label": "ios_webkit_no_ch",
+      "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
+      "platform": "iPhone",
+      "metadata": null
+    }
+  ],
+  "locale_vectors": [
+    {
+      "input": "de-DE,de;q=0.9,en-US;q=0.8",
+      "primary": "de-DE",
+      "stripped": "de-DE,de,en-US,en",
+      "header": "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7"
+    },
+    {
+      "input": "fr-CA, en-GB;q=0.7",
+      "primary": "fr-CA",
+      "stripped": "fr-CA,fr,en-GB,en",
+      "header": "fr-CA,fr;q=0.9,en-GB;q=0.8,en;q=0.7"
+    },
+    {
+      "input": "ja-JP",
+      "primary": "ja-JP",
+      "stripped": "ja-JP,ja",
+      "header": "ja-JP,ja;q=0.9"
+    }
+  ]
+}

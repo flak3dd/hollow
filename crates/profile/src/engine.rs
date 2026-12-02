@@ -1,12 +1,31 @@
 //! Engine discovery and launch-argument construction.
 //!
-//! Two engine kinds are supported. `System` drives an already-installed
+//! Three engine kinds are supported. `System` drives an already-installed
 //! browser, which keeps the download footprint at zero but drifts as the user
-//! updates. `Vendored` points at a pinned binary under the data root, which is
-//! reproducible but costs disk. Both are opt-in per install; nothing is
-//! downloaded implicitly.
+//! updates. `Vendored` points at a pinned stock binary under the data root,
+//! which is reproducible but relies on CDP/JS overrides. `Hollow` points at
+//! Hollow's native fingerprinting Chromium fork identified by a
+//! `hollow-engine.json` marker beside the binary, applying `fingerprint.json`
+//! natively before any page script runs. All are opt-in per install; nothing
+//! is downloaded implicitly.
 
 use std::path::{Path, PathBuf};
+
+/// Marker file placed inside `<data_root>/engines/<version>/` by a Hollow
+/// engine fork build.
+pub const HOLLOW_ENGINE_MARKER: &str = "hollow-engine.json";
+
+/// Metadata stored inside [`HOLLOW_ENGINE_MARKER`] describing a Hollow fork.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HollowEngineManifest {
+    /// Fork release identifier, e.g. `"hollow.1"`.
+    pub fork: String,
+    /// `FingerprintSpec` schema version this engine build reads.
+    /// Must equal [`hollow_core::FINGERPRINT_SPEC_VERSION`].
+    pub spec_schema: u32,
+    /// Upstream Chromium milestone/version, e.g. `"146.0.7680.31"`.
+    pub chromium: String,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -18,6 +37,26 @@ pub enum EngineError {
 
     #[error("vendored engine directory {0} is empty")]
     EmptyVendoredDir(PathBuf),
+
+    #[error("hollow engine marker at {path} is unreadable: {reason}")]
+    InvalidHollowMarker { path: PathBuf, reason: String },
+
+    #[error(
+        "hollow engine at {path} expects fingerprint spec schema v{found}, \
+         but this build requires v{expected}"
+    )]
+    UnsupportedSpecSchema {
+        path: PathBuf,
+        found: u32,
+        expected: u32,
+    },
+
+    #[error(
+        "profile requires the Hollow engine fork, but no Hollow engine is installed under \
+         {engines_dir} (install one with `just fetch-hollow-engine` or switch this profile \
+         to the standard vendored engine)"
+    )]
+    NoHollowEngine { engines_dir: PathBuf },
 
     #[error("io error at {path}: {source}")]
     Io {
@@ -40,8 +79,10 @@ pub enum EngineError {
 pub enum EngineKind {
     /// An installed browser on the host.
     System,
-    /// A pinned binary under `<data_root>/engines/`.
+    /// A pinned stock binary under `<data_root>/engines/`.
     Vendored,
+    /// Hollow's native fingerprinting Chromium fork (`hollow-engine.json` present).
+    Hollow,
 }
 
 impl Engine {
@@ -178,13 +219,73 @@ impl Engine {
                 .filter_map(|e| vendored_binary(&e.path()))
                 .next()
         });
-        match found {
-            Some(binary) => Ok(Self {
-                kind: EngineKind::Vendored,
-                name: format!("hollow-engine {version}"),
+        let Some(binary) = found else {
+            return Err(EngineError::EmptyVendoredDir(dir));
+        };
+        if let Some(marker) = read_hollow_marker(&dir, &entries)? {
+            return Ok(Self {
+                kind: EngineKind::Hollow,
+                name: format!("hollow-engine {version} ({})", marker.fork),
                 binary,
-            }),
-            None => Err(EngineError::EmptyVendoredDir(dir)),
+            });
+        }
+        Ok(Self {
+            kind: EngineKind::Vendored,
+            name: format!("hollow-engine {version}"),
+            binary,
+        })
+    }
+
+    /// Reads the pinned engine version from `<data_root>/engines/current`, if set.
+    pub fn pinned_version(data_root: &Path) -> Option<String> {
+        let s = std::fs::read_to_string(data_root.join("engines").join("current")).ok()?;
+        s.lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(str::to_string)
+    }
+
+    /// Discovers a Hollow engine fork under `<data_root>/engines/`.
+    ///
+    /// Checks `<data_root>/engines/current` first; if the pin is not a Hollow
+    /// fork, scans `<data_root>/engines/*` (newest lexicographical version
+    /// first) for a directory carrying a valid [`HOLLOW_ENGINE_MARKER`].
+    /// Refuses loudly on schema mismatch or missing fork.
+    pub fn discover_hollow(data_root: &Path) -> Result<Self, EngineError> {
+        let engines_dir = data_root.join("engines");
+        if let Some(pinned) = Self::pinned_version(data_root) {
+            let dir = engines_dir.join(&pinned);
+            if find_hollow_marker_path(&dir).is_some() {
+                return Self::vendored(data_root, &pinned);
+            }
+        }
+        if let Ok(read_dir) = std::fs::read_dir(&engines_dir) {
+            let mut versions: Vec<String> = read_dir
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect();
+            versions.sort_by(|a, b| b.cmp(a));
+            for version in versions {
+                let dir = engines_dir.join(&version);
+                if find_hollow_marker_path(&dir).is_some() {
+                    return Self::vendored(data_root, &version);
+                }
+            }
+        }
+        Err(EngineError::NoHollowEngine { engines_dir })
+    }
+
+    /// Discovers the best available engine when no explicit engine choice is
+    /// specified: pinned Hollow -> Vendored -> System.
+    pub fn discover(data_root: &Path) -> Result<Self, EngineError> {
+        if let Some(pinned) = Self::pinned_version(data_root) {
+            return Self::vendored(data_root, &pinned);
+        }
+        match Self::discover_hollow(data_root) {
+            Ok(engine) => Ok(engine),
+            Err(EngineError::NoHollowEngine { .. }) => Self::discover_system(),
+            Err(e) => Err(e),
         }
     }
 
@@ -280,6 +381,15 @@ impl Engine {
             args.push(format!("--load-extension={joined}"));
         }
 
+        // Native fingerprint contract: passed ONLY to `EngineKind::Hollow`, as
+        // a file path (never a raw User-Agent or identity string on the command
+        // line, preserving the process-table visibility invariant).
+        if self.kind == EngineKind::Hollow {
+            if let Some(spec_path) = opts.fingerprint_spec {
+                args.push(format!("--hollow-fingerprint={}", spec_path.display()));
+            }
+        }
+
         if let Some(url) = opts.initial_url {
             args.push(url.to_string());
         }
@@ -370,6 +480,11 @@ pub struct LaunchOptions<'a> {
     /// `--load-extension` at an arbitrary directory, which is a code-execution
     /// primitive: Chrome executes whatever `manifest.json` it finds there.
     pub extensions: &'a [PathBuf],
+    /// Path to the profile's `fingerprint.json` contract.
+    ///
+    /// Emitted as `--hollow-fingerprint=<path>` only when `Engine::kind` is
+    /// [`EngineKind::Hollow`]; stock `System`/`Vendored` engines ignore it.
+    pub fingerprint_spec: Option<&'a Path>,
 }
 
 impl<'a> LaunchOptions<'a> {
@@ -383,6 +498,7 @@ impl<'a> LaunchOptions<'a> {
             proxy_server: None,
             settings: None,
             extensions: &[],
+            fingerprint_spec: None,
         }
     }
 
@@ -410,6 +526,12 @@ impl<'a> LaunchOptions<'a> {
     /// Loads the given unpacked extension directories.
     pub fn extensions(mut self, extensions: &'a [PathBuf]) -> Self {
         self.extensions = extensions;
+        self
+    }
+
+    /// Supplies the path to the profile's launch-time `fingerprint.json`.
+    pub fn fingerprint_spec(mut self, path: &'a Path) -> Self {
+        self.fingerprint_spec = Some(path);
         self
     }
 }
@@ -469,6 +591,80 @@ fn vendored_binary(entry: &Path) -> Option<PathBuf> {
     let stem = name.strip_suffix(".app")?;
     let inner = entry.join("Contents").join("MacOS").join(stem);
     (inner.is_file() && is_executable(&inner)).then_some(inner)
+}
+
+/// Locates [`HOLLOW_ENGINE_MARKER`] directly under `dir`, or one directory
+/// level down (for archives unpacked inside a platform subdirectory).
+fn find_hollow_marker_path(dir: &Path) -> Option<PathBuf> {
+    let direct = dir.join(HOLLOW_ENGINE_MARKER);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            let nested = p.join(HOLLOW_ENGINE_MARKER);
+            if nested.is_file() {
+                return Some(nested);
+            }
+        }
+    }
+    None
+}
+
+/// Reads and validates [`HOLLOW_ENGINE_MARKER`] when present in `dir` or one
+/// level down inside `entries`.
+///
+/// Refuses a fork whose `spec_schema` differs from
+/// [`hollow_core::FINGERPRINT_SPEC_VERSION`] so a stale fork can never
+/// half-apply a fingerprint contract.
+fn read_hollow_marker(
+    dir: &Path,
+    entries: &[PathBuf],
+) -> Result<Option<HollowEngineManifest>, EngineError> {
+    let direct = dir.join(HOLLOW_ENGINE_MARKER);
+    let marker_path = if direct.is_file() {
+        Some(direct)
+    } else {
+        entries
+            .iter()
+            .filter(|p| p.is_dir())
+            .map(|d| d.join(HOLLOW_ENGINE_MARKER))
+            .find(|p| p.is_file())
+    };
+    let Some(path) = marker_path else {
+        return Ok(None);
+    };
+    let raw = std::fs::read_to_string(&path).map_err(|source| EngineError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let manifest: HollowEngineManifest =
+        serde_json::from_str(&raw).map_err(|e| EngineError::InvalidHollowMarker {
+            path: path.clone(),
+            reason: e.to_string(),
+        })?;
+    if manifest.fork.trim().is_empty() {
+        return Err(EngineError::InvalidHollowMarker {
+            path,
+            reason: "`fork` must not be empty".into(),
+        });
+    }
+    if manifest.chromium.trim().is_empty() {
+        return Err(EngineError::InvalidHollowMarker {
+            path,
+            reason: "`chromium` must not be empty".into(),
+        });
+    }
+    if manifest.spec_schema != hollow_core::FINGERPRINT_SPEC_VERSION {
+        return Err(EngineError::UnsupportedSpecSchema {
+            path,
+            found: manifest.spec_schema,
+            expected: hollow_core::FINGERPRINT_SPEC_VERSION,
+        });
+    }
+    Ok(Some(manifest))
 }
 
 #[cfg(test)]
@@ -1049,6 +1245,166 @@ mod vendored_tests {
             is_executable(&e.binary),
             "{} is not executable",
             e.binary.display()
+        );
+    }
+
+    #[test]
+    fn hollow_marker_detects_hollow_engine_kind() {
+        let r = root("hollow-kind");
+        let dir = r.join("engines").join("146.0.7680.31-hollow.1");
+        touch_exec(&dir.join("chrome"));
+        std::fs::write(
+            dir.join(HOLLOW_ENGINE_MARKER),
+            r#"{"fork":"hollow.1","spec_schema":1,"chromium":"146.0.7680.31"}"#,
+        )
+        .unwrap();
+
+        let e = Engine::vendored(&r, "146.0.7680.31-hollow.1").unwrap();
+        assert_eq!(e.kind, EngineKind::Hollow);
+        assert_eq!(e.binary, dir.join("chrome"));
+        assert!(e.name.contains("hollow.1"));
+    }
+
+    #[test]
+    fn hollow_marker_nested_in_platform_dir_is_detected() {
+        let r = root("hollow-nested");
+        let dir = r.join("engines").join("146.0.7680.31-hollow.1");
+        let sub = dir.join("chrome-mac-arm64");
+        touch_exec(
+            &sub.join("Hollow Chromium.app")
+                .join("Contents")
+                .join("MacOS")
+                .join("Hollow Chromium"),
+        );
+        std::fs::write(
+            sub.join(HOLLOW_ENGINE_MARKER),
+            r#"{"fork":"hollow.1","spec_schema":1,"chromium":"146.0.7680.31"}"#,
+        )
+        .unwrap();
+
+        let e = Engine::vendored(&r, "146.0.7680.31-hollow.1").unwrap();
+        assert_eq!(e.kind, EngineKind::Hollow);
+    }
+
+    #[test]
+    fn hollow_marker_schema_mismatch_is_refused() {
+        let r = root("hollow-schema-mismatch");
+        let dir = r.join("engines").join("146.0.7680.31-hollow.9");
+        touch_exec(&dir.join("chrome"));
+        std::fs::write(
+            dir.join(HOLLOW_ENGINE_MARKER),
+            r#"{"fork":"hollow.9","spec_schema":99,"chromium":"146.0.7680.31"}"#,
+        )
+        .unwrap();
+
+        let err = Engine::vendored(&r, "146.0.7680.31-hollow.9").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                EngineError::UnsupportedSpecSchema {
+                    found: 99,
+                    expected: 1,
+                    ..
+                }
+            ),
+            "expected UnsupportedSpecSchema, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn hollow_marker_invalid_json_is_refused() {
+        let r = root("hollow-bad-marker");
+        let dir = r.join("engines").join("146.0.7680.31-hollow.bad");
+        touch_exec(&dir.join("chrome"));
+        std::fs::write(dir.join(HOLLOW_ENGINE_MARKER), "not json").unwrap();
+
+        let err = Engine::vendored(&r, "146.0.7680.31-hollow.bad").unwrap_err();
+        assert!(
+            matches!(err, EngineError::InvalidHollowMarker { .. }),
+            "expected InvalidHollowMarker, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn launch_args_pass_hollow_fingerprint_only_for_hollow_kind() {
+        let spec_path = Path::new("/tmp/hollow/profiles/p1/fingerprint.json");
+        let opts = LaunchOptions::new(Path::new("/tmp/p1"), 9222)
+            .fingerprint_spec(spec_path)
+            .initial_url("https://example.com");
+
+        for kind in [EngineKind::System, EngineKind::Vendored] {
+            let e = Engine {
+                kind,
+                name: "stock".into(),
+                binary: PathBuf::from("/bin/true"),
+            };
+            let args = e.launch_args(&opts);
+            assert!(
+                !args.iter().any(|a| a.starts_with("--hollow-fingerprint")),
+                "{kind:?} must never receive --hollow-fingerprint: {args:?}"
+            );
+            assert_eq!(args.last().unwrap(), "https://example.com");
+        }
+
+        let hollow = Engine {
+            kind: EngineKind::Hollow,
+            name: "hollow-engine 146.0.7680.31-hollow.1".into(),
+            binary: PathBuf::from("/bin/true"),
+        };
+        let args = hollow.launch_args(&opts);
+        assert!(
+            args.contains(&format!("--hollow-fingerprint={}", spec_path.display())),
+            "Hollow kind must receive --hollow-fingerprint=<path>: {args:?}"
+        );
+        // Never leak a user-agent string on the command line, and keep initial_url last.
+        assert!(!args.iter().any(|a| a.starts_with("--user-agent")));
+        assert_eq!(args.last().unwrap(), "https://example.com");
+    }
+
+    #[test]
+    fn discover_prefers_pinned_hollow_over_vendored_and_system() {
+        let r = root("discover-pref");
+        let stock_dir = r.join("engines").join("146.0.7680.31");
+        touch_exec(&stock_dir.join("chrome"));
+        let hollow_dir = r.join("engines").join("146.0.7680.31-hollow.1");
+        touch_exec(&hollow_dir.join("chrome"));
+        std::fs::write(
+            hollow_dir.join(HOLLOW_ENGINE_MARKER),
+            r#"{"fork":"hollow.1","spec_schema":1,"chromium":"146.0.7680.31"}"#,
+        )
+        .unwrap();
+
+        // Pinned to Hollow -> resolves Hollow.
+        std::fs::write(
+            r.join("engines").join("current"),
+            "146.0.7680.31-hollow.1\n",
+        )
+        .unwrap();
+        let e = Engine::discover(&r).unwrap();
+        assert_eq!(e.kind, EngineKind::Hollow);
+
+        // Pinned to Vendored -> respects explicit pin.
+        std::fs::write(r.join("engines").join("current"), "146.0.7680.31\n").unwrap();
+        let e = Engine::discover(&r).unwrap();
+        assert_eq!(e.kind, EngineKind::Vendored);
+
+        // Unpinned with Hollow installed -> finds Hollow.
+        std::fs::remove_file(r.join("engines").join("current")).unwrap();
+        let e = Engine::discover(&r).unwrap();
+        assert_eq!(e.kind, EngineKind::Hollow);
+    }
+
+    #[test]
+    fn discover_hollow_refuses_cleanly_when_no_fork_is_installed() {
+        let r = root("discover-no-hollow");
+        let stock_dir = r.join("engines").join("146.0.7680.31");
+        touch_exec(&stock_dir.join("chrome"));
+        std::fs::write(r.join("engines").join("current"), "146.0.7680.31\n").unwrap();
+
+        let err = Engine::discover_hollow(&r).unwrap_err();
+        assert!(
+            matches!(err, EngineError::NoHollowEngine { .. }),
+            "expected NoHollowEngine, got {err:?}"
         );
     }
 }

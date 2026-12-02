@@ -655,6 +655,7 @@ dependencies = [
 name = "hollow-e2e"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "hollow-api",
  "hollow-cdp",
  "hollow-core",
@@ -666,6 +667,7 @@ dependencies = [
  "hollow-validator",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "uuid",
 ]
 
@@ -673,6 +675,7 @@ dependencies = [
 name = "hollow-gateway"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "hollow-cdp",
  "hollow-core",
  "hollow-profile",
@@ -686,6 +689,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "uuid",
 ]

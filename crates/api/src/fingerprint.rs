@@ -1101,6 +1101,7 @@ pub async fn auto_fix_coherence_with_options(
             proxy_id: Some(profile.proxy_id),
             identity_id: Some(profile.identity_id),
             proxy_required: Some(proxy_required),
+            engine: None,
         };
         profile = service.update_profile(id, spec).await?;
     }

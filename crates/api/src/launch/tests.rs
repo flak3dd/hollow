@@ -620,6 +620,7 @@ fn every_error_has_a_stable_kind() {
     let cases = [
         (LaunchError::NoSuchProfile, "no_such_profile"),
         (LaunchError::NoVendoredEngine, "no_vendored_engine"),
+        (LaunchError::NoHollowEngine, "no_hollow_engine"),
         (LaunchError::Proxy("x".into()), "proxy"),
         (LaunchError::AlreadyRunning, "already_running"),
         (LaunchError::NoPort, "no_port"),
@@ -630,4 +631,57 @@ fn every_error_has_a_stable_kind() {
         assert_eq!(j["error"], kind, "{e:?}");
         assert!(!j["message"].as_str().unwrap().is_empty());
     }
+}
+
+#[test]
+fn hollow_profile_engine_refuses_cleanly_when_no_fork_is_installed() {
+    let r = root("no-hollow-fork");
+    // Even with a stock vendored engine pinned, an explicit `hollow` profile
+    // refuses with `NoHollowEngine` rather than silently falling back to JS injection.
+    let stock_dir = r.join("engines").join("146.0.7680.31");
+    std::fs::create_dir_all(&stock_dir).unwrap();
+    let bin = stock_dir.join("chrome");
+    std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(r.join("engines").join("current"), "146.0.7680.31\n").unwrap();
+
+    let l = Launcher::new(&r);
+    let err = l
+        .resolve_engine_for(hollow_core::ProfileEngine::Hollow, false)
+        .unwrap_err();
+    assert!(matches!(err, LaunchError::NoHollowEngine), "got {err:?}");
+    assert_eq!(Launcher::error_json(&err)["error"], "no_hollow_engine");
+}
+
+#[test]
+fn hollow_profile_engine_resolves_marked_fork_and_pins_native_kind() {
+    let r = root("marked-hollow-fork");
+    let fork_dir = r.join("engines").join("146.0.7680.31-hollow.1");
+    std::fs::create_dir_all(&fork_dir).unwrap();
+    let bin = fork_dir.join("chrome");
+    std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(
+        fork_dir.join(hollow_profile::HOLLOW_ENGINE_MARKER),
+        r#"{"fork":"hollow.1","spec_schema":1,"chromium":"146.0.7680.31"}"#,
+    )
+    .unwrap();
+
+    let l = Launcher::new(&r);
+    let engine = l
+        .resolve_engine_for(hollow_core::ProfileEngine::Hollow, false)
+        .unwrap();
+    assert_eq!(engine.kind, hollow_profile::EngineKind::Hollow);
+    assert_eq!(
+        hollow_gateway::OverrideMode::from_engine_kind(engine.kind),
+        hollow_gateway::OverrideMode::Native
+    );
 }

@@ -223,9 +223,112 @@ impl<'a> ProfileManager<'a> {
     pub fn resolve_engine(&self, vendored_version: Option<&str>) -> Result<Engine, ProfileError> {
         match vendored_version {
             Some(v) => Ok(Engine::vendored(&self.data_root, v)?),
-            None => Ok(Engine::discover_system()?),
+            None => Ok(Engine::discover(&self.data_root)?),
         }
     }
+
+    /// Resolves an engine honoring a profile's explicit [`hollow_core::ProfileEngine`] choice.
+    ///
+    /// - `ProfileEngine::Hollow`: requires a `hollow-engine.json`-marked fork
+    ///   (refusing with [`EngineError::NoHollowEngine`] if none is installed so
+    ///   an opt-in native profile never silently degrades to JS injection).
+    /// - `ProfileEngine::Vendored`: honours `vendored_version` or `engines/current`
+    ///   via [`Engine::discover`].
+    pub fn resolve_engine_for(
+        &self,
+        preference: hollow_core::ProfileEngine,
+        vendored_version: Option<&str>,
+    ) -> Result<Engine, ProfileError> {
+        match preference {
+            hollow_core::ProfileEngine::Hollow => match vendored_version {
+                Some(v) => {
+                    let engine = Engine::vendored(&self.data_root, v)?;
+                    if engine.kind == crate::EngineKind::Hollow {
+                        Ok(engine)
+                    } else {
+                        Err(EngineError::NoHollowEngine {
+                            engines_dir: self.data_root.join("engines"),
+                        }
+                        .into())
+                    }
+                }
+                None => Ok(Engine::discover_hollow(&self.data_root)?),
+            },
+            hollow_core::ProfileEngine::Vendored => self.resolve_engine(vendored_version),
+        }
+    }
+
+    /// Where a profile's engine fingerprint spec lives.
+    ///
+    /// Beside the manifest on purpose: the same ownership (Hollow writes it,
+    /// the engine reads it), the same lifetime (rewritten at launch, ignored
+    /// by a stock engine), and a browser reading its own profile directory
+    /// never has to look somewhere else for its identity.
+    pub fn fingerprint_spec_path(&self, id: &ProfileId) -> PathBuf {
+        fingerprint_spec_path_at(&self.data_root, id)
+    }
+
+    /// Writes a profile's fingerprint spec for a fingerprinting engine to read
+    /// at startup.
+    ///
+    /// Atomic like [`Self::write_manifest`]: a spec torn between two sets of
+    /// values is exactly the cross-signal contradiction the validator exists
+    /// to catch, and torn files happen on crash, not on schedule. Mode 0600
+    /// because the file describes an identity: one readable by every user on
+    /// the host is a weaker one.
+    pub fn write_fingerprint_spec(
+        &self,
+        id: &ProfileId,
+        spec: &hollow_core::FingerprintSpec,
+    ) -> Result<(), ProfileError> {
+        write_fingerprint_spec_at(&self.data_root, id, spec)?;
+        Ok(())
+    }
+}
+
+/// Path to `<data_root>/profiles/<id>/fingerprint.json`.
+pub fn fingerprint_spec_path_at(data_root: &Path, id: &ProfileId) -> PathBuf {
+    data_root
+        .join("profiles")
+        .join(id.to_string())
+        .join("fingerprint.json")
+}
+
+/// Atomically writes a profile's [`hollow_core::FingerprintSpec`] to
+/// `<data_root>/profiles/<id>/fingerprint.json` with mode `0600`, returning
+/// the written path.
+pub fn write_fingerprint_spec_at(
+    data_root: &Path,
+    id: &ProfileId,
+    spec: &hollow_core::FingerprintSpec,
+) -> Result<PathBuf, ProfileError> {
+    let path = fingerprint_spec_path_at(data_root, id);
+    let dir = path.parent().expect("spec path always has a parent");
+    std::fs::create_dir_all(dir).map_err(|source| ProfileError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
+    let json = serde_json::to_vec_pretty(spec).map_err(|e| ProfileError::Io {
+        path: path.clone(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, e),
+    })?;
+    std::fs::write(&tmp, &json).map_err(|source| ProfileError::Io {
+        path: tmp.clone(),
+        source,
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(
+            |source| ProfileError::Io {
+                path: tmp.clone(),
+                source,
+            },
+        )?;
+    }
+    std::fs::rename(&tmp, &path).map_err(|source| ProfileError::Io { path: tmp, source })?;
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -430,5 +533,93 @@ mod tests {
             .filter(|n| n.ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "left {leftovers:?}");
+    }
+
+    #[test]
+    fn fingerprint_spec_is_written_atomically_at_0600() {
+        let f = Fixture::new();
+        let m = f.mgr();
+        let p = m.create("alpha".into(), None).unwrap();
+
+        let spec = hollow_core::FingerprintSpec::from_overrides(
+            &hollow_core::BrowserSettings::default().post_launch_overrides(),
+        );
+        m.write_fingerprint_spec(&p.id, &spec).unwrap();
+
+        let path = m.fingerprint_spec_path(&p.id);
+        assert!(path.is_file());
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.contains("\"v\": 1"),
+            "spec must carry its schema version"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "the spec describes an identity");
+        }
+
+        let leftovers: Vec<_> = std::fs::read_dir(m.profile_dir(&p.id))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "left {leftovers:?}");
+    }
+
+    #[test]
+    fn fingerprint_spec_round_trips_through_disk() {
+        let f = Fixture::new();
+        let m = f.mgr();
+        let p = m.create("alpha".into(), None).unwrap();
+
+        let settings = hollow_core::BrowserSettings {
+            user_agent: Some(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36".into(),
+            ),
+            canvas_noise: true,
+            noise_seed: Some(42),
+            ..Default::default()
+        };
+        let spec = hollow_core::FingerprintSpec::from_overrides(&settings.post_launch_overrides());
+        m.write_fingerprint_spec(&p.id, &spec).unwrap();
+
+        let raw = std::fs::read_to_string(m.fingerprint_spec_path(&p.id)).unwrap();
+        let back = hollow_core::FingerprintSpec::from_json(&raw).unwrap();
+        assert_eq!(back, spec);
+    }
+
+    #[test]
+    fn fingerprint_spec_rewrite_replaces_the_previous_one() {
+        let f = Fixture::new();
+        let m = f.mgr();
+        let p = m.create("alpha".into(), None).unwrap();
+
+        let first = hollow_core::FingerprintSpec::from_overrides(
+            &hollow_core::BrowserSettings {
+                noise_seed: Some(1),
+                ..Default::default()
+            }
+            .post_launch_overrides(),
+        );
+        m.write_fingerprint_spec(&p.id, &first).unwrap();
+
+        let second = hollow_core::FingerprintSpec::from_overrides(
+            &hollow_core::BrowserSettings {
+                noise_seed: Some(2),
+                ..Default::default()
+            }
+            .post_launch_overrides(),
+        );
+        m.write_fingerprint_spec(&p.id, &second).unwrap();
+
+        let raw = std::fs::read_to_string(m.fingerprint_spec_path(&p.id)).unwrap();
+        assert_eq!(
+            hollow_core::FingerprintSpec::from_json(&raw).unwrap(),
+            second
+        );
     }
 }

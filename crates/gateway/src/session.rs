@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hollow_cdp::{CdpClient, DialogPolicy, DialogWatcher, PageTarget, RefTable};
-use hollow_core::{PostLaunchOverrides, ProfileId};
+use hollow_core::{FingerprintAppliedBy, FingerprintSpec, PostLaunchOverrides, ProfileId};
 use hollow_profile::ProfileManager;
 use hollow_proxy::geo::Expectations;
 use hollow_proxy::manager::StartOptions;
@@ -47,7 +47,7 @@ use hollow_store::ProxyStore;
 use hollow_supervisor::{LaunchRequest, RunningInstance, Supervisor};
 
 use crate::budget::ActionBudget;
-use crate::overrides::apply_overrides;
+use crate::overrides::{apply_overrides_with_mode, verify_native, OverrideMode};
 use crate::{
     LaunchOptions, WindowSpec, DEFAULT_ACTION_BUDGET, DEFAULT_RESPONSE_BYTES,
     DEFAULT_SESSION_TTL_SECS, MAX_CONCURRENT_SESSIONS,
@@ -112,6 +112,8 @@ pub struct Session {
     _overrides: Option<crate::OverrideWatch>,
     /// The browser's CDP port, for callers that need to reach other targets.
     pub debug_port: u16,
+    /// Which layer applied this session's fingerprint (`"engine"`, `"cdp"`, or `"none"`).
+    pub fingerprint_applied_by: FingerprintAppliedBy,
 }
 
 /// What a caller may see about a live session.
@@ -134,6 +136,9 @@ pub struct SessionStatus {
     pub proxied: bool,
     /// Refs from the last observation, still live.
     pub refs_held: usize,
+    /// Which layer applied this session's fingerprint (`"engine"`, `"cdp"`, or `"none"`).
+    #[serde(default)]
+    pub fingerprint_applied_by: FingerprintAppliedBy,
 }
 
 /// Why a launch or an action failed.
@@ -253,7 +258,7 @@ impl SessionManager {
                 proxy_country.as_deref(),
             )
         };
-        self.launch_with_overrides(profile_id, opts, &overrides)
+        self.launch_with_overrides_inner(profile_id, opts, &overrides, true)
             .await
     }
 
@@ -262,6 +267,17 @@ impl SessionManager {
         profile_id: ProfileId,
         opts: &LaunchOptions,
         overrides: &PostLaunchOverrides,
+    ) -> Result<SessionStatus, SessionManagerError> {
+        self.launch_with_overrides_inner(profile_id, opts, overrides, false)
+            .await
+    }
+
+    async fn launch_with_overrides_inner(
+        &self,
+        profile_id: ProfileId,
+        opts: &LaunchOptions,
+        overrides: &PostLaunchOverrides,
+        refine_with_proxy_egress: bool,
     ) -> Result<SessionStatus, SessionManagerError> {
         // 1. Refuse a second session for this profile, and clear a lock whose
         //    process is gone.
@@ -274,17 +290,23 @@ impl SessionManager {
             }
         }
 
-        let (profile, engine, user_data_dir) = {
+        let (profile, identity, engine, user_data_dir) = {
             let conn = self.conn.lock().expect("conn poisoned");
             let profile = hollow_store::get_profile(&conn, &profile_id)?;
+            let identity = match profile.identity_id.as_ref() {
+                Some(id) => hollow_store::IdentityStore::new(&conn).get(id).ok(),
+                None => None,
+            };
             let mgr = ProfileManager::new(&conn, &self.data_root);
-            let engine = mgr.resolve_engine(None)?;
+            let engine = mgr.resolve_engine_for(profile.engine, None)?;
             let udd = mgr.user_data_dir(&profile_id);
-            (profile, engine, udd)
+            (profile, identity, engine, udd)
         };
+        let override_mode = OverrideMode::from_engine_kind(engine.kind);
 
         // 2. The proxy, first, and only when the profile has one. There is no
         //    path here that starts a browser without it.
+        let mut expected_country_hint: Option<String> = None;
         let proxy_handle = match profile.proxy_id {
             Some(proxy_id) => {
                 let upstream = {
@@ -292,6 +314,7 @@ impl SessionManager {
                     let store = ProxyStore::new(&conn, &self.secrets);
                     store.get_with_credentials(&proxy_id)?.config
                 };
+                expected_country_hint = upstream.expected_country.clone();
                 // Expectations decide whether verification is worth its round
                 // trips. Reusing the proxy layer's own reading of the config
                 // rather than re-deciding it here, so the two cannot disagree
@@ -307,6 +330,28 @@ impl SessionManager {
             None => None,
         };
 
+        // Effective overrides after proxy-geo hints resolve so the launch-time
+        // `fingerprint.json` contract always matches what the gateway would inject.
+        let effective_overrides = if refine_with_proxy_egress {
+            let live_egress = proxy_handle.as_ref().and_then(|h| h.egress());
+            let proxy_geo = hollow_core::ProxyGeoHint {
+                country: live_egress
+                    .as_ref()
+                    .and_then(|e| e.country.as_deref())
+                    .or(expected_country_hint.as_deref()),
+                timezone: live_egress.as_ref().and_then(|e| e.timezone.as_deref()),
+                region: live_egress.as_ref().and_then(|e| e.region.as_deref()),
+                city: live_egress.as_ref().and_then(|e| e.city.as_deref()),
+            };
+            hollow_core::resolve_post_launch_overrides_with_geo(
+                &profile.settings,
+                identity.as_ref(),
+                proxy_geo,
+            )
+        } else {
+            overrides.clone()
+        };
+
         // From here on, anything that fails must unwind. Kept as explicit
         // steps rather than a closure so each failure point is visible.
         let port = match self
@@ -319,6 +364,30 @@ impl SessionManager {
             Err(e) => {
                 drop(proxy_handle);
                 return Err(e.into());
+            }
+        };
+
+        // 4a. Write `fingerprint.json` atomically (mode 0600) right before spawn
+        //     for every engine kind: stock engines ignore it, and switching a
+        //     profile to the Hollow engine later requires no migration.
+        let spec_path = {
+            let spec = FingerprintSpec::from_overrides(&effective_overrides);
+            let write_res = {
+                let conn = self.conn.lock().expect("conn poisoned");
+                let mgr = ProfileManager::new(&conn, &self.data_root);
+                mgr.write_fingerprint_spec(&profile_id, &spec)
+                    .map(|()| mgr.fingerprint_spec_path(&profile_id))
+            };
+            match write_res {
+                Ok(p) => p,
+                Err(e) => {
+                    self.supervisor
+                        .lock()
+                        .expect("supervisor poisoned")
+                        .release_port(port);
+                    drop(proxy_handle);
+                    return Err(e.into());
+                }
             }
         };
 
@@ -349,6 +418,7 @@ impl SessionManager {
             // be: extensions are Hollow's own, not a profile setting, because
             // `--load-extension` runs whatever `manifest.json` a path contains.
             extensions: Vec::new(),
+            fingerprint_spec: Some(spec_path),
         };
 
         let mut instance = match self
@@ -375,7 +445,10 @@ impl SessionManager {
         //    for an unrelated-looking reason.
         let (target, client) = self.attach(port, &mut instance).await?;
 
-        if let Err(e) = self.finish_setup(&client, overrides).await {
+        if let Err(e) = self
+            .finish_setup(&client, &effective_overrides, override_mode)
+            .await
+        {
             client.close().await;
             self.unwind(port, &mut instance);
             return Err(e);
@@ -387,10 +460,15 @@ impl SessionManager {
         //     reports the profile's - a cross-tab contradiction a
         //     fingerprinting page does not have to look hard to find - so a
         //     browser-level watcher applies the same set to each new target.
-        //     Like any other identity failure this unwinds the launch rather
-        //     than shipping a browser that half-claims its profile.
-        let overrides_watch = if crate::has_any(overrides) {
-            match crate::supervise_overrides(port, overrides).await {
+        //     In `OverrideMode::Native`, the Hollow engine applies the spec to
+        //     every target natively and gateway sessions carry no overlay tap,
+        //     so no browser-level watcher is needed.
+        let overrides_watch = if override_mode == OverrideMode::Injected
+            && crate::has_any(&effective_overrides)
+        {
+            match crate::supervise_overrides_with_mode(port, &effective_overrides, override_mode)
+                .await
+            {
                 Ok(w) => Some(w),
                 Err(e) => {
                     client.close().await;
@@ -420,6 +498,7 @@ impl SessionManager {
 
         let total = opts.action_budget.unwrap_or(DEFAULT_ACTION_BUDGET);
         let ttl = Duration::from_secs(opts.ttl_secs.unwrap_or(DEFAULT_SESSION_TTL_SECS));
+        let fingerprint_applied_by = override_mode.applied_by(&effective_overrides);
 
         let status = SessionStatus {
             id: SessionId::new(),
@@ -430,6 +509,7 @@ impl SessionManager {
             idle_secs: 0,
             proxied: proxy_handle.is_some(),
             refs_held: 0,
+            fingerprint_applied_by,
         };
 
         let session = Session {
@@ -445,9 +525,10 @@ impl SessionManager {
             _instance: Mutex::new(instance),
             last_used: Mutex::new(Instant::now()),
             response_bytes: DEFAULT_RESPONSE_BYTES,
-            overrides_applied: overrides.clone(),
+            overrides_applied: effective_overrides,
             _overrides: overrides_watch,
             debug_port: port,
+            fingerprint_applied_by,
         };
         self.sessions
             .lock()
@@ -486,14 +567,18 @@ impl SessionManager {
         Ok((target, client))
     }
 
-    /// Enables the CDP domains and applies the profile's overrides.
+    /// Enables the CDP domains and applies or verifies the profile's overrides.
     async fn finish_setup(
         &self,
         client: &CdpClient,
         overrides: &PostLaunchOverrides,
+        mode: OverrideMode,
     ) -> Result<(), SessionManagerError> {
         client.setup().await?;
-        apply_overrides(client, overrides).await?;
+        match mode {
+            OverrideMode::Injected => apply_overrides_with_mode(client, overrides, mode).await?,
+            OverrideMode::Native => verify_native(client, overrides).await?,
+        }
         Ok(())
     }
 
@@ -707,6 +792,7 @@ impl Session {
             idle_secs: self.idle_for().as_secs(),
             proxied: self._proxy.is_some(),
             refs_held: self.refs.len(),
+            fingerprint_applied_by: self.fingerprint_applied_by,
         }
     }
 }
@@ -737,9 +823,11 @@ mod tests {
             idle_secs: 1,
             proxied: true,
             refs_held: 2,
+            fingerprint_applied_by: FingerprintAppliedBy::Engine,
         };
         let json = serde_json::to_string(&s).expect("serialize");
         assert!(json.contains("actions_used"));
+        assert!(json.contains(r#""fingerprint_applied_by":"engine""#));
         let back: SessionStatus = serde_json::from_str(&json).expect("round trip");
         assert_eq!(back, s);
     }

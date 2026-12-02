@@ -25,8 +25,13 @@ pub use archive::{
     Limits,
 };
 pub use branding::{brand, bundle_of, display_name, BrandStamp, Branded, STAMP_FILE};
-pub use engine::{Engine, EngineError, EngineKind, LaunchOptions, HOST_RESOLVER_RULES};
-pub use manager::{ProfileError, ProfileManager};
+pub use engine::{
+    Engine, EngineError, EngineKind, HollowEngineManifest, LaunchOptions, HOLLOW_ENGINE_MARKER,
+    HOST_RESOLVER_RULES,
+};
+pub use manager::{
+    fingerprint_spec_path_at, write_fingerprint_spec_at, ProfileError, ProfileManager,
+};
 pub use prefs::{apply_homepage_prefs, apply_window_prefs};
 
 use serde::{Deserialize, Serialize};

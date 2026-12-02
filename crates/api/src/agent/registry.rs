@@ -71,6 +71,12 @@ pub struct TaskSpec {
     /// Step budget. Defaults to [`DEFAULT_MAX_STEPS`], capped at [`MAX_STEPS_CAP`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_steps: Option<u32>,
+    /// Optional per-task total token circuit breaker (prompt + completion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    /// Optional per-task estimated USD spend circuit breaker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
     /// Legacy in-memory site credentials (prefer `{{secret:alias.field}}` vault handles).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credentials: Vec<SiteCredential>,
@@ -140,6 +146,18 @@ impl TaskSpec {
             }
             Some(n) => n,
         };
+        if let Some(0) = self.max_tokens {
+            return Err(AgentError::BadRequest(
+                "max_tokens must be greater than 0".into(),
+            ));
+        }
+        if let Some(cost) = self.max_cost_usd {
+            if !cost.is_finite() || cost <= 0.0 {
+                return Err(AgentError::BadRequest(
+                    "max_cost_usd must be a positive finite number".into(),
+                ));
+            }
+        }
         let explicit_url = self
             .url
             .as_deref()
@@ -170,6 +188,8 @@ impl TaskSpec {
             task,
             url: explicit_url,
             max_steps: Some(max_steps),
+            max_tokens: self.max_tokens,
+            max_cost_usd: self.max_cost_usd,
             credentials: self.credentials.clone(),
             idempotency_key: idem,
             closure_tier: self.closure_tier,
@@ -552,6 +572,10 @@ impl TaskShared {
             .total_tokens
             .saturating_add(u64::from(usage.total_tokens));
         inner.usage.estimated_cost_usd += cost_delta_usd.max(0.0);
+    }
+
+    pub(crate) async fn usage_snapshot(&self) -> TaskUsageView {
+        self.inner.lock().await.usage
     }
 
     pub(crate) async fn take_yield_reason(&self) -> Option<String> {

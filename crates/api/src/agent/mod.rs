@@ -630,6 +630,7 @@ impl AgentRunner {
         )
         .with_vault_and_claims(vault_records, spec.claim_schema.clone())
         .with_playbooks(playbooks)
+        .with_proofs(spec.proofs.clone())
         .with_context_extras(context_extras);
         self.register_and_spawn_with_batch(profile_id, spec, batch_id, decider, Some(slot))
             .await
@@ -1432,6 +1433,185 @@ async fn wait_at_human_gate_inner(
     None
 }
 
+fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for b in bytes {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+pub(crate) fn page_dom_fingerprint(page: &hollow_cdp::PageSnapshot) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    h = fnv1a_update(h, page.url.as_bytes());
+    h = fnv1a_update(h, b"\x1f");
+    h = fnv1a_update(h, page.title.as_bytes());
+    h = fnv1a_update(h, b"\x1f");
+    h = fnv1a_update(h, &(page.elements.len() as u64).to_le_bytes());
+    for el in page.elements.iter().take(32) {
+        h = fnv1a_update(h, el.id.as_bytes());
+        h = fnv1a_update(h, el.role.as_bytes());
+        h = fnv1a_update(h, el.name.as_bytes());
+        if let Some(ref v) = el.value {
+            h = fnv1a_update(h, v.as_bytes());
+        }
+        h = fnv1a_update(
+            h,
+            &[
+                u8::from(el.checked.unwrap_or(false)),
+                u8::from(el.selected.unwrap_or(false)),
+                u8::from(el.disabled.unwrap_or(false)),
+            ],
+        );
+    }
+    for ch in page.text.chars().take(512) {
+        let mut buf = [0u8; 4];
+        h = fnv1a_update(h, ch.encode_utf8(&mut buf).as_bytes());
+    }
+    h
+}
+
+pub(crate) fn decision_stall_signature(decision: &Decision) -> Option<String> {
+    match decision {
+        Decision::Click { reference, .. } => Some(format!("click:{reference}")),
+        Decision::Fill { reference, .. } => Some(format!("fill:{reference}")),
+        Decision::Press { reference, key, .. } => Some(format!(
+            "press:{}:{key}",
+            reference.as_deref().unwrap_or("page")
+        )),
+        Decision::Select {
+            reference, option, ..
+        } => Some(format!("select:{reference}:{option}")),
+        Decision::Toggle { reference, .. } => Some(format!("toggle:{reference}")),
+        Decision::Hover { reference, .. } => Some(format!("hover:{reference}")),
+        Decision::Scroll { dx, dy, edge, .. } => match edge.as_deref() {
+            Some(e) => Some(format!("scroll:{e}")),
+            None => Some(format!(
+                "scroll:{}:{}",
+                dx.round() as i64,
+                dy.round() as i64
+            )),
+        },
+        Decision::Navigate { url, .. } => Some(format!("navigate:{url}")),
+        Decision::SwitchTab { target_id, .. } => Some(format!("switch_tab:{target_id}")),
+        Decision::HandleDialog { accept, .. } => Some(format!("dialog:{accept}")),
+        // Read-only / planning / terminal / wait steps are intentionally excluded.
+        Decision::Wait { .. }
+        | Decision::Extract { .. }
+        | Decision::UpdateWorkspace { .. }
+        | Decision::Screenshot { .. }
+        | Decision::StageFills { .. }
+        | Decision::InvokePlaybook { .. }
+        | Decision::NewTab { .. }
+        | Decision::CloseTab { .. }
+        | Decision::UploadFile { .. }
+        | Decision::RequestHuman { .. }
+        | Decision::Done { .. }
+        | Decision::Fail { .. } => None,
+    }
+}
+
+/// Sliding-window stall & cycle detector for the agent loop (`#4`).
+#[derive(Debug, Default)]
+pub(crate) struct StallTracker {
+    last_observed_fp: Option<u64>,
+    last_step: Option<(u64, String)>,
+    unchanged_streak: u32,
+    recent_unchanged_sigs: Vec<String>,
+    recent_pairs: std::collections::VecDeque<(u64, String)>,
+}
+
+impl StallTracker {
+    pub(crate) fn observe_and_diagnose(&mut self, cur_fp: u64) -> Option<String> {
+        let dom_changed = self.last_observed_fp.is_some_and(|prev| prev != cur_fp);
+        self.last_observed_fp = Some(cur_fp);
+
+        if dom_changed {
+            self.unchanged_streak = 0;
+            self.recent_unchanged_sigs.clear();
+            self.last_step = None;
+        } else if let Some((prev_fp, prev_sig)) = self.last_step.take() {
+            if cur_fp == prev_fp {
+                self.unchanged_streak = self.unchanged_streak.saturating_add(1);
+                self.recent_unchanged_sigs.push(prev_sig);
+                if self.recent_unchanged_sigs.len() > 4 {
+                    self.recent_unchanged_sigs.remove(0);
+                }
+            }
+        }
+
+        if self.unchanged_streak >= 3 {
+            let joined = self.recent_unchanged_sigs.join(", ");
+            return Some(format!(
+                "CRITICAL STALL RECOVERY: The last {} actions ({joined}) left the page DOM unchanged. Stop repeating the same interaction — inspect for a blocking modal/overlay, scroll, extract DOM state, or emit request_human/fail.",
+                self.unchanged_streak
+            ));
+        }
+        if self.unchanged_streak == 2 {
+            let joined = self.recent_unchanged_sigs.join(", ");
+            return Some(format!(
+                "STALL RECOVERY: The last 2 actions ({joined}) left the page DOM unchanged. Do not repeat the same action — try scrolling into view, waiting, extracting page state, or selecting a different control."
+            ));
+        }
+
+        // Detect alternating 2-step oscillation: (A, B, A, B) where A != B.
+        if self.recent_pairs.len() >= 4 {
+            let n = self.recent_pairs.len();
+            let a1 = &self.recent_pairs[n - 4];
+            let b1 = &self.recent_pairs[n - 3];
+            let a2 = &self.recent_pairs[n - 2];
+            let b2 = &self.recent_pairs[n - 1];
+            if a1 == a2 && b1 == b2 && a1 != b1 {
+                return Some(format!(
+                    "CYCLE RECOVERY: Detected a repeating 2-step loop ({} <-> {}). Break the cycle by choosing a different control, using extract, or emitting request_human/fail.",
+                    a1.1, b1.1
+                ));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn record_action(&mut self, pre_fp: u64, decision: &Decision) {
+        if let Some(sig) = decision_stall_signature(decision) {
+            self.last_step = Some((pre_fp, sig.clone()));
+            self.recent_pairs.push_back((pre_fp, sig));
+            while self.recent_pairs.len() > 6 {
+                self.recent_pairs.pop_front();
+            }
+        } else {
+            self.last_step = None;
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.last_observed_fp = None;
+        self.last_step = None;
+        self.unchanged_streak = 0;
+        self.recent_unchanged_sigs.clear();
+        self.recent_pairs.clear();
+    }
+}
+
+pub(crate) fn check_task_budget_breach(spec: &TaskSpec, usage: TaskUsageView) -> Option<String> {
+    if let Some(cap) = spec.max_tokens {
+        if usage.total_tokens >= cap {
+            return Some(format!(
+                "task token budget exhausted ({} / {} tokens)",
+                usage.total_tokens, cap
+            ));
+        }
+    }
+    if let Some(cap_usd) = spec.max_cost_usd {
+        if usage.estimated_cost_usd >= cap_usd {
+            return Some(format!(
+                "task cost budget exhausted (${:.4} / ${:.4} USD)",
+                usage.estimated_cost_usd, cap_usd
+            ));
+        }
+    }
+    None
+}
+
 #[allow(dead_code)]
 pub(crate) async fn drive_to_completion<D: Decider>(
     driver: &impl PageDriver,
@@ -1483,6 +1663,9 @@ async fn drive_to_completion_with_usage<D: Decider>(
     let mut index: u32 = 1;
     let mut vision_clip_pending = spec.vision_clip;
     let mut verify_on_resume_from_url: Option<String> = None;
+    let mut cached_memory_origin: Option<Option<String>> = None;
+    let mut cached_memory_banner: Option<String> = None;
+    let mut stall_tracker = StallTracker::default();
     loop {
         if shared.is_cancelled() {
             driver
@@ -1531,7 +1714,28 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 return term;
             }
             verify_on_resume_from_url = Some(prev_url);
+            stall_tracker.reset();
             continue;
+        }
+        if let Some(budget_reason) = check_task_budget_breach(spec, shared.usage_snapshot().await) {
+            driver
+                .notify_task_status(
+                    &shared.id,
+                    TaskState::Failed,
+                    index,
+                    max_steps,
+                    &budget_reason,
+                    None,
+                )
+                .await;
+            shared
+                .finish_with_kind(
+                    TaskState::Failed,
+                    Some(budget_reason),
+                    Some("budget_exhausted"),
+                )
+                .await;
+            return Terminal::Failed(String::new());
         }
         if index > max_steps {
             let reason =
@@ -1574,45 +1778,58 @@ async fn drive_to_completion_with_usage<D: Decider>(
             }
         };
 
+        let page_fp = page_dom_fingerprint(&page);
+        let stall_banner = stall_tracker.observe_and_diagnose(page_fp);
+
         let current_origin = crate::vault::normalize_origin_from_url(&page.url);
         if let Some(ref orig) = current_origin {
             shared.inner.lock().await.last_origin = Some(orig.clone());
         }
 
-        // Hot-path Continuous Learning Memory Recall (Account-scoped, sub-millisecond SQLite index)
+        let mut step_banners: Vec<String> = Vec::new();
+
+        // Hot-path Continuous Learning Memory Recall (origin-cached across consecutive same-origin steps)
         if let (Some(ref svc), Some(ref mc)) = (&shared.service, &shared.memory_coord) {
             if mc.is_auto_recall_enabled() {
-                let acct = mc.active_account_id();
-                if let Ok(recalled) = svc
-                    .recall_agent_memories_for_step(
-                        &acct,
-                        &shared.profile_id,
-                        current_origin.as_deref(),
-                        &spec.task,
-                        5,
-                    )
-                    .await
-                {
-                    if !recalled.is_empty() {
-                        let mut newly_seen_ids = Vec::new();
-                        {
-                            let mut inner = shared.inner.lock().await;
-                            for m in &recalled {
-                                if !inner.recalled_memory_ids.contains(&m.id) {
-                                    inner.recalled_memory_ids.push(m.id.clone());
-                                    inner.recalled_memories.push(m.title.clone());
-                                    newly_seen_ids.push(m.id.clone());
+                if cached_memory_origin.as_ref() != Some(&current_origin) {
+                    cached_memory_origin = Some(current_origin.clone());
+                    cached_memory_banner = None;
+                    let acct = mc.active_account_id();
+                    if let Ok(recalled) = svc
+                        .recall_agent_memories_for_step(
+                            &acct,
+                            &shared.profile_id,
+                            current_origin.as_deref(),
+                            &spec.task,
+                            5,
+                        )
+                        .await
+                    {
+                        if !recalled.is_empty() {
+                            let mut newly_seen_ids = Vec::new();
+                            {
+                                let mut inner = shared.inner.lock().await;
+                                for m in &recalled {
+                                    if !inner.recalled_memory_ids.contains(&m.id) {
+                                        inner.recalled_memory_ids.push(m.id.clone());
+                                        inner.recalled_memories.push(m.title.clone());
+                                        newly_seen_ids.push(m.id.clone());
+                                    }
                                 }
                             }
+                            if !newly_seen_ids.is_empty() {
+                                let _ = svc.mark_agent_memories_recalled(&newly_seen_ids).await;
+                            }
+                            cached_memory_banner = Some(
+                                crate::agent_memory::AgentMemoryCoordinator::format_recalled_prompt_banner(
+                                    &acct, &recalled,
+                                ),
+                            );
                         }
-                        if !newly_seen_ids.is_empty() {
-                            let _ = svc.mark_agent_memories_recalled(&newly_seen_ids).await;
-                        }
-                        let banner = crate::agent_memory::AgentMemoryCoordinator::format_recalled_prompt_banner(
-                            &acct, &recalled,
-                        );
-                        page.text = format!("{banner}\n{}", page.text);
                     }
+                }
+                if let Some(ref banner) = cached_memory_banner {
+                    step_banners.push(banner.clone());
                 }
             }
         }
@@ -1631,7 +1848,7 @@ async fn drive_to_completion_with_usage<D: Decider>(
                     proof_snap.len()
                 ));
             }
-            page.text = format!("{resume_banner}\n{}", page.text);
+            step_banners.push(resume_banner);
         }
 
         // Non-bypass challenge guard: immediately pause for direct human review!
@@ -1653,17 +1870,28 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 return term;
             }
             verify_on_resume_from_url = Some(gate_url);
+            stall_tracker.reset();
             continue;
         }
 
         if let Some(note) = shared.inner.lock().await.operator_note.take() {
-            page.text = format!("OPERATOR RESUME NOTE: {note}\n{}", page.text);
+            step_banners.push(format!("OPERATOR RESUME NOTE: {note}"));
         }
 
         let nudges = shared.take_nudges().await;
         if !nudges.is_empty() {
             let joined = nudges.join(" | ");
-            page.text = format!("LIVE OPERATOR NUDGE: {joined}\n{}", page.text);
+            step_banners.push(format!("LIVE OPERATOR NUDGE: {joined}"));
+        }
+
+        if let Some(ref stall_msg) = stall_banner {
+            step_banners.push(stall_msg.clone());
+        }
+
+        if decider.supports_step_banners() {
+            decider.set_step_banners(step_banners);
+        } else if !step_banners.is_empty() {
+            page.text = format!("{}\n{}", step_banners.join("\n"), page.text);
         }
 
         let mut step_screenshot: Option<String> = None;
@@ -1672,9 +1900,11 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 decider.set_step_image(data_url.clone());
                 step_screenshot = Some(data_url);
             }
-        } else if decider.is_vision_enabled() {
+        } else if decider.is_vision_enabled() || stall_banner.is_some() {
             if let Some(data_url) = driver.capture_step_thumbnail().await {
-                decider.set_step_image(data_url.clone());
+                if decider.is_vision_enabled() {
+                    decider.set_step_image(data_url.clone());
+                }
                 step_screenshot = Some(data_url);
             }
         }
@@ -1755,6 +1985,7 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 return term;
             }
             verify_on_resume_from_url = Some(gate_url);
+            stall_tracker.reset();
             continue;
         }
 
@@ -1791,6 +2022,7 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 return term;
             }
             verify_on_resume_from_url = Some(gate_url);
+            stall_tracker.reset();
             index += 1;
             continue;
         }
@@ -1891,6 +2123,7 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 .await;
         }
 
+        stall_tracker.record_action(page_fp, &decision);
         let outcome = execute(driver, &refs, &decision, spec.closure_tier).await;
         // Always capture a compact post-action viewport frame when none was captured yet so the
         // Mirrored Focus Browser Filmstrip Scrubber and Replay Viewer have every step's visual state!

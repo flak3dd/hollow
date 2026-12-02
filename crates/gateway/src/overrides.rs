@@ -83,17 +83,62 @@ pub fn has_hardware_footprint(overrides: &PostLaunchOverrides) -> bool {
         || overrides.media_devices_spoof
 }
 
+/// How fingerprint overrides are applied for a launched browser.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OverrideMode {
+    /// Stock `System` / `Vendored` Chromium: apply identity overrides over CDP
+    /// (`Emulation.*`, `Network.*`) and inject the cloaked document-start script.
+    #[default]
+    Injected,
+    /// Hollow engine fork (`EngineKind::Hollow`): the engine reads
+    /// `--hollow-fingerprint=<path>` natively at startup. Skip CDP identity
+    /// overrides and document-start footprint injection entirely; verify via
+    /// [`verify_native`] and keep overlay / Co-Pilot taps working unchanged.
+    Native,
+}
+
+impl OverrideMode {
+    /// Selects the override mode matching an engine's kind.
+    pub fn from_engine_kind(kind: hollow_profile::EngineKind) -> Self {
+        match kind {
+            hollow_profile::EngineKind::Hollow => Self::Native,
+            hollow_profile::EngineKind::System | hollow_profile::EngineKind::Vendored => {
+                Self::Injected
+            }
+        }
+    }
+
+    /// Maps `(mode, overrides)` to the [`hollow_core::FingerprintAppliedBy`]
+    /// status reported in `SessionStatus` and launch replies.
+    pub fn applied_by(self, overrides: &PostLaunchOverrides) -> hollow_core::FingerprintAppliedBy {
+        if !has_any(overrides) {
+            hollow_core::FingerprintAppliedBy::None
+        } else {
+            match self {
+                Self::Native => hollow_core::FingerprintAppliedBy::Engine,
+                Self::Injected => hollow_core::FingerprintAppliedBy::Cdp,
+            }
+        }
+    }
+}
+
 /// Whether the document-start JS footprint script should be injected.
 ///
-/// Injects whenever a custom User-Agent or any hardware/WebGL/noise override is
-/// configured so keyboard layout, OS font allowlists, and Navigator property
-/// version alignment stay coherent with the profile's claimed OS and browser.
-fn needs_footprint_script(overrides: &PostLaunchOverrides) -> bool {
+/// Always `false` in [`OverrideMode::Native`]: the Hollow engine fork applies
+/// hardware, WebGL, and seeded noise natively in C++ with no page-world script.
+/// In [`OverrideMode::Injected`], injects whenever a custom User-Agent or any
+/// hardware/WebGL/noise override is configured so keyboard layout, OS font
+/// allowlists, and Navigator property version alignment stay coherent with the
+/// profile's claimed OS and browser.
+pub fn needs_footprint_script(overrides: &PostLaunchOverrides, mode: OverrideMode) -> bool {
+    if mode == OverrideMode::Native {
+        return false;
+    }
     has_hardware_footprint(overrides) || overrides.user_agent.is_some()
 }
 
-/// Applies every override to the client's own target, reporting the first that
-/// fails.
+/// Applies every override to the client's own target in [`OverrideMode::Injected`],
+/// reporting the first that fails.
 ///
 /// The `user_agent` override is sent with `acceptLanguage` when languages are
 /// also configured, because CDP's `setUserAgentOverride` takes both and sending
@@ -106,7 +151,20 @@ pub async fn apply_overrides(
     client: &CdpClient,
     overrides: &PostLaunchOverrides,
 ) -> Result<(), OverrideError> {
-    apply_via(client, None, overrides, false, false).await
+    apply_overrides_with_mode(client, overrides, OverrideMode::Injected).await
+}
+
+/// Mode-aware counterpart to [`apply_overrides`].
+///
+/// In [`OverrideMode::Native`], skips all CDP identity overrides and footprint
+/// scripts, returning `Ok(())` immediately (callers pair this with
+/// [`verify_native`] on launch).
+pub async fn apply_overrides_with_mode(
+    client: &CdpClient,
+    overrides: &PostLaunchOverrides,
+    mode: OverrideMode,
+) -> Result<(), OverrideError> {
+    apply_via(client, None, overrides, false, false, mode).await
 }
 
 /// Applies the profile's overrides on an auxiliary CDP connection (such as the
@@ -116,7 +174,271 @@ pub async fn apply_overrides_tolerant(
     client: &CdpClient,
     overrides: &PostLaunchOverrides,
 ) -> Result<(), OverrideError> {
-    apply_via(client, None, overrides, true, false).await
+    apply_overrides_tolerant_with_mode(client, overrides, OverrideMode::Injected).await
+}
+
+/// Mode-aware counterpart to [`apply_overrides_tolerant`].
+pub async fn apply_overrides_tolerant_with_mode(
+    client: &CdpClient,
+    overrides: &PostLaunchOverrides,
+    mode: OverrideMode,
+) -> Result<(), OverrideError> {
+    apply_via(client, None, overrides, true, false, mode).await
+}
+
+/// Observed readback values probed from a live [`OverrideMode::Native`] engine
+/// during [`verify_native`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct NativeReadback {
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub ua_data_platform: Option<String>,
+    #[serde(default)]
+    pub ua_data_mobile: Option<bool>,
+    #[serde(default)]
+    pub ua_data_brands: Option<Vec<NativeUaBrand>>,
+    #[serde(default)]
+    pub webgl_renderer: Option<String>,
+    #[serde(default)]
+    pub canvas_sample_a: Option<String>,
+    #[serde(default)]
+    pub canvas_sample_b: Option<String>,
+}
+
+/// One `{ brand, version }` entry from `navigator.userAgentData.brands`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct NativeUaBrand {
+    pub brand: String,
+    pub version: String,
+}
+
+/// Verifies that a [`OverrideMode::Native`] Hollow engine actually applied the
+/// profile's `fingerprint.json` contract.
+///
+/// Reads back:
+/// 1. `navigator.userAgent` and `navigator.userAgentData` (`platform`, `mobile`,
+///    `brands`) when `overrides.user_agent` is configured.
+/// 2. WebGL `UNMASKED_RENDERER_WEBGL` (`0x9246`) when `overrides.webgl_renderer`
+///    is configured.
+/// 3. Two identical Canvas 2D samples when `overrides.canvas_noise` is enabled,
+///    confirming a valid deterministic readback.
+///
+/// Any mismatch returns `Err(OverrideError)` so the launch unwinds rather than
+/// running half-masked.
+pub async fn verify_native(
+    client: &CdpClient,
+    overrides: &PostLaunchOverrides,
+) -> Result<(), OverrideError> {
+    if !has_any(overrides) {
+        return Ok(());
+    }
+    let check_webgl = overrides.webgl_renderer.is_some();
+    let check_canvas = overrides.canvas_noise;
+    let probe_js = format!(
+        r#"(() => {{
+  const out = {{
+    user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : null,
+    ua_data_platform: null,
+    ua_data_mobile: null,
+    ua_data_brands: null,
+    webgl_renderer: null,
+    canvas_sample_a: null,
+    canvas_sample_b: null,
+  }};
+  try {{
+    const uad = navigator.userAgentData;
+    if (uad) {{
+      out.ua_data_platform = typeof uad.platform === 'string' ? uad.platform : null;
+      out.ua_data_mobile = typeof uad.mobile === 'boolean' ? uad.mobile : null;
+      if (Array.isArray(uad.brands)) {{
+        out.ua_data_brands = uad.brands.map((b) => ({{
+          brand: String(b.brand || ''),
+          version: String(b.version || ''),
+        }}));
+      }}
+    }}
+  }} catch (_) {{}}
+  if ({check_webgl}) {{
+    try {{
+      const c = document.createElement('canvas');
+      const gl = c.getContext('webgl2') || c.getContext('webgl') || c.getContext('experimental-webgl');
+      if (gl) {{
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        if (ext) {{
+          const r = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+          if (typeof r === 'string') out.webgl_renderer = r;
+        }}
+      }}
+    }} catch (_) {{}}
+  }}
+  if ({check_canvas}) {{
+    try {{
+      const draw = () => {{
+        const c = document.createElement('canvas');
+        c.width = 32;
+        c.height = 16;
+        const ctx = c.getContext('2d');
+        if (!ctx) return null;
+        ctx.fillStyle = '#335dcc';
+        ctx.fillRect(0, 0, 32, 16);
+        ctx.fillStyle = '#33dd9d';
+        ctx.font = '11px sans-serif';
+        ctx.fillText('hlw', 2, 12);
+        return c.toDataURL('image/png');
+      }};
+      out.canvas_sample_a = draw();
+      out.canvas_sample_b = draw();
+    }} catch (_) {{}}
+  }}
+  return out;
+}})()"#
+    );
+    let reply = client
+        .send(
+            "Runtime.evaluate",
+            json!({
+                "expression": probe_js,
+                "returnByValue": true,
+                "awaitPromise": true,
+            }),
+        )
+        .await
+        .map_err(|e| OverrideError {
+            field: "native_verify",
+            reason: e.to_string(),
+        })?;
+    if let Some(exc) = reply.get("exceptionDetails") {
+        return Err(OverrideError {
+            field: "native_verify",
+            reason: format!("probe threw an exception: {exc}"),
+        });
+    }
+    let val = reply
+        .pointer("/result/value")
+        .cloned()
+        .ok_or_else(|| OverrideError {
+            field: "native_verify",
+            reason: "probe returned no value".into(),
+        })?;
+    let readback: NativeReadback = serde_json::from_value(val).map_err(|e| OverrideError {
+        field: "native_verify",
+        reason: format!("could not decode probe readback: {e}"),
+    })?;
+    check_native_readback(overrides, &readback)
+}
+
+/// Pure verification of a [`NativeReadback`] against expected [`PostLaunchOverrides`].
+pub fn check_native_readback(
+    overrides: &PostLaunchOverrides,
+    readback: &NativeReadback,
+) -> Result<(), OverrideError> {
+    if let Some(expected_ua) = &overrides.user_agent {
+        match readback.user_agent.as_deref() {
+            Some(actual) if actual == expected_ua => {}
+            other => {
+                return Err(OverrideError {
+                    field: "user_agent",
+                    reason: format!(
+                        "native engine user_agent mismatch: expected {expected_ua:?}, got {other:?}"
+                    ),
+                });
+            }
+        }
+        if !expected_ua.contains("HeadlessChrome") {
+            if let Some(expected_meta) = derive_user_agent_metadata(expected_ua) {
+                let expected_platform = expected_meta
+                    .get("platform")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let expected_mobile = expected_meta
+                    .get("mobile")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if readback.ua_data_platform.as_deref() != Some(expected_platform) {
+                    return Err(OverrideError {
+                        field: "user_agent_data",
+                        reason: format!(
+                            "native userAgentData.platform mismatch: expected {expected_platform:?}, got {:?}",
+                            readback.ua_data_platform
+                        ),
+                    });
+                }
+                if readback.ua_data_mobile != Some(expected_mobile) {
+                    return Err(OverrideError {
+                        field: "user_agent_data",
+                        reason: format!(
+                            "native userAgentData.mobile mismatch: expected {expected_mobile}, got {:?}",
+                            readback.ua_data_mobile
+                        ),
+                    });
+                }
+                if let Some(expected_brands) =
+                    expected_meta.get("brands").and_then(|v| v.as_array())
+                {
+                    let actual_brands = readback.ua_data_brands.as_deref().unwrap_or(&[]);
+                    // Verify every non-GREASE brand (e.g. "Google Chrome", "Chromium", "Microsoft Edge")
+                    // is present with the matching major version.
+                    for eb in expected_brands {
+                        let Some(brand) = eb.get("brand").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let Some(ver) = eb.get("version").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        if brand.contains("Not") && brand.contains("Brand") {
+                            continue;
+                        }
+                        let matched = actual_brands
+                            .iter()
+                            .any(|ab| ab.brand == brand && ab.version == ver);
+                        if !matched {
+                            return Err(OverrideError {
+                                field: "user_agent_data",
+                                reason: format!(
+                                    "native userAgentData.brands missing {brand} v{ver}; got {actual_brands:?}"
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(expected_renderer) = &overrides.webgl_renderer {
+        match readback.webgl_renderer.as_deref() {
+            Some(actual) if actual == expected_renderer => {}
+            other => {
+                return Err(OverrideError {
+                    field: "webgl_renderer",
+                    reason: format!(
+                        "native WebGL UNMASKED_RENDERER_WEBGL mismatch: expected {expected_renderer:?}, got {other:?}"
+                    ),
+                });
+            }
+        }
+    }
+
+    if overrides.canvas_noise {
+        let a = readback.canvas_sample_a.as_deref().unwrap_or_default();
+        let b = readback.canvas_sample_b.as_deref().unwrap_or_default();
+        if !a.starts_with("data:image/png;base64,") || a.len() <= "data:image/png;base64,".len() {
+            return Err(OverrideError {
+                field: "canvas_noise",
+                reason: "native seeded canvas sample was empty or invalid".into(),
+            });
+        }
+        if a != b {
+            return Err(OverrideError {
+                field: "canvas_noise",
+                reason: "native seeded canvas sample is non-deterministic across identical draws"
+                    .into(),
+            });
+        }
+    }
+
+    Ok(())
 }
 
 /// Whether `url` is a Chromium internal WebUI, DevTools, or extension page
@@ -196,7 +518,13 @@ async fn apply_via(
     overrides: &PostLaunchOverrides,
     tolerant: bool,
     is_worker: bool,
+    mode: OverrideMode,
 ) -> Result<(), OverrideError> {
+    if mode == OverrideMode::Native {
+        // The Hollow engine fork applies timezone, locale, UA, geolocation,
+        // hardware, WebGL, and seeded noise natively from `fingerprint.json`.
+        return Ok(());
+    }
     if !is_worker {
         if let Some(tz) = &overrides.timezone {
             send_override(
@@ -510,7 +838,16 @@ pub async fn supervise_overrides(
     port: u16,
     overrides: &PostLaunchOverrides,
 ) -> Result<OverrideWatch, OverrideError> {
-    supervise(port, overrides, None).await
+    supervise_overrides_with_mode(port, overrides, OverrideMode::Injected).await
+}
+
+/// Mode-aware counterpart to [`supervise_overrides`].
+pub async fn supervise_overrides_with_mode(
+    port: u16,
+    overrides: &PostLaunchOverrides,
+    mode: OverrideMode,
+) -> Result<OverrideWatch, OverrideError> {
+    supervise_with_mode(port, overrides, None, mode).await
 }
 
 /// Watches a browser for targets that appear later, and prepares each one.
@@ -538,7 +875,17 @@ pub async fn supervise(
     overrides: &PostLaunchOverrides,
     tap: Option<&OverlayTap>,
 ) -> Result<OverrideWatch, OverrideError> {
-    supervise_with_copilot(port, overrides, tap, None).await
+    supervise_with_mode(port, overrides, tap, OverrideMode::Injected).await
+}
+
+/// Mode-aware counterpart to [`supervise`].
+pub async fn supervise_with_mode(
+    port: u16,
+    overrides: &PostLaunchOverrides,
+    tap: Option<&OverlayTap>,
+    mode: OverrideMode,
+) -> Result<OverrideWatch, OverrideError> {
+    supervise_with_copilot_and_mode(port, overrides, tap, None, mode).await
 }
 
 /// Like [`supervise`], additionally installing the isolated-world Co-Pilot UI
@@ -548,6 +895,21 @@ pub async fn supervise_with_copilot(
     overrides: &PostLaunchOverrides,
     tap: Option<&OverlayTap>,
     copilot: Option<&CopilotTap>,
+) -> Result<OverrideWatch, OverrideError> {
+    supervise_with_copilot_and_mode(port, overrides, tap, copilot, OverrideMode::Injected).await
+}
+
+/// Mode-aware counterpart to [`supervise_with_copilot`].
+///
+/// In [`OverrideMode::Native`], skips all CDP identity overrides and footprint
+/// scripts on attached targets while keeping overlay and isolated-world
+/// Co-Pilot taps working unchanged.
+pub async fn supervise_with_copilot_and_mode(
+    port: u16,
+    overrides: &PostLaunchOverrides,
+    tap: Option<&OverlayTap>,
+    copilot: Option<&CopilotTap>,
+    mode: OverrideMode,
 ) -> Result<OverrideWatch, OverrideError> {
     let info = hollow_cdp::browser_endpoint(port)
         .await
@@ -641,8 +1003,16 @@ pub async fn supervise_with_copilot(
                     let cp = supervised_copilot.clone();
                     let sync = task_initial_sync.clone();
                     tokio::spawn(async move {
-                        apply_to_attached(&c, &ov, t.as_ref(), cp.as_ref(), ev.params, Some(&sync))
-                            .await;
+                        apply_to_attached(
+                            &c,
+                            &ov,
+                            mode,
+                            t.as_ref(),
+                            cp.as_ref(),
+                            ev.params,
+                            Some(&sync),
+                        )
+                        .await;
                     });
                 }
                 WatchEvent::Binding(ev) => {
@@ -748,6 +1118,7 @@ async fn handle_binding(client: &CdpClient, tap: &OverlayTap, ev: CdpEvent) {
 async fn apply_to_attached(
     client: &CdpClient,
     overrides: &PostLaunchOverrides,
+    mode: OverrideMode,
     tap: Option<&OverlayTap>,
     copilot: Option<&CopilotTap>,
     params: serde_json::Value,
@@ -806,7 +1177,7 @@ async fn apply_to_attached(
     // target that shares a renderer with one already overridden may refuse
     // a duplicate override, and that refusal is the state we wanted.
     let is_worker = matches!(kind, "worker" | "shared_worker" | "service_worker");
-    if kind == "page" || kind == "iframe" {
+    if mode == OverrideMode::Injected && (kind == "page" || kind == "iframe") {
         // Dedicated Web Workers (`new Worker(...)`) are child targets of the page/iframe
         // session rather than the root browser session; enabling flattened auto-attach
         // here pauses workers on line 0 so `apply_via(..., is_worker = true)` lands
@@ -821,10 +1192,10 @@ async fn apply_to_attached(
         )
         .await;
     }
-    if kind == "page" || kind == "iframe" || is_worker {
+    if mode == OverrideMode::Injected && (kind == "page" || kind == "iframe" || is_worker) {
         match tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            apply_via(client, Some(session), overrides, true, is_worker),
+            apply_via(client, Some(session), overrides, true, is_worker, mode),
         )
         .await
         {
@@ -980,7 +1351,7 @@ async fn apply_to_attached(
         tracing::debug!(session, error = %e, "could not release a waiting target");
     }
 
-    if is_worker {
+    if mode == OverrideMode::Injected && is_worker {
         if let Some(source) = build_worker_footprint_script(overrides) {
             let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
@@ -1000,7 +1371,7 @@ async fn apply_to_attached(
     // that were already running before `supervise` attached (`!waiting_for_debugger`)
     // need their existing document updated or reloaded.
     if !waiting_for_debugger {
-        if kind == "page" || kind == "iframe" {
+        if mode == OverrideMode::Injected && (kind == "page" || kind == "iframe") {
             if let Some(source) = build_footprint_script(overrides) {
                 let _ = client
                     .send_in_session(
@@ -1033,7 +1404,8 @@ async fn apply_to_attached(
                 }
             }
         }
-        let should_reload_http = kind == "page"
+        let should_reload_http = mode == OverrideMode::Injected
+            && kind == "page"
             && has_any(overrides)
             && (url.starts_with("http://") || url.starts_with("https://"));
         if should_reload_http {
@@ -1578,7 +1950,7 @@ fn footprint_config_json(overrides: &PostLaunchOverrides) -> serde_json::Value {
 /// - **Covers all 5 OS font sets, WebGPU (`GPUAdapterInfo`), WebGL parameter depth,
 ///   `OffscreenCanvas` 2D noise parity, and CSS `matchMedia` device-width alignment.**
 pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String> {
-    if !needs_footprint_script(overrides) {
+    if !needs_footprint_script(overrides, OverrideMode::Injected) {
         return None;
     }
 
@@ -2441,7 +2813,9 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
 /// Builds a worker-safe footprint script (`WorkerNavigator`, `OffscreenCanvas` 2D &
 /// WebGL, and `GPUAdapterInfo` WebGPU) evaluated in Dedicated, Shared, and Service Workers.
 pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<String> {
-    if !needs_footprint_script(overrides) && overrides.accept_languages.is_none() {
+    if !needs_footprint_script(overrides, OverrideMode::Injected)
+        && overrides.accept_languages.is_none()
+    {
         return None;
     }
     let cfg = footprint_config_json(overrides);
@@ -3579,6 +3953,244 @@ const vm = require('node:vm');
             "node VM hardening check failed:\nstdout: {}\nstderr: {}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn native_mode_disables_footprint_script_and_maps_engine_kinds() {
+        let ov = PostLaunchOverrides {
+            user_agent: Some(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+                    .into(),
+            ),
+            webgl_renderer: Some("ANGLE (NVIDIA, RTX 3060, D3D11)".into()),
+            canvas_noise: true,
+            ..Default::default()
+        };
+        assert!(needs_footprint_script(&ov, OverrideMode::Injected));
+        assert!(!needs_footprint_script(&ov, OverrideMode::Native));
+        assert_eq!(
+            OverrideMode::from_engine_kind(hollow_profile::EngineKind::Hollow),
+            OverrideMode::Native
+        );
+        assert_eq!(
+            OverrideMode::from_engine_kind(hollow_profile::EngineKind::Vendored),
+            OverrideMode::Injected
+        );
+        assert_eq!(
+            OverrideMode::from_engine_kind(hollow_profile::EngineKind::System),
+            OverrideMode::Injected
+        );
+        assert_eq!(
+            OverrideMode::Native.applied_by(&ov),
+            hollow_core::FingerprintAppliedBy::Engine
+        );
+        assert_eq!(
+            OverrideMode::Injected.applied_by(&ov),
+            hollow_core::FingerprintAppliedBy::Cdp
+        );
+        assert_eq!(
+            OverrideMode::Native.applied_by(&PostLaunchOverrides::default()),
+            hollow_core::FingerprintAppliedBy::None
+        );
+    }
+
+    async fn spawn_stub_cdp(
+        readback_value: serde_json::Value,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let methods = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorded = methods.clone();
+        let handle = tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                return;
+            };
+            while let Some(Ok(msg)) = ws.next().await {
+                let Message::Text(text) = msg else {
+                    continue;
+                };
+                let req: serde_json::Value = match serde_json::from_str(&text) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                let id = req.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+                let method = req
+                    .get("method")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                recorded.lock().unwrap().push(method.clone());
+
+                let result = if method == "Runtime.evaluate" {
+                    json!({ "result": { "type": "object", "value": readback_value } })
+                } else {
+                    json!({})
+                };
+                let resp = json!({ "id": id, "result": result });
+                if ws.send(Message::Text(resp.to_string())).await.is_err() {
+                    break;
+                }
+            }
+        });
+        (format!("ws://{addr}/devtools/page/stub"), methods, handle)
+    }
+
+    #[tokio::test]
+    async fn native_mode_skips_all_cdp_overrides_and_verifies_stub_engine() {
+        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                  (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
+        let renderer = "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)";
+        let ov = PostLaunchOverrides {
+            user_agent: Some(ua.into()),
+            accept_languages: Some("de-DE,de;q=0.9".into()),
+            timezone: Some("Europe/Berlin".into()),
+            geolocation: Some(hollow_core::GeolocationOverride {
+                latitude: 52.52,
+                longitude: 13.405,
+                accuracy_metres: 30.0,
+            }),
+            webgl_renderer: Some(renderer.into()),
+            canvas_noise: true,
+            ..Default::default()
+        };
+        let good_readback = json!({
+            "user_agent": ua,
+            "ua_data_platform": "Windows",
+            "ua_data_mobile": false,
+            "ua_data_brands": [
+                { "brand": "Not-A.Brand", "version": "99" },
+                { "brand": "Chromium", "version": "146" },
+                { "brand": "Google Chrome", "version": "146" }
+            ],
+            "webgl_renderer": renderer,
+            "canvas_sample_a": "data:image/png;base64,iVBORw0KGgo=",
+            "canvas_sample_b": "data:image/png;base64,iVBORw0KGgo="
+        });
+
+        let (url, methods, handle) = spawn_stub_cdp(good_readback).await;
+        let client = CdpClient::connect(&url).await.unwrap();
+
+        // 1. Native apply_overrides_with_mode sends ZERO CDP override or script commands.
+        apply_overrides_with_mode(&client, &ov, OverrideMode::Native)
+            .await
+            .expect("native apply succeeds");
+        assert!(
+            methods.lock().unwrap().is_empty(),
+            "native mode must send zero CDP override commands, sent {:?}",
+            *methods.lock().unwrap()
+        );
+
+        // 2. verify_native reads back UA hints, WebGL renderer, and seeded canvas.
+        verify_native(&client, &ov)
+            .await
+            .expect("matching native stub passes verification");
+        assert_eq!(*methods.lock().unwrap(), vec!["Runtime.evaluate"]);
+
+        // 3. Injected mode DOES send the full CDP override + document-start script sequence.
+        apply_overrides_with_mode(&client, &ov, OverrideMode::Injected)
+            .await
+            .expect("injected apply succeeds");
+        let sent = methods.lock().unwrap().clone();
+        assert!(sent.contains(&"Emulation.setTimezoneOverride".to_string()));
+        assert!(sent.contains(&"Emulation.setLocaleOverride".to_string()));
+        assert!(sent.contains(&"Network.setUserAgentOverride".to_string()));
+        assert!(sent.contains(&"Emulation.setGeolocationOverride".to_string()));
+        assert!(sent.contains(&"Page.addScriptToEvaluateOnNewDocument".to_string()));
+
+        client.close().await;
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn verify_native_fails_loudly_on_ua_webgl_or_canvas_mismatch() {
+        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                  (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
+        let renderer = "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)";
+        let ov = PostLaunchOverrides {
+            user_agent: Some(ua.into()),
+            webgl_renderer: Some(renderer.into()),
+            canvas_noise: true,
+            ..Default::default()
+        };
+
+        // WebGL mismatch (e.g., host Apple M3 leaked instead of RTX 3060).
+        let bad_webgl = json!({
+            "user_agent": ua,
+            "ua_data_platform": "Windows",
+            "ua_data_mobile": false,
+            "ua_data_brands": [
+                { "brand": "Chromium", "version": "146" },
+                { "brand": "Google Chrome", "version": "146" }
+            ],
+            "webgl_renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+            "canvas_sample_a": "data:image/png;base64,iVBORw0KGgo=",
+            "canvas_sample_b": "data:image/png;base64,iVBORw0KGgo="
+        });
+        let (url, _, handle) = spawn_stub_cdp(bad_webgl).await;
+        let client = CdpClient::connect(&url).await.unwrap();
+        let err = verify_native(&client, &ov).await.unwrap_err();
+        assert_eq!(err.field, "webgl_renderer");
+        client.close().await;
+        let _ = handle.await;
+
+        // userAgentData platform mismatch (host macOS leaked).
+        let bad_uad = NativeReadback {
+            user_agent: Some(ua.into()),
+            ua_data_platform: Some("macOS".into()),
+            ua_data_mobile: Some(false),
+            ua_data_brands: Some(vec![
+                NativeUaBrand {
+                    brand: "Chromium".into(),
+                    version: "146".into(),
+                },
+                NativeUaBrand {
+                    brand: "Google Chrome".into(),
+                    version: "146".into(),
+                },
+            ]),
+            webgl_renderer: Some(renderer.into()),
+            canvas_sample_a: Some("data:image/png;base64,iVBORw0KGgo=".into()),
+            canvas_sample_b: Some("data:image/png;base64,iVBORw0KGgo=".into()),
+        };
+        assert_eq!(
+            check_native_readback(&ov, &bad_uad).unwrap_err().field,
+            "user_agent_data"
+        );
+
+        // Non-deterministic canvas sample mismatch.
+        let bad_canvas = NativeReadback {
+            user_agent: Some(ua.into()),
+            ua_data_platform: Some("Windows".into()),
+            ua_data_mobile: Some(false),
+            ua_data_brands: Some(vec![
+                NativeUaBrand {
+                    brand: "Chromium".into(),
+                    version: "146".into(),
+                },
+                NativeUaBrand {
+                    brand: "Google Chrome".into(),
+                    version: "146".into(),
+                },
+            ]),
+            webgl_renderer: Some(renderer.into()),
+            canvas_sample_a: Some("data:image/png;base64,AAA=".into()),
+            canvas_sample_b: Some("data:image/png;base64,BBB=".into()),
+        };
+        assert_eq!(
+            check_native_readback(&ov, &bad_canvas).unwrap_err().field,
+            "canvas_noise"
         );
     }
 }

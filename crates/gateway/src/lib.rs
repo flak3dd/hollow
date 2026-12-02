@@ -53,10 +53,14 @@ pub use copilot::{
     CopilotCommand, CopilotConfig, CopilotEnvelope, CopilotTap, CopilotVisionClip,
     RecordedBrowserStep, StagedFieldDiff,
 };
+pub use hollow_core::FingerprintAppliedBy;
 pub use overlay::{DispatchError, Overlay, OverlayRun, OverlayTap};
 pub use overrides::{
-    apply_overrides, apply_overrides_tolerant, has_any, supervise, supervise_overrides,
-    supervise_with_copilot, OverrideError, OverrideWatch,
+    apply_overrides, apply_overrides_tolerant, apply_overrides_tolerant_with_mode,
+    apply_overrides_with_mode, build_footprint_script, check_native_readback, derive_platform,
+    derive_user_agent_metadata, has_any, needs_footprint_script, supervise, supervise_overrides,
+    supervise_overrides_with_mode, supervise_with_copilot, supervise_with_copilot_and_mode,
+    supervise_with_mode, verify_native, NativeReadback, OverrideError, OverrideMode, OverrideWatch,
 };
 pub use session::{Session, SessionId, SessionManager, SessionManagerError, SessionStatus};
 

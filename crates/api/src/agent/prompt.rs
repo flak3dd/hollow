@@ -208,7 +208,41 @@ pub fn build_user_message(
     page: &PageSnapshot,
     credentials: &[SiteCredential],
 ) -> String {
-    build_user_message_inner(task, history, page, credentials, None)
+    build_user_message_inner(task, history, page, credentials, None, &[], &[])
+}
+
+/// Formats upfront `ProofSpec` requirements so the model sees them before choosing `done`.
+pub(crate) fn format_proof_requirements(proofs: &[crate::proofs::ProofSpec]) -> Option<String> {
+    if proofs.is_empty() {
+        return None;
+    }
+    let mut out = String::from("COMPLETION REQUIREMENTS (verified before done):\n");
+    for proof in proofs {
+        out.push_str("  - ");
+        out.push_str(&proof.prompt_requirement());
+        out.push('\n');
+    }
+    Some(out)
+}
+
+/// Formats transient per-step operator/system banners in a dedicated prompt block
+/// so they never steal characters from `page.text`'s `TEXT_FOR_PROMPT` budget.
+pub(crate) fn format_step_banners(banners: &[String]) -> Option<String> {
+    let non_empty: Vec<&str> = banners
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if non_empty.is_empty() {
+        return None;
+    }
+    let mut out = String::from("STEP CONTEXT & SIGNALS:\n");
+    for b in non_empty {
+        out.push_str(b);
+        out.push('\n');
+    }
+    Some(out)
 }
 
 /// Context-window-aware user message builder used by [`super::decider::LlmDecider`].
@@ -225,6 +259,30 @@ pub fn build_user_message_adaptive(
         page,
         credentials,
         Some(context_window_tokens),
+        &[],
+        &[],
+    )
+}
+
+/// Full user message builder including upfront completion proof requirements and
+/// dedicated step banners kept separate from `page.text`.
+pub(crate) fn build_user_message_with_signals(
+    task: &str,
+    history: &[StepRecord],
+    page: &PageSnapshot,
+    credentials: &[SiteCredential],
+    context_window_tokens: u32,
+    proofs: &[crate::proofs::ProofSpec],
+    step_banners: &[String],
+) -> String {
+    build_user_message_inner(
+        task,
+        history,
+        page,
+        credentials,
+        Some(context_window_tokens),
+        proofs,
+        step_banners,
     )
 }
 
@@ -234,11 +292,18 @@ fn build_user_message_inner(
     page: &PageSnapshot,
     credentials: &[SiteCredential],
     adaptive_window: Option<u32>,
+    proofs: &[crate::proofs::ProofSpec],
+    step_banners: &[String],
 ) -> String {
     let mut out = String::with_capacity(4096);
     out.push_str("TASK: ");
     out.push_str(task.trim());
     out.push_str("\n\n");
+
+    if let Some(reqs) = format_proof_requirements(proofs) {
+        out.push_str(&reqs);
+        out.push('\n');
+    }
 
     if !history.is_empty() {
         out.push_str("PREVIOUS STEPS:\n");
@@ -247,6 +312,11 @@ fn build_user_message_inner(
             None => out.push_str(&describe_history(history, HISTORY_FOR_PROMPT)),
         }
         out.push_str("\n\n");
+    }
+
+    if let Some(signals) = format_step_banners(step_banners) {
+        out.push_str(&signals);
+        out.push('\n');
     }
 
     let matching_credentials: Vec<&SiteCredential> = credentials

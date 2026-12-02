@@ -34,6 +34,11 @@ check:
 # The pre-commit gate plus the real-browser tier.
 check-all: check e2e
 
+# Phase 3 release gate: golden vectors (Rust + live JS + C++20 fork), native-mode
+# zero-script proof, 10-gate coherence parity, leak audit, and patch verification.
+parity-gate *args:
+    ./scripts/parity-gate.sh {{args}}
+
 # Apply formatting and autofixes.
 fix:
     cargo fmt --all
@@ -54,6 +59,11 @@ doc:
 # Pass a version to pin one, e.g. `just fetch-engine 154.0.8037.57`.
 fetch-engine version="":
     HOLLOW_DATA_DIR="$HOLLOW_DATA_DIR" ./scripts/fetch-engine.sh {{version}}
+
+# Fetch a Hollow engine fork build (version tag or archive URL) into HOLLOW_DATA_DIR and pin it.
+# Example: `just fetch-hollow-engine 146.0.7680.31-hollow.1`
+fetch-hollow-engine target="":
+    HOLLOW_DATA_DIR="$HOLLOW_DATA_DIR" ./scripts/fetch-engine.sh --hollow {{target}}
 
 # Delete build artefacts.
 clean:

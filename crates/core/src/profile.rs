@@ -166,6 +166,38 @@ impl ProfileLifecycleState {
     }
 }
 
+/// Per-profile browser engine preference.
+///
+/// Defaults to [`Self::Vendored`] so existing profiles keep their exact
+/// injected-override path until a user opts a profile into Hollow's native
+/// fingerprinting Chromium fork (`hollow`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileEngine {
+    /// Standard pinned Chromium / Chrome for Testing (or system browser fallback)
+    /// using CDP/JS overrides.
+    #[default]
+    Vendored,
+    /// Hollow's native fingerprinting Chromium fork (`--hollow-fingerprint`).
+    Hollow,
+}
+
+impl ProfileEngine {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Vendored => "vendored",
+            Self::Hollow => "hollow",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "hollow" => Self::Hollow,
+            _ => Self::Vendored,
+        }
+    }
+}
+
 /// The set of things that vary per profile and must not be shared.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
@@ -181,6 +213,9 @@ pub struct Profile {
     /// explicitly approved (`proxy_required = false`).
     #[serde(default)]
     pub proxy_required: bool,
+    /// Browser engine choice (`vendored` default, `hollow` opt-in).
+    #[serde(default)]
+    pub engine: ProfileEngine,
     pub color: WindowColor,
     pub geometry: WindowGeometry,
     /// How this profile's browser launches. Defaults to what the browser did
@@ -225,6 +260,7 @@ impl Profile {
             identity_id: None,
             proxy_id: None,
             proxy_required: false,
+            engine: ProfileEngine::default(),
             geometry: WindowGeometry::default(),
             settings: BrowserSettings::default(),
             observed_egress_ip: None,

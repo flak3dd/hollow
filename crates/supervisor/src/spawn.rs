@@ -39,6 +39,11 @@ pub struct LaunchRequest {
     /// current skin, and a launch outliving the thing that described it is
     /// normal - the process keeps running after this struct is dropped.
     pub extensions: Vec<PathBuf>,
+    /// Path to the profile's launch-time `fingerprint.json` contract.
+    ///
+    /// Passed to `launch_args()` which emits `--hollow-fingerprint=<path>`
+    /// only when `engine.kind == EngineKind::Hollow` (stock engines ignore it).
+    pub fingerprint_spec: Option<PathBuf>,
 }
 
 impl LaunchRequest {
@@ -51,6 +56,7 @@ impl LaunchRequest {
             proxy_server: self.proxy_server.as_deref(),
             settings: Some(&self.settings),
             extensions: &self.extensions,
+            fingerprint_spec: self.fingerprint_spec.as_deref(),
         }
     }
 
@@ -279,6 +285,7 @@ mod tests {
             proxy_server: None,
             settings: BrowserSettings::default(),
             extensions: Vec::new(),
+            fingerprint_spec: None,
         }
     }
 

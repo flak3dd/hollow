@@ -20,7 +20,10 @@
 //! rule that Hollow treats it as opaque holds for the theme as much as for
 //! anything else.
 
-use hollow_core::{BrowserSettings, GeoIdentity, PostLaunchOverrides, Profile, ProfileId};
+use hollow_core::{
+    BrowserSettings, FingerprintAppliedBy, FingerprintSpec, GeoIdentity, PostLaunchOverrides,
+    Profile, ProfileEngine, ProfileId,
+};
 use hollow_profile::{Engine, EngineError};
 use hollow_proxy::{ProxyHandle, ProxyManager, StartOptions};
 use hollow_supervisor::{LaunchRequest, RunningInstance, Supervisor};
@@ -47,6 +50,13 @@ pub enum LaunchError {
          <data_root>/engines/<version>/ or launch without a theme."
     )]
     NoVendoredEngine,
+
+    #[error(
+        "profile requires the Hollow engine fork, but no Hollow engine is installed under \
+         <data_root>/engines/ — run `just fetch-hollow-engine` or switch this profile to \
+         the standard vendored engine."
+    )]
+    NoHollowEngine,
 
     #[error("the engine could not be resolved: {0}")]
     Engine(#[from] EngineError),
@@ -110,6 +120,9 @@ pub struct Launched {
     /// verification is attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_ip: Option<String>,
+    /// Which layer applied this launch's fingerprint (`"engine"`, `"cdp"`, or `"none"`).
+    #[serde(default)]
+    pub fingerprint_applied_by: FingerprintAppliedBy,
 }
 
 /// Where a vendored engine version is pinned, if anywhere.
@@ -165,6 +178,10 @@ struct Tracked {
     /// CDP attach budget for this instance (freshly branded copies need extra
     /// time for first-launch macOS code-signature verification).
     attach_timeout: Duration,
+    /// Override mode used for this launch (`Injected` vs `Native`).
+    override_mode: hollow_gateway::OverrideMode,
+    /// Which layer applied this launch's fingerprint (`"engine"`, `"cdp"`, or `"none"`).
+    fingerprint_applied_by: FingerprintAppliedBy,
 }
 
 /// RAII guard serializing per-profile `Starting` / `Stopping` transitions
@@ -497,21 +514,19 @@ fn infer_expected_os(overrides: &PostLaunchOverrides, identity: Option<&GeoIdent
 /// See [`post_launch_overrides_for`] for the precedence rule.
 async fn apply_identity_overrides(
     port: u16,
-    settings: &BrowserSettings,
-    identity: Option<&GeoIdentity>,
-    proxy_geo: hollow_core::ProxyGeoHint<'_>,
+    overrides: &PostLaunchOverrides,
+    mode: hollow_gateway::OverrideMode,
     tap: Option<&hollow_gateway::OverlayTap>,
     copilot: Option<&hollow_gateway::CopilotTap>,
     attach_timeout: Duration,
 ) -> Result<Option<hollow_gateway::OverrideWatch>, String> {
-    let overrides = post_launch_overrides_for_geo(settings, identity, proxy_geo);
     // Either half alone is a reason to watch: a profile with no overrides still
     // installs the isolated-world Co-Pilot UI when `hollow-api` is active.
-    if !hollow_gateway::has_any(&overrides) && tap.is_none() && copilot.is_none() {
+    if !hollow_gateway::has_any(overrides) && tap.is_none() && copilot.is_none() {
         return Ok(None);
     }
 
-    let effective_timeout = if hollow_gateway::has_any(&overrides) {
+    let effective_timeout = if hollow_gateway::has_any(overrides) {
         attach_timeout
     } else {
         attach_timeout.min(Duration::from_secs(4))
@@ -528,7 +543,14 @@ async fn apply_identity_overrides(
         client.close().await;
         return Err(format!("could not enable the CDP domains: {e}"));
     }
-    let apply_res = hollow_gateway::apply_overrides(&client, &overrides).await;
+    let apply_res = match mode {
+        hollow_gateway::OverrideMode::Injected => {
+            hollow_gateway::apply_overrides_with_mode(&client, overrides, mode).await
+        }
+        hollow_gateway::OverrideMode::Native => {
+            hollow_gateway::verify_native(&client, overrides).await
+        }
+    };
     // Close the validation session before `supervise` attaches its persistent
     // browser-level session. Otherwise `client` still holds Chrome's
     // per-renderer locale/timezone/UA override lock when `Target.setAutoAttach`
@@ -538,9 +560,14 @@ async fn apply_identity_overrides(
     tokio::time::sleep(Duration::from_millis(60)).await;
     apply_res.map_err(|e| e.to_string())?;
 
-    let watch = hollow_gateway::supervise_with_copilot(port, &overrides, tap, copilot)
-        .await
-        .map_err(|e| e.to_string())?;
+    if mode == hollow_gateway::OverrideMode::Native && tap.is_none() && copilot.is_none() {
+        return Ok(None);
+    }
+
+    let watch =
+        hollow_gateway::supervise_with_copilot_and_mode(port, overrides, tap, copilot, mode)
+            .await
+            .map_err(|e| e.to_string())?;
     Ok(Some(watch))
 }
 
@@ -678,6 +705,29 @@ impl Launcher {
     /// launch takes whatever browser the machine has, and a themed one refuses
     /// rather than silently ignoring the extension.
     pub fn resolve_engine(&self, themed: bool) -> Result<Engine, LaunchError> {
+        self.resolve_engine_for(ProfileEngine::Vendored, themed)
+    }
+
+    /// Resolves the engine honoring a profile's explicit [`ProfileEngine`] choice.
+    ///
+    /// - `ProfileEngine::Hollow`: requires a `hollow-engine.json`-marked fork
+    ///   under `<data_root>/engines/` (returning [`LaunchError::NoHollowEngine`]
+    ///   if none is installed rather than silently degrading to JS injection).
+    /// - `ProfileEngine::Vendored`: honours `<data_root>/engines/current` when
+    ///   pinned (returning `Kind::Hollow` if the pin carries `hollow-engine.json`,
+    ///   otherwise `Kind::Vendored`), refuses when `themed` has no pin, and falls
+    ///   back to system discovery for unthemed unpinned launches.
+    pub fn resolve_engine_for(
+        &self,
+        preference: ProfileEngine,
+        themed: bool,
+    ) -> Result<Engine, LaunchError> {
+        if preference == ProfileEngine::Hollow {
+            return Engine::discover_hollow(&self.data_root).map_err(|e| match e {
+                EngineError::NoHollowEngine { .. } => LaunchError::NoHollowEngine,
+                other => LaunchError::Engine(other),
+            });
+        }
         if themed {
             let version =
                 pinned_engine_version(&self.data_root).ok_or(LaunchError::NoVendoredEngine)?;
@@ -691,6 +741,27 @@ impl Launcher {
             return Ok(Engine::vendored(&self.data_root, &version)?);
         }
         Ok(Engine::discover_system()?)
+    }
+
+    /// Reports the active [`hollow_gateway::OverrideMode`] for a running profile.
+    pub async fn override_mode(&self, id: &ProfileId) -> hollow_gateway::OverrideMode {
+        self.running
+            .lock()
+            .await
+            .get(id)
+            .map(|t| t.override_mode)
+            .unwrap_or(hollow_gateway::OverrideMode::Injected)
+    }
+
+    /// Reports which layer applied the fingerprint for a running profile
+    /// (`"engine"`, `"cdp"`, or `"none"`).
+    pub async fn fingerprint_applied_by(&self, id: &ProfileId) -> FingerprintAppliedBy {
+        self.running
+            .lock()
+            .await
+            .get(id)
+            .map(|t| t.fingerprint_applied_by)
+            .unwrap_or(FingerprintAppliedBy::None)
     }
 
     /// The engine a launch should actually run: the profile's own branded copy
@@ -851,7 +922,8 @@ impl Launcher {
                 .map_err(|e| LaunchError::Spawn(format!("could not acquire profile lease: {e}")))?
                 .ok_or(LaunchError::AlreadyRunning)?;
 
-        let engine = self.resolve_engine(themed)?;
+        let engine = self.resolve_engine_for(profile.engine, themed)?;
+        let override_mode = hollow_gateway::OverrideMode::from_engine_kind(engine.kind);
         // Named after the profile, so ten open windows are ten identifiable
         // menu bar entries rather than ten browsers called "Chrome". See
         // `branded_engine` for why this is best effort.
@@ -979,35 +1051,13 @@ impl Launcher {
                 }
             }
         }
-        let req = LaunchRequest {
-            profile_id: profile.id,
-            engine: engine.clone(),
-            user_data_dir: self.user_data_dir(&profile.id),
-            debug_port: port,
-            initial_url,
-            window,
-            proxy_server: proxy_arg,
-            settings,
-            extensions,
-        };
-
-        cleanup_stale_singleton_lock(&req.user_data_dir);
-
-        let instance = self.spawn_after_port(&req).await?;
-        let _ = lease.record_running(instance.pid, port, &req.user_data_dir);
-        launch_guard.instance = Some(instance);
-
-        // Overrides cannot be command-line flags - a user agent on the command
-        // line is visible in the process table - so they are applied here, once
-        // there is a browser to apply them to. The result also carries the
-        // tab watcher, which has to outlive this call and does so in `Tracked`,
-        // and the watcher is also what puts the agent bar on every page: the
-        // task field in the browser is installed here or nowhere.
-        //
-        // A failure is warned about and swallowed rather than failing the
-        // launch unless `require_coherence_ready` is enabled on the profile.
+        // Resolve effective proxy-geo hints & overrides BEFORE spawn so the
+        // atomic `fingerprint.json` contract written beside the manifest always
+        // reflects the exact effective overrides (written for every engine kind;
+        // stock engines ignore it, while `EngineKind::Hollow` reads it via
+        // `--hollow-fingerprint=<path>`).
         let mut live_egress = proxy.as_ref().and_then(|h| h.egress());
-        if live_egress.is_none() && req.settings.auto_adjust_from_proxy_geo {
+        if live_egress.is_none() && settings.auto_adjust_from_proxy_geo {
             if let Some(up) = upstream.cloned() {
                 live_egress = tokio::task::spawn_blocking(move || {
                     hollow_proxy::geo::resolve_with_timeout(&up, Duration::from_secs(4)).ok()
@@ -1026,15 +1076,47 @@ impl Launcher {
             region: live_egress.as_ref().and_then(|e| e.region.as_deref()),
             city: live_egress.as_ref().and_then(|e| e.city.as_deref()),
         };
-        // The bar is built from the profile as it was launched, and is what
-        // makes the launched browser's task field answer for *this* profile.
+        let resolved_overrides = post_launch_overrides_for_geo(&settings, identity, proxy_geo);
+        let spec_path = hollow_profile::write_fingerprint_spec_at(
+            &self.data_root,
+            &profile.id,
+            &FingerprintSpec::from_overrides(&resolved_overrides),
+        )
+        .map_err(|e| LaunchError::Spawn(format!("could not write fingerprint.json: {e}")))?;
+
+        let req = LaunchRequest {
+            profile_id: profile.id,
+            engine: engine.clone(),
+            user_data_dir: self.user_data_dir(&profile.id),
+            debug_port: port,
+            initial_url,
+            window,
+            proxy_server: proxy_arg,
+            settings,
+            extensions,
+            fingerprint_spec: Some(spec_path),
+        };
+
+        cleanup_stale_singleton_lock(&req.user_data_dir);
+
+        let instance = self.spawn_after_port(&req).await?;
+        let _ = lease.record_running(instance.pid, port, &req.user_data_dir);
+        launch_guard.instance = Some(instance);
+
+        // Overrides cannot be command-line flags - a user agent on the command
+        // line is visible in the process table - so in `Injected` mode they are
+        // applied here over CDP, while in `Native` mode (`EngineKind::Hollow`)
+        // `verify_native()` confirms the engine applied `fingerprint.json`.
+        //
+        // In `Native` mode a verification mismatch ALWAYS fails and unwinds the
+        // launch (never run half-masked). In `Injected` mode, failure is warned
+        // unless `require_coherence_ready` is enabled.
         let tap = self.overlay_tap(profile).await;
         let copilot = self.copilot_tap(profile).await;
         let watch = match apply_identity_overrides(
             port,
-            &req.settings,
-            identity,
-            proxy_geo,
+            &resolved_overrides,
+            override_mode,
             tap.as_ref(),
             copilot.as_ref(),
             attach_timeout,
@@ -1043,9 +1125,11 @@ impl Launcher {
         {
             Ok(w) => w,
             Err(e) => {
-                if profile.settings.require_coherence_ready {
+                if override_mode == hollow_gateway::OverrideMode::Native
+                    || profile.settings.require_coherence_ready
+                {
                     return Err(LaunchError::Spawn(format!(
-                        "identity overrides failed while require_coherence_ready is enabled: {e}"
+                        "identity overrides failed: {e}"
                     )));
                 }
                 tracing::warn!(%e, "could not apply a profile override; the browser will report the host's value");
@@ -1058,10 +1142,10 @@ impl Launcher {
         // profile's own extensions must not be able to make an unthemed launch
         // report itself themed — nor a failed theme write hide behind them.
         let themed = theme_written;
-        let resolved_overrides = post_launch_overrides_for_geo(&req.settings, identity, proxy_geo);
         let expected_os = infer_expected_os(&resolved_overrides, identity);
         let headless_expected = req.settings.headless;
         let egress_ip = live_egress.as_ref().map(|e| e.ip.clone());
+        let fingerprint_applied_by = override_mode.applied_by(&resolved_overrides);
         let mut running = self.running.lock().await;
         let instance = launch_guard
             .disarm()
@@ -1078,6 +1162,8 @@ impl Launcher {
                 _watch: watch,
                 _lease: lease,
                 attach_timeout,
+                override_mode,
+                fingerprint_applied_by,
             },
         );
         drop(running);
@@ -1088,6 +1174,7 @@ impl Launcher {
             debug_port: port,
             themed,
             egress_ip,
+            fingerprint_applied_by,
         })
     }
 
@@ -1170,7 +1257,7 @@ impl Launcher {
         identity: Option<&GeoIdentity>,
     ) {
         self.reap().await;
-        let (port, attach_timeout, cached_egress) = {
+        let (port, attach_timeout, cached_egress, override_mode) = {
             let mut running = self.running.lock().await;
             let Some(tracked) = running.get_mut(&profile.id) else {
                 return;
@@ -1182,6 +1269,7 @@ impl Launcher {
                 tracked.instance.debug_port,
                 tracked.attach_timeout,
                 tracked.observed_egress.clone(),
+                tracked.override_mode,
             )
         };
         tokio::time::sleep(Duration::from_millis(40)).await;
@@ -1195,13 +1283,19 @@ impl Launcher {
             region: cached_egress.as_ref().and_then(|e| e.region.as_deref()),
             city: cached_egress.as_ref().and_then(|e| e.city.as_deref()),
         };
+        let resolved_overrides =
+            post_launch_overrides_for_geo(&profile.settings, identity, proxy_geo);
+        let _ = hollow_profile::write_fingerprint_spec_at(
+            &self.data_root,
+            &profile.id,
+            &FingerprintSpec::from_overrides(&resolved_overrides),
+        );
         let tap = self.overlay_tap(profile).await;
         let copilot = self.copilot_tap(profile).await;
         let watch = match apply_identity_overrides(
             port,
-            &profile.settings,
-            identity,
-            proxy_geo,
+            &resolved_overrides,
+            override_mode,
             tap.as_ref(),
             copilot.as_ref(),
             attach_timeout,
@@ -1219,13 +1313,13 @@ impl Launcher {
             }
         };
 
-        let resolved_overrides =
-            post_launch_overrides_for_geo(&profile.settings, identity, proxy_geo);
         let expected_os = infer_expected_os(&resolved_overrides, identity);
         let headless_expected = profile.settings.headless;
+        let fingerprint_applied_by = override_mode.applied_by(&resolved_overrides);
         if let Some(tracked) = self.running.lock().await.get_mut(&profile.id) {
             tracked.expected_os = expected_os;
             tracked.headless_expected = headless_expected;
+            tracked.fingerprint_applied_by = fingerprint_applied_by;
             tracked._watch = watch;
         }
     }
@@ -1601,6 +1695,7 @@ impl Launcher {
         let kind = match e {
             LaunchError::NoSuchProfile => "no_such_profile",
             LaunchError::NoVendoredEngine => "no_vendored_engine",
+            LaunchError::NoHollowEngine => "no_hollow_engine",
             LaunchError::Engine(_) => "engine",
             LaunchError::Proxy(_) => "proxy",
             LaunchError::AlreadyRunning => "already_running",

@@ -712,7 +712,14 @@ const MIGRATIONS: &[Migration] = &[
         V11_CALM_AGENT_WORKSPACES_AND_TRUST,
     ),
     Migration::sql_only(12, "agent_memories", V12_AGENT_MEMORIES),
+    Migration::sql_only(13, "profile_engine", V13_PROFILE_ENGINE),
 ];
+
+/// v13 persists the per-profile browser engine preference (`vendored` default,
+/// `hollow` opt-in for Hollow's native fingerprinting Chromium fork).
+const V13_PROFILE_ENGINE: &str = r#"
+ALTER TABLE profiles ADD COLUMN engine TEXT NOT NULL DEFAULT 'vendored';
+"#;
 
 const V12_AGENT_MEMORIES: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_memories (
@@ -951,8 +958,8 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
                                max_width, max_height, min_width, min_height,
                                observed_egress_ip, created_at, updated_at,
                                browser_settings, proxy_required,
-                               lifecycle_state, cooldown_until)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+                               lifecycle_state, cooldown_until, engine)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
          ON CONFLICT(id) DO UPDATE SET
              name=excluded.name, identity_id=excluded.identity_id,
              proxy_id=excluded.proxy_id,
@@ -964,6 +971,7 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
              proxy_required=excluded.proxy_required,
              lifecycle_state=excluded.lifecycle_state,
              cooldown_until=excluded.cooldown_until,
+             engine=excluded.engine,
              updated_at=excluded.updated_at",
         params![
             p.id.to_string(),
@@ -985,6 +993,7 @@ pub fn upsert_profile(conn: &Connection, p: &Profile) -> Result<(), StoreError> 
             i64::from(p.proxy_required),
             p.lifecycle_state.as_str(),
             p.cooldown_until,
+            p.engine.as_str(),
         ],
     )?;
     Ok(())
@@ -1005,7 +1014,7 @@ pub fn get_profile(conn: &Connection, id: &ProfileId) -> Result<Profile, StoreEr
         "SELECT id, name, identity_id, proxy_id, color,
                 max_width, max_height, min_width, min_height,
                 observed_egress_ip, created_at, updated_at, browser_settings,
-                proxy_required, lifecycle_state, cooldown_until
+                proxy_required, lifecycle_state, cooldown_until, engine
          FROM profiles WHERE id = ?1",
     )?;
     let row = stmt
@@ -1033,7 +1042,7 @@ pub fn list_profiles(conn: &Connection) -> Result<Vec<Profile>, StoreError> {
         "SELECT id, name, identity_id, proxy_id, color,
                 max_width, max_height, min_width, min_height,
                 observed_egress_ip, created_at, updated_at, browser_settings,
-                proxy_required, lifecycle_state, cooldown_until
+                proxy_required, lifecycle_state, cooldown_until, engine
          FROM profiles ORDER BY name COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([], row_to_profile)?;
@@ -1085,6 +1094,7 @@ fn row_to_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
         identity_id: opt_id(2)?.map(hollow_core::IdentityId::from_uuid),
         proxy_id: opt_id(3)?.map(ProxyId::from_uuid),
         proxy_required: row.get::<_, i64>(13)? != 0,
+        engine: hollow_core::ProfileEngine::from_str_lossy(&row.get::<_, String>(16)?),
         color: WindowColor::parse(row.get::<_, String>(4)?),
         geometry: WindowGeometry {
             max_width: row.get(5)?,
@@ -1654,6 +1664,7 @@ mod tests {
         let profile = get_profile(&conn, &profile_id).unwrap();
         assert_eq!(profile.name, "v5-user");
         assert!(!profile.proxy_required);
+        assert_eq!(profile.engine, hollow_core::ProfileEngine::Vendored);
         assert!(
             conn.prepare("SELECT * FROM personas LIMIT 1").is_err(),
             "personas table must be dropped at v6"
@@ -1688,5 +1699,29 @@ mod tests {
             .unwrap();
         assert_eq!(mcp_timeout_ms, 5000);
         assert_eq!(list_profiles(&conn_mcp).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn profile_engine_defaults_to_vendored_and_round_trips_hollow() {
+        let secrets = test_secrets();
+        let conn = open_in_memory(&secrets).unwrap();
+
+        let mut p = Profile::new("native-test".into()).unwrap();
+        assert_eq!(p.engine, hollow_core::ProfileEngine::Vendored);
+        upsert_profile(&conn, &p).unwrap();
+        assert_eq!(
+            get_profile(&conn, &p.id).unwrap().engine,
+            hollow_core::ProfileEngine::Vendored
+        );
+
+        p.engine = hollow_core::ProfileEngine::Hollow;
+        upsert_profile(&conn, &p).unwrap();
+        assert_eq!(
+            get_profile(&conn, &p.id).unwrap().engine,
+            hollow_core::ProfileEngine::Hollow
+        );
+        let listed = list_profiles(&conn).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].engine, hollow_core::ProfileEngine::Hollow);
     }
 }

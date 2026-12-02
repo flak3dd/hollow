@@ -74,6 +74,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(8787);
     let handle = http::serve(service, &data_root, port, launcher, agents).await?;
 
+    // Optional startup HTTPS tunnel (`--tunnel [provider]` or `HOLLOW_TUNNEL=...`)
+    // so iPhone / iPad Companion can communicate over CA-trusted HTTPS while the
+    // server stays strictly bound to 127.0.0.1.
+    if let Some(tunnel_req) = parse_startup_tunnel_request()? {
+        match handle.tunnel().start(tunnel_req).await {
+            Ok(status) => {
+                if let Some(url) = status.public_url {
+                    eprintln!("  tunnel     {url} (scoped hlw_tok_ only)");
+                }
+            }
+            Err(e) => {
+                eprintln!("  tunnel     failed to start: {e}");
+                tracing::error!(error = %e, "startup HTTPS tunnel failed");
+            }
+        }
+    }
+
     // The token itself is never printed or embedded in `/` responses.
     eprintln!(
         "  panel      http://{}/ (unlock with api.token or HollowApp)",
@@ -86,4 +103,67 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::signal::ctrl_c().await?;
     handle.shutdown().await;
     Ok(())
+}
+
+fn parse_startup_tunnel_request() -> Result<Option<hollow_api::StartTunnelRequest>, Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut provider_raw: Option<String> = None;
+    let mut public_url: Option<String> = std::env::var("HOLLOW_TUNNEL_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--tunnel" {
+            if let Some(next) = args.get(i + 1) {
+                if !next.starts_with('-') {
+                    provider_raw = Some(next.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            provider_raw = Some("cloudflared_quick".to_string());
+        } else if let Some(val) = a.strip_prefix("--tunnel=") {
+            provider_raw = Some(val.to_string());
+        } else if a == "--tunnel-url" {
+            if let Some(next) = args.get(i + 1) {
+                public_url = Some(next.clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(val) = a.strip_prefix("--tunnel-url=") {
+            public_url = Some(val.to_string());
+        }
+        i += 1;
+    }
+
+    if provider_raw.is_none() {
+        if let Ok(env_val) = std::env::var("HOLLOW_TUNNEL") {
+            let trimmed = env_val.trim();
+            if !trimmed.is_empty() && !matches!(trimmed.to_ascii_lowercase().as_str(), "0" | "false" | "off") {
+                provider_raw = Some(if matches!(trimmed.to_ascii_lowercase().as_str(), "1" | "true") {
+                    "cloudflared_quick".to_string()
+                } else {
+                    trimmed.to_string()
+                });
+            }
+        }
+    }
+
+    let Some(raw) = provider_raw else {
+        return Ok(None);
+    };
+    let provider = hollow_api::TunnelProvider::from_cli_str(&raw)?;
+    let tunnel_token = std::env::var("HOLLOW_TUNNEL_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    Ok(Some(hollow_api::StartTunnelRequest {
+        provider,
+        public_url,
+        tunnel_token,
+    }))
 }

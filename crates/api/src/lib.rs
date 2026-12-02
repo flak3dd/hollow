@@ -23,6 +23,7 @@ pub mod service;
 pub mod sessions;
 pub mod sidepanel_extension;
 pub mod theme_extension;
+pub mod tunnel;
 pub mod vault;
 
 pub use agent::{
@@ -59,6 +60,10 @@ pub use sessions::{
     InputRealismMode, SessionActResult, SessionAction, SessionError, SessionExpirePolicy,
     SessionHub, SessionNetworkConfigRequest, SessionObservation, SessionObserveRequest,
     SessionOpenSpec, SessionView, StopRecordingRequest,
+};
+pub use tunnel::{
+    StartTunnelRequest, TunnelCoordinator, TunnelError, TunnelProvider, TunnelProviderInfo,
+    TunnelStatus,
 };
 pub use vault::{
     MintedScopedToken, NavigationPolicy, ScopedTokenCapabilitiesInput, ScopedTokenInput,

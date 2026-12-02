@@ -85,6 +85,52 @@ pub enum ProofSpec {
     },
 }
 
+impl ProofSpec {
+    /// Human-readable completion requirement injected upfront into the agent prompt
+    /// so the model can satisfy proofs (especially `result_json` keys) on its first `done`.
+    pub fn prompt_requirement(&self) -> String {
+        match self {
+            ProofSpec::UrlMatches { pattern } => {
+                format!("Active URL must match pattern {pattern:?}")
+            }
+            ProofSpec::TitleContains { substring } => {
+                format!("Document title must contain {substring:?}")
+            }
+            ProofSpec::PageTextContains { substring } => {
+                format!("Visible page text must contain {substring:?}")
+            }
+            ProofSpec::PageTextExcludes { substring } => {
+                format!("Visible page text must NOT contain {substring:?}")
+            }
+            ProofSpec::SelectorPresent { selector } => {
+                format!("CSS selector {selector:?} must exist on the page")
+            }
+            ProofSpec::SelectorAbsent { selector } => {
+                format!("CSS selector {selector:?} must NOT exist on the page")
+            }
+            ProofSpec::CookiePresent {
+                name,
+                domain_suffix,
+            } => match domain_suffix.as_deref() {
+                Some(suffix) if !suffix.trim().is_empty() => {
+                    format!("Cookie {name:?} (domain {suffix:?}) must be present")
+                }
+                _ => format!("Cookie {name:?} must be present"),
+            },
+            ProofSpec::ResultJson { required_keys } => {
+                if required_keys.is_empty() {
+                    "Final `done.result` MUST be a valid JSON object".to_string()
+                } else {
+                    format!(
+                        "Final `done.result` MUST be valid JSON with top-level keys: {}",
+                        required_keys.join(", ")
+                    )
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ProofResult {
     pub spec: ProofSpec,

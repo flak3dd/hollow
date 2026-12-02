@@ -862,3 +862,44 @@ async fn a_bad_colour_does_not_fail_the_request() {
         .unwrap();
     assert_eq!(p.color, WindowColor::default());
 }
+
+#[tokio::test]
+async fn profile_engine_spec_round_trips_and_omitting_preserves_choice() {
+    let s = service();
+    let p = s
+        .create_profile_spec(ProfileSpec {
+            name: "fork-opt-in".into(),
+            engine: Some(hollow_core::ProfileEngine::Hollow),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(p.engine, hollow_core::ProfileEngine::Hollow);
+
+    // Updating without specifying `engine` leaves the stored choice untouched.
+    let updated = s
+        .update_profile(
+            &p.id,
+            ProfileSpec {
+                name: "fork-opt-in-renamed".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.engine, hollow_core::ProfileEngine::Hollow);
+
+    // Explicitly switching back to `vendored` persists.
+    let switched = s
+        .update_profile(
+            &p.id,
+            ProfileSpec {
+                name: "fork-opt-in-renamed".into(),
+                engine: Some(hollow_core::ProfileEngine::Vendored),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(switched.engine, hollow_core::ProfileEngine::Vendored);
+}

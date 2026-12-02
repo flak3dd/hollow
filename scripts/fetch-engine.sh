@@ -8,9 +8,10 @@
 # rather than adding a download and archive stack to the shipping binary.
 #
 # Usage:
-#   scripts/fetch-engine.sh                       # latest stable, into $HOLLOW_DATA_DIR
+#   scripts/fetch-engine.sh                       # latest stable Chrome for Testing, into $HOLLOW_DATA_DIR
 #   scripts/fetch-engine.sh --from-local          # clone /Applications/Google Chrome for Testing.app if installed
-#   scripts/fetch-engine.sh 154.0.8037.57         # a specific version
+#   scripts/fetch-engine.sh 154.0.8037.57         # a specific Chrome for Testing version
+#   scripts/fetch-engine.sh --hollow <ver|url>    # fetch & verify a Hollow engine fork build (with hollow-engine.json)
 #   HOLLOW_DATA_DIR=/tmp/hollow scripts/fetch-engine.sh
 #
 # Writes <data dir>/engines/<version>/ and points <data dir>/engines/current at
@@ -20,6 +21,8 @@ set -euo pipefail
 
 METADATA_URL="https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json"
 DOWNLOAD_BASE="https://storage.googleapis.com/chrome-for-testing-public"
+HOLLOW_DOWNLOAD_BASE="${HOLLOW_ENGINE_DOWNLOAD_BASE:-https://downloads.hollowbrowser.com/engines}"
+EXPECTED_SPEC_SCHEMA=1
 
 # Hollow reads its root from this, and so does the binary. There is deliberately
 # no default here: `hollow-api` and `hollow-mcp` both refuse to start without
@@ -28,14 +31,41 @@ DOWNLOAD_BASE="https://storage.googleapis.com/chrome-for-testing-public"
 # result would be a themed launch answering "no vendored engine" with nothing to
 # connect the two facts.
 DATA_DIR="${HOLLOW_DATA_DIR:-}"
-VERSION="${1:-}"
+VERSION=""
 FORCE=0
 FROM_LOCAL=0
-if [[ "$VERSION" == "--from-local" ]]; then
-	FROM_LOCAL=1
-	VERSION=""
-fi
-[[ "${2:-}" == "--force" ]] && FORCE=1
+HOLLOW_MODE=0
+HOLLOW_TARGET=""
+
+while (($# > 0)); do
+	case "$1" in
+	--from-local)
+		FROM_LOCAL=1
+		shift
+		;;
+	--hollow)
+		HOLLOW_MODE=1
+		shift
+		if (($# > 0)) && [[ "$1" != --* ]]; then
+			HOLLOW_TARGET="$1"
+			shift
+		fi
+		;;
+	--force)
+		FORCE=1
+		shift
+		;;
+	*)
+		if [[ -z "$VERSION" ]]; then
+			VERSION="$1"
+		else
+			printf 'error: unexpected argument: %s\n' "$1" >&2
+			exit 1
+		fi
+		shift
+		;;
+	esac
+done
 
 die() {
 	printf 'error: %s\n' "$1" >&2
@@ -86,6 +116,90 @@ platform_dir() {
 	esac
 	printf '%s' "$arch"
 }
+
+if (( HOLLOW_MODE == 1 )); then
+	[[ -n "$HOLLOW_TARGET" ]] ||
+		die "--hollow requires a release version (e.g. 146.0.7680.31-hollow.1) or an archive URL"
+
+	PLATFORM="$(platform_dir)"
+	ENGINES_DIR="$DATA_DIR/engines"
+
+	if [[ "$HOLLOW_TARGET" == http://* || "$HOLLOW_TARGET" == https://* || "$HOLLOW_TARGET" == file://* ]]; then
+		url="$HOLLOW_TARGET"
+		VERSION=""
+	else
+		VERSION="$HOLLOW_TARGET"
+		url="$HOLLOW_DOWNLOAD_BASE/$VERSION/hollow-engine-$PLATFORM.zip"
+	fi
+
+	if [[ -n "$VERSION" && -d "$ENGINES_DIR/$VERSION" && -f "$ENGINES_DIR/$VERSION/hollow-engine.json" ]] && (( FORCE == 0 )); then
+		printf '%s is already installed; pass --force to fetch it again\n' "$ENGINES_DIR/$VERSION"
+	else
+		work="$(mktemp -d)"
+		# shellcheck disable=SC2064 # the directory must outlive this trap's expansion
+		trap "rm -rf '$work'" EXIT
+
+		archive="$work/hollow-engine.archive"
+		printf 'downloading %s\n' "$url"
+		curl --fail --silent --show-error --location --progress-bar -o "$archive" "$url" ||
+			die "download failed: $url"
+
+		mkdir -p "$work/out"
+		if [[ "$url" == *.tar.gz || "$url" == *.tgz ]]; then
+			tar -xzf "$archive" -C "$work/out" || die "could not unpack tar.gz archive"
+		else
+			unzip -q "$archive" -d "$work/out" || die "could not unpack zip archive"
+		fi
+
+		marker="$(find "$work/out" -maxdepth 4 -type f -name 'hollow-engine.json' -print -quit 2>/dev/null)"
+		[[ -n "$marker" ]] || die "archive is missing hollow-engine.json marker; refusing to install as Hollow engine"
+
+		marker_version="$(python3 - "$marker" "$EXPECTED_SPEC_SCHEMA" <<'PY'
+import json, sys
+path, expected = sys.argv[1], int(sys.argv[2])
+with open(path, "r", encoding="utf-8") as f:
+    data = json.load(f)
+fork = str(data.get("fork", "")).strip()
+chromium = str(data.get("chromium", "")).strip()
+schema = data.get("spec_schema")
+if not fork or not chromium:
+    sys.exit("hollow-engine.json must declare non-empty `fork` and `chromium` fields")
+if schema != expected:
+    sys.exit(f"hollow-engine.json spec_schema={schema}, expected {expected}")
+print(f"{chromium}-{fork}")
+PY
+		)" || die "invalid hollow-engine.json marker in $url"
+
+		if [[ -z "$VERSION" ]]; then
+			VERSION="$marker_version"
+		fi
+
+		unit=""
+		if app="$(find "$work/out" -maxdepth 6 -type d -name '*.app' -print -quit 2>/dev/null)" && [[ -n "$app" ]]; then
+			unit="$app"
+		else
+			unit="$work/out/$(ls "$work/out" | head -1)"
+		fi
+		[[ -n "$unit" && -e "$unit" ]] || die "unexpected Hollow engine archive layout; nothing to install"
+
+		binary="$(find "$unit" -type f -perm -u+x \
+			\( -name 'Hollow Chromium' -o -name 'Google Chrome for Testing' -o -name 'Chromium' -o -name 'chrome' \) -print -quit 2>/dev/null)"
+		[[ -n "$binary" ]] || die "no executable found under $unit; expected $PLATFORM"
+
+		TARGET="$ENGINES_DIR/$VERSION"
+		rm -rf "$TARGET"
+		mkdir -p "$TARGET"
+		cp -R "$unit" "$TARGET/"
+		cp "$marker" "$TARGET/hollow-engine.json"
+		printf 'installed Hollow engine %s -> %s\n' "$VERSION" "$TARGET"
+	fi
+
+	mkdir -p "$ENGINES_DIR"
+	printf '%s\n' "$VERSION" >"$ENGINES_DIR/current.tmp"
+	mv "$ENGINES_DIR/current.tmp" "$ENGINES_DIR/current"
+	printf 'pinned Hollow engine %s\n' "$VERSION"
+	exit 0
+fi
 
 # The archive name and the executable inside it differ: macOS ships a
 # `chrome-mac-arm64` directory containing an app bundle, everything else ships

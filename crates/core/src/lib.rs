@@ -11,7 +11,8 @@ pub mod skin;
 
 pub use browser::{
     resolve_post_launch_overrides, resolve_post_launch_overrides_with_geo, AgentPresenceMode,
-    BrowserSettings, GeolocationOverride, PostLaunchOverrides,
+    BrowserSettings, FingerprintAppliedBy, FingerprintSpec, GeolocationOverride,
+    PostLaunchOverrides, FINGERPRINT_SPEC_VERSION,
 };
 pub use browser_theme::{theme_manifest, Rgb, ThemeColors};
 pub use cookie::{Cookie, CookieFormat, CookieParse, SameSite};
@@ -22,7 +23,8 @@ pub use geo_locale::{
 };
 pub use identity::{ClaimedOs, GeoIdentity, IdentityId};
 pub use profile::{
-    Profile, ProfileId, ProfileLifecycleState, ProfileSummary, WindowColor, WindowGeometry,
+    Profile, ProfileEngine, ProfileId, ProfileLifecycleState, ProfileSummary, WindowColor,
+    WindowGeometry,
 };
 pub use proxy::{ProxyConfig, ProxyCredentials, ProxyId, ProxyKind};
 pub use skin::{Accent, Density, Radius, Skin, Theme};
@@ -115,6 +117,12 @@ pub enum DomainError {
 
     #[error("screen dimension must be between {min} and {max} pixels (got {got})")]
     InvalidScreenDimension { min: u32, max: u32, got: u32 },
+
+    #[error("fingerprint spec is version {found}, this build reads version {expected}")]
+    FingerprintSpecVersion { found: u32, expected: u32 },
+
+    #[error("fingerprint spec could not be read: {reason}")]
+    FingerprintSpecUnreadable { reason: String },
 }
 
 /// Maximum length of a profile display name, in bytes.

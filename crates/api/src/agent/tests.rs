@@ -1634,3 +1634,354 @@ async fn mid_run_operator_nudge_and_vision_thumbnails_propagate_into_step() {
         Some("data:image/jpeg;base64,/9j/4AAQSkZJRg==")
     );
 }
+
+#[test]
+fn upfront_proofs_and_step_banners_do_not_truncate_page_text() {
+    let tail_marker = "UNIQUE_TAIL_MARKER_4800";
+    let pad_len = prompt::TEXT_FOR_PROMPT - tail_marker.len();
+    let full_text = format!("{}{}", "a".repeat(pad_len), tail_marker);
+    let page = PageSnapshot {
+        url: "https://shop.example/checkout".into(),
+        title: "Checkout".into(),
+        text: full_text,
+        elements: vec![],
+        dialog: None,
+        truncated: false,
+        omitted_elements: 0,
+        omitted_text: 0,
+    };
+    let proofs = vec![
+        crate::proofs::ProofSpec::UrlMatches {
+            pattern: "*order-confirmed*".into(),
+        },
+        crate::proofs::ProofSpec::ResultJson {
+            required_keys: vec!["price".into(), "in_stock".into()],
+        },
+    ];
+    let banners = vec![
+        format!("RECALLED MEMORY: {}", "m".repeat(1200)),
+        "LIVE OPERATOR NUDGE: Prefer express shipping".into(),
+    ];
+    let msg = prompt::build_user_message_with_signals(
+        "Complete checkout",
+        &[],
+        &page,
+        &[],
+        32_768,
+        &proofs,
+        &banners,
+    );
+    assert!(msg.contains("COMPLETION REQUIREMENTS (verified before done):"));
+    assert!(msg.contains("price, in_stock"));
+    assert!(msg.contains("*order-confirmed*"));
+    assert!(msg.contains("STEP CONTEXT & SIGNALS:"));
+    assert!(msg.contains("Prefer express shipping"));
+    assert!(
+        msg.contains(tail_marker),
+        "dedicated banners must never steal budget from page.text"
+    );
+}
+
+#[test]
+fn stall_tracker_detects_unchanged_dom_and_two_step_cycles() {
+    let mut tracker = StallTracker::default();
+    let click_e1 = Decision::Click {
+        reference: "e1".into(),
+        thought: None,
+    };
+    let click_e2 = Decision::Click {
+        reference: "e2".into(),
+        thought: None,
+    };
+
+    // First observation: no prior action.
+    assert!(tracker.observe_and_diagnose(100).is_none());
+    tracker.record_action(100, &click_e1);
+
+    // 1st unchanged step: no false positive yet.
+    assert!(tracker.observe_and_diagnose(100).is_none());
+    tracker.record_action(100, &click_e1);
+
+    // 2nd consecutive unchanged step -> STALL RECOVERY.
+    let warn = tracker
+        .observe_and_diagnose(100)
+        .expect("stall at streak 2");
+    assert!(warn.contains("STALL RECOVERY"));
+    tracker.record_action(100, &click_e1);
+
+    // 3rd consecutive unchanged step -> CRITICAL STALL RECOVERY.
+    let crit = tracker
+        .observe_and_diagnose(100)
+        .expect("critical at streak 3");
+    assert!(crit.contains("CRITICAL STALL RECOVERY"));
+
+    // DOM changes -> streak resets.
+    assert!(tracker.observe_and_diagnose(200).is_none());
+    tracker.reset();
+
+    // Alternating A -> B -> A -> B cycle across two distinct states.
+    assert!(tracker.observe_and_diagnose(10).is_none());
+    tracker.record_action(10, &click_e1);
+    assert!(tracker.observe_and_diagnose(20).is_none());
+    tracker.record_action(20, &click_e2);
+    assert!(tracker.observe_and_diagnose(10).is_none());
+    tracker.record_action(10, &click_e1);
+    assert!(tracker.observe_and_diagnose(20).is_none());
+    tracker.record_action(20, &click_e2);
+    let cycle = tracker
+        .observe_and_diagnose(10)
+        .expect("2-step cycle should trigger CYCLE RECOVERY");
+    assert!(cycle.contains("CYCLE RECOVERY"));
+}
+
+#[tokio::test]
+async fn per_task_token_and_cost_budget_circuit_breakers_stop_runaway_tasks() {
+    // Spec validation rejects non-positive / non-finite budgets.
+    assert!(TaskSpec {
+        task: "t".into(),
+        max_tokens: Some(0),
+        ..Default::default()
+    }
+    .normalized()
+    .is_err());
+    assert!(TaskSpec {
+        task: "t".into(),
+        max_cost_usd: Some(0.0),
+        ..Default::default()
+    }
+    .normalized()
+    .is_err());
+    assert!(TaskSpec {
+        task: "t".into(),
+        max_cost_usd: Some(-0.5),
+        ..Default::default()
+    }
+    .normalized()
+    .is_err());
+    assert!(TaskSpec {
+        task: "t".into(),
+        max_cost_usd: Some(f64::NAN),
+        ..Default::default()
+    }
+    .normalized()
+    .is_err());
+
+    struct MeteredDecider {
+        tokens_per_step: u32,
+        cost_per_step: f64,
+        last_usage: Option<StepTokenUsage>,
+    }
+    impl Decider for MeteredDecider {
+        fn next_action(
+            &mut self,
+            _page: &PageSnapshot,
+            _history: &[StepRecord],
+        ) -> impl std::future::Future<Output = Result<Decision, String>> + Send {
+            self.last_usage = Some(StepTokenUsage {
+                prompt_tokens: self.tokens_per_step / 2,
+                completion_tokens: self.tokens_per_step / 2,
+                total_tokens: self.tokens_per_step,
+            });
+            async {
+                Ok(Decision::Click {
+                    reference: "e1".into(),
+                    thought: None,
+                })
+            }
+        }
+        fn take_last_usage(&mut self) -> Option<StepTokenUsage> {
+            self.last_usage.take()
+        }
+        fn estimate_cost_usd(&self, _p: u64, _c: u64) -> f64 {
+            self.cost_per_step
+        }
+    }
+
+    // 1) Token cap breached after 2 steps (600 * 2 = 1200 >= 1000).
+    let page = FakePage {
+        actions: Arc::new(std::sync::Mutex::new(Vec::new())),
+    };
+    let shared_tok = Arc::new(TaskShared::new(ProfileId::new(), "token test".into()));
+    let spec_tok = TaskSpec {
+        task: "token test".into(),
+        max_steps: Some(10),
+        max_tokens: Some(1_000),
+        ..Default::default()
+    }
+    .normalized()
+    .unwrap();
+    let mut dec_tok = MeteredDecider {
+        tokens_per_step: 600,
+        cost_per_step: 0.01,
+        last_usage: None,
+    };
+    drive_to_completion(&page, &mut dec_tok, &spec_tok, &shared_tok).await;
+    let v_tok = shared_tok.view().await;
+    assert_eq!(v_tok.state, TaskState::Failed);
+    assert_eq!(v_tok.failure_kind.as_deref(), Some("budget_exhausted"));
+    assert!(v_tok
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("token budget exhausted"));
+    assert_eq!(v_tok.steps.len(), 2);
+
+    // 2) USD cost cap breached after 2 steps ($0.05 * 2 = $0.10 >= $0.08).
+    let shared_usd = Arc::new(TaskShared::new(ProfileId::new(), "cost test".into()));
+    let spec_usd = TaskSpec {
+        task: "cost test".into(),
+        max_steps: Some(10),
+        max_cost_usd: Some(0.08),
+        ..Default::default()
+    }
+    .normalized()
+    .unwrap();
+    let mut dec_usd = MeteredDecider {
+        tokens_per_step: 100,
+        cost_per_step: 0.05,
+        last_usage: None,
+    };
+    drive_to_completion(&page, &mut dec_usd, &spec_usd, &shared_usd).await;
+    let v_usd = shared_usd.view().await;
+    assert_eq!(v_usd.state, TaskState::Failed);
+    assert_eq!(v_usd.failure_kind.as_deref(), Some("budget_exhausted"));
+    assert!(v_usd
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("cost budget exhausted"));
+    assert_eq!(v_usd.steps.len(), 2);
+}
+
+#[tokio::test]
+async fn endpoint_capability_memoization_and_claim_cache_skip_redundant_llm_calls() {
+    use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    decider::clear_endpoint_capability_cache();
+
+    struct MockState {
+        total_calls: AtomicUsize,
+        json_format_rejects: AtomicUsize,
+        vision_rejects: AtomicUsize,
+        claim_calls: AtomicUsize,
+    }
+
+    async fn chat_handler(
+        State(st): State<Arc<MockState>>,
+        Json(body): Json<serde_json::Value>,
+    ) -> (StatusCode, Json<serde_json::Value>) {
+        st.total_calls.fetch_add(1, Ordering::SeqCst);
+        if body.get("response_format").is_some() {
+            st.json_format_rejects.fetch_add(1, Ordering::SeqCst);
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": { "message": "response_format unsupported" } })),
+            );
+        }
+        let has_image = body
+            .pointer("/messages/1/content")
+            .and_then(|c| c.as_array())
+            .is_some();
+        if has_image {
+            st.vision_rejects.fetch_add(1, Ordering::SeqCst);
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": { "message": "vision unsupported" } })),
+            );
+        }
+        let sys = body
+            .pointer("/messages/0/content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if sys.contains("Read-Only Claim Extractor") {
+            st.claim_calls.fetch_add(1, Ordering::SeqCst);
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "choices": [{ "message": { "content": "{\"price\":42}" } }]
+                })),
+            );
+        }
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "choices": [{ "message": { "content": "{\"action\":\"done\",\"result\":\"ok\"}" } }]
+            })),
+        )
+    }
+
+    let state = Arc::new(MockState {
+        total_calls: AtomicUsize::new(0),
+        json_format_rejects: AtomicUsize::new(0),
+        vision_rejects: AtomicUsize::new(0),
+        claim_calls: AtomicUsize::new(0),
+    });
+    let app = Router::new()
+        .route("/chat/completions", post(chat_handler))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let cfg = AgentConfig {
+        base_url: format!("http://{addr}"),
+        model: "memo-test-model".into(),
+        structured_outputs: Some(true),
+        vision_enabled: true,
+        ..Default::default()
+    };
+    let mut dec = LlmDecider::new("extract price".into(), cfg, vec![])
+        .with_vault_and_claims(vec![], Some(serde_json::json!({"type": "object"})));
+
+    let page = PageSnapshot {
+        url: "https://shop.test/item".into(),
+        title: "Item".into(),
+        text: "Widget $42".into(),
+        elements: vec![],
+        dialog: None,
+        truncated: false,
+        omitted_elements: 0,
+        omitted_text: 0,
+    };
+
+    // Step 1: probes json_format (400 once), caches false; then main call probes vision (400 once),
+    // caches false; claim extractor runs once.
+    dec.set_step_image("data:image/jpeg;base64,/9j/4AAQ".into());
+    let d1 = dec.next_action(&page, &[]).await.unwrap();
+    assert!(matches!(d1, Decision::Done { .. }));
+    assert_eq!(state.json_format_rejects.load(Ordering::SeqCst), 1);
+    assert_eq!(state.vision_rejects.load(Ordering::SeqCst), 1);
+    assert_eq!(state.claim_calls.load(Ordering::SeqCst), 1);
+    assert!(
+        !dec.is_vision_enabled(),
+        "vision should be disabled after rejection"
+    );
+
+    // Step 2 on the SAME page: ZERO 400 fallback retries and ZERO duplicate claim-extractor calls!
+    let calls_before_step2 = state.total_calls.load(Ordering::SeqCst);
+    dec.set_step_image("data:image/jpeg;base64,/9j/4AAQ".into());
+    let d2 = dec.next_action(&page, &[]).await.unwrap();
+    assert!(matches!(d2, Decision::Done { .. }));
+    assert_eq!(
+        state.total_calls.load(Ordering::SeqCst) - calls_before_step2,
+        1,
+        "step 2 should make exactly 1 LLM call (cached caps + cached claims)"
+    );
+    assert_eq!(state.json_format_rejects.load(Ordering::SeqCst), 1);
+    assert_eq!(state.vision_rejects.load(Ordering::SeqCst), 1);
+    assert_eq!(state.claim_calls.load(Ordering::SeqCst), 1);
+
+    // Step 3 when page.text changes: claim extractor refreshes once, still zero 400s.
+    let mut page2 = page.clone();
+    page2.text = "Widget $39 on sale".into();
+    let d3 = dec.next_action(&page2, &[]).await.unwrap();
+    assert!(matches!(d3, Decision::Done { .. }));
+    assert_eq!(state.claim_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(state.json_format_rejects.load(Ordering::SeqCst), 1);
+    assert_eq!(state.vision_rejects.load(Ordering::SeqCst), 1);
+
+    srv.abort();
+}

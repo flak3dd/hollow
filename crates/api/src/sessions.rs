@@ -102,6 +102,9 @@ pub struct SessionView {
     pub recorded_steps: usize,
     pub secret_tainted: bool,
     pub network_watching: bool,
+    /// Which layer applied this session's fingerprint (`"engine"`, `"cdp"`, or `"none"`).
+    #[serde(default)]
+    pub fingerprint_applied_by: hollow_core::FingerprintAppliedBy,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -320,6 +323,7 @@ struct LiveSession {
     on_expire: SessionExpirePolicy,
     input_realism: InputRealismMode,
     navigation_policy: Option<NavigationPolicy>,
+    fingerprint_applied_by: hollow_core::FingerprintAppliedBy,
     inner: Mutex<SessionState>,
 }
 
@@ -480,6 +484,7 @@ impl SessionHub {
             .record_velocity_event(&profile_id, "session_open", "ok")
             .await;
 
+        let fingerprint_applied_by = self.launcher.fingerprint_applied_by(&profile_id).await;
         let id = format!("ses_{}", Uuid::new_v4().simple());
         let session = Arc::new(LiveSession {
             id: id.clone(),
@@ -490,6 +495,7 @@ impl SessionHub {
             on_expire: spec.on_expire,
             input_realism: effective_realism,
             navigation_policy: spec.navigation_policy,
+            fingerprint_applied_by,
             inner: Mutex::new(SessionState {
                 client,
                 active_target_id: target.info.id,
@@ -1287,6 +1293,7 @@ impl SessionHub {
             recorded_steps: inner.recorded_steps.len(),
             secret_tainted: inner.taint.is_tainted(),
             network_watching: inner.network_tap.is_some(),
+            fingerprint_applied_by: s.fingerprint_applied_by,
         }
     }
 }

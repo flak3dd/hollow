@@ -68,6 +68,8 @@ struct AppState {
     schedule_coordinator: Arc<crate::schedule::ScheduleCoordinator>,
     /// Optional zero-knowledge client-side encrypted Cloud Vault coordinator.
     cloud_sync: Arc<crate::cloud_sync::CloudSyncCoordinator>,
+    /// Runtime HTTPS tunnel coordinator for remote iOS/iPadOS companion access.
+    tunnel: Arc<crate::tunnel::TunnelCoordinator>,
 }
 
 pub fn router(
@@ -80,7 +82,17 @@ pub fn router(
         service.clone(),
         agents.clone(),
     ));
-    router_with_schedules(service, auth, launcher, agents, schedules)
+    let local_port = auth
+        .allowed_hosts()
+        .first()
+        .and_then(|h| h.rsplit_once(':'))
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+        .unwrap_or(8787);
+    let tunnel = Arc::new(crate::tunnel::TunnelCoordinator::new(
+        local_port,
+        auth.clone(),
+    ));
+    router_with_schedules(service, auth, launcher, agents, schedules, tunnel)
 }
 
 fn router_with_schedules(
@@ -89,6 +101,7 @@ fn router_with_schedules(
     launcher: Arc<Launcher>,
     agents: Arc<AgentRunner>,
     schedule_coordinator: Arc<crate::schedule::ScheduleCoordinator>,
+    tunnel: Arc<crate::tunnel::TunnelCoordinator>,
 ) -> Router {
     let cloud_sync = agents.cloud_sync().clone();
     let state = AppState {
@@ -99,12 +112,17 @@ fn router_with_schedules(
         agents,
         schedule_coordinator,
         cloud_sync,
+        tunnel,
     };
     // Annotated so the middleware layer can see which state it will extract
     // from; inference cannot work backwards through `with_state`.
     let api = Router::<AppState>::new()
         .route("/healthz", get(healthz))
         .route("/panel/bootstrap", post(panel_bootstrap))
+        .route("/companion/pair", post(pair_companion_device))
+        .route("/tunnel/status", get(get_tunnel_status))
+        .route("/tunnel/start", post(start_tunnel))
+        .route("/tunnel/stop", post(stop_tunnel))
         .route(
             "/auth/tokens",
             get(list_scoped_tokens).post(mint_scoped_token),
@@ -149,6 +167,7 @@ fn router_with_schedules(
         .route("/profiles/{id}/launch", post(launch_profile))
         .route("/profiles/{id}/stop", post(stop_profile))
         .route("/profiles/{id}/tabs", get(list_profile_tabs))
+        .route("/profiles/{id}/viewport/frame", get(profile_viewport_frame))
         .route(
             "/profiles/{id}/trust",
             get(list_profile_trust).delete(reset_profile_trust),
@@ -235,8 +254,8 @@ fn router_with_schedules(
         .route("/tasks/{id}/yield", post(yield_task))
         .route("/tasks/{id}/nudge", post(nudge_task))
         .route("/tasks/{id}/resume", post(resume_task))
-        .route("/tasks/{id}/events", get(stream_task_events))
-        .route("/agent/events", get(stream_all_agent_events))
+        .route("/tasks/{id}/events", get(stream_task_events).post(stream_task_events))
+        .route("/agent/events", get(stream_all_agent_events).post(stream_all_agent_events))
         .route(
             "/agent/memory",
             get(get_agent_memory_bank).post(create_agent_memory_http),
@@ -350,8 +369,13 @@ async fn authorize_scoped_request(
     let caps = &rec.capabilities;
     let is_read = matches!(*method, Method::GET | Method::HEAD);
 
-    // Scoped tokens can NEVER mint/revoke tokens, unlock panel bootstrap, or reconfigure E2EE Cloud Vault.
-    if path.starts_with("/auth/") || path.starts_with("/panel/") {
+    // Scoped tokens can NEVER mint/revoke tokens, pair new devices, control the HTTPS tunnel, unlock panel bootstrap, or reconfigure E2EE Cloud Vault.
+    if path.starts_with("/auth/")
+        || path.starts_with("/panel/")
+        || path.starts_with("/companion/")
+        || path.starts_with("/tunnel/")
+        || path == "/tunnel"
+    {
         return false;
     }
     if path.starts_with("/cloud-sync/") {
@@ -437,6 +461,7 @@ async fn authorize_scoped_request(
                     _ => caps.manage_profiles,
                 },
                 ["route"] | ["tabs"] => caps.observe,
+                ["viewport", "frame"] => is_read && caps.observe,
                 ["agent-mirror"] => *method == Method::GET && caps.observe,
                 ["trust"] => {
                     if is_read {
@@ -552,7 +577,11 @@ async fn authorize_scoped_request(
             }
         }
         ["agent", "budget"] => !restricted && is_read && caps.observe,
-        ["agent", "events"] => !restricted && is_read && (caps.observe || caps.run_tasks),
+        ["agent", "events"] => {
+            !restricted
+                && (is_read || *method == Method::POST)
+                && (caps.observe || caps.run_tasks)
+        }
         ["agent", "memory", ..] => {
             if *method == Method::GET {
                 caps.observe
@@ -1444,7 +1473,7 @@ fn launch_error_response(e: &LaunchError) -> Response {
             StatusCode::CONFLICT
         }
         LaunchError::NoSuchProfile => StatusCode::NOT_FOUND,
-        LaunchError::NoVendoredEngine => StatusCode::NOT_IMPLEMENTED,
+        LaunchError::NoVendoredEngine | LaunchError::NoHollowEngine => StatusCode::NOT_IMPLEMENTED,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, Json(Launcher::error_json(e))).into_response()
@@ -2050,6 +2079,306 @@ async fn list_profile_tabs(State(s): State<AppState>, Path(id): Path<String>) ->
     }
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct CompanionPairRequest {
+    device_name: String,
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    host_name: Option<String>,
+    #[serde(default)]
+    cert_sha256: Option<String>,
+    #[serde(default)]
+    ttl_seconds: Option<u64>,
+    #[serde(default)]
+    allowed_profiles: Vec<ProfileId>,
+}
+
+/// Mints a least-privilege `mobile_companion` scoped token (`hlw_tok_...`) and
+/// returns a QR-ready `hollow://pair?...` URI for pairing an iPhone or iPad.
+/// Strictly admitted only with the root desktop `api.token` (never callable by
+/// scoped tokens).
+async fn pair_companion_device(
+    State(s): State<AppState>,
+    Json(body): Json<CompanionPairRequest>,
+) -> Response {
+    let device_name = body.device_name.trim();
+    if device_name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "device_name must not be empty" })),
+        )
+            .into_response();
+    }
+    let ttl_seconds = body.ttl_seconds.unwrap_or(86_400 * 30).clamp(300, 86_400 * 90);
+    let token_label = format!("ios-companion:{device_name}");
+    let minted = match s
+        .service
+        .mint_scoped_token(ScopedTokenInput {
+            name: token_label,
+            capabilities: crate::vault::ScopedTokenCapabilitiesInput {
+                observe: true,
+                session_act: true,
+                run_tasks: true,
+                run_playbooks: true,
+                run_batches: true,
+                manage_profiles: true,
+                delete_profiles: false,
+                manage_proxies: false,
+                manage_cookies: false,
+                manage_vault: false,
+                fingerprint: true,
+                appearance: false,
+            },
+            allowed_profiles: body.allowed_profiles,
+            rate_limit_per_min: Some(180),
+            ttl_seconds: Some(ttl_seconds),
+        })
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+
+    let active_tunnel_url = s.tunnel.active_public_url().await;
+    let base_url = body
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            if let Some(ref tunnel_url) = active_tunnel_url {
+                tunnel_url.clone()
+            } else if let Some(first_host) = s.auth.companion_hosts().into_iter().next() {
+                format!("https://{first_host}")
+            } else {
+                let first_loopback = s
+                    .auth
+                    .allowed_hosts()
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("127.0.0.1:8787");
+                format!("http://{first_loopback}")
+            }
+        });
+    let host_name = body
+        .host_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| "Hollow Desktop".to_string());
+    let cert_sha256 = body
+        .cert_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned);
+
+    let mut pairing_uri = format!(
+        "hollow://pair?v=1&url={}&token={}&host={}",
+        percent_encode_query(&base_url),
+        percent_encode_query(&minted.token),
+        percent_encode_query(&host_name),
+    );
+    if let Some(ref pin) = cert_sha256 {
+        pairing_uri.push_str("&pin=");
+        pairing_uri.push_str(&percent_encode_query(pin));
+    }
+    if let Some(ref exp) = minted.record.expires_at {
+        pairing_uri.push_str("&exp=");
+        pairing_uri.push_str(&percent_encode_query(exp));
+    }
+
+    (
+        StatusCode::CREATED,
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "v": 1,
+            "token_id": minted.record.id,
+            "token": minted.token,
+            "device_name": device_name,
+            "base_url": base_url,
+            "host_name": host_name,
+            "cert_sha256": cert_sha256,
+            "pairing_uri": pairing_uri,
+            "expires_at": minted.record.expires_at,
+            "tunnel_active": active_tunnel_url.is_some(),
+        })),
+    )
+        .into_response()
+}
+
+// ---- HTTPS Tunnel management (loopback root-token only) ----
+
+async fn get_tunnel_status(State(s): State<AppState>) -> Response {
+    (
+        StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(s.tunnel.status().await),
+    )
+        .into_response()
+}
+
+async fn start_tunnel(
+    State(s): State<AppState>,
+    body: Option<Json<crate::tunnel::StartTunnelRequest>>,
+) -> Response {
+    let req = body
+        .map(|Json(v)| v)
+        .unwrap_or(crate::tunnel::StartTunnelRequest {
+            provider: crate::tunnel::TunnelProvider::CloudflaredQuick,
+            public_url: None,
+            tunnel_token: None,
+        });
+    match s.tunnel.start(req).await {
+        Ok(status) => (
+            StatusCode::OK,
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(status),
+        )
+            .into_response(),
+        Err(e) => {
+            let code = match e {
+                crate::tunnel::TunnelError::InvalidInput(_) => StatusCode::BAD_REQUEST,
+                crate::tunnel::TunnelError::Unavailable(_) => StatusCode::PRECONDITION_FAILED,
+                crate::tunnel::TunnelError::StartupFailed(_) => StatusCode::BAD_GATEWAY,
+            };
+            (code, Json(serde_json::json!({ "error": e.to_string() }))).into_response()
+        }
+    }
+}
+
+async fn stop_tunnel(State(s): State<AppState>) -> Response {
+    (
+        StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(s.tunnel.stop().await),
+    )
+        .into_response()
+}
+
+/// Captures a lightweight JPEG viewport snapshot from the active CDP tab of a
+/// running profile so iOS Companion users can inspect or resolve CAPTCHA/2FA
+/// prompts remotely.
+async fn profile_viewport_frame(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let pid = match parse_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.service.get_profile(&pid).await {
+        return e.into_response();
+    }
+    let Some(port) = s.launcher.debug_port(&pid).await else {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "profile is not running" })),
+        )
+            .into_response();
+    };
+    let targets = match hollow_cdp::list_targets(port).await {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "error": format!("cdp target discovery failed: {e}") })),
+            )
+                .into_response()
+        }
+    };
+    let target = match hollow_cdp::preferred_page(&targets) {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": format!("no active page tab: {e}") })),
+            )
+                .into_response()
+        }
+    };
+    let client = match hollow_cdp::CdpClient::connect_with_timeout(
+        &target.ws_url,
+        Duration::from_secs(10),
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "error": format!("cdp attach failed: {e}") })),
+            )
+                .into_response()
+        }
+    };
+    let shot = match client
+        .screenshot(hollow_cdp::ScreenshotFormat::Jpeg, false)
+        .await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "error": format!("screenshot capture failed: {e}") })),
+            )
+                .into_response()
+        }
+    };
+    let captured_at = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default();
+    Json(serde_json::json!({
+        "profile_id": pid.to_string(),
+        "target_id": target.info.id,
+        "url": target.info.url,
+        "title": target.info.title,
+        "mime_type": shot.format.mime(),
+        "image_base64": encode_standard_base64(&shot.data),
+        "width": 1280,
+        "height": 800,
+        "captured_at": captured_at,
+    }))
+    .into_response()
+}
+
+fn percent_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+fn encode_standard_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 async fn record_profile_playbook(
     State(s): State<AppState>,
     Path(id): Path<String>,
@@ -2113,6 +2442,9 @@ async fn stream_all_agent_events(State(s): State<AppState>) -> Response {
         .collect();
     let rx = s.agents.subscribe_all();
     let mut initial = std::collections::VecDeque::new();
+    // Standard SSE comment prelude forces reverse proxies & Cloudflare Edge to
+    // flush response headers and initial events immediately without buffering.
+    initial.push_back(SseEvent::default().comment(" ".repeat(2048)));
     if let Ok(snap_json) = serde_json::to_string(&live_views) {
         initial.push_back(SseEvent::default().event("active_tasks").data(snap_json));
     }
@@ -2137,9 +2469,30 @@ async fn stream_all_agent_events(State(s): State<AppState>) -> Response {
         }
     });
 
-    Sse::new(stream)
-        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
-        .into_response()
+    sse_no_buffer(
+        Sse::new(stream)
+            .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+            .into_response(),
+    )
+}
+
+/// Ensures reverse proxies and HTTPS tunnels (Cloudflare, Nginx, Tailscale)
+/// flush SSE chunks immediately rather than buffering or compressing the stream.
+fn sse_no_buffer(mut res: Response) -> Response {
+    let headers = res.headers_mut();
+    headers.insert(
+        axum::http::HeaderName::from_static("x-accel-buffering"),
+        axum::http::HeaderValue::from_static("no"),
+    );
+    headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-cache, no-transform"),
+    );
+    headers.insert(
+        axum::http::header::CONTENT_ENCODING,
+        axum::http::HeaderValue::from_static("identity"),
+    );
+    res
 }
 
 async fn resume_task(
@@ -2178,7 +2531,7 @@ async fn stream_task_events(
         Err(e) => return agent_error_response(&e),
     };
 
-    let mut initial_events: Vec<SseEvent> = Vec::new();
+    let mut initial_events: Vec<SseEvent> = vec![SseEvent::default().comment(" ".repeat(2048))];
     for step in &view.steps {
         let step_seq = u64::from(step.index) + 1;
         if step_seq > last_event_id {
@@ -2224,9 +2577,11 @@ async fn stream_task_events(
         },
     );
 
-    Sse::new(stream)
-        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
-        .into_response()
+    sse_no_buffer(
+        Sse::new(stream)
+            .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+            .into_response(),
+    )
 }
 
 async fn list_batches(State(s): State<AppState>) -> Response {
@@ -2268,6 +2623,7 @@ async fn stream_batch_events(State(s): State<AppState>, Path(id): Path<String>) 
     };
     let init_data = serde_json::to_string(&view).unwrap_or_default();
     let mut initial = std::collections::VecDeque::new();
+    initial.push_back(SseEvent::default().comment(" ".repeat(2048)));
     initial.push_back(SseEvent::default().event("batch_snapshot").data(init_data));
 
     let stream =
@@ -2293,9 +2649,11 @@ async fn stream_batch_events(State(s): State<AppState>, Path(id): Path<String>) 
             }
         });
 
-    Sse::new(stream)
-        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
-        .into_response()
+    sse_no_buffer(
+        Sse::new(stream)
+            .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+            .into_response(),
+    )
 }
 
 fn parse_task_id(s: &str) -> Result<TaskId, ApiError> {
@@ -2459,6 +2817,7 @@ async fn post_sidepanel_presence(
                 proxy_id: None,
                 identity_id: None,
                 proxy_required: Some(existing.proxy_required),
+                engine: None,
             };
             let _ = s.service.update_profile(&pid, spec).await;
         }
@@ -2661,6 +3020,8 @@ pub struct ServerHandle {
     /// Held so a test can read and write through the same service the routes
     /// use, rather than reaching into the store behind the server's back.
     service: Arc<Service>,
+    /// Runtime HTTPS tunnel coordinator; stopped cleanly on server shutdown.
+    tunnel: Arc<crate::tunnel::TunnelCoordinator>,
 }
 
 impl ServerHandle {
@@ -2674,7 +3035,13 @@ impl ServerHandle {
         &self.service
     }
 
+    /// The HTTPS tunnel coordinator bound to this server's loopback port.
+    pub fn tunnel(&self) -> &Arc<crate::tunnel::TunnelCoordinator> {
+        &self.tunnel
+    }
+
     pub async fn shutdown(self) {
+        let _ = self.tunnel.stop().await;
         if let Some(ref p) = self.addr_file {
             let _ = std::fs::remove_file(p);
         }
@@ -2711,7 +3078,13 @@ pub async fn serve(
     let addr_file = api_addr_path(data_root);
     let _ = std::fs::write(&addr_file, local_addr.to_string());
 
-    let auth = Arc::new(Auth::new(token, local_addr.port()));
+    let companion_hosts: Vec<String> = std::env::var("HOLLOW_COMPANION_HOSTS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let auth = Arc::new(Auth::new(token, local_addr.port()).with_companion_hosts(companion_hosts));
     let schedules = Arc::new(crate::schedule::ScheduleCoordinator::new(
         service.clone(),
         agents.clone(),
@@ -2765,7 +3138,18 @@ pub async fn serve(
         launcher.set_sidepanel_runtime(sp_cfg).await;
     }
 
-    let app = router_with_schedules(service.clone(), auth, launcher, agents, schedules);
+    let tunnel = Arc::new(crate::tunnel::TunnelCoordinator::new(
+        local_addr.port(),
+        auth.clone(),
+    ));
+    let app = router_with_schedules(
+        service.clone(),
+        auth,
+        launcher,
+        agents,
+        schedules,
+        tunnel.clone(),
+    );
 
     let (tx, rx) = tokio::sync::oneshot::channel();
     let cleanup_addr_file = addr_file.clone();
@@ -2784,6 +3168,7 @@ pub async fn serve(
         service: service.clone(),
         shutdown: tx,
         ticker_shutdown: ticker_tx,
+        tunnel,
     })
 }
 
@@ -2797,6 +3182,8 @@ pub enum ServeError {
 mod agent_route_tests;
 #[cfg(test)]
 mod archive_route_tests;
+#[cfg(test)]
+mod companion_route_tests;
 #[cfg(test)]
 mod cookie_route_tests;
 #[cfg(test)]

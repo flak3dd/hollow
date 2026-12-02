@@ -60,6 +60,9 @@ pub const RESERVED_ARGS: &[&str] = &[
     // Managed through `BrowserSettings::homepage`. A free-form override would
     // disagree with Preferences / startup URLs Hollow writes at launch.
     "--homepage",
+    // Managed by Hollow for `EngineKind::Hollow` launches so a profile cannot
+    // point the fork at an arbitrary spec file on disk.
+    "--hollow-fingerprint",
 ];
 
 /// Returns `true` when `arg` names an entry in [`RESERVED_ARGS`], matching
@@ -371,7 +374,7 @@ impl Default for BrowserSettings {
 ///
 /// Separate from the string fields so a free-form `BrowserSettings` row does
 /// not grow lat/lon columns that only a [`crate::GeoIdentity`] owns.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GeolocationOverride {
     pub latitude: f64,
     pub longitude: f64,
@@ -397,6 +400,154 @@ pub struct PostLaunchOverrides {
     pub screen_height: Option<u32>,
     /// Optional proxy probe RTT in milliseconds used to align `navigator.connection.rtt`.
     pub connection_rtt_ms: Option<u32>,
+}
+
+/// Reports which layer applied a live session's fingerprint overrides.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum FingerprintAppliedBy {
+    /// Applied natively inside the Hollow Chromium fork from `fingerprint.json`.
+    Engine,
+    /// Applied post-launch over CDP and document-start script injection.
+    Cdp,
+    /// No fingerprint overrides were configured for this session.
+    #[default]
+    None,
+}
+
+impl FingerprintAppliedBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Engine => "engine",
+            Self::Cdp => "cdp",
+            Self::None => "none",
+        }
+    }
+}
+
+/// The schema version of [`FingerprintSpec`] that this build writes and reads.
+///
+/// Bumped only on a breaking change to the wire contract. Additive fields do
+/// not need a bump, because a reader tolerates fields it does not know.
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+pub const FINGERPRINT_SPEC_VERSION: u32 = 1;
+
+/// The complete fingerprint contract between Hollow and a fingerprinting engine.
+///
+/// This is the on-disk freeze of [`PostLaunchOverrides`]: the same values the
+/// gateway applies over CDP today, written as JSON beside the profile's
+/// manifest for a Hollow engine fork to read at startup via
+/// `--hollow-fingerprint=<path>` and apply natively in the renderer, before
+/// any page script runs.
+///
+/// One derivation site ([`Self::from_overrides`]) keeps the two application
+/// paths from drifting: whether a profile's fingerprint is applied by
+/// injection or by the engine, the observable page must be the same.
+///
+/// Invariants that hold for as long as this type exists:
+///
+/// - **Hash stability.** A given `noise_seed` must produce identical Canvas
+///   2D, Web Audio, and ClientRects hashes whether the noise is applied by
+///   the injected script or by the engine. Agent memories, playbooks, and
+///   validator baselines all key on those hashes.
+/// - **Version refusal.** A spec whose `v` this build does not know is an
+///   error, never a best-effort parse. A fingerprint half-applied is worse
+///   than one not applied, because it is exactly the cross-signal
+///   contradiction the validator exists to catch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FingerprintSpec {
+    /// The schema version. Required, not defaulted: a file without one comes
+    /// from a future or a past this build cannot reason about, and guessing is
+    /// how a profile silently launches with the host's identity.
+    pub v: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_languages: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geolocation: Option<GeolocationOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_concurrency: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_memory: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webgl_vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webgl_renderer: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub canvas_noise: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub audio_noise: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub client_rects_noise: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub media_devices_spoof: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_seed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_rtt_ms: Option<u32>,
+}
+
+impl FingerprintSpec {
+    /// Derives the spec from the overrides the gateway would apply.
+    ///
+    /// The single derivation site, so an injected and an engine-applied
+    /// fingerprint cannot disagree field by field.
+    pub fn from_overrides(overrides: &PostLaunchOverrides) -> Self {
+        Self {
+            v: FINGERPRINT_SPEC_VERSION,
+            user_agent: overrides.user_agent.clone(),
+            accept_languages: overrides.accept_languages.clone(),
+            timezone: overrides.timezone.clone(),
+            geolocation: overrides.geolocation.clone(),
+            hardware_concurrency: overrides.hardware_concurrency,
+            device_memory: overrides.device_memory,
+            webgl_vendor: overrides.webgl_vendor.clone(),
+            webgl_renderer: overrides.webgl_renderer.clone(),
+            canvas_noise: overrides.canvas_noise,
+            audio_noise: overrides.audio_noise,
+            client_rects_noise: overrides.client_rects_noise,
+            media_devices_spoof: overrides.media_devices_spoof,
+            noise_seed: overrides.noise_seed,
+            screen_width: overrides.screen_width,
+            screen_height: overrides.screen_height,
+            connection_rtt_ms: overrides.connection_rtt_ms,
+        }
+    }
+
+    /// Parses a spec from JSON, refusing a schema version this build does not
+    /// know rather than parsing best-effort.
+    pub fn from_json(raw: &str) -> Result<Self, DomainError> {
+        let probe: serde_json::Value =
+            serde_json::from_str(raw).map_err(|e| DomainError::FingerprintSpecUnreadable {
+                reason: e.to_string(),
+            })?;
+        let found = probe.get("v").and_then(|v| v.as_u64()).ok_or_else(|| {
+            DomainError::FingerprintSpecUnreadable {
+                reason: "no `v` field".into(),
+            }
+        })?;
+        if found != u64::from(FINGERPRINT_SPEC_VERSION) {
+            return Err(DomainError::FingerprintSpecVersion {
+                found: u32::try_from(found).unwrap_or(u32::MAX),
+                expected: FINGERPRINT_SPEC_VERSION,
+            });
+        }
+        serde_json::from_str(raw).map_err(|e| DomainError::FingerprintSpecUnreadable {
+            reason: e.to_string(),
+        })
+    }
 }
 
 impl BrowserSettings {
@@ -1380,5 +1531,113 @@ mod tests {
         let o_android = resolve_post_launch_overrides(&android, None, None);
         assert_eq!(o_android.screen_width, Some(412));
         assert_eq!(o_android.screen_height, Some(915));
+    }
+
+    mod fingerprint_spec {
+        use super::*;
+
+        fn full_overrides() -> PostLaunchOverrides {
+            PostLaunchOverrides {
+                user_agent: Some(
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+                        .into(),
+                ),
+                accept_languages: Some("de-DE,de;q=0.9,en;q=0.8".into()),
+                timezone: Some("Europe/Berlin".into()),
+                geolocation: Some(GeolocationOverride {
+                    latitude: 52.52,
+                    longitude: 13.405,
+                    accuracy_metres: 100.0,
+                }),
+                hardware_concurrency: Some(8),
+                device_memory: Some(16),
+                webgl_vendor: Some("Apple Inc.".into()),
+                webgl_renderer: Some("Apple GPU".into()),
+                canvas_noise: true,
+                audio_noise: true,
+                client_rects_noise: true,
+                media_devices_spoof: true,
+                noise_seed: Some(0x0123_4567_89ab_cdef),
+                screen_width: Some(1512),
+                screen_height: Some(982),
+                connection_rtt_ms: Some(42),
+            }
+        }
+
+        #[test]
+        fn from_overrides_carries_every_field() {
+            let spec = FingerprintSpec::from_overrides(&full_overrides());
+            assert_eq!(spec.v, FINGERPRINT_SPEC_VERSION);
+            assert_eq!(
+                spec.user_agent
+                    .as_deref()
+                    .map(|ua| ua.contains("Macintosh")),
+                Some(true)
+            );
+            assert_eq!(
+                spec.accept_languages.as_deref(),
+                Some("de-DE,de;q=0.9,en;q=0.8")
+            );
+            assert_eq!(spec.timezone.as_deref(), Some("Europe/Berlin"));
+            assert_eq!(spec.geolocation.as_ref().map(|g| g.latitude), Some(52.52));
+            assert_eq!(spec.hardware_concurrency, Some(8));
+            assert_eq!(spec.device_memory, Some(16));
+            assert_eq!(spec.webgl_vendor.as_deref(), Some("Apple Inc."));
+            assert_eq!(spec.webgl_renderer.as_deref(), Some("Apple GPU"));
+            assert!(spec.canvas_noise && spec.audio_noise && spec.client_rects_noise);
+            assert!(spec.media_devices_spoof);
+            assert_eq!(spec.noise_seed, Some(0x0123_4567_89ab_cdef));
+            assert_eq!(spec.screen_width, Some(1512));
+            assert_eq!(spec.screen_height, Some(982));
+            assert_eq!(spec.connection_rtt_ms, Some(42));
+        }
+
+        #[test]
+        fn json_round_trip_is_lossless() {
+            let spec = FingerprintSpec::from_overrides(&full_overrides());
+            let raw = serde_json::to_string_pretty(&spec).unwrap();
+            assert_eq!(FingerprintSpec::from_json(&raw).unwrap(), spec);
+        }
+
+        #[test]
+        fn empty_overrides_serialize_to_the_minimal_contract() {
+            let spec = FingerprintSpec::from_overrides(&PostLaunchOverrides::default());
+            let raw = serde_json::to_string(&spec).unwrap();
+            // Only the version survives: an unconfigured profile must not carry
+            // host identity into a spec file by accident of the format.
+            assert_eq!(raw, "{\"v\":1}");
+        }
+
+        #[test]
+        fn future_version_is_refused_not_guessed() {
+            let spec = FingerprintSpec::from_overrides(&full_overrides());
+            let mut value = serde_json::to_value(&spec).unwrap();
+            value["v"] = serde_json::json!(FINGERPRINT_SPEC_VERSION + 1);
+            let raw = serde_json::to_string(&value).unwrap();
+            assert!(matches!(
+                FingerprintSpec::from_json(&raw).unwrap_err(),
+                DomainError::FingerprintSpecVersion { .. }
+            ));
+        }
+
+        #[test]
+        fn missing_version_is_refused() {
+            let spec = FingerprintSpec::from_overrides(&full_overrides());
+            let mut value = serde_json::to_value(&spec).unwrap();
+            value.as_object_mut().unwrap().remove("v");
+            let raw = serde_json::to_string(&value).unwrap();
+            assert!(matches!(
+                FingerprintSpec::from_json(&raw).unwrap_err(),
+                DomainError::FingerprintSpecUnreadable { .. }
+            ));
+        }
+
+        #[test]
+        fn corrupt_json_is_refused() {
+            assert!(matches!(
+                FingerprintSpec::from_json("{ not json").unwrap_err(),
+                DomainError::FingerprintSpecUnreadable { .. }
+            ));
+        }
     }
 }

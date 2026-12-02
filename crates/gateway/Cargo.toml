@@ -25,5 +25,10 @@ rusqlite = { workspace = true, features = ["bundled"] }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 
+[dev-dependencies]
+tokio = { version = "1", features = ["net"] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
 [features]
 test-support = []

@@ -23,9 +23,12 @@ crates/store/sqlite3/
 e2e-*-run.log
 **/swift-test-run.log
 
-# Swift Package Manager / Xcode products for HollowApp.
+# Swift Package Manager / Xcode products for HollowApp, HollowKit, and HollowiOS.
 apps/HollowApp/.build/
 apps/HollowApp/build/
+packages/HollowKit/.build/
+apps/HollowiOS/.derivedData/
+apps/HollowiOS/HollowiOS.xcodeproj/xcuserdata/
 
 # Live secrets that may appear under a data root or a mistaken copy into the tree.
 # Do not broaden these to ignore intentional test fixtures under crates/*/tests.
@@ -48,6 +51,7 @@ api.token
 /.manus/
 /.work/
 /outputs/
+/Complete campaigns/
 
 # Offline Cargo vendor cache (regenerable via `cargo vendor`).
 /vendor/
