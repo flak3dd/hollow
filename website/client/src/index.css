@@ -731,10 +731,12 @@ summary:focus-visible {
 
 /* Light blueprint theme active when viewing "TECHNICAL DETAILS / Under the hood" */
 .capabilities.capabilities-light {
-  background: radial-gradient(ellipse 90% 65% at 50% 0%,
-      #f8fafd 0%,
-      #eef3fa 56%,
-      #e5ecf6 100%);
+  background: radial-gradient(
+    ellipse 90% 65% at 50% 0%,
+    #f8fafd 0%,
+    #eef3fa 56%,
+    #e5ecf6 100%
+  );
   color: var(--hollow-text-primary, #141a27);
   border-top-color: rgba(20, 31, 51, 0.12);
   border-bottom-color: rgba(20, 31, 51, 0.12);
@@ -3092,6 +3094,8 @@ a.text-link:hover svg.lucide-arrow-down-right {
 
 .legal-page {
   min-height: 100vh;
+  max-width: 100vw;
+  overflow-x: hidden;
   background:
     radial-gradient(900px 420px at 82% -8%,
       color-mix(in srgb, var(--accent) 14%, transparent),
@@ -3108,9 +3112,11 @@ a.text-link:hover svg.lucide-arrow-down-right {
 }
 
 .legal-main {
-  width: min(100% - 96px, 940px);
+  width: min(100vw - 96px, 940px);
+  max-width: 100%;
   margin: 0 auto;
   padding: 148px 0 110px;
+  box-sizing: border-box;
 }
 
 .legal-hero h1 {
@@ -3338,6 +3344,104 @@ a.text-link:hover svg.lucide-arrow-down-right {
   margin: 10px 0 0;
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.mac-subhead {
+  margin: 22px 0 12px;
+  font-size: 16px;
+  letter-spacing: -0.03em;
+  color: #f1f3ff;
+}
+
+.mac-sources {
+  margin: 0;
+}
+
+.mac-sources li {
+  font-size: 13px;
+}
+
+.legal-body > .legal-section {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mac-compare-wrap {
+  margin: 8px 0 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mac-compare {
+  width: 100%;
+  min-width: 880px;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #b7bfd6;
+}
+
+.mac-compare caption {
+  caption-side: bottom;
+  text-align: left;
+  padding: 12px 8px 0;
+  color: #8d96ac;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.mac-compare th,
+.mac-compare td {
+  border: 1px solid #30364a;
+  padding: 12px 11px;
+  vertical-align: top;
+  text-align: left;
+}
+
+.mac-compare thead th {
+  background: color-mix(in srgb, var(--navy) 70%, #15192b);
+  color: #f1f3ff;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.mac-compare tbody th {
+  width: 9.5rem;
+  background: color-mix(in srgb, var(--navy) 55%, transparent);
+  color: #edf0ff;
+  font-weight: 600;
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+
+.mac-compare tbody tr:nth-child(even) td {
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.mac-compare tbody tr:hover td,
+.mac-compare tbody tr:hover th {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.legal-section .mac-compare-wrap:last-child,
+.legal-section .mac-sources:last-child {
+  margin-bottom: 0;
+}
+
 .legal-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3399,7 +3503,8 @@ a.text-link:hover svg.lucide-arrow-down-right {
 
 @media (max-width: 700px) {
   .legal-main {
-    width: calc(100% - 40px);
+    width: calc(100vw - 40px);
+    max-width: 100%;
     padding: 124px 0 80px;
   }
 

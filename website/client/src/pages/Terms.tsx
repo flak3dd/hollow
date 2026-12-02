@@ -160,7 +160,7 @@ export default function Terms() {
             </h2>
             <p>
               Certain releases or features of Hollow may be offered under a paid
-              subscription plan (such as the planned US$9.99/month workspace
+              subscription plan (such as the US$9.99/month workspace
               plan) fulfilled via an Access Key. When paid checkout is active:
             </p>
             <ul>

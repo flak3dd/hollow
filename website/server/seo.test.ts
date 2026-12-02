@@ -200,7 +200,7 @@ describe("worker crawl and document responses", () => {
       },
       {
         path: "/antidetect-browser-for-mac",
-        title: "Anti-Detect Browser for Mac | Hollow",
+        title: "Anti-detect browser for Mac | Hollow",
         h1: "Anti-detect browser for Mac",
         canonical: `${SITE_ORIGIN}/antidetect-browser-for-mac`,
       },
