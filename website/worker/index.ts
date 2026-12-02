@@ -8,6 +8,7 @@ import {
   handleCreatePortal,
   handleResendKeyEmail,
   handleStripeWebhook,
+  handleTrialStart,
   handleVerifyLicense,
   isBillingConfigured,
 } from "./billing";
@@ -1067,6 +1068,10 @@ export default {
 
       if (url.pathname === "/api/license/verify") {
         return applySecurityHeaders(await handleVerifyLicense(request, env));
+      }
+
+      if (url.pathname === "/api/trial/start") {
+        return applySecurityHeaders(await handleTrialStart(request, env));
       }
 
       if (url.pathname === "/api/stripe/webhook") {
