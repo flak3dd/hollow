@@ -1,12 +1,40 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { Download, Menu, X } from "lucide-react";
 import { MAC_PAGE } from "@shared/seo";
-import { MAC_FAQS, MAC_MCP_SNIPPET } from "@shared/macCopy";
+import {
+  MAC_COMPARE_COLUMNS,
+  MAC_COMPARE_ROWS,
+  MAC_FAQS,
+  MAC_MCP_SNIPPET,
+  MAC_SOURCE_GROUPS,
+} from "@shared/macCopy";
 import { usePageMeta } from "@/usePageMeta";
 
 const logo = "/icon-192.png";
 const downloadHref = "/downloads/Hollow-macOS.zip";
+
+/** Render draft copy that uses `code` backticks as <code>, matching the page body. */
+function InlineText({ text }: { text: string }) {
+  const parts: ReactNode[] = [];
+  const re = /`([^`]+)`/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+  while ((match = re.exec(text))) {
+    if (match.index > last) {
+      parts.push(
+        <Fragment key={key++}>{text.slice(last, match.index)}</Fragment>
+      );
+    }
+    parts.push(<code key={key++}>{match[1]}</code>);
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) {
+    parts.push(<Fragment key={key++}>{text.slice(last)}</Fragment>);
+  }
+  return <>{parts}</>;
+}
 
 export default function Mac() {
   usePageMeta(MAC_PAGE);
@@ -27,21 +55,24 @@ export default function Mac() {
           </span>
           <h1>Anti-detect browser for Mac</h1>
           <p className="legal-lead">
-            <Link href="/">Hollow Browser</Link> is a local-first anti-detect
-            browser for Mac: a browser workspace with isolated profiles,
-            fingerprint controls and MCP tools for AI agents. The macOS download
-            is <code>Hollow.app</code> inside <code>Hollow-macOS.zip</code>.
-            Hardware presets include macOS M1, M2, M3 and M4 Pro, along with
-            Windows, Linux and Android presets. A Windows app download is not
-            available yet. Subscriptions are US$9.99 per month via Stripe
-            Checkout (plus applicable tax calculated at checkout), with an
-            access key issued after payment confirmation.
+            Hollow is an anti-detect browser for Mac built as a
+            local-first Apple silicon app: unlimited isolated profiles with
+            fingerprint and proxy controls, a built-in AI agent, and 68 MCP
+            tools, for US$9.99 a month. If you need a free starter tier,
+            cloud-synced team profiles, or a Windows or Linux install today,
+            compare GoLogin, Octo Browser, Dolphin Anty and Donut in the{" "}
+            <a href="#comparison">table below</a>.
+          </p>
+          <p className="legal-lead">
+            Hollow is the desktop app at <Link href="/">hollowbrowser.com</Link>
+            . Other products also use the name Hollow; this page is only about
+            the macOS app you download from this site.
           </p>
           <div className="legal-actions">
             <a className="button primary" href={downloadHref}>
               <Download size={16} /> Download for macOS
             </a>
-            <a className="button secondary" href="#open">
+            <a className="button secondary" href="#download">
               How to open it
             </a>
             <a className="text-link bright" href="/#availability">
@@ -51,21 +82,114 @@ export default function Mac() {
         </div>
 
         <article className="legal-body">
-          <section id="download" className="legal-section">
-            <h2>What you can download today</h2>
+          <section id="comparison" className="legal-section">
+            <h2>Comparison</h2>
             <p>
-              The macOS package is <code>Hollow.app</code> (.zip).{" "}
-              <a href={downloadHref}>Download for macOS</a>. The homepage
-              describes it as a native macOS workspace for browser profiles,
-              identity signals and cookie tools. Hollow does not publish a
-              minimum macOS version, a RAM figure, or a separate Intel
-              installer.
+              Figures for Hollow come from this site, plus a 2 December 2026
+              inspection of the public macOS zip (see the sources below). Rival
+              figures were read from each vendor’s own pages on 2 December 2026
+              and are listed, with URLs, in the sources below. Prices are the
+              published starting rates before tax, at monthly billing unless
+              noted. They change often — check the vendor’s pricing page before
+              you buy.
+            </p>
+            <div className="mac-compare-wrap">
+              <table className="mac-compare">
+                <caption>
+                  Starting prices and platform notes for Hollow and four Mac
+                  anti-detect browsers, as published on 2 December 2026.
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">
+                      <span className="visually-hidden">Feature</span>
+                    </th>
+                    {MAC_COMPARE_COLUMNS.map(name => (
+                      <th key={name} scope="col">
+                        {name}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {MAC_COMPARE_ROWS.map(row => (
+                    <tr key={row.feature}>
+                      <th scope="row">{row.feature}</th>
+                      {row.cells.map((cell, index) => (
+                        <td key={MAC_COMPARE_COLUMNS[index]}>
+                          <InlineText text={cell} />
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <h3 className="mac-subhead">Sources</h3>
+            <p>
+              Hollow product facts are from this site. The minimum macOS
+              version, architecture and Developer ID signature were read from
+              the public <code>Hollow-macOS.zip</code> on 2 December 2026. Rival
+              figures were read from these pages on the same date:
+            </p>
+            <ul className="mac-sources">
+              {MAC_SOURCE_GROUPS.map(group => (
+                <li key={group.name}>
+                  <a href={group.href} rel="noopener noreferrer">
+                    {group.name}
+                  </a>
+                  {": "}
+                  {group.links.map((link, index) => (
+                    <Fragment key={link.href}>
+                      {index > 0 ? ", " : null}
+                      <a href={link.href} rel="noopener noreferrer">
+                        {link.label}
+                      </a>
+                    </Fragment>
+                  ))}
+                  .
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <section id="download" className="legal-section">
+            <h2>A native Apple silicon app, not a cloud suite</h2>
+            <p>
+              Hollow is a local-first browser workspace for macOS. You download{" "}
+              <code>Hollow.app</code> inside <code>Hollow-macOS.zip</code>, keep
+              each profile in its own data directory on your Mac, and inspect
+              the fingerprint, proxy and cookie setup before you rely on it.
             </p>
             <p>
-              A Windows app download is not available yet. This page stays on
-              the Mac app. Monthly subscriptions are handled through Stripe
-              Checkout from the{" "}
-              <a href="/#availability">homepage availability section</a>.
+              The public download is an arm64-only Mac app for Apple silicon (M1
+              and later) and requires macOS 14.0 or later. Hardware presets
+              include macOS M1, M2, M3 and M4 Pro, along with Windows, Linux and
+              Android presets you can apply to a profile. The zip contains no
+              Intel (x86_64) slice, so it will not run on Intel Macs. A Windows
+              app download is not available yet.
+            </p>
+            <p>
+              The current download is signed with an Apple Developer ID
+              Application certificate. Open it like this:
+            </p>
+            <ol>
+              <li>
+                Unzip <code>Hollow-macOS.zip</code> and move{" "}
+                <code>Hollow.app</code> to Applications.
+              </li>
+              <li>
+                Open <code>Hollow.app</code>.
+              </li>
+              <li>
+                Sign in inside the app with your billing email and the Access
+                Key issued after Stripe Checkout.
+              </li>
+            </ol>
+            <p>
+              The official download is on{" "}
+              <Link href="/">the Hollow homepage</Link>. This site does not
+              publish a checksum.
             </p>
             <figure>
               <img
@@ -77,72 +201,71 @@ export default function Mac() {
                 decoding="async"
               />
               <figcaption>
-                These are captures of the macOS Hollow interface rendered with
-                an offline preview model.
+                Product images on this site are captures of the macOS Hollow
+                interface rendered with an offline preview model.
               </figcaption>
             </figure>
-          </section>
-
-          <section id="open" className="legal-section">
-            <h2>How to open Hollow on macOS</h2>
-            <p>
-              The download is <code>Hollow.app</code> inside{" "}
-              <code>Hollow-macOS.zip</code>. The site does not publish a
-              checksum. Open the app with these steps:
-            </p>
-            <ol>
-              <li>
-                Unzip <code>Hollow-macOS.zip</code> and move{" "}
-                <code>Hollow.app</code> to Applications.
-              </li>
-              <li>
-                Control-click <code>Hollow.app</code> and choose Open.
-              </li>
-              <li>
-                If macOS still blocks it, open System Settings → Privacy &amp;
-                Security and click Open Anyway.
-              </li>
-            </ol>
           </section>
 
           <section id="profiles" className="legal-section">
             <h2>What each Mac profile isolates</h2>
             <p>
-              Each profile can have its own settings, color badge, window
-              geometry and a dedicated browser data directory. Ordinary Chrome
-              or Safari profiles separate cookies and site storage. They still
-              share the machine fingerprint and usually the same IP. Hollow adds
-              fingerprint controls and an optional proxy and geo identity on top
-              of that separation.
+              Ordinary Chrome or Safari profiles separate cookies and site
+              storage. They still share the machine fingerprint and usually the
+              same IP. Hollow gives each profile its own settings, colour badge,
+              window geometry, dedicated browser data directory, fingerprint
+              controls, and an optional proxy and geo identity.
+            </p>
+            <ul>
+              <li>
+                <strong>Cookies.</strong> Cookie Studio imports and exports
+                Netscape or JSON jars. In a running profile you can inspect,
+                delete, clear or export cookies. Imports made while the profile
+                is stopped are encrypted in offline staging and hydrated via CDP
+                before the next launch.
+              </li>
+              <li>
+                <strong>Proxies.</strong> Route locks use HTTP CONNECT or
+                SOCKS5h, with XChaCha20-Poly1305 encrypted write-only
+                credentials, automatic retry on transient upstream drops, a
+                Require proxy lock, and the verified egress IP captured on
+                launch. Require proxy blocks an accidental direct connection.
+                Non-proxied WebRTC UDP and QUIC are suppressed automatically.
+              </li>
+              <li>
+                <strong>Geo identities.</strong> These bundle timezone,
+                Accept-Language, GPS coordinates and claimed OS, and can match
+                language and timezone to the verified proxy egress country.
+              </li>
+              <li>
+                <strong>Portable archives.</strong> Stopped profiles can be
+                exported (settings, fingerprint seeds, geo identities, staged
+                cookies and Require-proxy locks) and inspected before import.
+              </li>
+              <li>
+                <strong>Secret Vault.</strong> The origin-pinned vault stores
+                encrypted usernames, passwords, TOTP secrets and tokens,
+                injected locally and not exposed to LLM prompts.
+              </li>
+            </ul>
+            <p>
+              The 27-check live Fingerprint Inspector checks a running profile
+              for inconsistencies. It does not certify stealth. A 4-pillar,
+              10-gate Coherence Audit scores IP &amp; Network, Transport Wire,
+              Browser &amp; Hardware, and Storage Maturity, offline or live via
+              CDP, and includes workspace IP-collision checks. Selective WAF
+              purge can clear stale third-party clearance tokens (such as
+              Cloudflare, DataDome or Akamai) while preserving site login
+              cookies.
             </p>
             <p>
-              Cookie Studio imports and exports Netscape or JSON jars. In a
-              running profile you can inspect, delete, clear or export cookies.
-              Imports made while the profile is stopped are encrypted in offline
-              staging and hydrated via CDP before the next launch.
-            </p>
-            <p>
-              Proxy route locks use HTTP CONNECT or SOCKS5h, with
-              XChaCha20-Poly1305 encrypted write-only credentials, automatic
-              retry on transient upstream drops, a Require proxy lock, and the
-              verified egress IP captured on launch. Require proxy blocks an
-              accidental direct connection. Non-proxied WebRTC UDP and QUIC are
-              suppressed automatically. Geo Identities bundle timezone,
-              Accept-Language, GPS coordinates and claimed OS, and can match
-              language and timezone to the verified proxy egress country.
-            </p>
-            <p>
-              Stopped profiles can be exported as portable archives (settings,
-              fingerprint seeds, geo identities, staged cookies and
-              Require-proxy locks) and inspected before import. The
-              origin-pinned Secret Vault stores encrypted usernames, passwords,
-              TOTP secrets and tokens, injected locally and not exposed to LLM
-              prompts.
+              Configuring browser signals does not guarantee anonymity or bypass
+              of third-party detection. Verify each setup before you rely on it.
             </p>
           </section>
 
           <section id="fingerprint" className="legal-section">
-            <h2>Hardware and fingerprint controls on a Mac</h2>
+            <h2>Hardware and fingerprint controls</h2>
             <p>
               Each profile has five tabs: Overview, Agent, Browser, Cookies and
               Checks. You can apply 16 curated hardware blueprints and 30
@@ -152,7 +275,7 @@ export default function Mac() {
               Mesa, and Android Pixel 9 and Galaxy S25 among those presets.
             </p>
             <p>
-              Manual controls on the site include CPU cores /{" "}
+              Manual controls include CPU cores /{" "}
               <code>hardwareConcurrency</code> (1–128), RAM /{" "}
               <code>deviceMemory</code>, logical screen resolution (200–16384
               px), PCI-ID ANGLE WebGL strings, OS-aligned JS font allowlists,
@@ -161,48 +284,33 @@ export default function Mac() {
               conflicts with an attached Geo Identity. Optional 64-bit noise
               covers Canvas 2D, AudioContext, DOM ClientRects and MediaDevices,
               injected across main documents, iframes and Web Workers, with
-              WebGL canvas isolation. Hollow does not publish a test that a
-              Windows preset on a Mac is as consistent as a macOS preset.
+              WebGL canvas isolation.
             </p>
             <p>
-              More of the same controls are on the{" "}
-              <a href="/#profile-settings">profile settings</a> section of the
-              homepage.
-            </p>
-          </section>
-
-          <section id="inspector" className="legal-section">
-            <h2>Inspect the profile before you rely on it</h2>
-            <p>
-              The 27-check live Fingerprint Inspector checks a running profile
-              for inconsistencies. It does not certify stealth. The 4-pillar,
-              10-gate Coherence Audit scores IP &amp; Network, Transport Wire,
-              Browser &amp; Hardware, and Storage Maturity. It can run offline
-              or live via CDP, and it includes workspace IP-collision checks.
-            </p>
-            <p>
-              Selective WAF purge clears stale third-party clearance tokens
-              (such as Cloudflare, DataDome or Akamai) while preserving site
-              login cookies. Configuring browser signals does not guarantee
-              anonymity or bypass of third-party detection; verify each setup
-              before relying on it.
+              Hollow does not publish a test that a Windows preset on a Mac is
+              as consistent as a macOS preset. If most of your work needs to
+              claim Windows, a Windows machine is the stronger place to run
+              those profiles — including once a Hollow Windows app is available.
             </p>
           </section>
 
           <section id="agents" className="legal-section">
             <h2>Built-in agents and MCP, on the same profiles</h2>
             <p>
+              The difference this page is willing to stand on is not a stealth
+              leaderboard Hollow has not published. It is that an agent task and
+              a check you run by hand can share one data directory, one proxy
+              lock and one fingerprint setup, on your Mac.
+            </p>
+            <p>
               The built-in Profile Agent runs multi-step browser tasks inside a
               profile, with live SSE step events. It can use local Ollama, vLLM
               or LM Studio, or hosted OpenRouter or OpenAI. The homepage demo
               describes a run with Local Ollama Vision (
-              <code>qwen2.5-vl:32b</code>). A separate MCP setup guide is not
-              published on this site; the{" "}
-              <a href="/#automation">automation section</a> on the homepage is
-              the short version.
+              <code>qwen2.5-vl:32b</code>).
             </p>
             <p>
-              Hollow exposes 63 native stdio MCP tools (<code>hollow-mcp</code>)
+              Hollow exposes 68 native stdio MCP tools (<code>hollow-mcp</code>)
               for Claude Desktop, Cursor, Codex or a custom agent. The loopback
               REST API is at <code>127.0.0.1:8787</code>, with revocable
               profile-scoped <code>hlw_tok_</code> bearer tokens and a built-in
@@ -211,8 +319,9 @@ export default function Mac() {
               file upload, dialogs and screenshots) and a filtered network tap.
               Hybrid Playbooks record steps and keep selector repairs
               quarantined until you promote or discard them. Fleet Batches run
-              that work across more than one profile. The homepage snippet is:
+              that work across more than one profile.
             </p>
+            <p>A typical local MCP config looks like this:</p>
             <div
               className="code-panel"
               role="region"
@@ -226,61 +335,105 @@ export default function Mac() {
                 <code>{MAC_MCP_SNIPPET}</code>
               </pre>
             </div>
+            <p>
+              Local API and MCP traffic stays on your machine unless you
+              explicitly expose it.
+            </p>
           </section>
 
           <section id="pricing" className="legal-section">
-            <h2>Subscription pricing</h2>
+            <h2>Pricing</h2>
             <p>
               Hollow is US$9.99 per month via Stripe Checkout (plus applicable
-              tax calculated automatically at checkout), with an access key
-              issued immediately after payment confirmation. Subscribe from the{" "}
-              <a href="/#availability">homepage download section</a>. This site
-              does not publish a price comparison with other browsers.
+              tax calculated automatically at checkout), with unlimited profiles
+              and no seat cap. There is no free tier or trial. You receive an
+              Access Key on the confirmation page after payment, then sign in to
+              Hollow.app with your billing email and that key. You can manage
+              invoices or cancel at any time through the Stripe Billing Portal.
             </p>
+            <p>A Windows app is planned and is not for sale today.</p>
           </section>
 
-          <section id="comparison" className="legal-section">
-            <h2>Hollow and other Mac anti-detect browsers</h2>
-            <p>
-              Hollow is a local-first Mac workspace: profiles you can inspect,
-              fingerprint controls you can read, and native MCP tools plus a
-              built-in Profile Agent on those same profiles. An agent task and a
-              check you run by hand can share one data directory, one proxy lock
-              and one fingerprint setup. It is not a cloud suite, and it does
-              not claim to be the best anti-detect browser for Mac.
-            </p>
-            <p>
-              This site does not publish a comparison with Multilogin, GoLogin
-              or AdsPower, and it does not publish benchmark scores. Read the{" "}
-              <Link href="/">Hollow homepage</Link> for the product as it is
-              described today, and use the inspector on your own profile before
-              you rely on a setup.
-            </p>
+          <section id="audience" className="legal-section">
+            <h2>Who it is for</h2>
+            <ul>
+              <li>
+                People who want anonymity-oriented profile separation on a Mac
+                they control, with fingerprints, proxies and cookies set per
+                profile rather than shared across one browser.
+              </li>
+              <li>
+                People who want full control of the browser configuration,
+                including encrypted cookie import into a separate profile,
+                per-profile proxy locks, and hardware or user-agent settings
+                they can inspect.
+              </li>
+              <li>
+                People who want AI integrations in the same workspace: a
+                built-in Profile Agent, 68 MCP tools for Claude, Cursor or
+                Codex, and a local REST API at <code>127.0.0.1:8787</code>.
+              </li>
+              <li>
+                Solo operators and small setups on Apple silicon Macs running
+                macOS 14 or later, who prefer local-first storage over
+                cloud-synced team profiles, and who want a flat US$9.99 monthly
+                price with unlimited profiles.
+              </li>
+            </ul>
+            <h2>Who it is not for</h2>
+            <ul>
+              <li>
+                Teams that need cloud-synced profiles, shared seats and a web
+                dashboard across many machines. GoLogin and Octo Browser are
+                built for that shape of work.
+              </li>
+              <li>
+                Anyone who needs a free starter tier before paying. Hollow has
+                no free plan or trial. GoLogin and Dolphin Anty publish
+                3-profile free plans; Donut publishes unlimited local profiles
+                on a free personal plan.
+              </li>
+              <li>
+                Intel Mac users. The current download is arm64-only and will not
+                run on Intel Macs.
+              </li>
+              <li>
+                Anyone who needs a Windows or Linux install today. Windows is
+                coming later; no date is published.
+              </li>
+              <li>
+                Anyone who wants a product that guarantees accounts will not be
+                linked or that third-party detection will be bypassed. Hollow
+                does not make that promise, and you should not buy it for that
+                promise.
+              </li>
+            </ul>
           </section>
 
           <section id="limits" className="legal-section">
             <h2>What Hollow does not promise</h2>
             <p>
               Hollow is designed for profile separation and configuration
-              visibility; it does not guarantee anonymity or bypass of
-              third-party detection. Always verify the behavior of your own
-              setup. The 27-check inspector checks inconsistencies; it does not
-              certify stealth.
+              visibility. It does not guarantee anonymity or bypass of
+              third-party detection. The 27-check inspector finds
+              inconsistencies; it does not certify stealth. Always verify the
+              behaviour of your own setup, including the proxy you attach.
             </p>
             <p>
-              Product images are captures of the macOS Hollow interface rendered
-              with an offline preview model. The site does not list a separate
-              Intel Mac build. A Windows app download is not available yet.
+              Product images on this site are captures of the macOS Hollow
+              interface rendered with an offline preview model.
             </p>
           </section>
 
           <section id="questions" className="legal-section">
-            <h2>Questions</h2>
+            <h2>FAQ</h2>
             <div className="mac-faq">
               {MAC_FAQS.map(({ q, a }) => (
                 <details key={q}>
                   <summary>{q}</summary>
-                  <p>{a}</p>
+                  <p>
+                    <InlineText text={a} />
+                  </p>
                 </details>
               ))}
             </div>
@@ -337,9 +490,10 @@ function MacHeader() {
           <Link href="/antidetect-browser-for-mac" aria-current="page">
             Mac
           </Link>
+          <a href="#comparison">Compare</a>
           <a href="#fingerprint">Fingerprint</a>
           <a href="#agents">MCP</a>
-          <a href="#questions">Questions</a>
+          <a href="#questions">FAQ</a>
         </nav>
         <a href={downloadHref} className="header-cta">
           <Download size={15} /> Download for macOS
@@ -362,10 +516,11 @@ function MacHeader() {
           onClick={() => setOpen(false)}
         >
           <Link href="/">Home</Link>
-          <a href="#open">How to open</a>
+          <a href="#comparison">Compare</a>
+          <a href="#download">How to open</a>
           <a href="#fingerprint">Fingerprint</a>
           <a href="#agents">MCP</a>
-          <a href="#questions">Questions</a>
+          <a href="#questions">FAQ</a>
           <a href={downloadHref}>Download for macOS</a>
         </nav>
       )}

@@ -143,12 +143,12 @@ const profileSettingScreens = [
     name: "Coherence & Inspector",
     title: "4-Pillar Coherence Audit, WAF Purge & 27-Check Inspector.",
     description:
-      "Run the 4-Pillar, 7-Gate Multiplicative Coherence & Hygiene Audit (offline or live via CDP) to score IP/Network, Transport Wire, Browser/Hardware, and Storage Maturity, catch cross-profile IP collisions, selectively purge stale WAF clearance tokens without losing login cookies, and inspect 27 live browser signals.",
+      "Run the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit (offline or live via CDP) to score IP/Network, Transport Wire, Browser/Hardware, and Storage Maturity, catch cross-profile IP collisions, selectively purge stale WAF clearance tokens without losing login cookies, and inspect 27 live browser signals.",
     image: "/manus-storage/screen-profile-fingerprint.webp",
     alt: "Hollow macOS Fingerprint Inspector showing live browser snapshot, zero inconsistencies reported, and 27-check catalog",
     label: "PROFILE → FINGERPRINT TAB · OFFLINE PREVIEW CAPTURE",
     chips: [
-      "4-Pillar · 7-Gate Audit",
+      "4-Pillar · 10-Gate Audit",
       "Selective WAF Purge",
       "27 Live CDP Checks",
       "IP Collision Guard",
@@ -250,9 +250,9 @@ const profileSettingSpecs = [
     relatedControlIndex: 3,
     icon: ScanSearch,
     kicker: "COHERENCE & HYGIENE",
-    title: "4-Pillar, 7-Gate Coherence Audit & WAF purge",
+    title: "4-Pillar, 10-Gate Coherence Audit & WAF purge",
     text: "Score every profile across IP/Network, Transport Wire, Browser/Hardware, and Storage Maturity—offline or live via CDP. Detect cross-profile IP collisions, audit cookie-jar age and maturity, and selectively purge stale Cloudflare/DataDome/Akamai WAF clearance tokens while keeping real login cookies intact.",
-    tags: ["4-Pillar · 7-Gate", "Storage Forensics", "Selective WAF Purge"],
+    tags: ["4-Pillar · 10-Gate", "Storage Forensics", "Selective WAF Purge"],
   },
   {
     id: "portable-archives",

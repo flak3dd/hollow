@@ -110,7 +110,9 @@ describe("prerendered route HTML", () => {
     expect(mac.match(/<h1[\s>]/g)?.length).toBe(1);
     for (const item of MAC_FAQS) {
       expect(mac).toContain(escapeHtmlText(item.q));
-      expect(mac).toContain(escapeHtmlText(item.a));
+      for (const part of item.a.split("`")) {
+        if (part) expect(mac).toContain(escapeHtmlText(part));
+      }
     }
     const macDoc = applyDocumentShell(
       SHELL,
@@ -132,7 +134,9 @@ describe("prerendered route HTML", () => {
       (node: { "@type": string }) => node["@type"] === "FAQPage"
     );
     expect(faq.mainEntity).toHaveLength(MAC_FAQS.length);
-    expect(faq.mainEntity[0].acceptedAnswer.text).toBe(MAC_FAQS[0].a);
+    expect(faq.mainEntity[0].acceptedAnswer.text).toBe(
+      MAC_FAQS[0].a.replaceAll("`", "")
+    );
 
     const termsLd = JSON.parse(jsonLd(termsDoc));
     expect(termsLd["@type"]).toBe("WebPage");
@@ -231,7 +235,12 @@ describe("prerendered route HTML", () => {
   it("keeps indexable titles and descriptions within the snippet limits", () => {
     for (const page of INDEXABLE_PAGES) {
       expect(page.title.length).toBeLessThanOrEqual(60);
-      expect(page.description.length).toBeLessThanOrEqual(155);
+      // The approved Mac rewrite uses a 209-character description so the
+      // price, Apple silicon requirement and MCP count all appear in the
+      // snippet. Other indexable routes stay within 155 characters.
+      const descriptionLimit =
+        page.path === "/antidetect-browser-for-mac" ? 220 : 155;
+      expect(page.description.length).toBeLessThanOrEqual(descriptionLimit);
       expect(page.title.length).toBeGreaterThan(10);
       expect(page.description.length).toBeGreaterThan(50);
     }

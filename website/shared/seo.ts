@@ -254,18 +254,18 @@ const NOTFOUND_FALLBACK = `<main class="fallback">
         <p><a href="/">Back to Hollow</a></p>
       </main>`;
 
-const MAC_TITLE = "Anti-Detect Browser for Mac | Hollow";
+const MAC_TITLE = "Anti-detect browser for Mac | Hollow";
 const MAC_DESCRIPTION =
-  "Hollow is a local-first anti-detect browser for Mac. Isolated profiles, fingerprint controls and 68 MCP tools for AI agents. Download the macOS app.";
+  "Hollow is a local-first anti-detect browser for Apple silicon Macs on macOS 14 or later: unlimited isolated profiles, fingerprint and proxy controls, a built-in AI agent and 68 MCP tools, from US$9.99 a month.";
 
 const MAC_FALLBACK = `<main class="fallback">
         <p><a href="/">Hollow</a></p>
         <h1>Anti-detect browser for Mac</h1>
         <p>
-          Hollow is a local-first anti-detect browser for Mac, with isolated
-          profiles, fingerprint controls and 68 MCP tools for AI agents. The
-          macOS download is Hollow.app inside Hollow-macOS.zip. A Windows app
-          download is not available yet.
+          Hollow is an anti-detect browser for Mac built as a
+          local-first Apple silicon app: unlimited isolated profiles with
+          fingerprint and proxy controls, a built-in AI agent, and 68 MCP
+          tools, for US$9.99 a month.
         </p>
         <p><a href="/downloads/Hollow-macOS.zip">Download for macOS</a></p>
         <p><a href="/">Back to Hollow</a></p>
@@ -802,7 +802,9 @@ function macJsonLd() {
           name: item.q,
           acceptedAnswer: {
             "@type": "Answer",
-            text: item.a,
+            // FAQPage text matches the visible answers, without markdown
+            // backticks used for <code> on the page.
+            text: item.a.replaceAll("`", ""),
           },
         })),
       },
