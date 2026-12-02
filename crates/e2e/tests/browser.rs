@@ -1672,3 +1672,261 @@ fn hollow_engine_vs_vendored_injected_canvas_audio_rects_byte_parity() {
     assert!((stock_out["rx"].as_f64().unwrap() - fork_out["rx"].as_f64().unwrap()).abs() < 1e-9);
     assert!((stock_out["rw"].as_f64().unwrap() - fork_out["rw"].as_f64().unwrap()).abs() < 1e-9);
 }
+
+/// Verifies that Hollow's real CDP supervisor (`OverrideMode::Injected`) lets a
+/// cross-origin OOPIF (`127.0.0.1` -> `localhost`) with a Dedicated Worker,
+/// SharedWorker, and closed Shadow DOM widget load and complete its handshake
+/// cleanly on a mobile profile without `shared_worker` deadlocks, OOPIF
+/// `-32000` emulation failures, or cross-origin `contentWindow` `SecurityError`s.
+#[test]
+#[ignore = "launches a real Chrome against local loopback fixtures; run with --ignored --test-threads=1"]
+fn supervised_cross_origin_oopif_workers_and_shadow_dom_complete_without_stall() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let sandbox = Sandbox::new().expect("sandbox");
+    let udd = sandbox.path().join("udd");
+    std::fs::create_dir_all(&udd).unwrap();
+
+    // Prefer the user's vendored Chrome for Testing when present, else system Chrome.
+    let engine = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|h| h.join("Library/Application Support/Hollow"))
+        .and_then(|root| Engine::discover(&root).ok())
+        .or_else(|| Engine::discover_system().ok())
+        .expect("need vendored Chrome for Testing or system Chrome");
+
+    let mobile_ua = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 \
+                     (KHTML, like Gecko) Chrome/146.0.7680.31 Mobile Safari/537.36";
+    let settings = BrowserSettings {
+        headless: true,
+        hide_automation: true,
+        user_agent: Some(mobile_ua.into()),
+        accept_languages: Some("en-US,en;q=0.9".into()),
+        timezone: Some("America/New_York".into()),
+        screen_width: Some(412),
+        screen_height: Some(915),
+        hardware_concurrency: Some(8),
+        device_memory: Some(8),
+        canvas_noise: true,
+        audio_noise: true,
+        client_rects_noise: true,
+        media_devices_spoof: true,
+        ..Default::default()
+    };
+    let overrides = settings.post_launch_overrides();
+    let port = free_port();
+    let args = engine.launch_args(
+        &LaunchOptions::new(&udd, port)
+            .initial_url("about:blank")
+            .window(412, 915)
+            .settings(&settings),
+    );
+    let mut child = std::process::Command::new(&engine.binary)
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn Chrome");
+
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        shared_rt().block_on(async {
+            async fn serve_loopback(
+                listener: tokio::net::TcpListener,
+                routes: std::sync::Arc<Vec<(&'static str, &'static str, String)>>,
+            ) {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let routes = routes.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or("/");
+                        let (ct, body) = routes
+                            .iter()
+                            .find(|(p, _, _)| *p == path)
+                            .map(|(_, ct, b)| (*ct, b.as_str()))
+                            .unwrap_or(("text/plain", "not found"));
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    });
+                }
+            }
+
+            let parent_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let parent_port = parent_listener.local_addr().unwrap().port();
+            let widget_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let widget_port = widget_listener.local_addr().unwrap().port();
+
+            let parent_html = format!(
+                r#"<!doctype html><html><body>
+<iframe id="w" src="http://localhost:{widget_port}/widget" width="300" height="65"></iframe>
+<script>
+window.__result = null;
+window.__parentError = null;
+window.addEventListener('error', (e) => {{ window.__parentError = String(e.message || e); }});
+window.addEventListener('message', (ev) => {{
+  if (ev.data && ev.data.tag === 'widget-done') window.__result = ev.data;
+}});
+// Deliberately read cross-origin contentWindow to exercise the iframe hook.
+try {{
+  const cw = document.getElementById('w').contentWindow;
+  window.__cwAccessible = Boolean(cw);
+}} catch (e) {{
+  window.__parentError = 'cw:' + String(e);
+}}
+</script></body></html>"#
+            );
+
+            let widget_html = r#"<!doctype html><html><body>
+<div id="host"></div>
+<script>
+(async () => {
+  const t0 = performance.now();
+  const host = document.getElementById('host');
+  const sr = host.attachShadow({ mode: 'closed' });
+  const btn = document.createElement('span');
+  btn.textContent = 'Verify';
+  btn.style.fontFamily = '"CustomWidgetFont", sans-serif';
+  sr.appendChild(btn);
+  let styleMutated = false;
+  const mo = new MutationObserver(() => { styleMutated = true; });
+  mo.observe(btn, { attributes: true, attributeFilter: ['style'] });
+  const w = btn.offsetWidth;
+  const rect = btn.getBoundingClientRect();
+  await new Promise((r) => setTimeout(r, 20));
+  mo.disconnect();
+
+  const workerResult = await new Promise((resolve, reject) => {
+    const wk = new Worker('/worker.js');
+    const timer = setTimeout(() => reject(new Error('worker-timeout')), 3500);
+    wk.onmessage = (e) => { clearTimeout(timer); resolve(e.data); };
+    wk.onerror = (e) => { clearTimeout(timer); reject(new Error(e.message || 'worker-err')); };
+    wk.postMessage('ping');
+  });
+
+  const sharedResult = await new Promise((resolve, reject) => {
+    const sw = new SharedWorker('/shared.js');
+    const timer = setTimeout(() => reject(new Error('shared-worker-timeout')), 3500);
+    sw.port.onmessage = (e) => { clearTimeout(timer); resolve(e.data); };
+    sw.onerror = (e) => { clearTimeout(timer); reject(new Error(e.message || 'shared-err')); };
+    sw.port.start();
+    sw.port.postMessage('ping');
+  });
+
+  window.parent.postMessage({
+    tag: 'widget-done',
+    ok: true,
+    elapsedMs: Math.round(performance.now() - t0),
+    offsetWidth: w,
+    rectWidth: rect.width,
+    styleMutated,
+    iframeUa: navigator.userAgent,
+    workerUa: workerResult.ua,
+    sharedOk: sharedResult.ok,
+  }, '*');
+})().catch((err) => {
+  window.parent.postMessage({ tag: 'widget-done', ok: false, error: String(err) }, '*');
+});
+</script></body></html>"#
+                .to_string();
+
+            let worker_js = "self.onmessage = () => self.postMessage({ ok: true, ua: navigator.userAgent });".to_string();
+            let shared_js = "onconnect = (e) => { const p = e.ports[0]; p.onmessage = () => p.postMessage({ ok: true, ua: navigator.userAgent }); };".to_string();
+
+            let parent_srv = tokio::spawn(serve_loopback(
+                parent_listener,
+                std::sync::Arc::new(vec![("/", "text/html; charset=utf-8", parent_html)]),
+            ));
+            let widget_srv = tokio::spawn(serve_loopback(
+                widget_listener,
+                std::sync::Arc::new(vec![
+                    ("/widget", "text/html; charset=utf-8", widget_html),
+                    ("/worker.js", "application/javascript", worker_js),
+                    ("/shared.js", "application/javascript", shared_js),
+                ]),
+            ));
+
+            let page = attach_first_page(port, STARTUP_GRACE)
+                .await
+                .expect("attach first page");
+            let watch = hollow_gateway::supervise_with_copilot_and_mode(
+                port,
+                &overrides,
+                None,
+                None,
+                hollow_gateway::OverrideMode::Injected,
+            )
+            .await
+            .expect("start override supervisor");
+
+            let client = CdpClient::connect(&page.ws_url).await.expect("connect");
+            client.setup().await.expect("setup");
+
+            let t_nav = std::time::Instant::now();
+            client
+                .navigate(
+                    &format!("http://127.0.0.1:{parent_port}/"),
+                    Duration::from_secs(15),
+                )
+                .await
+                .expect("navigate parent");
+
+            let mut out = serde_json::Value::Null;
+            for _ in 0..80 {
+                let val = client
+                    .evaluate("({ result: window.__result, err: window.__parentError, cw: window.__cwAccessible })")
+                    .await
+                    .expect("eval state")
+                    .value
+                    .unwrap_or(serde_json::Value::Null);
+                if !val["result"].is_null() || !val["err"].is_null() {
+                    out = val;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let total_ms = t_nav.elapsed().as_millis();
+
+            drop(watch);
+            client.close().await;
+            parent_srv.abort();
+            widget_srv.abort();
+
+            assert!(
+                out["err"].is_null(),
+                "parent page reported an error: {out:?}"
+            );
+            assert_eq!(out["cw"], serde_json::json!(true));
+            assert_eq!(
+                out["result"]["ok"],
+                serde_json::json!(true),
+                "cross-origin OOPIF widget failed: {out:?}"
+            );
+            assert_eq!(out["result"]["sharedOk"], serde_json::json!(true));
+            assert_eq!(out["result"]["styleMutated"], serde_json::json!(false));
+            assert_eq!(out["result"]["iframeUa"], serde_json::json!(mobile_ua));
+            assert_eq!(out["result"]["workerUa"], serde_json::json!(mobile_ua));
+            assert!(
+                total_ms < 4500,
+                "cross-origin OOPIF + workers stalled ({total_ms} ms): {out:?}"
+            );
+        });
+    }));
+
+    let _ = child.kill();
+    let _ = child.wait();
+    if let Err(payload) = res {
+        std::panic::resume_unwind(payload);
+    }
+}

@@ -164,7 +164,7 @@ pub async fn apply_overrides_with_mode(
     overrides: &PostLaunchOverrides,
     mode: OverrideMode,
 ) -> Result<(), OverrideError> {
-    apply_via(client, None, overrides, false, false, mode).await
+    apply_via(client, None, overrides, false, TargetRole::Page, mode).await
 }
 
 /// Applies the profile's overrides on an auxiliary CDP connection (such as the
@@ -183,7 +183,7 @@ pub async fn apply_overrides_tolerant_with_mode(
     overrides: &PostLaunchOverrides,
     mode: OverrideMode,
 ) -> Result<(), OverrideError> {
-    apply_via(client, None, overrides, true, false, mode).await
+    apply_via(client, None, overrides, true, TargetRole::Page, mode).await
 }
 
 /// Observed readback values probed from a live [`OverrideMode::Native`] engine
@@ -450,13 +450,23 @@ fn is_internal_webui_url(url: &str) -> bool {
         || url.starts_with("chrome-extension://")
 }
 
+/// Classifies an attached CDP target so page-only commands (like
+/// `Emulation.setDeviceMetricsOverride`) are never sent to OOPIFs or workers,
+/// and OOPIFs never stall waiting on per-renderer retry sleeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetRole {
+    Page,
+    Iframe,
+    Worker,
+}
+
 /// Queries Chrome's native `User-Agent` when `accept_languages` must be applied
 /// without a custom UA override, since CDP `Network.setUserAgentOverride`
 /// requires a non-absent `userAgent` string.
 async fn native_user_agent(
     client: &CdpClient,
     session: Option<&str>,
-    is_worker: bool,
+    role: TargetRole,
 ) -> Option<String> {
     if let Ok(v) = send_via(client, None, "Browser.getVersion", json!({})).await {
         if let Some(ua) = v.get("userAgent").and_then(|u| u.as_str()) {
@@ -465,7 +475,10 @@ async fn native_user_agent(
             }
         }
     }
-    if !is_worker || session.is_none() {
+    // Never invoke `Runtime.evaluate` inside a flattened child session (`session.is_some()`):
+    // targets attached with `waitForDebuggerOnStart` deadlock on `Runtime.evaluate` until
+    // `Runtime.runIfWaitingForDebugger` is sent.
+    if role != TargetRole::Worker && session.is_none() {
         if let Ok(v) = send_via(
             client,
             session,
@@ -517,7 +530,7 @@ async fn apply_via(
     session: Option<&str>,
     overrides: &PostLaunchOverrides,
     tolerant: bool,
-    is_worker: bool,
+    role: TargetRole,
     mode: OverrideMode,
 ) -> Result<(), OverrideError> {
     if mode == OverrideMode::Native {
@@ -525,6 +538,13 @@ async fn apply_via(
         // hardware, WebGL, and seeded noise natively from `fingerprint.json`.
         return Ok(());
     }
+    let is_worker = role == TargetRole::Worker;
+    let is_page = role == TargetRole::Page;
+    // Only top-level pages may race a closing validation session on startup and
+    // benefit from the 60 ms "already in effect" retry; cross-origin OOPIFs share
+    // an already-overridden renderer or return immediately without sleeping.
+    let retry_already_in_effect = is_page;
+
     if !is_worker {
         if let Some(tz) = &overrides.timezone {
             send_override(
@@ -534,6 +554,7 @@ async fn apply_via(
                 json!({ "timezoneId": tz }),
                 "timezone",
                 tolerant,
+                retry_already_in_effect,
             )
             .await?;
         }
@@ -552,6 +573,7 @@ async fn apply_via(
             }),
             "accept_languages",
             tolerant,
+            retry_already_in_effect,
         )
         .await?;
     }
@@ -559,7 +581,7 @@ async fn apply_via(
     if needs_user_agent || needs_languages {
         let resolved_ua = match &overrides.user_agent {
             Some(ua) => Some(ua.clone()),
-            None => native_user_agent(client, session, is_worker).await,
+            None => native_user_agent(client, session, role).await,
         };
         if let Some(ua) = resolved_ua {
             let mut params = json!({ "userAgent": ua });
@@ -584,6 +606,7 @@ async fn apply_via(
                 params.clone(),
                 "user_agent",
                 tolerant,
+                false,
             )
             .await?;
             // The Emulation alias of the same override reaches the renderer's
@@ -631,34 +654,40 @@ async fn apply_via(
                 }),
                 "geolocation",
                 tolerant,
+                false,
             )
             .await?;
         }
 
-        if let Some(ua) = &overrides.user_agent {
-            if is_mobile_user_agent(ua) {
-                let _ = send_via(
-                    client,
-                    session,
-                    "Emulation.setTouchEmulationEnabled",
-                    json!({ "enabled": true, "maxTouchPoints": 5 }),
-                )
-                .await;
-                if let (Some(w), Some(h)) = (overrides.screen_width, overrides.screen_height) {
+        // `Emulation.setTouchEmulationEnabled` and `Emulation.setDeviceMetricsOverride`
+        // are top-level page commands (`-32000: Command can only be executed on top-level
+        // targets` on OOPIFs like Cloudflare Turnstile widgets).
+        if is_page {
+            if let Some(ua) = &overrides.user_agent {
+                if is_mobile_user_agent(ua) {
                     let _ = send_via(
                         client,
                         session,
-                        "Emulation.setDeviceMetricsOverride",
-                        json!({
-                            "width": w,
-                            "height": h,
-                            "deviceScaleFactor": 3,
-                            "mobile": true,
-                            "screenWidth": w,
-                            "screenHeight": h,
-                        }),
+                        "Emulation.setTouchEmulationEnabled",
+                        json!({ "enabled": true, "maxTouchPoints": 5 }),
                     )
                     .await;
+                    if let (Some(w), Some(h)) = (overrides.screen_width, overrides.screen_height) {
+                        let _ = send_via(
+                            client,
+                            session,
+                            "Emulation.setDeviceMetricsOverride",
+                            json!({
+                                "width": w,
+                                "height": h,
+                                "deviceScaleFactor": 3,
+                                "mobile": true,
+                                "screenWidth": w,
+                                "screenHeight": h,
+                            }),
+                        )
+                        .await;
+                    }
                 }
             }
         }
@@ -698,6 +727,7 @@ async fn apply_via(
             json!({ "source": source }),
             "hardware_footprint",
             tolerant,
+            false,
         )
         .await?;
         if session.is_none() {
@@ -729,10 +759,11 @@ async fn send_override(
     params: serde_json::Value,
     field: &'static str,
     tolerant: bool,
+    retry_already_in_effect: bool,
 ) -> Result<(), OverrideError> {
     match send_via(client, session, method, params.clone()).await {
         Ok(_) => Ok(()),
-        Err(e) if tolerant && is_already_in_effect(&e) => {
+        Err(e) if tolerant && retry_already_in_effect && is_already_in_effect(&e) => {
             // If an earlier short-lived validation session is still tearing down in
             // Chrome, retry once after 60 ms so this persistent session acquires the
             // timezone/locale lock before falling back to tolerant success.
@@ -1158,7 +1189,7 @@ async fn apply_to_attached(
                 if sync.0.fetch_update(
                     std::sync::atomic::Ordering::AcqRel,
                     std::sync::atomic::Ordering::Acquire,
-                    |n| (n > 0).then_some(n - 1),
+                    |n| n.checked_sub(1),
                 ) == Ok(1)
                 {
                     sync.1.notify_one();
@@ -1176,14 +1207,50 @@ async fn apply_to_attached(
     // WebGL context that fingerprinting scripts inspect. Tolerant mode: a
     // target that shares a renderer with one already overridden may refuse
     // a duplicate override, and that refusal is the state we wanted.
+    let is_shared_or_service_worker = matches!(kind, "shared_worker" | "service_worker");
     let is_worker = matches!(kind, "worker" | "shared_worker" | "service_worker");
-    if mode == OverrideMode::Injected && (kind == "page" || kind == "iframe") {
-        // Dedicated Web Workers (`new Worker(...)`) are child targets of the page/iframe
-        // session rather than the root browser session; enabling flattened auto-attach
-        // here pauses workers on line 0 so `apply_via(..., is_worker = true)` lands
-        // before any worker script inspects `WorkerNavigator` or `OffscreenCanvas`.
+    let role = match kind {
+        "page" => TargetRole::Page,
+        "iframe" => TargetRole::Iframe,
+        _ => TargetRole::Worker,
+    };
+
+    // SharedWorkers and ServiceWorkers can deadlock on CDP override commands sent
+    // while paused on line 0 (`waitForDebuggerOnStart: true`), stalling challenge
+    // widgets (e.g. Cloudflare Turnstile) for the full 5s timeout. Release them
+    // immediately first, then apply best-effort overrides with tight bounds.
+    if is_shared_or_service_worker {
         let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(1),
+            client.send_in_session(session, "Runtime.runIfWaitingForDebugger", json!({})),
+        )
+        .await;
+        if mode == OverrideMode::Injected {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(800),
+                apply_via(client, Some(session), overrides, true, TargetRole::Worker, mode),
+            )
+            .await;
+            if let Some(source) = build_worker_footprint_script(overrides) {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(800),
+                    client.send_in_session(
+                        session,
+                        "Runtime.evaluate",
+                        json!({ "expression": source, "returnByValue": false }),
+                    ),
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if mode == OverrideMode::Injected && kind == "page" {
+        // Dedicated Web Workers (`new Worker(...)`) and OOPIFs are child targets of
+        // the page session rather than the root browser session.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
             client.send_in_session(
                 session,
                 "Target.setAutoAttach",
@@ -1191,17 +1258,40 @@ async fn apply_to_attached(
             ),
         )
         .await;
+    } else if mode == OverrideMode::Injected && kind == "iframe" {
+        // Inside cross-origin OOPIFs (such as third-party challenge widgets), never
+        // pause nested sub-frames or sub-workers on `waitForDebuggerOnStart`, which
+        // can double-stall short-timeout widget handshakes.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            client.send_in_session(
+                session,
+                "Target.setAutoAttach",
+                json!({
+                    "autoAttach": true,
+                    "waitForDebuggerOnStart": false,
+                    "flatten": true,
+                    "filter": [{ "type": "worker", "exclude": false }],
+                }),
+            ),
+        )
+        .await;
     }
+
     if mode == OverrideMode::Injected && (kind == "page" || kind == "iframe" || is_worker) {
+        let override_timeout = match role {
+            TargetRole::Page => std::time::Duration::from_secs(5),
+            TargetRole::Iframe => std::time::Duration::from_millis(1500),
+            TargetRole::Worker => std::time::Duration::from_millis(600),
+        };
         match tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            apply_via(client, Some(session), overrides, true, is_worker, mode),
+            override_timeout,
+            apply_via(client, Some(session), overrides, true, role, mode),
         )
         .await
         {
             Ok(Ok(())) => {
-                if !is_worker
-                    && copilot.is_some()
+                if matches!(role, TargetRole::Page | TargetRole::Iframe)
                     && overrides.user_agent.is_none()
                     && overrides.accept_languages.is_none()
                 {
@@ -1211,7 +1301,7 @@ async fn apply_to_attached(
                     // the exact binary version without injecting any page-world JavaScript.
                     if let Ok(Some(native_ua)) = tokio::time::timeout(
                         std::time::Duration::from_secs(2),
-                        native_user_agent(client, Some(session), is_worker),
+                        native_user_agent(client, Some(session), role),
                     )
                     .await
                     {
@@ -1344,11 +1434,19 @@ async fn apply_to_attached(
     // worker left waiting would stall the page that asked for it, and any
     // `Runtime.evaluate` sent before this would deadlock waiting for the
     // debugger release.
-    if let Err(e) = client
-        .send_in_session(session, "Runtime.runIfWaitingForDebugger", json!({}))
-        .await
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        client.send_in_session(session, "Runtime.runIfWaitingForDebugger", json!({})),
+    )
+    .await
     {
-        tracing::debug!(session, error = %e, "could not release a waiting target");
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => {
+            tracing::debug!(session, error = %e, "could not release a waiting target");
+        }
+        Err(_) => {
+            tracing::debug!(session, "timed out releasing a waiting target");
+        }
     }
 
     if mode == OverrideMode::Injected && is_worker {
@@ -1373,13 +1471,15 @@ async fn apply_to_attached(
     if !waiting_for_debugger {
         if mode == OverrideMode::Injected && (kind == "page" || kind == "iframe") {
             if let Some(source) = build_footprint_script(overrides) {
-                let _ = client
-                    .send_in_session(
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    client.send_in_session(
                         session,
                         "Runtime.evaluate",
                         json!({ "expression": source, "returnByValue": false }),
-                    )
-                    .await;
+                    ),
+                )
+                .await;
             }
         }
         if kind == "page" {
@@ -2194,14 +2294,23 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     installToStringBridge(win);
 
     // Bridge same-origin iframes synchronously on contentWindow / contentDocument access
+    // without touching cross-origin WindowProxy properties (HTML spec guarantees
+    // `contentDocument` returns `null` with zero SecurityError on cross-origin iframes).
     if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype) {{
+      const cdDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentDocument');
+      const origCdGet = (cdDesc && typeof cdDesc.get === 'function') ? cdDesc.get : null;
       const cwDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow');
       if (cwDesc && typeof cwDesc.get === 'function' && !cloaked.has(cwDesc.get)) {{
         const origCwGet = cwDesc.get;
         const proxiedCwGet = new Proxy(origCwGet, {{
           apply(target, thisArg, args) {{
             const cw = Reflect.apply(target, thisArg, args);
-            try {{ if (cw) patchRealm(cw); }} catch (_) {{}}
+            try {{
+              if (cw && origCdGet) {{
+                const cd = Reflect.apply(origCdGet, thisArg, []);
+                if (cd && cd.defaultView === cw) patchRealm(cw);
+              }}
+            }} catch (_) {{}}
             return cw;
           }}
         }});
@@ -2212,9 +2321,7 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
           configurable: true
         }});
       }}
-      const cdDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentDocument');
-      if (cdDesc && typeof cdDesc.get === 'function' && !cloaked.has(cdDesc.get)) {{
-        const origCdGet = cdDesc.get;
+      if (origCdGet && !cloaked.has(origCdGet)) {{
         const proxiedCdGet = new Proxy(origCdGet, {{
           apply(target, thisArg, args) {{
             const cd = Reflect.apply(target, thisArg, args);
@@ -2338,6 +2445,10 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     let inFontMeasure = false;
     const parseElementFontProbe = (el) => {{
       if (!allowFonts || !el || !el.style || el.childElementCount !== 0) return null;
+      // Never mutate inline styles inside Shadow DOM widgets or interactive controls.
+      if (typeof el.getRootNode === 'function' && el.getRootNode() !== win.document) return null;
+      const tag = el.tagName;
+      if (tag === 'INPUT' || tag === 'BUTTON' || tag === 'IFRAME' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'LABEL' || tag === 'CANVAS') return null;
       const ff = el.style.fontFamily;
       if (!ff || ff.indexOf(',') === -1) return null;
       const parts = ff.split(',');
@@ -4191,6 +4302,300 @@ const vm = require('node:vm');
         assert_eq!(
             check_native_readback(&ov, &bad_canvas).unwrap_err().field,
             "canvas_noise"
+        );
+    }
+
+    #[tokio::test]
+    async fn iframe_skips_top_level_emulation_and_does_not_pause_nested_children() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(
+            Vec::<(String, serde_json::Value)>::new(),
+        ));
+        let recorded = calls.clone();
+        let handle = tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                return;
+            };
+            while let Some(Ok(msg)) = ws.next().await {
+                let Message::Text(text) = msg else { continue };
+                let Ok(req) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    continue;
+                };
+                let id = req.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+                let method = req
+                    .get("method")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                recorded.lock().unwrap().push((method, params));
+                let resp = json!({ "id": id, "result": {} });
+                if ws.send(Message::Text(resp.to_string())).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let client = CdpClient::connect(&format!("ws://{addr}/devtools/browser/stub"))
+            .await
+            .unwrap();
+        let mobile_ov = PostLaunchOverrides {
+            user_agent: Some(
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 \
+                 (KHTML, like Gecko) Chrome/146.0.7680.31 Mobile Safari/537.36"
+                    .into(),
+            ),
+            accept_languages: Some("en-US,en;q=0.9".into()),
+            timezone: Some("America/New_York".into()),
+            screen_width: Some(412),
+            screen_height: Some(915),
+            hardware_concurrency: Some(8),
+            ..Default::default()
+        };
+
+        // 1. Cross-origin OOPIF target must NOT receive top-level-only emulation commands
+        //    and must set `waitForDebuggerOnStart: false` for nested targets.
+        let iframe_attach = json!({
+            "sessionId": "sess-oopif",
+            "targetInfo": {
+                "targetId": "tgt-oopif",
+                "type": "iframe",
+                "url": "https://widget.example.test/challenge"
+            },
+            "waitingForDebugger": true
+        });
+        apply_to_attached(
+            &client,
+            &mobile_ov,
+            OverrideMode::Injected,
+            None,
+            None,
+            iframe_attach,
+            None,
+        )
+        .await;
+
+        let iframe_calls = calls.lock().unwrap().clone();
+        let iframe_methods: Vec<&str> = iframe_calls.iter().map(|(m, _)| m.as_str()).collect();
+        assert!(
+            !iframe_methods.contains(&"Emulation.setDeviceMetricsOverride"),
+            "OOPIF iframe must never receive Emulation.setDeviceMetricsOverride: {iframe_methods:?}"
+        );
+        assert!(
+            !iframe_methods.contains(&"Emulation.setTouchEmulationEnabled"),
+            "OOPIF iframe must never receive Emulation.setTouchEmulationEnabled: {iframe_methods:?}"
+        );
+        assert!(
+            !iframe_methods.contains(&"Runtime.enable"),
+            "OOPIF iframe must never receive Runtime.enable: {iframe_methods:?}"
+        );
+        let auto_attach_params = iframe_calls
+            .iter()
+            .find(|(m, _)| m == "Target.setAutoAttach")
+            .map(|(_, p)| p)
+            .expect("iframe registers Target.setAutoAttach");
+        assert_eq!(
+            auto_attach_params.get("waitForDebuggerOnStart"),
+            Some(&json!(false)),
+            "nested iframe Target.setAutoAttach must not pause nested targets"
+        );
+        assert!(iframe_methods.contains(&"Runtime.runIfWaitingForDebugger"));
+
+        // 2. Top-level mobile page DOES still receive device metrics & touch emulation.
+        calls.lock().unwrap().clear();
+        let page_attach = json!({
+            "sessionId": "sess-page",
+            "targetInfo": {
+                "targetId": "tgt-page",
+                "type": "page",
+                "url": "https://site.example.test/"
+            },
+            "waitingForDebugger": true
+        });
+        apply_to_attached(
+            &client,
+            &mobile_ov,
+            OverrideMode::Injected,
+            None,
+            None,
+            page_attach,
+            None,
+        )
+        .await;
+        let page_methods: Vec<String> = calls.lock().unwrap().iter().map(|(m, _)| m.clone()).collect();
+        assert!(page_methods.contains(&"Emulation.setDeviceMetricsOverride".to_string()));
+        assert!(page_methods.contains(&"Emulation.setTouchEmulationEnabled".to_string()));
+        assert!(!page_methods.contains(&"Runtime.enable".to_string()));
+
+        // 3. SharedWorker & ServiceWorker release `Runtime.runIfWaitingForDebugger` FIRST
+        //    so paused workers never deadlock on CDP commands sent before release.
+        for worker_kind in ["shared_worker", "service_worker"] {
+            calls.lock().unwrap().clear();
+            let worker_attach = json!({
+                "sessionId": format!("sess-{worker_kind}"),
+                "targetInfo": {
+                    "targetId": format!("tgt-{worker_kind}"),
+                    "type": worker_kind,
+                    "url": "https://widget.example.test/sw.js"
+                },
+                "waitingForDebugger": true
+            });
+            apply_to_attached(
+                &client,
+                &mobile_ov,
+                OverrideMode::Injected,
+                None,
+                None,
+                worker_attach,
+                None,
+            )
+            .await;
+            let worker_methods: Vec<String> =
+                calls.lock().unwrap().iter().map(|(m, _)| m.clone()).collect();
+            assert_eq!(
+                worker_methods.first().map(String::as_str),
+                Some("Runtime.runIfWaitingForDebugger"),
+                "{worker_kind} must release debugger before any override command: {worker_methods:?}"
+            );
+            assert!(!worker_methods.contains(&"Emulation.setTimezoneOverride".to_string()));
+            assert!(!worker_methods.contains(&"Emulation.setDeviceMetricsOverride".to_string()));
+            assert!(!worker_methods.contains(&"Runtime.enable".to_string()));
+        }
+
+        client.close().await;
+        let _ = handle.await;
+    }
+
+    #[test]
+    fn footprint_script_guards_cross_origin_iframes_and_shadow_dom_widgets() {
+        let win_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                      (KHTML, like Gecko) Chrome/146.0.7680.31 Safari/537.36";
+        let ov = PostLaunchOverrides {
+            user_agent: Some(win_ua.into()),
+            hardware_concurrency: Some(8),
+            device_memory: Some(8),
+            screen_width: Some(1920),
+            screen_height: Some(1080),
+            ..Default::default()
+        };
+        let script = build_footprint_script(&ov).expect("footprint script");
+        let harness = format!(
+            r#"
+const vm = require('vm');
+const assert = require('assert');
+
+(() => {{
+  class FakeNavigator {{
+    get hardwareConcurrency() {{ return 4; }}
+  }}
+  class FakeDOMRect {{
+    constructor(x, y, w, h) {{ this.x = x; this.y = y; this.width = w; this.height = h; }}
+  }}
+  class FakeElement {{
+    constructor(tag, root, ff) {{
+      this.tagName = tag;
+      this._root = root;
+      this.childElementCount = 0;
+      this.styleMutations = 0;
+      let _ff = ff;
+      const self = this;
+      this.style = {{
+        get fontFamily() {{ return _ff; }},
+        set fontFamily(v) {{ self.styleMutations++; _ff = v; }}
+      }};
+    }}
+    getRootNode() {{ return this._root; }}
+    getBoundingClientRect() {{ return new FakeDOMRect(0, 0, 120, 24); }}
+  }}
+  class FakeHTMLElement extends FakeElement {{
+    get offsetWidth() {{ return 120; }}
+    get offsetHeight() {{ return 24; }}
+  }}
+  class FakeHTMLIFrameElement {{
+    constructor(doc, win) {{ this._doc = doc; this._win = win; }}
+    get contentDocument() {{ return this._doc; }}
+    get contentWindow() {{ return this._win; }}
+  }}
+
+  const doc = {{ fonts: [] }};
+  const win = {{
+    Object, Array, Promise, Map, WeakMap, WeakSet, Set, Proxy, Reflect, Number, String, Boolean, Math, Function, Symbol, TypeError,
+    document: doc,
+    Navigator: FakeNavigator,
+    navigator: new FakeNavigator(),
+    Element: FakeElement,
+    HTMLElement: FakeHTMLElement,
+    HTMLIFrameElement: FakeHTMLIFrameElement,
+    DOMRect: FakeDOMRect,
+  }};
+  win.window = win;
+  win.globalThis = win;
+  vm.runInNewContext({script_json}, win);
+
+  // 1. Cross-origin iframe: contentDocument === null and contentWindow throws SecurityError
+  //    on ANY property read. Reading iframe.contentWindow must never touch properties on cw.
+  let crossOriginTouches = 0;
+  const xoriginWindow = new Proxy({{}}, {{
+    get(_t, prop) {{
+      crossOriginTouches++;
+      throw new Error(`SecurityError: blocked cross-origin property ${{String(prop)}}`);
+    }}
+  }});
+  const xoriginIframe = new FakeHTMLIFrameElement(null, xoriginWindow);
+  assert.strictEqual(xoriginIframe.contentWindow, xoriginWindow);
+  assert.strictEqual(crossOriginTouches, 0, 'cross-origin contentWindow must never be probed');
+
+  // 2. Same-origin iframe: contentDocument.defaultView === cw -> realm IS patched!
+  class ChildNav {{
+    get hardwareConcurrency() {{ return 4; }}
+  }}
+  const childWin = {{
+    Object, Array, Promise, Map, WeakMap, WeakSet, Set, Proxy, Reflect, Number, String, Boolean, Math, Function, Symbol, TypeError,
+    Navigator: ChildNav,
+    navigator: new ChildNav(),
+  }};
+  const sameOriginIframe = new FakeHTMLIFrameElement({{ defaultView: childWin }}, childWin);
+  assert.strictEqual(sameOriginIframe.contentWindow, childWin);
+  assert.strictEqual(childWin.navigator.hardwareConcurrency, 8);
+
+  // 3. Shadow DOM element and interactive widget tags must NEVER have style.fontFamily mutated
+  //    when offsetWidth or getBoundingClientRect() is queried.
+  const shadowRoot = {{ host: {{}} }};
+  const shadowSpan = new FakeHTMLElement('SPAN', shadowRoot, '"CustomWidgetFont", sans-serif');
+  assert.strictEqual(shadowSpan.offsetWidth, 120);
+  shadowSpan.getBoundingClientRect();
+  assert.strictEqual(shadowSpan.styleMutations, 0, 'Shadow DOM element style must not be mutated');
+
+  const inputEl = new FakeHTMLElement('INPUT', doc, '"CustomWidgetFont", sans-serif');
+  assert.strictEqual(inputEl.offsetWidth, 120);
+  inputEl.getBoundingClientRect();
+  assert.strictEqual(inputEl.styleMutations, 0, 'Interactive INPUT style must not be mutated');
+
+  // 4. Plain light-DOM font probe span STILL gets font-allowlist measurement.
+  const probeSpan = new FakeHTMLElement('SPAN', doc, '"NotAWindowsFont", sans-serif');
+  assert.strictEqual(probeSpan.offsetWidth, 120);
+  assert.ok(probeSpan.styleMutations >= 2, 'Light-DOM font probe should measure fallback');
+}})();
+"#,
+            script_json = serde_json::to_string(&script).unwrap(),
+        );
+        let out = std::process::Command::new("node")
+            .arg("-e")
+            .arg(&harness)
+            .output()
+            .expect("run node");
+        assert!(
+            out.status.success(),
+            "node VM cross-origin/shadow-dom guard check failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 }

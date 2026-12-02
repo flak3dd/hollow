@@ -677,7 +677,20 @@ impl Launcher {
         client.close().await;
     }
 
+    /// In-page CDP Co-Pilot (`Runtime.enable` + `Runtime.addBinding`) is disabled
+    /// by default to preserve Hollow's passive no-`Runtime.enable` invariant (which
+    /// otherwise activates V8 console/Error serialization on visited pages and breaks
+    /// third-party challenge widgets like Cloudflare Turnstile). Hollow's native MV3
+    /// Chrome Side Panel extension (`⌘⇧A`) provides the full in-browser Co-Pilot UI
+    /// with zero `Runtime.enable` overhead. Set `HOLLOW_ENABLE_CDP_COPILOT=1` only
+    /// when explicitly testing the legacy CDP isolated-world overlay.
     async fn copilot_tap(&self, profile: &Profile) -> Option<hollow_gateway::CopilotTap> {
+        let enabled = std::env::var("HOLLOW_ENABLE_CDP_COPILOT")
+            .map(|v| matches!(v.trim(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+        if !enabled {
+            return None;
+        }
         let tx = self.copilot_events.lock().await.clone()?;
         let aliases = self.vault_aliases.lock().await.clone();
         let recent = self.recent_prompts.lock().await.clone();
