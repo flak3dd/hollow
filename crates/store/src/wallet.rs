@@ -1193,7 +1193,9 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        for needle in [PAN, "4242 4242", "123", "Jane", "Test St", "Melbourne"] {
+        // (A bare "123" could turn up in random ciphertext text by chance, so
+        // the code is looked for as the plaintext JSON would carry it.)
+        for needle in [PAN, "4242 4242", "\"cvc\":", "Jane", "Test St", "Melbourne"] {
             assert!(!raw.contains(needle), "{needle} leaked into the row");
         }
         // The masked view serializes without the number or CVC.
