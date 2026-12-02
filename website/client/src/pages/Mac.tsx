@@ -306,9 +306,11 @@ export default function Mac() {
             </p>
             <p>
               The built-in Profile Agent runs multi-step browser tasks inside a
-              profile, with live SSE step events. It can use local Ollama, vLLM
+              profile, with live SSE step events. It decides from a text
+              snapshot of the page; screenshots are recorded for you to review,
+              but they are not sent to the model. It can use local Ollama, vLLM
               or LM Studio, or hosted OpenRouter or OpenAI. The homepage demo
-              describes a run with Local Ollama Vision (
+              describes a run with a local Ollama model (
               <code>qwen2.5-vl:32b</code>).
             </p>
             <p>
@@ -372,7 +374,7 @@ export default function Mac() {
               </li>
               <li>
                 People who want AI integrations in the same workspace: a
-                built-in Profile Agent, 68 MCP tools for Claude, Cursor or
+                built-in Profile Agent, 70 MCP tools for Claude, Cursor or
                 Codex, and a local REST API at <code>127.0.0.1:8787</code>.
               </li>
               <li>

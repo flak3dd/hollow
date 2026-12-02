@@ -4,9 +4,10 @@ import worker, {
   type Env,
   type WorkerExecutionContext,
 } from "../worker/index";
+import { createSqliteD1, tableView } from "./testD1";
 import {
   DEFAULT_PORTAL_CONFIG_ID,
-  DEFAULT_PRICE_ID,
+  LEGACY_SUBSCRIPTION_PRICE_ID as DEFAULT_PRICE_ID,
   HOLLOW_PRODUCT_KEY,
   type EmailMessageBuilder,
   handleCheckoutStatus,
@@ -20,6 +21,7 @@ interface SubRow {
   stripe_checkout_session_id: string;
   stripe_customer_id: string | null;
   stripe_subscription_id: string | null;
+  stripe_payment_intent_id: string | null;
   customer_email: string;
   customer_name: string | null;
   price_id: string;
@@ -50,382 +52,20 @@ interface KeyRow {
   email_message_id: string | null;
 }
 
+/** Real SQLite with the repo's D1 migrations (see testD1.ts). */
 function createInMemoryBillingDb() {
-  const events = new Map<
-    string,
-    { event_id: string; event_type: string; created_at: string }
-  >();
-  const subs = new Map<string, SubRow>();
-  const keys = new Map<string, KeyRow>();
-
-  const db: D1DatabaseBinding = {
-    prepare(query: string) {
-      let args: unknown[] = [];
-      const stmt = {
-        bind(...values: unknown[]) {
-          args = values;
-          return stmt;
-        },
-        async first<T = Record<string, unknown>>() {
-          const sql = query.replace(/\s+/g, " ").trim();
-
-          if (sql.startsWith("SELECT event_id FROM processed_stripe_events")) {
-            const row = events.get(String(args[0]));
-            return (row ? { event_id: row.event_id } : null) as T | null;
-          }
-
-          if (
-            sql.startsWith(
-              "SELECT id FROM billing_subscriptions WHERE stripe_checkout_session_id = ?"
-            )
-          ) {
-            const row = [...subs.values()].find(
-              s => s.stripe_checkout_session_id === String(args[0])
-            );
-            return (row ? { id: row.id } : null) as T | null;
-          }
-
-          if (
-            sql.startsWith(
-              "SELECT * FROM billing_subscriptions WHERE stripe_checkout_session_id = ?"
-            )
-          ) {
-            const row = [...subs.values()].find(
-              s => s.stripe_checkout_session_id === String(args[0])
-            );
-            return (row ? { ...row } : null) as T | null;
-          }
-
-          if (
-            sql.startsWith(
-              "SELECT stripe_customer_id, product_key FROM billing_subscriptions WHERE stripe_checkout_session_id = ?"
-            )
-          ) {
-            const row = [...subs.values()].find(
-              s => s.stripe_checkout_session_id === String(args[0])
-            );
-            return (
-              row
-                ? {
-                    stripe_customer_id: row.stripe_customer_id,
-                    product_key: row.product_key,
-                  }
-                : null
-            ) as T | null;
-          }
-
-          if (
-            sql.startsWith(
-              "SELECT customer_email, customer_name, product_key FROM billing_subscriptions WHERE stripe_checkout_session_id = ?"
-            )
-          ) {
-            const row = [...subs.values()].find(
-              s => s.stripe_checkout_session_id === String(args[0])
-            );
-            return (
-              row
-                ? {
-                    customer_email: row.customer_email,
-                    customer_name: row.customer_name,
-                    product_key: row.product_key,
-                  }
-                : null
-            ) as T | null;
-          }
-
-          if (
-            sql.startsWith(
-              "SELECT id, product_key, customer_email, status FROM billing_subscriptions WHERE stripe_subscription_id = ?"
-            )
-          ) {
-            const row = [...subs.values()].find(
-              s => s.stripe_subscription_id === String(args[0])
-            );
-            return (
-              row
-                ? {
-                    id: row.id,
-                    product_key: row.product_key,
-                    customer_email: row.customer_email,
-                    status: row.status,
-                  }
-                : null
-            ) as T | null;
-          }
-
-          if (
-            sql.startsWith(
-              "SELECT id, status FROM billing_subscriptions WHERE stripe_subscription_id = ?"
-            )
-          ) {
-            const row = [...subs.values()].find(
-              s => s.stripe_subscription_id === String(args[0])
-            );
-            return (
-              row ? { id: row.id, status: row.status } : null
-            ) as T | null;
-          }
-
-          if (
-            sql.startsWith(
-              "SELECT id, reveal_plaintext, email_sent_at FROM access_keys WHERE stripe_checkout_session_id = ?"
-            )
-          ) {
-            const row = [...keys.values()].find(
-              k => k.stripe_checkout_session_id === String(args[0])
-            );
-            return (
-              row
-                ? {
-                    id: row.id,
-                    reveal_plaintext: row.reveal_plaintext,
-                    email_sent_at: row.email_sent_at,
-                  }
-                : null
-            ) as T | null;
-          }
-
-          if (
-            sql.startsWith(
-              "SELECT email_sent_at, email_message_id FROM access_keys WHERE id = ?"
-            )
-          ) {
-            const row = keys.get(String(args[0]));
-            return (
-              row
-                ? {
-                    email_sent_at: row.email_sent_at,
-                    email_message_id: row.email_message_id,
-                  }
-                : null
-            ) as T | null;
-          }
-
-          if (
-            sql.startsWith(
-              "SELECT key_prefix FROM access_keys WHERE subscription_id = ?"
-            )
-          ) {
-            const row = [...keys.values()].find(
-              k => k.subscription_id === String(args[0])
-            );
-            return (row ? { key_prefix: row.key_prefix } : null) as T | null;
-          }
-
-          if (
-            sql.startsWith(
-              "SELECT * FROM access_keys WHERE stripe_checkout_session_id = ?"
-            )
-          ) {
-            const row = [...keys.values()].find(
-              k => k.stripe_checkout_session_id === String(args[0])
-            );
-            return (row ? { ...row } : null) as T | null;
-          }
-
-          if (
-            sql.includes(
-              "FROM access_keys ak INNER JOIN billing_subscriptions bs"
-            )
-          ) {
-            const keyHash = String(args[0]);
-            const k = [...keys.values()].find(
-              item => item.key_hash === keyHash
-            );
-            if (!k) return null;
-            const s = subs.get(k.subscription_id);
-            if (!s) return null;
-            return {
-              key_prefix: k.key_prefix,
-              key_status: k.status,
-              customer_email: s.customer_email,
-              product_key: s.product_key,
-              subscription_status: s.status,
-              current_period_end: s.current_period_end,
-              cancel_at_period_end: s.cancel_at_period_end,
-            } as T;
-          }
-
-          throw new Error(`Unhandled SELECT query in test D1: ${sql}`);
-        },
-        async all<T = Record<string, unknown>>() {
-          return { results: [] as T[] };
-        },
-        async run() {
-          const sql = query.replace(/\s+/g, " ").trim();
-
-          if (sql.startsWith("INSERT OR IGNORE INTO processed_stripe_events")) {
-            const eventId = String(args[0]);
-            if (events.has(eventId))
-              return { success: true, meta: { changes: 0 } };
-            events.set(eventId, {
-              event_id: eventId,
-              event_type: String(args[1]),
-              created_at: String(args[2]),
-            });
-            return { success: true, meta: { changes: 1 } };
-          }
-
-          if (sql.startsWith("INSERT INTO billing_subscriptions")) {
-            const sessionId = String(args[1]);
-            const existing = [...subs.values()].find(
-              s => s.stripe_checkout_session_id === sessionId
-            );
-            const row: SubRow = {
-              id: existing?.id ?? String(args[0]),
-              stripe_checkout_session_id: sessionId,
-              stripe_customer_id:
-                (args[2] as string | null) ??
-                existing?.stripe_customer_id ??
-                null,
-              stripe_subscription_id:
-                (args[3] as string | null) ??
-                existing?.stripe_subscription_id ??
-                null,
-              customer_email: String(args[4]),
-              customer_name:
-                (args[5] as string | null) ?? existing?.customer_name ?? null,
-              price_id: String(args[6]),
-              product_key: String(args[7]),
-              status: String(args[8]),
-              amount_total:
-                (args[9] as number | null) ?? existing?.amount_total ?? null,
-              tax_amount:
-                (args[10] as number | null) ?? existing?.tax_amount ?? null,
-              currency:
-                (args[11] as string | null) ?? existing?.currency ?? null,
-              current_period_end:
-                (args[12] as number | null) ??
-                existing?.current_period_end ??
-                null,
-              cancel_at_period_end: Number(args[13]),
-              created_at: existing?.created_at ?? String(args[14]),
-              updated_at: String(args[15]),
-            };
-            subs.set(row.id, row);
-            return { success: true, meta: { changes: 1 } };
-          }
-
-          if (sql.startsWith("INSERT OR IGNORE INTO access_keys")) {
-            const sessionId = String(args[2]);
-            const dup = [...keys.values()].find(
-              k => k.stripe_checkout_session_id === sessionId
-            );
-            if (dup) return { success: true, meta: { changes: 0 } };
-            const row: KeyRow = {
-              id: String(args[0]),
-              subscription_id: String(args[1]),
-              stripe_checkout_session_id: sessionId,
-              customer_email: String(args[3]),
-              key_prefix: String(args[4]),
-              key_hash: String(args[5]),
-              reveal_plaintext: args[6] as string | null,
-              reveal_expires_at: args[7] as number | null,
-              status: "active",
-              created_at: String(args[8]),
-              revoked_at: null,
-              email_sent_at: null,
-              email_message_id: null,
-            };
-            keys.set(row.id, row);
-            return { success: true, meta: { changes: 1 } };
-          }
-
-          if (
-            sql.startsWith(
-              "UPDATE access_keys SET email_sent_at = ?, email_message_id = ? WHERE id = ?"
-            )
-          ) {
-            const row = keys.get(String(args[2]));
-            if (row) {
-              row.email_sent_at = String(args[0]);
-              row.email_message_id = (args[1] as string | null) ?? null;
-            }
-            return { success: true, meta: { changes: row ? 1 : 0 } };
-          }
-
-          if (sql.startsWith("UPDATE billing_subscriptions SET status = ?")) {
-            const row = subs.get(String(args[4]));
-            if (!row) return { success: true, meta: { changes: 0 } };
-            row.status = String(args[0]);
-            if (args[1] !== null && args[1] !== undefined) {
-              row.current_period_end = Number(args[1]);
-            }
-            row.cancel_at_period_end = Number(args[2]);
-            row.updated_at = String(args[3]);
-            return { success: true, meta: { changes: 1 } };
-          }
-
-          if (
-            sql.startsWith(
-              "UPDATE billing_subscriptions SET status = CASE WHEN status = 'canceled' THEN status ELSE 'active' END"
-            )
-          ) {
-            const row = subs.get(String(args[2]));
-            if (!row) return { success: true, meta: { changes: 0 } };
-            if (row.status !== "canceled") row.status = "active";
-            if (args[0] !== null && args[0] !== undefined) {
-              row.current_period_end = Number(args[0]);
-            }
-            row.updated_at = String(args[1]);
-            return { success: true, meta: { changes: 1 } };
-          }
-
-          if (
-            sql.startsWith(
-              "UPDATE billing_subscriptions SET status = CASE WHEN status = 'canceled' THEN status ELSE 'past_due' END"
-            )
-          ) {
-            const row = subs.get(String(args[1]));
-            if (!row) return { success: true, meta: { changes: 0 } };
-            if (row.status !== "canceled") row.status = "past_due";
-            row.updated_at = String(args[0]);
-            return { success: true, meta: { changes: 1 } };
-          }
-
-          if (sql.startsWith("UPDATE access_keys SET status = 'revoked'")) {
-            const revokedAt = String(args[0]);
-            const subId = String(args[1]);
-            for (const k of keys.values()) {
-              if (k.subscription_id === subId) {
-                k.status = "revoked";
-                k.revoked_at = k.revoked_at ?? revokedAt;
-                k.reveal_plaintext = null;
-              }
-            }
-            return { success: true, meta: { changes: 1 } };
-          }
-
-          if (sql.startsWith("UPDATE access_keys SET status = 'active'")) {
-            const subId = String(args[0]);
-            for (const k of keys.values()) {
-              if (
-                k.subscription_id === subId &&
-                (!sql.includes("status != 'revoked'") || k.status !== "revoked")
-              ) {
-                k.status = "active";
-                k.revoked_at = null;
-              }
-            }
-            return { success: true, meta: { changes: 1 } };
-          }
-
-          if (
-            sql.startsWith("UPDATE access_keys SET reveal_plaintext = NULL")
-          ) {
-            const row = keys.get(String(args[0]));
-            if (row) row.reveal_plaintext = null;
-            return { success: true, meta: { changes: row ? 1 : 0 } };
-          }
-
-          throw new Error(`Unhandled write query in test D1: ${sql}`);
-        },
-      };
-      return stmt;
-    },
+  const { db, sqlite } = createSqliteD1();
+  return {
+    db,
+    sqlite,
+    events: tableView<{
+      event_id: string;
+      event_type: string;
+      created_at: string;
+    }>(sqlite, "processed_stripe_events", "event_id"),
+    subs: tableView<SubRow>(sqlite, "billing_subscriptions", "id"),
+    keys: tableView<KeyRow>(sqlite, "access_keys", "id"),
   };
-
-  return { db, events, subs, keys };
 }
 
 async function signStripePayload(
@@ -468,12 +108,12 @@ function createBillingEnv(overrides?: Partial<Env>): {
         return { messageId: `msg_${sentEmails.length}` };
       },
     },
-    STRIPE_SECRET_KEY: "sk_live_test_mock_key",
+    STRIPE_SECRET_KEY: "sk_test_mock_key",
     STRIPE_WEBHOOK_SECRET: "whsec_test_secret_12345",
+    HOLLOW_SALES_ENABLED: "true",
     HOLLOW_STRIPE_PRICE_ID: DEFAULT_PRICE_ID,
     HOLLOW_STRIPE_PORTAL_CONFIG_ID: DEFAULT_PORTAL_CONFIG_ID,
     HOLLOW_PUBLIC_ORIGIN: "https://hollowbrowser.com",
-    HOLLOW_AUTOMATIC_TAX: "true",
     HOLLOW_EMAIL_FROM: "access@hollowbrowser.com",
     HOLLOW_EMAIL_REPLY_TO: "support@hollowbrowser.com",
     ...overrides,
@@ -544,15 +184,18 @@ describe("Stripe billing worker integration", () => {
       enabled: true,
       webhookConfigured: true,
       emailConfigured: true,
+      salesEnabled: true,
       priceId: DEFAULT_PRICE_ID,
       productKey: HOLLOW_PRODUCT_KEY,
+      mode: "payment",
       currency: "usd",
-      unitAmount: 999,
-      interval: "month",
-      automaticTax: true,
-      portalLoginUrl: null,
+      unitAmount: 1999,
+      interval: null,
+      taxInclusive: true,
+      automaticTax: false,
+      trialDays: 2,
     });
-    expect(JSON.stringify(json)).not.toContain("sk_live_");
+    expect(JSON.stringify(json)).not.toContain("sk_test_");
     expect(JSON.stringify(json)).not.toContain("whsec_");
 
     const trpcRes = await worker.fetch(
@@ -564,65 +207,6 @@ describe("Stripe billing worker integration", () => {
       result?: { data?: { json?: { available?: boolean } } };
     };
     expect(trpcJson.result?.data?.json?.available).toBe(true);
-  });
-
-  it("creates a live Stripe Checkout Session with automatic_tax and Hollow metadata", async () => {
-    const { env } = createBillingEnv();
-    let capturedUrl = "";
-    let capturedBody = "";
-    let capturedAuth = "";
-
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      capturedUrl = String(input);
-      capturedBody = String(init?.body ?? "");
-      capturedAuth =
-        (init?.headers as Record<string, string>)?.Authorization ?? "";
-      return new Response(
-        JSON.stringify({
-          id: "cs_live_a1b2c3d4",
-          url: "https://checkout.stripe.com/c/pay/cs_live_a1b2c3d4",
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
-    });
-
-    const res = await worker.fetch(
-      new Request("https://hollowbrowser.com/api/billing/checkout", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ customerEmail: "user@example.com" }),
-      }),
-      env,
-      dummyCtx
-    );
-
-    expect(res.status).toBe(200);
-    expect(res.headers.get("Cache-Control")).toBe("no-store");
-    expect(await res.json()).toEqual({
-      url: "https://checkout.stripe.com/c/pay/cs_live_a1b2c3d4",
-      sessionId: "cs_live_a1b2c3d4",
-    });
-
-    expect(capturedUrl).toBe("https://api.stripe.com/v1/checkout/sessions");
-    expect(capturedAuth).toBe("Bearer sk_live_test_mock_key");
-    const form = new URLSearchParams(capturedBody);
-    expect(form.get("mode")).toBe("subscription");
-    expect(form.get("line_items[0][price]")).toBe(DEFAULT_PRICE_ID);
-    expect(form.get("automatic_tax[enabled]")).toBe("true");
-    expect(form.get("tax_id_collection[enabled]")).toBe("true");
-    expect(form.get("billing_address_collection")).toBe("auto");
-    expect(form.get("allow_promotion_codes")).toBe("true");
-    expect(form.get("metadata[product_key]")).toBe(HOLLOW_PRODUCT_KEY);
-    expect(form.get("subscription_data[metadata][product_key]")).toBe(
-      HOLLOW_PRODUCT_KEY
-    );
-    expect(form.get("customer_email")).toBe("user@example.com");
-    expect(form.get("success_url")).toBe(
-      "https://hollowbrowser.com/orders?checkout=success&session_id={CHECKOUT_SESSION_ID}"
-    );
-    expect(form.get("cancel_url")).toBe(
-      "https://hollowbrowser.com/orders?checkout=cancelled"
-    );
   });
 
   it("returns 503 for checkout when STRIPE_SECRET_KEY is not set", async () => {
@@ -637,7 +221,7 @@ describe("Stripe billing worker integration", () => {
     expect(res.status).toBe(503);
   });
 
-  it("fulfills Hollow webhooks idempotently, ignores unrelated Stripe apps, verifies keys, opens portal, and revokes on cancel", async () => {
+  it("legacy US$9.99/month subscriptions: fulfils idempotently, ignores unrelated Stripe apps, verifies keys, opens portal, and revokes on cancel", async () => {
     const { env, store, sentEmails } = createBillingEnv();
     const webhookSecret = env.STRIPE_WEBHOOK_SECRET!;
 

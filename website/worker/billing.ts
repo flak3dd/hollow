@@ -40,10 +40,24 @@ export interface BillingEnv {
   HOLLOW_AUTOMATIC_TAX?: string;
   HOLLOW_EMAIL_FROM?: string;
   HOLLOW_EMAIL_REPLY_TO?: string;
+  /** Must be exactly "true" before the site will open Stripe Checkout. */
+  HOLLOW_SALES_ENABLED?: string;
+  /** Must be exactly "true" before a live-mode (sk_live_/rk_live_) key is used. */
+  HOLLOW_STRIPE_LIVE_MODE?: string;
 }
 
 export const HOLLOW_PRODUCT_KEY = "hollow-macos";
-export const DEFAULT_PRICE_ID = "price_1UfRuaLsKXnQofxZAjwf2DKP";
+/**
+ * The retired US$9.99/month live price. Kept only so legacy subscription rows
+ * and their lifecycle webhooks stay recognisable; checkout never falls back to
+ * it. The one-off price must come from HOLLOW_STRIPE_PRICE_ID.
+ */
+export const LEGACY_SUBSCRIPTION_PRICE_ID = "price_1UfRuaLsKXnQofxZAjwf2DKP";
+/** One-off licence price in cents. Tax-inclusive; Stripe Tax stays off. */
+export const ONE_TIME_UNIT_AMOUNT = 1999;
+export const ONE_TIME_CURRENCY = "usd";
+export const TRIAL_DAYS = 2;
+export const TRIAL_MS = TRIAL_DAYS * 24 * 60 * 60 * 1000;
 export const DEFAULT_PORTAL_CONFIG_ID = "bpc_1UfSidLsKXnQofxZDy01gtDX";
 export const DEFAULT_PUBLIC_ORIGIN = "https://hollowbrowser.com";
 export const DEFAULT_EMAIL_FROM = "access@hollowbrowser.com";
@@ -56,7 +70,9 @@ const KEY_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const CHECKOUT_SESSION_RE = /^cs_(live|test)_[A-Za-z0-9]+$/;
 const ACCESS_KEY_RE =
   /^HLW-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/;
-const ACTIVE_SUBSCRIPTION_STATUSES = new Set(["active", "trialing"]);
+// "paid" is a one-off lifetime licence; the others are legacy subscriptions.
+const ACTIVE_SUBSCRIPTION_STATUSES = new Set(["active", "trialing", "paid"]);
+const DEVICE_ID_RE = /^[0-9a-f]{64}$/;
 const REVOKED_SUBSCRIPTION_STATUSES = new Set([
   "canceled",
   "unpaid",
@@ -70,6 +86,7 @@ interface BillingSubscriptionRow {
   stripe_checkout_session_id: string;
   stripe_customer_id: string | null;
   stripe_subscription_id: string | null;
+  stripe_payment_intent_id?: string | null;
   customer_email: string;
   customer_name: string | null;
   price_id: string;
@@ -149,7 +166,7 @@ function buildAccessKeyEmail(opts: {
   const text = [
     greeting,
     "",
-    "Thanks for subscribing to Hollow Browser for macOS. Your subscription is active and your unique Access Key is ready below.",
+    "Thanks for buying Hollow Browser for macOS. Your one-off licence is paid for and your unique Access Key is ready below.",
     "",
     `Billing Email: ${opts.customerEmail}`,
     `Access Key:    ${opts.accessKey}`,
@@ -160,7 +177,7 @@ function buildAccessKeyEmail(opts: {
     "3. Control-click Hollow.app and choose Open on first launch.",
     "4. Sign in inside Hollow with your billing email and Access Key above.",
     "",
-    `Manage your subscription & invoices: ${ordersUrl}`,
+    `View your order: ${ordersUrl}`,
     "",
     "Keep this key private. Hollow stores only a one-way cryptographic hash of your Access Key.",
     "Need help? Reply to this email or write to support@hollowbrowser.com.",
@@ -174,14 +191,14 @@ function buildAccessKeyEmail(opts: {
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#131827;border:1px solid #2c3450;border-radius:10px;overflow:hidden;">
     <tr>
       <td style="padding:28px 28px 20px;border-bottom:1px solid #262e46;">
-        <div style="font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#8e99bf;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">HOLLOW BROWSER · SUBSCRIPTION ACTIVE</div>
+        <div style="font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#8e99bf;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">HOLLOW BROWSER · LICENCE ACTIVE</div>
         <h1 style="margin:10px 0 0;font-size:24px;line-height:1.25;color:#ffffff;">Your Hollow Access Key</h1>
       </td>
     </tr>
     <tr>
       <td style="padding:24px 28px;font-size:14px;line-height:1.65;color:#c3cbe2;">
         <p style="margin:0 0 16px;">${safeGreeting}</p>
-        <p style="margin:0 0 18px;">Thanks for subscribing to Hollow Browser for macOS. Use your billing email and the Access Key below to sign in and activate Hollow after installing.</p>
+        <p style="margin:0 0 18px;">Thanks for buying Hollow Browser for macOS. Use your billing email and the Access Key below to sign in and activate Hollow after installing.</p>
         <div style="background:#0b0f1c;border:1px solid #354066;border-radius:8px;padding:16px 18px;margin:0 0 20px;">
           <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#8e99bf;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-bottom:6px;">Billing Email</div>
           <div style="font-size:14px;color:#e6eaf7;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-bottom:14px;">${safeEmail}</div>
@@ -197,7 +214,7 @@ function buildAccessKeyEmail(opts: {
           <li>Enter your billing email and Access Key above to activate Hollow.</li>
         </ol>
         <p style="margin:0 0 14px;font-size:13px;color:#9da7c4;">
-          <a href="${safeOrders}" style="color:#9eb0ff;">Manage your subscription &amp; invoices</a>
+          <a href="${safeOrders}" style="color:#9eb0ff;">View your order</a>
         </p>
         <p style="margin:18px 0 0;padding-top:16px;border-top:1px solid #262e46;font-size:12px;color:#828cab;">
           Save this email in a password manager. Hollow stores only a one-way cryptographic hash of your Access Key. Reply to this email if you need help.
@@ -316,11 +333,28 @@ async function sendAccessKeyEmailIfNeeded(
   }
 }
 
+export function isSalesEnabled(env: BillingEnv): boolean {
+  return env.HOLLOW_SALES_ENABLED?.trim() === "true";
+}
+
+export function isLiveModeAllowed(env: BillingEnv): boolean {
+  return env.HOLLOW_STRIPE_LIVE_MODE?.trim() === "true";
+}
+
+/** sk_test_/rk_test_ keys are always usable; live keys need HOLLOW_STRIPE_LIVE_MODE. */
+export function isStripeKeyUsable(env: BillingEnv): boolean {
+  const key = env.STRIPE_SECRET_KEY?.trim() || "";
+  if (/^(sk|rk)_test_/.test(key)) return true;
+  if (/^(sk|rk)_live_/.test(key)) return isLiveModeAllowed(env);
+  return false;
+}
+
 export function isBillingConfigured(env: BillingEnv): boolean {
   return Boolean(
-    env.STRIPE_SECRET_KEY?.trim() &&
+    isSalesEnabled(env) &&
+      isStripeKeyUsable(env) &&
       env.BILLING_DB &&
-      getStripePriceId(env).trim()
+      getStripePriceId(env)
   );
 }
 
@@ -329,7 +363,7 @@ export function isWebhookConfigured(env: BillingEnv): boolean {
 }
 
 export function getStripePriceId(env: BillingEnv): string {
-  return env.HOLLOW_STRIPE_PRICE_ID?.trim() || DEFAULT_PRICE_ID;
+  return env.HOLLOW_STRIPE_PRICE_ID?.trim() || "";
 }
 
 export function getPortalConfigId(env: BillingEnv): string {
@@ -337,7 +371,8 @@ export function getPortalConfigId(env: BillingEnv): string {
 }
 
 export function isAutomaticTaxEnabled(env: BillingEnv): boolean {
-  return env.HOLLOW_AUTOMATIC_TAX?.trim().toLowerCase() !== "false";
+  // Off unless explicitly switched on: the one-off price is tax-inclusive.
+  return env.HOLLOW_AUTOMATIC_TAX?.trim().toLowerCase() === "true";
 }
 
 function getPublicOrigin(env: BillingEnv): string {
@@ -530,7 +565,11 @@ async function stripeRequest(
   env: BillingEnv,
   method: "GET" | "POST",
   path: string,
-  formParams?: Record<string, string>
+  formParams?: Record<string, string>,
+  // "service" is for customers who already paid (the legacy subscription
+  // portal) and may use a live key; "sales" calls need test mode or
+  // HOLLOW_STRIPE_LIVE_MODE.
+  purpose: "sales" | "service" = "sales"
 ): Promise<{ ok: boolean; status: number; data: StripeObject }> {
   const secretKey = env.STRIPE_SECRET_KEY?.trim();
   if (!secretKey) {
@@ -538,6 +577,18 @@ async function stripeRequest(
       ok: false,
       status: 503,
       data: { error: { message: "Stripe secret key is not configured." } },
+    };
+  }
+  if (purpose === "sales" && !isStripeKeyUsable(env)) {
+    return {
+      ok: false,
+      status: 503,
+      data: {
+        error: {
+          message:
+            "Live-mode Stripe keys are refused until HOLLOW_STRIPE_LIVE_MODE is true.",
+        },
+      },
     };
   }
 
@@ -587,12 +638,24 @@ async function provisionFromCheckoutSession(
   const sessionId = asString(session.id);
   if (!sessionId) return { provisioned: false };
 
+  // "payment" is the one-off licence; "subscription" is the legacy monthly plan.
+  const mode = asString(session.mode) || "subscription";
+  if (mode !== "payment" && mode !== "subscription") {
+    return { provisioned: false, ignored: true };
+  }
+  const oneTime = mode === "payment";
+
   const customerDetails = asObject(session.customer_details);
   const totalDetails = asObject(session.total_details);
   const expandedSub = asObject(session.subscription);
 
   const customerId = extractCustomerId(session.customer);
-  const subscriptionId = extractSubscriptionId(session.subscription);
+  const subscriptionId = oneTime
+    ? null
+    : extractSubscriptionId(session.subscription);
+  const paymentIntentId = oneTime
+    ? extractCustomerId(session.payment_intent)
+    : null;
   const customerEmail =
     asString(customerDetails?.email) ||
     asString(session.customer_email) ||
@@ -601,10 +664,18 @@ async function provisionFromCheckoutSession(
   const amountTotal = asNumber(session.amount_total);
   const taxAmount = asNumber(totalDetails?.amount_tax);
   const currency = asString(session.currency) || "usd";
-  const subStatus = asString(expandedSub?.status) || "active";
-  const currentPeriodEnd = extractCurrentPeriodEnd(expandedSub);
-  const cancelAtPeriodEnd = expandedSub?.cancel_at_period_end === true ? 1 : 0;
-  const priceId = getStripePriceId(env);
+  const subStatus = oneTime
+    ? "paid"
+    : asString(expandedSub?.status) || "active";
+  const currentPeriodEnd = oneTime
+    ? null
+    : extractCurrentPeriodEnd(expandedSub);
+  const cancelAtPeriodEnd =
+    !oneTime && expandedSub?.cancel_at_period_end === true ? 1 : 0;
+  const priceId =
+    asString(asObject(session.metadata)?.price_id) ||
+    getStripePriceId(env) ||
+    LEGACY_SUBSCRIPTION_PRICE_ID;
   const nowIso = new Date(nowMs).toISOString();
 
   const existingSub = await db
@@ -623,6 +694,7 @@ async function provisionFromCheckoutSession(
         stripe_checkout_session_id,
         stripe_customer_id,
         stripe_subscription_id,
+        stripe_payment_intent_id,
         customer_email,
         customer_name,
         price_id,
@@ -635,13 +707,17 @@ async function provisionFromCheckoutSession(
         cancel_at_period_end,
         created_at,
         updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(stripe_checkout_session_id) DO UPDATE SET
         stripe_customer_id = COALESCE(excluded.stripe_customer_id, billing_subscriptions.stripe_customer_id),
         stripe_subscription_id = COALESCE(excluded.stripe_subscription_id, billing_subscriptions.stripe_subscription_id),
+        stripe_payment_intent_id = COALESCE(excluded.stripe_payment_intent_id, billing_subscriptions.stripe_payment_intent_id),
         customer_email = excluded.customer_email,
         customer_name = COALESCE(excluded.customer_name, billing_subscriptions.customer_name),
-        status = excluded.status,
+        status = CASE
+          WHEN billing_subscriptions.status IN ('refunded', 'disputed') THEN billing_subscriptions.status
+          ELSE excluded.status
+        END,
         amount_total = COALESCE(excluded.amount_total, billing_subscriptions.amount_total),
         tax_amount = COALESCE(excluded.tax_amount, billing_subscriptions.tax_amount),
         currency = COALESCE(excluded.currency, billing_subscriptions.currency),
@@ -654,6 +730,7 @@ async function provisionFromCheckoutSession(
       sessionId,
       customerId,
       subscriptionId,
+      paymentIntentId,
       customerEmail,
       customerName,
       priceId,
@@ -911,18 +988,101 @@ async function syncInvoiceLifecycle(
   return { updated: true };
 }
 
+function paymentIntentIdOf(obj: StripeObject): string | null {
+  return extractCustomerId(obj.payment_intent);
+}
+
+async function setOneTimeLicenceStatus(
+  db: D1DatabaseBinding,
+  paymentIntentId: string,
+  status: "paid" | "refunded" | "disputed",
+  nowMs: number
+): Promise<{ updated: boolean; ignored?: boolean }> {
+  const existing = await db
+    .prepare(
+      "SELECT id, status FROM billing_subscriptions WHERE stripe_payment_intent_id = ?"
+    )
+    .bind(paymentIntentId)
+    .first<{ id: string; status: string }>();
+  if (!existing) return { updated: false, ignored: true };
+
+  const nowIso = new Date(nowMs).toISOString();
+  await db
+    .prepare(
+      "UPDATE billing_subscriptions SET status = ?, updated_at = ? WHERE id = ?"
+    )
+    .bind(status, nowIso, existing.id)
+    .run();
+
+  if (status === "paid") {
+    await db
+      .prepare(
+        "UPDATE access_keys SET status = 'active', revoked_at = NULL WHERE subscription_id = ?"
+      )
+      .bind(existing.id)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `UPDATE access_keys
+         SET status = 'revoked',
+             revoked_at = COALESCE(revoked_at, ?),
+             reveal_plaintext = NULL
+         WHERE subscription_id = ?`
+      )
+      .bind(nowIso, existing.id)
+      .run();
+  }
+  return { updated: true };
+}
+
+/**
+ * A full refund revokes the licence; a partial refund leaves it alone. A new
+ * dispute suspends the key; a dispute closed in our favour restores it.
+ */
+async function syncChargeLifecycle(
+  db: D1DatabaseBinding,
+  eventType: string,
+  obj: StripeObject,
+  nowMs = Date.now()
+): Promise<{ updated: boolean; ignored?: boolean }> {
+  const paymentIntentId = paymentIntentIdOf(obj);
+  if (!paymentIntentId) return { updated: false, ignored: true };
+
+  if (eventType === "charge.refunded") {
+    if (obj.refunded !== true) return { updated: false, ignored: true };
+    return setOneTimeLicenceStatus(db, paymentIntentId, "refunded", nowMs);
+  }
+  if (eventType === "charge.dispute.created") {
+    return setOneTimeLicenceStatus(db, paymentIntentId, "disputed", nowMs);
+  }
+  if (eventType === "charge.dispute.closed") {
+    const outcome = asString(obj.status);
+    if (outcome === "won") {
+      return setOneTimeLicenceStatus(db, paymentIntentId, "paid", nowMs);
+    }
+    if (outcome === "lost") {
+      return setOneTimeLicenceStatus(db, paymentIntentId, "refunded", nowMs);
+    }
+  }
+  return { updated: false, ignored: true };
+}
+
 export function handleBillingConfig(env: BillingEnv): Response {
   return jsonResponse({
     enabled: isBillingConfigured(env),
     webhookConfigured: isWebhookConfigured(env),
     emailConfigured: Boolean(env.EMAIL),
-    priceId: getStripePriceId(env),
+    salesEnabled: isSalesEnabled(env),
+    priceId: getStripePriceId(env) || null,
     productKey: HOLLOW_PRODUCT_KEY,
-    currency: "usd",
-    unitAmount: 999,
-    interval: "month",
+    mode: "payment",
+    currency: ONE_TIME_CURRENCY,
+    unitAmount: ONE_TIME_UNIT_AMOUNT,
+    interval: null,
+    taxInclusive: true,
     automaticTax: isAutomaticTaxEnabled(env),
-    portalLoginUrl: env.HOLLOW_STRIPE_PORTAL_LOGIN_URL?.trim() || null,
+    trialDays: TRIAL_DAYS,
   });
 }
 
@@ -941,7 +1101,7 @@ export async function handleCreateCheckout(
     return jsonResponse(
       {
         error:
-          "Live checkout is not enabled on this deployment yet. Please try again shortly.",
+          "Checkout isn't open yet. You can download Hollow and use the 2-day free trial in the meantime.",
       },
       503
     );
@@ -963,18 +1123,22 @@ export async function handleCreateCheckout(
 
   const origin = getPublicOrigin(env);
   const priceId = getStripePriceId(env);
+  // One-off payment: a lifetime licence, no subscription and no customer
+  // portal. The price is tax-inclusive, so Stripe Tax stays off unless
+  // HOLLOW_AUTOMATIC_TAX is explicitly "true".
   const params: Record<string, string> = {
-    mode: "subscription",
+    mode: "payment",
     "line_items[0][price]": priceId,
     "line_items[0][quantity]": "1",
     billing_address_collection: "auto",
-    "tax_id_collection[enabled]": "true",
     allow_promotion_codes: "true",
     "automatic_tax[enabled]": isAutomaticTaxEnabled(env) ? "true" : "false",
+    customer_creation: "always",
     "metadata[product_key]": HOLLOW_PRODUCT_KEY,
     "metadata[app]": "hollow",
-    "subscription_data[metadata][product_key]": HOLLOW_PRODUCT_KEY,
-    "subscription_data[metadata][app]": "hollow",
+    "metadata[price_id]": priceId,
+    "payment_intent_data[metadata][product_key]": HOLLOW_PRODUCT_KEY,
+    "payment_intent_data[metadata][app]": "hollow",
     success_url: `${origin}/orders?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${origin}/orders?checkout=cancelled`,
   };
@@ -1079,6 +1243,13 @@ export async function handleStripeWebhook(
   ) {
     const outcome = await syncInvoiceLifecycle(db, dataObj, eventType);
     ignored = Boolean(outcome.ignored);
+  } else if (
+    eventType === "charge.refunded" ||
+    eventType === "charge.dispute.created" ||
+    eventType === "charge.dispute.closed"
+  ) {
+    const outcome = await syncChargeLifecycle(db, eventType, dataObj);
+    ignored = Boolean(outcome.ignored);
   } else {
     ignored = true;
   }
@@ -1177,6 +1348,7 @@ export async function handleCheckoutStatus(
   return jsonResponse({
     state: "confirmed",
     productKey: sub.product_key,
+    purchaseType: sub.stripe_subscription_id ? "subscription" : "one_time",
     subscriptionStatus: sub.status,
     customerEmailMasked: maskEmail(sub.customer_email),
     amountTotal: sub.amount_total,
@@ -1191,8 +1363,11 @@ export async function handleCheckoutStatus(
     revealExpiresAt,
     emailSent: Boolean(keyRow?.email_sent_at),
     emailConfigured: Boolean(env.EMAIL),
+    // Only legacy subscriptions have anything to manage in the portal.
     portalAvailable: Boolean(
-      sub.stripe_customer_id && env.STRIPE_SECRET_KEY?.trim()
+      sub.stripe_subscription_id &&
+        sub.stripe_customer_id &&
+        env.STRIPE_SECRET_KEY?.trim()
     ),
   });
 }
@@ -1301,7 +1476,7 @@ export async function handleCreatePortal(
     });
   }
 
-  if (!isBillingConfigured(env) || !env.BILLING_DB) {
+  if (!env.STRIPE_SECRET_KEY?.trim() || !env.BILLING_DB) {
     return jsonResponse(
       { error: "Billing portal is not enabled on this deployment yet." },
       503
@@ -1321,12 +1496,26 @@ export async function handleCreatePortal(
   }
 
   const sub = await env.BILLING_DB.prepare(
-    `SELECT stripe_customer_id, product_key
+    `SELECT stripe_customer_id, stripe_subscription_id, product_key
      FROM billing_subscriptions
      WHERE stripe_checkout_session_id = ?`
   )
     .bind(sessionId)
-    .first<{ stripe_customer_id: string | null; product_key: string }>();
+    .first<{
+      stripe_customer_id: string | null;
+      stripe_subscription_id: string | null;
+      product_key: string;
+    }>();
+
+  if (sub && !sub.stripe_subscription_id) {
+    return jsonResponse(
+      {
+        error:
+          "One-off licences have nothing to manage in a billing portal. Email support@hollowbrowser.com for receipts or refunds.",
+      },
+      404
+    );
+  }
 
   if (
     !sub ||
@@ -1340,11 +1529,17 @@ export async function handleCreatePortal(
   }
 
   const origin = getPublicOrigin(env);
-  const result = await stripeRequest(env, "POST", "/billing_portal/sessions", {
-    customer: sub.stripe_customer_id,
-    configuration: getPortalConfigId(env),
-    return_url: `${origin}/orders?checkout=success&session_id=${encodeURIComponent(sessionId)}`,
-  });
+  const result = await stripeRequest(
+    env,
+    "POST",
+    "/billing_portal/sessions",
+    {
+      customer: sub.stripe_customer_id,
+      configuration: getPortalConfigId(env),
+      return_url: `${origin}/orders?checkout=success&session_id=${encodeURIComponent(sessionId)}`,
+    },
+    "service"
+  );
 
   const portalUrl = asString(result.data.url);
   if (!result.ok || !portalUrl) {
@@ -1456,24 +1651,97 @@ export async function handleVerifyLicense(
   const status = valid
     ? "active"
     : row.key_status === "revoked"
-      ? "revoked"
+      ? row.subscription_status === "refunded" ||
+        row.subscription_status === "disputed"
+        ? row.subscription_status
+        : "revoked"
       : row.subscription_status;
 
   const message = valid
     ? null
-    : status === "revoked" || status === "canceled"
-      ? "This Access Key has been revoked because the subscription is canceled."
-      : "Your subscription is not currently active. Update payment details in the Billing Portal.";
+    : row.subscription_status === "refunded"
+      ? "This Access Key was revoked because the payment was refunded."
+      : row.subscription_status === "disputed"
+        ? "This Access Key is suspended while a payment dispute is open."
+        : status === "revoked" || status === "canceled"
+          ? "This Access Key has been revoked because the subscription is canceled."
+          : "Your subscription is not currently active. Update payment details in the Billing Portal.";
 
   return jsonResponse({
     valid,
     status,
     message,
     plan: row.product_key,
+    licenceType:
+      row.subscription_status === "paid" ||
+      row.subscription_status === "refunded" ||
+      row.subscription_status === "disputed"
+        ? "lifetime"
+        : "subscription",
     keyPrefix: row.key_prefix,
     customerEmailMasked: maskEmail(row.customer_email),
     currentPeriodEnd: row.current_period_end,
     cancelAtPeriodEnd: Boolean(row.cancel_at_period_end),
     verifiedAt: new Date().toISOString(),
+  });
+}
+
+/**
+ * Records the first trial start for a Mac and returns it. The row is written
+ * once and never moved forward, so reinstalling the app or wiping its data
+ * folder does not restart the 2-day trial. The app also keeps its own copy and
+ * uses whichever start is earlier, so it still works offline.
+ */
+export async function handleTrialStart(
+  request: Request,
+  env: BillingEnv,
+  nowMs = Date.now()
+): Promise<Response> {
+  if (request.method !== "POST") {
+    return new Response("Method Not Allowed", {
+      status: 405,
+      headers: { Allow: "POST" },
+    });
+  }
+  const db = env.BILLING_DB;
+  if (!db) {
+    return jsonResponse({ error: "Trial service is not configured." }, 503);
+  }
+
+  let deviceId = "";
+  try {
+    const parsed = (await request.json()) as Record<string, unknown>;
+    deviceId = (asString(parsed.deviceId) || "").toLowerCase();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON request body." }, 400);
+  }
+  if (!DEVICE_ID_RE.test(deviceId)) {
+    return jsonResponse({ error: "Invalid device identifier." }, 400);
+  }
+
+  const deviceHash = await sha256Hex(`hollow-trial-v1:${deviceId}`);
+  const nowIso = new Date(nowMs).toISOString();
+  await db
+    .prepare(
+      `INSERT INTO trials (device_hash, started_at, last_seen_at, check_count)
+       VALUES (?, ?, ?, 1)
+       ON CONFLICT(device_hash) DO UPDATE SET
+         last_seen_at = excluded.last_seen_at,
+         check_count = trials.check_count + 1`
+    )
+    .bind(deviceHash, nowIso, nowIso)
+    .run();
+  const row = await db
+    .prepare("SELECT started_at FROM trials WHERE device_hash = ?")
+    .bind(deviceHash)
+    .first<{ started_at: string }>();
+  const startedMs = row ? Date.parse(row.started_at) : nowMs;
+  const expiresMs = startedMs + TRIAL_MS;
+  return jsonResponse({
+    startedAt: new Date(startedMs).toISOString(),
+    expiresAt: new Date(expiresMs).toISOString(),
+    serverTime: nowIso,
+    trialDays: TRIAL_DAYS,
+    active: nowMs < expiresMs,
   });
 }

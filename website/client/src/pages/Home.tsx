@@ -407,12 +407,12 @@ const automationScreens = [
     name: "Multi-Region Storefront QA",
     title: "Probe model health and verify GBP, EUR & JPY checkouts at once.",
     description:
-      "Agents Studio probes local Ollama Vision (GET /agent/config/health -> OK · 42 ms, $0.25 cap, 70 MCP tools) and dispatches London Mobile (Pixel 9 · £149), Berlin Research (Win11 RTX 3060 · €169), and Tokyo Storefront (macOS M3 · ¥26,800) concurrently to verify currencies, VAT/tax notices, and locales in 11.4 seconds with zero regressions.",
+      "Agents Studio probes a local Ollama model (GET /agent/config/health -> OK · 42 ms, $0.25 cap, 70 MCP tools) and dispatches London Mobile (Pixel 9 · £149), Berlin Research (Win11 RTX 3060 · €169), and Tokyo Storefront (macOS M3 · ¥26,800) concurrently to verify currencies, VAT/tax notices, and locales in 11.4 seconds with zero regressions.",
     video: "/manus-storage/hollow-model-hub-demo.mp4",
     captions: "/captions/hollow-model-hub-demo.en.vtt",
     poster: "/manus-storage/hollow-model-hub-demo-poster.webp",
     image: "/manus-storage/hollow-model-hub-demo-poster.webp",
-    alt: "Split-screen walkthrough of Agents Studio probing local Ollama Vision health (OK 42 ms) and running a 3-profile Fleet Batch verifying GBP, EUR, and JPY checkout pages simultaneously",
+    alt: "Split-screen walkthrough of Agents Studio probing local Ollama health (OK 42 ms) and running a 3-profile Fleet Batch verifying GBP, EUR, and JPY checkout pages simultaneously",
     label: "FLEET BATCH QA · 16S SPLIT-SCREEN WALKTHROUGH",
     chips: [
       "Health Probe · 42 ms",
@@ -430,7 +430,7 @@ const automationSpotlights = [
     icon: Bot,
     eyebrow: "01 · LIVE PROFILE AGENT",
     title: "Built-In Local Profile Agent & Live SSE",
-    text: "Run multi-step vision tasks inside any isolated profile while watching live step_started and task_finished SSE events stream in real time. Steer the next action mid-flight, pause or take over manually, and copy, edit, or re-run finished steps with automatic stall and cycle recovery.",
+    text: "Run multi-step browser tasks from a text snapshot of the page inside any isolated profile while watching live step_started and task_finished SSE events stream in real time. Steer the next action mid-flight, pause or take over manually, and copy, edit, or re-run finished steps with automatic stall and cycle recovery.",
     chips: [
       "Live Steer",
       "SSE Stream",
@@ -452,7 +452,7 @@ const automationSpotlights = [
     icon: Activity,
     eyebrow: "02 · MODEL HUB & PROBE",
     title: "Multi-Provider Model Hub & Health Probe",
-    text: "Wire local Ollama, LM Studio, or vLLM endpoints alongside OpenRouter and OpenAI in one workspace. Switch active vision models inline, verify reachability and latency in one click via GET /agent/config/health, and enforce per-task token and USD budget caps before a run starts.",
+    text: "Wire local Ollama, LM Studio, or vLLM endpoints alongside OpenRouter and OpenAI in one workspace. Switch active models inline, verify reachability and latency in one click via GET /agent/config/health, and enforce per-task token and USD budget caps before a run starts.",
     chips: [
       "Ollama · LM Studio · vLLM",
       "OpenRouter · OpenAI",
@@ -463,9 +463,9 @@ const automationSpotlights = [
     image: "/manus-storage/screen-model-hub.webp",
     width: 2360,
     height: 1656,
-    alt: "HollowApp macOS example showing the Multi-Provider Model Hub with Local Ollama Vision active, OpenRouter Sonnet and OpenAI GPT-4.1 saved endpoints, token and USD budget settings, and a green OK 42 ms Test active health probe result",
+    alt: "HollowApp macOS example showing the Multi-Provider Model Hub with Local Ollama active, OpenRouter Sonnet and OpenAI GPT-4.1 saved endpoints, token and USD budget settings, and a green OK 42 ms Test active health probe result",
     caption:
-      "Agents Studio — active local vision model, saved cloud fallbacks, context/cost controls, and a live OK · 42 ms health probe.",
+      "Agents Studio — active local model, saved cloud fallbacks, context/cost controls, and a live OK · 42 ms health probe.",
     reversed: true,
   },
   {
@@ -497,7 +497,7 @@ const automationLayers = [
     n: "01",
     icon: Bot,
     title: "Adaptive Profile Agent",
-    text: "Run multi-step vision tasks inside any profile with Live Steer, step_started/task_finished SSE streaming, automatic stall recovery, and selectable Copy / Edit / Re-run results.",
+    text: "Run multi-step browser tasks inside any profile with Live Steer, step_started/task_finished SSE streaming, automatic stall recovery, and selectable Copy / Edit / Re-run results.",
   },
   {
     n: "02",
@@ -1836,7 +1836,7 @@ function AgentSpotlights() {
           </div>
           <p>
             Steer running profile tasks over live SSE, probe local and cloud
-            vision endpoints in one click, and fill forms or checkouts with
+            model endpoints in one click, and fill forms or checkouts with
             encrypted saved cards and personal detail presets only after you
             approve each fill.
           </p>

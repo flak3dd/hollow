@@ -46,6 +46,9 @@
       "binding": "BILLING_DB",
       "database_name": "hollow-billing",
       "database_id": "71845c9a-6fd9-4ea9-a664-65b80df1a7d3",
+      // Apply with: wrangler d1 migrations apply hollow-billing --remote
+      // (0000 is a no-op on the live database; 0001 adds one-off licences and trials.)
+      "migrations_dir": "migrations",
     },
   ],
   "send_email": [
@@ -55,9 +58,17 @@
   ],
   "vars": {
     "HOLLOW_PUBLIC_ORIGIN": "https://hollowbrowser.com",
-    "HOLLOW_STRIPE_PRICE_ID": "price_1UfRuaLsKXnQofxZAjwf2DKP",
+    // Checkout stays closed until this is exactly "true".
+    "HOLLOW_SALES_ENABLED": "false",
+    // Live-mode Stripe keys are refused for checkout until this is "true".
+    "HOLLOW_STRIPE_LIVE_MODE": "false",
+    // The one-off US$19.99 price (Stripe Dashboard > Product > Price, one-time).
+    // Empty keeps checkout closed. Use the test-mode price id until launch.
+    "HOLLOW_STRIPE_PRICE_ID": "",
+    // Only used by legacy US$9.99/month subscribers to manage or cancel.
     "HOLLOW_STRIPE_PORTAL_CONFIG_ID": "bpc_1UfSidLsKXnQofxZDy01gtDX",
-    "HOLLOW_AUTOMATIC_TAX": "true",
+    // The one-off price is tax-inclusive; Stripe Tax stays off.
+    "HOLLOW_AUTOMATIC_TAX": "false",
     "HOLLOW_EMAIL_FROM": "access@hollowbrowser.com",
     "HOLLOW_EMAIL_REPLY_TO": "support@hollowbrowser.com",
   },
