@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.hollowbrowser.ios</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>hollow</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan the Hollow Desktop pairing QR code to connect your iPhone over an encrypted HTTPS tunnel.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Verify your identity before approving encrypted card or personal detail fills on your Hollow desktop.</string>
+</dict>
+</plist>
