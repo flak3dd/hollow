@@ -18,6 +18,7 @@ enum NavItem: Hashable {
     case server
     case profile(String)
     case proxies
+    case wallet
     case identities
     case archives
     case agents
@@ -35,6 +36,7 @@ struct ContentView: View {
     @State private var showDiscardConfirm = false
     @State private var showBatchDeleteConfirm = false
     @State private var showStopAllConfirm = false
+    @State private var walletApprovals = WalletApprovalWatcher()
     @AppStorage(HollowPrefs.hasSeenFirstRunTour) private var hasSeenFirstRunTour = false
     @AppStorage(HollowPrefs.appearanceMode) private var appearanceModeRaw = AppearanceMode.storedDefault
     @Environment(\.colorScheme) private var colorScheme
@@ -215,6 +217,17 @@ struct ContentView: View {
                 model.presentFirstRunTour = false
             }
         }
+        .sheet(item: Binding(
+            get: { walletApprovals.current },
+            set: { walletApprovals.current = $0 }
+        )) { approval in
+            WalletApprovalSheet(approval: approval) { approve in
+                Task { await walletApprovals.answer(approval, approve: approve, model: model) }
+            } onLater: {
+                walletApprovals.current = nil
+            }
+        }
+        .task { await walletApprovals.run(model: model) }
         .onAppear {
             if !hasSeenFirstRunTour {
                 model.presentFirstRunTour = true
@@ -279,6 +292,8 @@ struct ContentView: View {
             ProfileDetailView(model: model, profileId: id)
         case .proxies:
             ProxiesView(model: model)
+        case .wallet:
+            WalletView(model: model)
         case .identities:
             IdentitiesView(model: model)
         case .archives:
@@ -605,6 +620,7 @@ private struct Sidebar: View {
 
                     group("Library") {
                         row(.proxies, "Proxies", "network", badge: model.proxies.isEmpty ? nil : "\(model.proxies.count)")
+                        row(.wallet, "Wallet", "creditcard")
                         row(.identities, "Identities", "globe", badge: model.identities.isEmpty ? nil : "\(model.identities.count)")
                         row(.archives, "Archives", "archivebox")
                     }

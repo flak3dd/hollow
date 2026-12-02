@@ -411,7 +411,7 @@ Phase 6 remains diagnostic only — the CLI reports; it does not patch or spoof.
 HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
 ```
 
-68 tools, including `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
+71 tools, including `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
 `delete_proxy`, `list_identities`, `get_identity`, `create_identity`,
 `update_identity`, `delete_identity`, `list_profiles`,
 `get_profile`, `create_profile`, `update_profile`, `delete_profile`,
@@ -422,6 +422,21 @@ HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
 `get_agent_config`, `set_agent_config`, `test_proxy`, `coherence_profile`,
 `fix_coherence`, `fix_coherence_finding` and `purge_waf_tokens`, plus the vault,
 session, playbook and batch tools.
+
+### Wallet: cards and personal details
+
+**Wallet** in the sidebar stores payment cards and named personal-details
+presets (Personal, Work, …), sealed like vault secrets. An agent task can use
+`fill_card` / `fill_details`, and MCP clients `list_wallet`,
+`session_fill_card` and `session_fill_details`. Hollow fills the form itself
+after you approve the fill in the app (cards always ask; presets ask unless
+turned off), and never submits it. The model only sees a card's label, brand,
+last four digits and expiry, and a preset's name; card numbers and a used
+security code are scrubbed from page text, extracts and results, and
+screenshots are refused while card fields hold values. Cards can be limited to
+sites and to one profile. HTTP: `/wallet`, `/wallet/cards`, `/wallet/details`,
+`/wallet/approvals` (owner token only for answers and editable values) and
+`POST /sessions/{id}/wallet-fill`.
 
 ### Agentic automation
 

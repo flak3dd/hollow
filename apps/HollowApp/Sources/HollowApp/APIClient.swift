@@ -446,6 +446,53 @@ struct APIClient: Sendable {
         try await send(path: "/agent/config", method: "PUT", body: try encoder.encode(input))
     }
 
+    // MARK: - Wallet
+
+    /// Masked cards and presets. Card numbers and codes never come back.
+    func listWallet() async throws -> WalletListing {
+        try await send(path: "/wallet", method: "GET", body: Optional<Data>.none)
+    }
+
+    func createWalletCard(_ input: WalletCardInput) async throws -> WalletCard {
+        try await send(path: "/wallet/cards", method: "POST", body: try encoder.encode(input))
+    }
+
+    func updateWalletCard(id: String, input: WalletCardInput) async throws -> WalletCard {
+        try await send(path: "/wallet/cards/\(id)", method: "PUT", body: try encoder.encode(input))
+    }
+
+    func walletCardEditable(id: String) async throws -> WalletCardEditable {
+        try await send(path: "/wallet/cards/\(id)/editable", method: "GET", body: Optional<Data>.none)
+    }
+
+    func createWalletPreset(_ input: WalletPresetInput) async throws -> WalletPreset {
+        try await send(path: "/wallet/details", method: "POST", body: try encoder.encode(input))
+    }
+
+    func updateWalletPreset(id: String, input: WalletPresetInput) async throws -> WalletPreset {
+        try await send(path: "/wallet/details/\(id)", method: "PUT", body: try encoder.encode(input))
+    }
+
+    func walletPresetEditable(id: String) async throws -> WalletPresetEditable {
+        try await send(path: "/wallet/details/\(id)/editable", method: "GET", body: Optional<Data>.none)
+    }
+
+    func deleteWalletItem(id: String) async throws {
+        _ = try await raw(path: "/wallet/cards/\(id)", method: "DELETE", body: nil)
+    }
+
+    func pendingWalletApprovals() async throws -> [WalletApproval] {
+        try await send(path: "/wallet/approvals", method: "GET", body: Optional<Data>.none)
+    }
+
+    func answerWalletApproval(id: String, approve: Bool) async throws -> WalletApproval {
+        try await send(
+            path: "/wallet/approvals/\(id)",
+            method: "POST",
+            body: try encoder.encode(WalletApprovalAnswer(approve: approve))
+        )
+    }
+
     // MARK: - Transport
 
     /// Performs one request and decodes a success body.

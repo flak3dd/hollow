@@ -739,12 +739,12 @@ struct WireContractTests {
         #expect(mcpBinary?.lastPathComponent == "hollow-mcp")
     }
 
-    @Test("MCP tool catalogue lists all 68 server tools")
+    @Test("MCP tool catalogue lists all 71 server tools")
     @MainActor
     func mcpToolsCatalogueParity() {
         let names = Set(AgentsView.mcpTools.map(\.0))
-        #expect(AgentsView.mcpTools.count == 68)
-        #expect(names.count == 68)
+        #expect(AgentsView.mcpTools.count == 71)
+        #expect(names.count == 71)
         for expected in [
             "list_profiles", "get_profile", "create_profile", "update_profile", "delete_profile",
             "launch_profile", "stop_profile", "list_running", "fingerprint_profile",
@@ -756,6 +756,7 @@ struct WireContractTests {
             "run_task", "list_tasks", "get_task", "cancel_task", "resume_task",
             "get_agent_config", "set_agent_config",
             "list_vault_secrets", "create_vault_secret", "update_vault_secret", "delete_vault_secret",
+            "list_wallet", "session_fill_card", "session_fill_details",
             "open_session", "list_sessions", "get_session", "close_session",
             "session_observe", "session_act", "session_tabs",
             "session_watch_network", "session_read_network",
@@ -767,6 +768,45 @@ struct WireContractTests {
         ] {
             #expect(names.contains(expected), "missing \(expected)")
         }
+    }
+
+    @Test("wallet inputs encode write-only fields only when set, and presets flatten their values")
+    func encodesWalletInputs() throws {
+        let keep = WalletCardInput(
+            label: "Visa", number: nil, expMonth: 4, expYear: 2031, cvc: nil, clearCvc: false,
+            holderName: nil, billing: nil, billingDetailsId: "p1", allowedDomains: ["shop.example"], profileId: nil
+        )
+        let keepJSON = String(decoding: try encoder.encode(keep), as: UTF8.self)
+        #expect(!keepJSON.contains("number"))
+        #expect(!keepJSON.contains(#""cvc""#))
+        #expect(keepJSON.contains(#""billing_details_id":"p1""#))
+        #expect(keepJSON.contains(#""exp_month":4"#))
+
+        let preset = WalletPresetInput(
+            label: "Work",
+            values: WalletPresetValues(
+                givenName: "Ada", email: "ada@example.test",
+                address: WalletAddress(line1: "1 Example St", postcode: "3000"),
+                birthDate: "1990-07-14",
+                custom: [WalletCustomField(key: "loyalty_id", value: "LOY-1")]
+            ),
+            allowedDomains: [], profileId: nil, requireApproval: true
+        )
+        let presetJSON = String(decoding: try encoder.encode(preset), as: UTF8.self)
+        #expect(presetJSON.contains(#""given_name":"Ada""#))
+        #expect(presetJSON.contains(#""birth_date":"1990-07-14""#))
+        #expect(presetJSON.contains(#""require_approval":true"#))
+        #expect(presetJSON.contains(#""line1":"1 Example St""#))
+        #expect(!presetJSON.contains(#""values""#))
+    }
+
+    @Test("a masked wallet listing decodes")
+    func decodesWalletListing() throws {
+        let json = #"{"cards":[{"id":"c1","label":"Personal Visa","allowed_domains":[],"created_at":"t","updated_at":"t","brand":"visa","last4":"4242","exp_month":4,"exp_year":2031,"has_cvc":true,"has_holder_name":false,"has_billing_address":false}],"presets":[{"id":"p1","label":"Work","allowed_domains":["shop.example"],"created_at":"t","updated_at":"t","fields":["email"],"require_approval":true}]}"#
+        let listing = try decoder.decode(WalletListing.self, from: Data(json.utf8))
+        #expect(listing.cards.first?.masked == "Visa •••• 4242")
+        #expect(listing.cards.first?.expiry == "04/31")
+        #expect(listing.presets.first?.requireApproval == true)
     }
 
     @Test("an agent task spec encodes max_steps when set")
