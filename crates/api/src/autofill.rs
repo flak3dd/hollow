@@ -322,17 +322,22 @@ pub struct ExecuteFillResult {
 pub fn build_sealed_preset(
     input: &AutofillPresetInput,
     existing: Option<(&AutofillPresetRecord, &SealedAutofillPayload)>,
-) -> Result<(AutofillPresetKind, u8, AutofillPresetMetadata, SealedAutofillPayload), ApiError> {
+) -> Result<
+    (
+        AutofillPresetKind,
+        u8,
+        AutofillPresetMetadata,
+        SealedAutofillPayload,
+    ),
+    ApiError,
+> {
     let kind = if let Some((rec, _)) = existing {
         rec.kind
     } else {
         AutofillPresetKind::from_str_strict(&input.kind)
             .map_err(|e| ApiError::BadRequest(e.to_string()))?
     };
-    let tier = input
-        .tier
-        .unwrap_or_else(|| kind.default_tier())
-        .min(2);
+    let tier = input.tier.unwrap_or_else(|| kind.default_tier()).min(2);
 
     let allowed_origins = input
         .allowed_origins
@@ -344,9 +349,24 @@ pub fn build_sealed_preset(
     match kind {
         AutofillPresetKind::Card => {
             let prev = match existing {
-                Some((_, SealedAutofillPayload::Card { number, cvv, exp_month, exp_year, cardholder_name, billing_postal_code })) => {
-                    Some((number, cvv, *exp_month, *exp_year, cardholder_name, billing_postal_code))
-                }
+                Some((
+                    _,
+                    SealedAutofillPayload::Card {
+                        number,
+                        cvv,
+                        exp_month,
+                        exp_year,
+                        cardholder_name,
+                        billing_postal_code,
+                    },
+                )) => Some((
+                    number,
+                    cvv,
+                    *exp_month,
+                    *exp_year,
+                    cardholder_name,
+                    billing_postal_code,
+                )),
                 _ => None,
             };
             let raw_num = input
@@ -393,7 +413,9 @@ pub fn build_sealed_preset(
                 .or_else(|| prev.and_then(|p| p.1.clone()));
             if let Some(ref c) = cvv {
                 if !(3..=4).contains(&c.len()) {
-                    return Err(ApiError::BadRequest("card_cvv must be 3 or 4 digits".into()));
+                    return Err(ApiError::BadRequest(
+                        "card_cvv must be 3 or 4 digits".into(),
+                    ));
                 }
             }
             let billing_postal_code = clean_opt(input.billing_postal_code.as_deref())
@@ -552,12 +574,15 @@ pub fn build_sealed_preset(
             Ok((kind, effective_tier, meta, payload))
         }
         AutofillPresetKind::Entity => {
-            let legal_name = clean_opt(input.legal_name.as_deref())
-                .ok_or_else(|| ApiError::BadRequest("legal_name is required for entity preset".into()))?;
+            let legal_name = clean_opt(input.legal_name.as_deref()).ok_or_else(|| {
+                ApiError::BadRequest("legal_name is required for entity preset".into())
+            })?;
             let trade_name = clean_opt(input.trade_name.as_deref());
             let tax_id = clean_opt(input.tax_id.as_deref());
-            let billing_email = clean_opt(input.billing_email.as_deref()).or_else(|| clean_opt(input.email.as_deref()));
-            let billing_phone = clean_opt(input.billing_phone.as_deref()).or_else(|| clean_opt(input.phone.as_deref()));
+            let billing_email = clean_opt(input.billing_email.as_deref())
+                .or_else(|| clean_opt(input.email.as_deref()));
+            let billing_phone = clean_opt(input.billing_phone.as_deref())
+                .or_else(|| clean_opt(input.phone.as_deref()));
             let address_line1 = clean_opt(input.address_line1.as_deref());
             let address_line2 = clean_opt(input.address_line2.as_deref());
             let city = clean_opt(input.city.as_deref());
@@ -586,10 +611,7 @@ pub fn build_sealed_preset(
                     available.push(k.to_string());
                 }
             }
-            let last4 = iban
-                .as_deref()
-                .or(tax_id.as_deref())
-                .map(mask_last4);
+            let last4 = iban.as_deref().or(tax_id.as_deref()).map(mask_last4);
             let effective_tier = if iban.is_some() || tax_id.is_some() {
                 2
             } else {
@@ -630,10 +652,10 @@ pub fn build_sealed_preset(
                     "doc_filename must be a plain filename without path separators".into(),
                 ));
             }
-            let mime_type = clean_opt(input.doc_mime.as_deref())
-                .unwrap_or_else(|| "application/pdf".into());
-            let doc_type = clean_opt(input.doc_type.as_deref())
-                .unwrap_or_else(|| "document".into());
+            let mime_type =
+                clean_opt(input.doc_mime.as_deref()).unwrap_or_else(|| "application/pdf".into());
+            let doc_type =
+                clean_opt(input.doc_type.as_deref()).unwrap_or_else(|| "document".into());
             let content_base64 = clean_opt(input.doc_base64.as_deref())
                 .ok_or_else(|| ApiError::BadRequest("doc_base64 is required".into()))?;
             let decoded = decode_standard_base64(&content_base64)
@@ -645,7 +667,10 @@ pub fn build_sealed_preset(
             }
             let meta = AutofillPresetMetadata {
                 allowed_origins,
-                masked_summary: Some(format!("{filename} ({doc_type}, {} KB)", decoded.len().div_ceil(1024))),
+                masked_summary: Some(format!(
+                    "{filename} ({doc_type}, {} KB)",
+                    decoded.len().div_ceil(1024)
+                )),
                 available_fields: vec!["document".into()],
                 doc_filename: Some(filename.clone()),
                 doc_mime: Some(mime_type.clone()),
@@ -782,9 +807,7 @@ impl RedactionShield {
     pub fn scrub_snapshot(&self, profile_id: &ProfileId, snap: &mut PageSnapshot) {
         let has_entries = {
             let guard = self.by_profile.lock().unwrap_or_else(|e| e.into_inner());
-            guard
-                .get(profile_id)
-                .is_some_and(|s| !s.entries.is_empty())
+            guard.get(profile_id).is_some_and(|s| !s.entries.is_empty())
         };
         if !has_entries {
             return;
@@ -803,7 +826,11 @@ impl RedactionShield {
 
     /// Returns `Some(reason)` when a Saved Card has been filled on the active origin,
     /// enforcing a hard non-submit click freeze until the human completes checkout.
-    pub fn post_card_freeze_reason(&self, profile_id: &ProfileId, current_url: &str) -> Option<String> {
+    pub fn post_card_freeze_reason(
+        &self,
+        profile_id: &ProfileId,
+        current_url: &str,
+    ) -> Option<String> {
         let host = extract_origin_host(current_url)?;
         let guard = self.by_profile.lock().unwrap_or_else(|e| e.into_inner());
         guard
@@ -936,9 +963,11 @@ impl AutofillCoordinator {
         if preset.kind == AutofillPresetKind::Card {
             let origin_host = extract_origin_host(&origin).unwrap_or_default();
             if !preset.metadata.allowed_merchants.is_empty() {
-                let matched = preset.metadata.allowed_merchants.iter().any(|m| {
-                    origin_host == *m || origin_host.ends_with(&format!(".{m}"))
-                });
+                let matched = preset
+                    .metadata
+                    .allowed_merchants
+                    .iter()
+                    .any(|m| origin_host == *m || origin_host.ends_with(&format!(".{m}")));
                 if !matched {
                     hard_blocked = true;
                     guardrails.push(AutofillGuardrail {
@@ -1241,9 +1270,8 @@ impl AutofillCoordinator {
                         )
                         .await
                         {
-                            cdp_injected_count = self
-                                .inject_via_cdp(&client, &payload, &to_inject)
-                                .await;
+                            cdp_injected_count =
+                                self.inject_via_cdp(&client, &payload, &to_inject).await;
                         }
                     }
                 }
@@ -1264,10 +1292,8 @@ impl AutofillCoordinator {
             &shield_pairs,
         );
 
-        let fields_filled: Vec<String> = to_inject
-            .iter()
-            .map(|(f, _)| f.field_key.clone())
-            .collect();
+        let fields_filled: Vec<String> =
+            to_inject.iter().map(|(f, _)| f.field_key.clone()).collect();
 
         // Persist immutable metadata-only Fill Audit Receipt (ZERO raw PII/PAN!).
         let receipt = AutofillReceiptRecord {
@@ -1361,7 +1387,8 @@ impl AutofillCoordinator {
                         if let Ok(tmp_path) = write_ephemeral_doc(&self.data_root, filename, &bytes)
                         {
                             let path_str = tmp_path.to_string_lossy().to_string();
-                            let ok = attach_file_via_css_selector(client, selector, &path_str).await;
+                            let ok =
+                                attach_file_via_css_selector(client, selector, &path_str).await;
                             // Immediately zero and unlink the ephemeral temp file.
                             shred_file(&tmp_path);
                             if ok {
@@ -1395,7 +1422,11 @@ async fn attach_file_via_css_selector(
     selector: &str,
     file_path: &str,
 ) -> bool {
-    if client.send("DOM.enable", serde_json::json!({})).await.is_err() {
+    if client
+        .send("DOM.enable", serde_json::json!({}))
+        .await
+        .is_err()
+    {
         return false;
     }
     let Ok(doc) = client
@@ -1420,7 +1451,11 @@ async fn attach_file_via_css_selector(
     else {
         return false;
     };
-    let Some(node_id) = found.get("nodeId").and_then(|v| v.as_i64()).filter(|n| *n > 0) else {
+    let Some(node_id) = found
+        .get("nodeId")
+        .and_then(|v| v.as_i64())
+        .filter(|n| *n > 0)
+    else {
         return false;
     };
     client
@@ -1584,7 +1619,10 @@ fn extract_decrypted_fields(payload: &SealedAutofillPayload) -> HashMap<String, 
             map.insert("card_number".into(), number.clone());
             map.insert("card_exp_month".into(), format!("{exp_month:02}"));
             map.insert("card_exp_year".into(), exp_year.to_string());
-            map.insert("card_exp".into(), format!("{exp_month:02}/{}", exp_year % 100));
+            map.insert(
+                "card_exp".into(),
+                format!("{exp_month:02}/{}", exp_year % 100),
+            );
             map.insert("cardholder_name".into(), cardholder_name.clone());
             if let Some(c) = cvv {
                 map.insert("card_cvv".into(), c.clone());
@@ -1681,13 +1719,7 @@ pub fn compute_dom_form_hash(
 ) -> String {
     let mut keys: Vec<String> = fields
         .iter()
-        .map(|f| {
-            format!(
-                "{}:{}",
-                f.field_key,
-                f.selector.as_deref().unwrap_or("")
-            )
-        })
+        .map(|f| format!("{}:{}", f.field_key, f.selector.as_deref().unwrap_or("")))
         .collect();
     keys.sort();
     let canonical = format!(
@@ -1752,7 +1784,7 @@ pub fn luhn_valid(digits: &str) -> bool {
         sum += d;
         double = !double;
     }
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 fn digits_only(raw: &str) -> String {
@@ -1805,7 +1837,10 @@ fn extract_origin_host(raw: &str) -> Option<String> {
         .or_else(|| trimmed.strip_prefix("http://"))
         .unwrap_or(trimmed);
     let authority = after.split(&['/', '?', '#'][..]).next()?.trim();
-    let host_port = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
     let host = if let Some(rest) = host_port.strip_prefix('[') {
         rest.split(']').next().unwrap_or("")
     } else {
@@ -1815,7 +1850,11 @@ fn extract_origin_host(raw: &str) -> Option<String> {
     (!lower.is_empty()).then_some(lower)
 }
 
-fn write_ephemeral_doc(data_root: &std::path::Path, filename: &str, bytes: &[u8]) -> Result<PathBuf, std::io::Error> {
+fn write_ephemeral_doc(
+    data_root: &std::path::Path,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, std::io::Error> {
     let dir = data_root.join("autofill-tmp");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}-{}", Uuid::new_v4(), filename));
@@ -1849,11 +1888,8 @@ fn shred_file(path: &std::path::Path) {
 }
 
 fn decode_standard_base64(input: &str) -> Result<Vec<u8>, &'static str> {
-    let cleaned: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    if cleaned.len() % 4 != 0 {
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !cleaned.len().is_multiple_of(4) {
         return Err("base64 length must be a multiple of 4");
     }
     let mut out = Vec::with_capacity(cleaned.len() / 4 * 3);

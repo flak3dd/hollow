@@ -237,8 +237,8 @@ async fn autofill_vault_never_leaks_raw_pan_cvv_or_pii_and_enforces_guardrails()
 }
 
 #[tokio::test]
-async fn paired_iphone_can_approve_fill_remotely_but_cannot_mutate_presets_or_open_practice_over_tunnel()
-{
+async fn paired_iphone_can_approve_fill_remotely_but_cannot_mutate_presets_or_open_practice_over_tunnel(
+) {
     let (handle, root_token, _dir) = boot().await;
     let addr = handle.local_addr();
     let root_auth = format!("Bearer {root_token}");

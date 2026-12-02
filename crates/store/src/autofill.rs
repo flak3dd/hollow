@@ -225,6 +225,7 @@ impl<'a> AutofillStore<'a> {
         Self { conn, secrets }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create(
         &self,
         kind: AutofillPresetKind,
@@ -249,7 +250,9 @@ impl<'a> AutofillStore<'a> {
             .map_err(|e| StoreError::Validation(format!("serialize metadata: {e}")))?;
         let payload_json = serde_json::to_string(payload)
             .map_err(|e| StoreError::Validation(format!("serialize payload: {e}")))?;
-        let sealed = self.secrets.seal(&format!("autofill:{id}"), &payload_json)?;
+        let sealed = self
+            .secrets
+            .seal(&format!("autofill:{id}"), &payload_json)?;
         let cc = country_code
             .map(|c| c.trim().to_ascii_uppercase())
             .filter(|c| !c.is_empty());
@@ -288,6 +291,7 @@ impl<'a> AutofillStore<'a> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &self,
         id: &str,
@@ -317,7 +321,9 @@ impl<'a> AutofillStore<'a> {
         if let Some(new_payload) = payload {
             let payload_json = serde_json::to_string(new_payload)
                 .map_err(|e| StoreError::Validation(format!("serialize payload: {e}")))?;
-            let sealed = self.secrets.seal(&format!("autofill:{id}"), &payload_json)?;
+            let sealed = self
+                .secrets
+                .seal(&format!("autofill:{id}"), &payload_json)?;
             self.conn.execute(
                 "UPDATE autofill_presets
                  SET alias = ?1, label = ?2, tier = ?3, profile_id = ?4, country_code = ?5,
@@ -437,7 +443,8 @@ impl<'a> AutofillStore<'a> {
     }
 
     pub fn record_receipt(&self, receipt: &AutofillReceiptRecord) -> Result<(), StoreError> {
-        let fields_json = serde_json::to_string(&receipt.fields_filled).unwrap_or_else(|_| "[]".into());
+        let fields_json =
+            serde_json::to_string(&receipt.fields_filled).unwrap_or_else(|_| "[]".into());
         self.conn.execute(
             "INSERT INTO autofill_receipts (
                 id, task_id, profile_id, origin, preset_id, preset_alias,
@@ -457,7 +464,11 @@ impl<'a> AutofillStore<'a> {
                 receipt.approval_source,
                 receipt.visible_total,
                 receipt.status,
-                if receipt.submitted_by_human { 1i64 } else { 0i64 },
+                if receipt.submitted_by_human {
+                    1i64
+                } else {
+                    0i64
+                },
                 receipt.created_at,
             ],
         )?;
@@ -486,7 +497,8 @@ impl<'a> AutofillStore<'a> {
 fn map_preset_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AutofillPresetRecord> {
     let id: String = r.get(0)?;
     let kind_str: String = r.get(1)?;
-    let kind = AutofillPresetKind::from_str_strict(&kind_str).unwrap_or(AutofillPresetKind::Personal);
+    let kind =
+        AutofillPresetKind::from_str_strict(&kind_str).unwrap_or(AutofillPresetKind::Personal);
     let alias: String = r.get(2)?;
     let label: String = r.get(3)?;
     let tier: i64 = r.get(4)?;
@@ -497,8 +509,7 @@ fn map_preset_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AutofillPresetRecor
         .map(ProfileId::from_uuid);
     let country_code: Option<String> = r.get(6)?;
     let meta_raw: String = r.get(7)?;
-    let metadata: AutofillPresetMetadata =
-        serde_json::from_str(&meta_raw).unwrap_or_default();
+    let metadata: AutofillPresetMetadata = serde_json::from_str(&meta_raw).unwrap_or_default();
     let created_at: String = r.get(8)?;
     let updated_at: String = r.get(9)?;
     Ok(AutofillPresetRecord {

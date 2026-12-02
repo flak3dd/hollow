@@ -146,7 +146,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn parse_startup_tunnel_request() -> Result<Option<hollow_api::StartTunnelRequest>, Box<dyn std::error::Error>> {
+fn parse_startup_tunnel_request(
+) -> Result<Option<hollow_api::StartTunnelRequest>, Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut provider_raw: Option<String> = None;
     let mut public_url: Option<String> = std::env::var("HOLLOW_TUNNEL_URL")
@@ -183,12 +184,16 @@ fn parse_startup_tunnel_request() -> Result<Option<hollow_api::StartTunnelReques
     if provider_raw.is_none() {
         if let Ok(env_val) = std::env::var("HOLLOW_TUNNEL") {
             let trimmed = env_val.trim();
-            if !trimmed.is_empty() && !matches!(trimmed.to_ascii_lowercase().as_str(), "0" | "false" | "off") {
-                provider_raw = Some(if matches!(trimmed.to_ascii_lowercase().as_str(), "1" | "true") {
-                    "cloudflared_quick".to_string()
-                } else {
-                    trimmed.to_string()
-                });
+            if !trimmed.is_empty()
+                && !matches!(trimmed.to_ascii_lowercase().as_str(), "0" | "false" | "off")
+            {
+                provider_raw = Some(
+                    if matches!(trimmed.to_ascii_lowercase().as_str(), "1" | "true") {
+                        "cloudflared_quick".to_string()
+                    } else {
+                        trimmed.to_string()
+                    },
+                );
             }
         }
     }

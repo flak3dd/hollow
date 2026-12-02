@@ -259,8 +259,8 @@ fn accept_loop(
                 // Transient EMFILE / ENFILE / ENOBUFS must never kill the
                 // listener permanently: pause briefly so finishing tunnels can
                 // release file descriptors, then keep accepting.
-                let should_log = last_resource_warn
-                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+                let should_log =
+                    last_resource_warn.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
                 if should_log {
                     tracing::warn!(
                         error = %e,
@@ -535,11 +535,7 @@ fn finish_direction(
     }
 }
 
-fn relay_with_linger(
-    a: impl Into<Arc<TcpStream>>,
-    b: impl Into<Arc<TcpStream>>,
-    linger: Duration,
-) {
+fn relay_with_linger(a: impl Into<Arc<TcpStream>>, b: impl Into<Arc<TcpStream>>, linger: Duration) {
     let a = a.into();
     let b = b.into();
     let state = Arc::new((Mutex::new(RelayHalfClose::default()), Condvar::new()));
@@ -1092,7 +1088,9 @@ mod tests {
         let client_listener =
             TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
         let mut client = TcpStream::connect(client_listener.local_addr().unwrap()).unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
         let (relay_client, _) = client_listener.accept().unwrap();
         let relay_remote = TcpStream::connect(upstream_addr).unwrap();
         relay_client.set_read_timeout(None).unwrap();
@@ -1137,7 +1135,10 @@ mod tests {
             io::ErrorKind::ConnectionAborted,
             io::ErrorKind::OutOfMemory,
         ] {
-            assert!(is_transient_accept_error(&io::Error::new(kind, "transient")));
+            assert!(is_transient_accept_error(&io::Error::new(
+                kind,
+                "transient"
+            )));
         }
         let fatal = io::Error::from_raw_os_error(9); // EBADF
         assert!(!is_resource_exhausted(&fatal));

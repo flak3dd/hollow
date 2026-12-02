@@ -142,9 +142,7 @@ describe("homepage release information", () => {
     expect(automationSection).toContain(
       "Multi-Provider Model Hub &amp; Health Probe"
     );
-    expect(automationSection).toContain(
-      "/manus-storage/screen-model-hub.webp"
-    );
+    expect(automationSection).toContain("/manus-storage/screen-model-hub.webp");
     expect(automationSection).toContain(
       "Saved Cards, Personal Details &amp; Per-Fill Approval"
     );
@@ -153,9 +151,9 @@ describe("homepage release information", () => {
     );
     expect(automationSection).toContain("XChaCha20-Poly1305");
     expect(automationSection).toContain("auto-spotlight-row--reversed");
-    expect(
-      automationSection.match(/class="auto-spotlight-row/g)
-    ).toHaveLength(3);
+    expect(automationSection.match(/class="auto-spotlight-row/g)).toHaveLength(
+      3
+    );
 
     const automationIdx = markup.indexOf("Built-in AI agents,");
     const signalStripIdx = markup.indexOf(

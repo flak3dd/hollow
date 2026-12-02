@@ -254,7 +254,10 @@ async fn https_tunnel_lifecycle_admits_scoped_host_autofills_pair_and_revokes_on
     let comp_auth = format!("Bearer {comp_tok}");
     let comp_refs = [("Authorization", comp_auth.as_str())];
     assert_eq!(get(addr, &comp_refs, "/tunnel/status").await.0, 403);
-    assert_eq!(post_json(addr, &comp_refs, "/tunnel/stop", "{}").await.0, 403);
+    assert_eq!(
+        post_json(addr, &comp_refs, "/tunnel/stop", "{}").await.0,
+        403
+    );
 
     // 7. Stopping the tunnel immediately revokes the tunnel Host back to 403.
     let (stop_status, stop_body) = post_json(addr, &root_refs, "/tunnel/stop", "{}").await;
@@ -275,8 +278,8 @@ async fn https_tunnel_lifecycle_admits_scoped_host_autofills_pair_and_revokes_on
 }
 
 #[tokio::test]
-async fn paired_iphone_can_manage_proxies_waf_purge_and_archives_but_cannot_delete_profiles_or_export_cookies()
-{
+async fn paired_iphone_can_manage_proxies_waf_purge_and_archives_but_cannot_delete_profiles_or_export_cookies(
+) {
     let (handle, root_token, _dir) = boot().await;
     let addr = handle.local_addr();
     let root_auth = format!("Bearer {root_token}");
@@ -298,7 +301,8 @@ async fn paired_iphone_can_manage_proxies_waf_purge_and_archives_but_cannot_dele
     let comp_hdrs = [("Authorization", comp_auth.as_str())];
 
     // 1. Companion iPhone can create a profile and create a proxy in Library.
-    let (st, prof_body) = post_json(addr, &comp_hdrs, "/profiles", r#"{"name":"iOS Remote"}"#).await;
+    let (st, prof_body) =
+        post_json(addr, &comp_hdrs, "/profiles", r#"{"name":"iOS Remote"}"#).await;
     assert_eq!(st, 201, "create profile: {prof_body}");
     let pid = serde_json::from_str::<serde_json::Value>(&prof_body).unwrap()["id"]
         .as_str()
@@ -332,7 +336,10 @@ async fn paired_iphone_can_manage_proxies_waf_purge_and_archives_but_cannot_dele
         r#"{"path":"missing.zip"}"#,
     )
     .await;
-    assert_ne!(st, 403, "archives/inspect must be admitted for paired iPhone");
+    assert_ne!(
+        st, 403,
+        "archives/inspect must be admitted for paired iPhone"
+    );
 
     // 4. Companion iPhone is STILL strictly blocked (403) from deleting profiles or exporting raw cookies!
     let client = reqwest::Client::new();

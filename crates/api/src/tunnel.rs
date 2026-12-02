@@ -368,13 +368,18 @@ impl TunnelCoordinator {
             .kill_on_drop(true);
 
         let mut child = cmd.spawn().map_err(|e| {
-            TunnelError::StartupFailed(format!("failed to spawn cloudflared ({}): {e}", bin.display()))
+            TunnelError::StartupFailed(format!(
+                "failed to spawn cloudflared ({}): {e}",
+                bin.display()
+            ))
         })?;
         let pid = child.id();
 
         let (url_tx, url_rx) = oneshot::channel::<String>();
         let (reg_tx, reg_rx) = oneshot::channel::<()>();
-        let recent_logs = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(MAX_RECENT_LOGS)));
+        let recent_logs = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
+            MAX_RECENT_LOGS,
+        )));
 
         let url_tx = Arc::new(Mutex::new(Some(url_tx)));
         let reg_tx = Arc::new(Mutex::new(Some(reg_tx)));
@@ -391,7 +396,13 @@ impl TunnelCoordinator {
             Ok(Err(_)) => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
-                let tail = recent_logs.lock().await.iter().cloned().collect::<Vec<_>>().join(" | ");
+                let tail = recent_logs
+                    .lock()
+                    .await
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" | ");
                 return Err(TunnelError::StartupFailed(if tail.is_empty() {
                     "cloudflared exited before assigning a trycloudflare.com URL".into()
                 } else {
@@ -455,7 +466,12 @@ impl TunnelCoordinator {
         let token = tunnel_token
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or_else(|| env_token.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .or_else(|| {
+                env_token
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
             .ok_or_else(|| {
                 TunnelError::InvalidInput(
                     "tunnel_token (or HOLLOW_TUNNEL_TOKEN env) is required for cloudflared_token"
@@ -474,18 +490,25 @@ impl TunnelCoordinator {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        let mut child = cmd.spawn().map_err(|e| {
-            TunnelError::StartupFailed(format!("failed to spawn cloudflared: {e}"))
-        })?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| TunnelError::StartupFailed(format!("failed to spawn cloudflared: {e}")))?;
         let pid = child.id();
 
         let (reg_tx, reg_rx) = oneshot::channel::<()>();
         let reg_tx = Arc::new(Mutex::new(Some(reg_tx)));
         let noop_url = Arc::new(Mutex::new(None));
-        let recent_logs = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(MAX_RECENT_LOGS)));
+        let recent_logs = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
+            MAX_RECENT_LOGS,
+        )));
 
         if let Some(stdout) = child.stdout.take() {
-            spawn_cloudflared_reader(stdout, noop_url.clone(), reg_tx.clone(), recent_logs.clone());
+            spawn_cloudflared_reader(
+                stdout,
+                noop_url.clone(),
+                reg_tx.clone(),
+                recent_logs.clone(),
+            );
         }
         if let Some(stderr) = child.stderr.take() {
             spawn_cloudflared_reader(stderr, noop_url, reg_tx, recent_logs.clone());
@@ -496,7 +519,13 @@ impl TunnelCoordinator {
             Ok(Err(_)) => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
-                let tail = recent_logs.lock().await.iter().cloned().collect::<Vec<_>>().join(" | ");
+                let tail = recent_logs
+                    .lock()
+                    .await
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" | ");
                 return Err(TunnelError::StartupFailed(if tail.is_empty() {
                     "cloudflared named tunnel exited before connecting".into()
                 } else {
@@ -547,9 +576,10 @@ impl TunnelCoordinator {
                 err.trim()
             )));
         }
-        let parsed: serde_json::Value = serde_json::from_slice(&status_out.stdout).map_err(|e| {
-            TunnelError::StartupFailed(format!("invalid tailscale status JSON: {e}"))
-        })?;
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&status_out.stdout).map_err(|e| {
+                TunnelError::StartupFailed(format!("invalid tailscale status JSON: {e}"))
+            })?;
         let dns_name = parsed["Self"]["DNSName"]
             .as_str()
             .map(|s| s.trim().trim_end_matches('.'))
@@ -608,7 +638,10 @@ impl TunnelCoordinator {
         })
     }
 
-    async fn start_custom_https(&self, public_url: Option<&str>) -> Result<ActiveTunnel, TunnelError> {
+    async fn start_custom_https(
+        &self,
+        public_url: Option<&str>,
+    ) -> Result<ActiveTunnel, TunnelError> {
         let raw = public_url
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -729,9 +762,7 @@ pub fn extract_https_origin(raw: &str) -> Result<(String, String), TunnelError> 
         normalized_host.as_str()
     };
 
-    if host_only.is_empty()
-        || matches!(host_only, "localhost" | "127.0.0.1" | "0.0.0.0" | "::1")
-    {
+    if host_only.is_empty() || matches!(host_only, "localhost" | "127.0.0.1" | "0.0.0.0" | "::1") {
         return Err(TunnelError::InvalidInput(
             "tunnel URL must point to a non-loopback HTTPS host".into(),
         ));
@@ -834,10 +865,18 @@ fn find_cloudflared() -> Option<PathBuf> {
     }
     #[cfg(windows)]
     {
-        extra.push(PathBuf::from(r"C:\Program Files\cloudflared\cloudflared.exe"));
-        extra.push(PathBuf::from(r"C:\Program Files (x86)\cloudflared\cloudflared.exe"));
+        extra.push(PathBuf::from(
+            r"C:\Program Files\cloudflared\cloudflared.exe",
+        ));
+        extra.push(PathBuf::from(
+            r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
+        ));
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            extra.push(PathBuf::from(local).join("cloudflared").join("cloudflared.exe"));
+            extra.push(
+                PathBuf::from(local)
+                    .join("cloudflared")
+                    .join("cloudflared.exe"),
+            );
         }
     }
     find_binary(binary_name, "HOLLOW_CLOUDFLARED_BIN", &extra)
@@ -866,7 +905,9 @@ fn find_tailscale() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         extra.push(PathBuf::from(r"C:\Program Files\Tailscale\tailscale.exe"));
-        extra.push(PathBuf::from(r"C:\Program Files (x86)\Tailscale\tailscale.exe"));
+        extra.push(PathBuf::from(
+            r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+        ));
     }
     find_binary(binary_name, "HOLLOW_TAILSCALE_BIN", &extra)
 }
@@ -906,7 +947,8 @@ mod tests {
 
     #[test]
     fn extracts_valid_trycloudflare_url_from_banner_lines() {
-        let line = "2026-12-02T00:01:02Z INF |  https://amber-falcon-hollow-92.trycloudflare.com  |";
+        let line =
+            "2026-12-02T00:01:02Z INF |  https://amber-falcon-hollow-92.trycloudflare.com  |";
         assert_eq!(
             extract_trycloudflare_url(line).as_deref(),
             Some("https://amber-falcon-hollow-92.trycloudflare.com")
@@ -955,9 +997,14 @@ mod tests {
             .await
             .unwrap();
         assert!(started.active);
-        assert_eq!(started.public_url.as_deref(), Some("https://bridge.hollow.test"));
+        assert_eq!(
+            started.public_url.as_deref(),
+            Some("https://bridge.hollow.test")
+        );
         assert_eq!(started.host.as_deref(), Some("bridge.hollow.test"));
-        assert!(auth.authorize_scoped_host(Some("bridge.hollow.test")).is_ok());
+        assert!(auth
+            .authorize_scoped_host(Some("bridge.hollow.test"))
+            .is_ok());
         assert!(auth
             .authorize_scoped_host(Some("bridge.hollow.test:443"))
             .is_ok());
@@ -966,6 +1013,8 @@ mod tests {
         let stopped = coord.stop().await;
         assert!(!stopped.active);
         assert!(stopped.public_url.is_none());
-        assert!(auth.authorize_scoped_host(Some("bridge.hollow.test")).is_err());
+        assert!(auth
+            .authorize_scoped_host(Some("bridge.hollow.test"))
+            .is_err());
     }
 }

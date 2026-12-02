@@ -196,11 +196,7 @@ pub fn target_inner_point(cx: f64, cy: f64, w: f64, h: f64, seed: u64) -> (f64, 
 
 /// Generates a non-collinear cubic-Bezier pointer trajectory from `from` to `to`
 /// paced with a minimum-jerk velocity profile and Fitts's-Law step count.
-pub fn cubic_bezier_trajectory(
-    from: (f64, f64),
-    to: (f64, f64),
-    seed: u64,
-) -> Vec<KinematicPoint> {
+pub fn cubic_bezier_trajectory(from: (f64, f64), to: (f64, f64), seed: u64) -> Vec<KinematicPoint> {
     let mut rng = seed ^ 0xd1b5_4a32_d192_ed03;
     let dx = to.0 - from.0;
     let dy = to.1 - from.1;
@@ -216,8 +212,12 @@ pub fn cubic_bezier_trajectory(
     } else {
         -1.0
     };
-    let bow1 = arc_sign * (dist * 0.14).clamp(6.0, 42.0) * (0.7 + (next_signed_unit(&mut rng) + 0.5) * 0.6);
-    let bow2 = arc_sign * (dist * 0.09).clamp(4.0, 28.0) * (0.5 + (next_signed_unit(&mut rng) + 0.5) * 0.8);
+    let bow1 = arc_sign
+        * (dist * 0.14).clamp(6.0, 42.0)
+        * (0.7 + (next_signed_unit(&mut rng) + 0.5) * 0.6);
+    let bow2 = arc_sign
+        * (dist * 0.09).clamp(4.0, 28.0)
+        * (0.5 + (next_signed_unit(&mut rng) + 0.5) * 0.8);
 
     let p1 = (
         from.0 + dx * 0.28 + nx * bow1,
@@ -309,12 +309,7 @@ impl CdpClient {
 
     /// Presses and releases a key with a realistic hold duration (`dwell_ms`)
     /// between `keyDown` and `keyUp`.
-    pub async fn press_with_dwell(
-        &self,
-        key: &Key,
-        mods: Modifiers,
-        dwell_ms: u64,
-    ) -> Result<()> {
+    pub async fn press_with_dwell(&self, key: &Key, mods: Modifiers, dwell_ms: u64) -> Result<()> {
         let base = json!({
             "key": key.dom_key(),
             "code": key.physical_code(),
@@ -608,8 +603,14 @@ mod tests {
         let s1 = minimum_jerk(0.1) - minimum_jerk(0.0);
         let smid = minimum_jerk(0.55) - minimum_jerk(0.45);
         let send = minimum_jerk(1.0) - minimum_jerk(0.9);
-        assert!(smid > s1 * 5.0, "mid-flight must be faster than launch: {smid} vs {s1}");
-        assert!(smid > send * 5.0, "mid-flight must be faster than landing: {smid} vs {send}");
+        assert!(
+            smid > s1 * 5.0,
+            "mid-flight must be faster than launch: {smid} vs {s1}"
+        );
+        assert!(
+            smid > send * 5.0,
+            "mid-flight must be faster than landing: {smid} vs {send}"
+        );
     }
 
     #[test]
@@ -643,11 +644,17 @@ mod tests {
         assert!((y - 300.0).abs() <= 12.0);
         for seed in [0_u64, 1, 42, 0xDEAD_BEEF, u64::MAX] {
             let dwell = click_dwell_ms(seed);
-            assert!((38..=92).contains(&dwell), "click dwell {dwell} out of range");
+            assert!(
+                (38..=92).contains(&dwell),
+                "click dwell {dwell} out of range"
+            );
             let hold = key_hold_ms(seed);
             assert!((22..=64).contains(&hold), "key hold {hold} out of range");
             let cadence = keystroke_cadence_ms(seed, 'a', Some('b'));
-            assert!((18..=72).contains(&cadence), "cadence {cadence} out of range");
+            assert!(
+                (18..=72).contains(&cadence),
+                "cadence {cadence} out of range"
+            );
         }
     }
 }

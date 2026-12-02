@@ -2169,11 +2169,10 @@ async fn drive_to_completion_with_usage<D: Decider>(
         // Hard Post-Card Non-Submit Click Freeze: once a Saved Card has been filled on
         // this origin, structurally block clicks/Enter so the agent can NEVER submit an order.
         if matches!(decision, Decision::Click { .. } | Decision::Press { .. }) {
-            if let Some(freeze_reason) = shared
-                .autofill
-                .as_ref()
-                .and_then(|af| af.shield().post_card_freeze_reason(&shared.profile_id, &page.url))
-            {
+            if let Some(freeze_reason) = shared.autofill.as_ref().and_then(|af| {
+                af.shield()
+                    .post_card_freeze_reason(&shared.profile_id, &page.url)
+            }) {
                 let gate_url = page.url.clone();
                 shared
                     .record(StepRecord {

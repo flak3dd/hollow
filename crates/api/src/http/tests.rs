@@ -724,11 +724,10 @@ async fn the_panel_reflects_the_saved_skin() {
 
     let panel = get(addr, &[], "/").await;
     assert!(panel.1.contains("--accent:#5b8c4a"), "{}", put.1);
-    assert!(
-        panel
-            .1
-            .contains(&format!("--bg:{}", hollow_core::design_tokens::BG_BASE.dark))
-    );
+    assert!(panel.1.contains(&format!(
+        "--bg:{}",
+        hollow_core::design_tokens::BG_BASE.dark
+    )));
     handle.shutdown().await;
 }
 

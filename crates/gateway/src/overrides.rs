@@ -1228,7 +1228,14 @@ async fn apply_to_attached(
         if mode == OverrideMode::Injected {
             let _ = tokio::time::timeout(
                 std::time::Duration::from_millis(800),
-                apply_via(client, Some(session), overrides, true, TargetRole::Worker, mode),
+                apply_via(
+                    client,
+                    Some(session),
+                    overrides,
+                    true,
+                    TargetRole::Worker,
+                    mode,
+                ),
             )
             .await;
             if let Some(source) = build_worker_footprint_script(overrides) {
@@ -4429,7 +4436,12 @@ const vm = require('node:vm');
             None,
         )
         .await;
-        let page_methods: Vec<String> = calls.lock().unwrap().iter().map(|(m, _)| m.clone()).collect();
+        let page_methods: Vec<String> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(m, _)| m.clone())
+            .collect();
         assert!(page_methods.contains(&"Emulation.setDeviceMetricsOverride".to_string()));
         assert!(page_methods.contains(&"Emulation.setTouchEmulationEnabled".to_string()));
         assert!(!page_methods.contains(&"Runtime.enable".to_string()));
@@ -4457,8 +4469,12 @@ const vm = require('node:vm');
                 None,
             )
             .await;
-            let worker_methods: Vec<String> =
-                calls.lock().unwrap().iter().map(|(m, _)| m.clone()).collect();
+            let worker_methods: Vec<String> = calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(m, _)| m.clone())
+                .collect();
             assert_eq!(
                 worker_methods.first().map(String::as_str),
                 Some("Runtime.runIfWaitingForDebugger"),

@@ -146,8 +146,7 @@ fn test_proxy_inner(
     let egress = match resolve_result {
         Ok(egress) => egress,
         Err(err) => {
-            let (stage, tunnel_ok, message) =
-                classify_probe_error(upstream, &err, tcp_ms, timeout);
+            let (stage, tunnel_ok, message) = classify_probe_error(upstream, &err, tcp_ms, timeout);
             let total_ms = started.elapsed().as_millis() as u64;
             return ProxyTestReport {
                 ok: false,
@@ -756,9 +755,7 @@ mod tests {
         assert!(!report.ok);
         assert_eq!(report.stage, "tunnel");
         assert!(
-            report
-                .message
-                .contains("SOCKS5 authentication succeeded")
+            report.message.contains("SOCKS5 authentication succeeded")
                 && report.message.contains("during CONNECT"),
             "{}",
             report.message

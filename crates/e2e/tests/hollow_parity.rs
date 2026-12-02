@@ -284,6 +284,7 @@ async fn native_mode_registers_zero_footprint_scripts_and_passes_ten_gate_cohere
         storage_decoupled: false,
         waf_tokens: vec![],
         is_day_zero_cold: false,
+        lifecycle_stage: hollow_validator::coherence::StorageLifecycleStage::Mature,
     };
     let input = CoherenceInput {
         has_proxy: true,

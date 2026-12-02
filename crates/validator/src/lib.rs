@@ -745,7 +745,8 @@ fn cross_realm_parity(s: &Snapshot, out: &mut Vec<Finding>) {
             );
         }
     }
-    if let (Some(main_c), Some(iframe_c)) = (s.hardware_concurrency, s.iframe_hardware_concurrency) {
+    if let (Some(main_c), Some(iframe_c)) = (s.hardware_concurrency, s.iframe_hardware_concurrency)
+    {
         if main_c != iframe_c {
             out.push(
                 Finding::new(
@@ -766,9 +767,14 @@ fn cross_realm_parity(s: &Snapshot, out: &mut Vec<Finding>) {
                 Severity::Warning,
                 "CSS @media (device-width) disagrees with window.screen.width",
             )
-            .observed(format!("screen.width={:?}, matchMedia=false", s.screen_width))
+            .observed(format!(
+                "screen.width={:?}, matchMedia=false",
+                s.screen_width
+            ))
             .expected("matchMedia('(device-width: ...)') to match screen.width")
-            .remedy("apply Emulation.setDeviceMetricsOverride alongside Screen prototype overrides"),
+            .remedy(
+                "apply Emulation.setDeviceMetricsOverride alongside Screen prototype overrides",
+            ),
         );
     }
 }

@@ -786,9 +786,12 @@ mod tests {
     /// dwell between `mousePressed` and `mouseReleased`.
     #[tokio::test]
     async fn natural_seeded_click_emits_bezier_curve_and_human_press_dwell() {
-        let events = Arc::new(std::sync::Mutex::new(
-            Vec::<(String, f64, f64, std::time::Instant)>::new(),
-        ));
+        let events = Arc::new(std::sync::Mutex::new(Vec::<(
+            String,
+            f64,
+            f64,
+            std::time::Instant,
+        )>::new()));
         let seen = Arc::clone(&events);
         let s = Server::start(move |v| {
             let id = v.get("id").and_then(|i| i.as_i64());
@@ -849,7 +852,10 @@ mod tests {
             moves.len()
         );
         let pressed = log.iter().find(|(k, _, _, _)| k == "mousePressed").unwrap();
-        let released = log.iter().find(|(k, _, _, _)| k == "mouseReleased").unwrap();
+        let released = log
+            .iter()
+            .find(|(k, _, _, _)| k == "mouseReleased")
+            .unwrap();
         let dwell = released.3.saturating_duration_since(pressed.3);
         assert!(
             dwell >= Duration::from_millis(30),

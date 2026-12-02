@@ -1935,7 +1935,10 @@ mod tests {
             is_day_zero_cold: true,
             ..Default::default()
         };
-        assert_eq!(cold.classify_lifecycle(), StorageLifecycleStage::DayZeroCold);
+        assert_eq!(
+            cold.classify_lifecycle(),
+            StorageLifecycleStage::DayZeroCold
+        );
 
         let warming = StorageForensics {
             cookies_db_found: true,

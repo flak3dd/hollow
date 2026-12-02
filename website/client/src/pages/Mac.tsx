@@ -55,13 +55,13 @@ export default function Mac() {
           </span>
           <h1>Anti-detect browser for Mac</h1>
           <p className="legal-lead">
-            Hollow is an anti-detect browser for Mac built as a
-            local-first Apple silicon app: unlimited isolated profiles with
-            fingerprint and proxy controls, an opt-in Hollow Engine fork, a
-            built-in AI agent, and 70 MCP tools, for US$9.99 a month. If you
-            need a free starter tier, cloud-synced team profiles, or a Windows
-            or Linux install today, compare GoLogin, Octo Browser, Dolphin Anty
-            and Donut in the <a href="#comparison">table below</a>.
+            Hollow is an anti-detect browser for Mac built as a local-first
+            Apple silicon app: unlimited isolated profiles with fingerprint and
+            proxy controls, an opt-in Hollow Engine fork, a built-in AI agent,
+            and 70 MCP tools, for US$9.99 a month. If you need a free starter
+            tier, cloud-synced team profiles, or a Windows or Linux install
+            today, compare GoLogin, Octo Browser, Dolphin Anty and Donut in the{" "}
+            <a href="#comparison">table below</a>.
           </p>
           <p className="legal-lead">
             Hollow is the desktop app at <Link href="/">hollowbrowser.com</Link>
@@ -165,9 +165,9 @@ export default function Mac() {
               The public download is an arm64-only Mac app for Apple silicon (M1
               and later) and requires macOS 14.0 or later. Hardware presets
               include macOS M1, M2, M3 and M4 Pro, along with Windows, Linux and
-              Android presets you can apply to a profile. The disk image contains
-              no Intel (x86_64) slice, so it will not run on Intel Macs. A
-              Windows app download is not available yet.
+              Android presets you can apply to a profile. The disk image
+              contains no Intel (x86_64) slice, so it will not run on Intel
+              Macs. A Windows app download is not available yet.
             </p>
             <p>
               The current download is signed with an Apple Developer ID

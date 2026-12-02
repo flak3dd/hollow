@@ -282,8 +282,14 @@ fn router_with_schedules(
         .route("/tasks/{id}/yield", post(yield_task))
         .route("/tasks/{id}/nudge", post(nudge_task))
         .route("/tasks/{id}/resume", post(resume_task))
-        .route("/tasks/{id}/events", get(stream_task_events).post(stream_task_events))
-        .route("/agent/events", get(stream_all_agent_events).post(stream_all_agent_events))
+        .route(
+            "/tasks/{id}/events",
+            get(stream_task_events).post(stream_task_events),
+        )
+        .route(
+            "/agent/events",
+            get(stream_all_agent_events).post(stream_all_agent_events),
+        )
         .route(
             "/agent/memory",
             get(get_agent_memory_bank).post(create_agent_memory_http),
@@ -633,9 +639,7 @@ async fn authorize_scoped_request(
         }
         ["agent", "budget"] => !restricted && is_read && caps.observe,
         ["agent", "events"] => {
-            !restricted
-                && (is_read || *method == Method::POST)
-                && (caps.observe || caps.run_tasks)
+            !restricted && (is_read || *method == Method::POST) && (caps.observe || caps.run_tasks)
         }
         ["agent", "memory", ..] => {
             if *method == Method::GET {
@@ -2377,7 +2381,10 @@ async fn pair_companion_device(
         )
             .into_response();
     }
-    let ttl_seconds = body.ttl_seconds.unwrap_or(86_400 * 30).clamp(300, 86_400 * 90);
+    let ttl_seconds = body
+        .ttl_seconds
+        .unwrap_or(86_400 * 30)
+        .clamp(300, 86_400 * 90);
     let token_label = format!("ios-companion:{device_name}");
     let minted = match s
         .service
@@ -2564,21 +2571,19 @@ async fn profile_viewport_frame(State(s): State<AppState>, Path(id): Path<String
                 .into_response()
         }
     };
-    let client = match hollow_cdp::CdpClient::connect_with_timeout(
-        &target.ws_url,
-        Duration::from_secs(10),
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "error": format!("cdp attach failed: {e}") })),
-            )
-                .into_response()
-        }
-    };
+    let client =
+        match hollow_cdp::CdpClient::connect_with_timeout(&target.ws_url, Duration::from_secs(10))
+            .await
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({ "error": format!("cdp attach failed: {e}") })),
+                )
+                    .into_response()
+            }
+        };
     let shot = match client
         .screenshot(hollow_cdp::ScreenshotFormat::Jpeg, false)
         .await

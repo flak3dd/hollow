@@ -821,240 +821,240 @@ function UnifiedProductTour({
       <div className="section-wrap">
         <span id="profile-settings" className="sr-only" aria-hidden="true" />
         <div className="section-heading compact-heading">
-        <div>
-          <span className="eyebrow">
-            <span className="eyebrow-dot" /> INSIDE HOLLOW
-          </span>
-          <h2>
-            Isolated profiles.
-            <br />
-            <span>Verified before launch.</span>
-          </h2>
+          <div>
+            <span className="eyebrow">
+              <span className="eyebrow-dot" /> INSIDE HOLLOW
+            </span>
+            <h2>
+              Isolated profiles.
+              <br />
+              <span>Verified before launch.</span>
+            </h2>
+          </div>
+          <p>
+            Manage your profile fleet, lock proxies, tune Chrome 146 hardware or
+            the Hollow Engine fork, and run pre-flight coherence audits from one
+            native macOS workspace.
+          </p>
         </div>
-        <p>
-          Manage your profile fleet, lock proxies, tune Chrome 146 hardware or
-          the Hollow Engine fork, and run pre-flight coherence audits from one
-          native macOS workspace.
-        </p>
-      </div>
 
-      <div
-        className="stage-hub"
-        role="region"
-        aria-label="Interactive workspace and profile settings tour"
-      >
-        <div className="stage-topbar">
-          <div className="info-hub-brand">
-            <span className="frame-dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
-            <span className="info-hub-crumb">
-              HOLLOW /{" "}
-              {isWorkspace ? "MACOS WORKSPACE" : "PROFILE SETTINGS DRAWER"}
-            </span>
+        <div
+          className="stage-hub"
+          role="region"
+          aria-label="Interactive workspace and profile settings tour"
+        >
+          <div className="stage-topbar">
+            <div className="info-hub-brand">
+              <span className="frame-dots" aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="info-hub-crumb">
+                HOLLOW /{" "}
+                {isWorkspace ? "MACOS WORKSPACE" : "PROFILE SETTINGS DRAWER"}
+              </span>
+            </div>
+
+            <div
+              className="info-hub-modes"
+              role="tablist"
+              aria-label="Choose workspace or profile settings tour"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isWorkspace}
+                aria-controls="tour-panel-workspace"
+                className={
+                  isWorkspace ? "info-mode-btn active" : "info-mode-btn"
+                }
+                onClick={() => onModeChange("workspace")}
+              >
+                <span>Workspace</span>
+                <span className="info-mode-count">04</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isWorkspace}
+                aria-controls="tour-panel-settings"
+                className={
+                  !isWorkspace ? "info-mode-btn active" : "info-mode-btn"
+                }
+                onClick={() => onModeChange("settings")}
+              >
+                <span>Profile Settings</span>
+                <span className="info-mode-count">04</span>
+              </button>
+            </div>
+
+            <div className="info-hub-stepper">
+              <button
+                type="button"
+                className="info-step-btn"
+                onClick={stepPrev}
+                aria-label="Previous screenshot"
+              >
+                <ChevronLeft size={15} />
+              </button>
+              <span className="info-step-counter" aria-live="polite">
+                {counterLabel}
+              </span>
+              <button
+                type="button"
+                className="info-step-btn"
+                onClick={stepNext}
+                aria-label="Next screenshot"
+              >
+                <ChevronRight size={15} />
+              </button>
+            </div>
           </div>
 
           <div
-            className="info-hub-modes"
-            role="tablist"
-            aria-label="Choose workspace or profile settings tour"
+            id="tour-panel-workspace"
+            role="tabpanel"
+            hidden={!isWorkspace}
+            className="stage-body"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isWorkspace}
-              aria-controls="tour-panel-workspace"
-              className={
-                isWorkspace ? "info-mode-btn active" : "info-mode-btn"
-              }
-              onClick={() => onModeChange("workspace")}
-            >
-              <span>Workspace</span>
-              <span className="info-mode-count">04</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!isWorkspace}
-              aria-controls="tour-panel-settings"
-              className={
-                !isWorkspace ? "info-mode-btn active" : "info-mode-btn"
-              }
-              onClick={() => onModeChange("settings")}
-            >
-              <span>Profile Settings</span>
-              <span className="info-mode-count">04</span>
-            </button>
-          </div>
-
-          <div className="info-hub-stepper">
-            <button
-              type="button"
-              className="info-step-btn"
-              onClick={stepPrev}
-              aria-label="Previous screenshot"
-            >
-              <ChevronLeft size={15} />
-            </button>
-            <span className="info-step-counter" aria-live="polite">
-              {counterLabel}
-            </span>
-            <button
-              type="button"
-              className="info-step-btn"
-              onClick={stepNext}
-              aria-label="Next screenshot"
-            >
-              <ChevronRight size={15} />
-            </button>
-          </div>
-        </div>
-
-        <div
-          id="tour-panel-workspace"
-          role="tabpanel"
-          hidden={!isWorkspace}
-          className="stage-body"
-        >
-          <div className="stage-rail">
-            <div
-              className="stage-tab-list"
-              role="group"
-              aria-label="Choose a workspace view"
-            >
-              {gallery.map((g, i) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  className={
-                    i === workspaceIdx ? "stage-tab active" : "stage-tab"
-                  }
-                  onClick={() => setWorkspaceIdx(i)}
-                  aria-pressed={i === workspaceIdx}
-                >
-                  <span className="tab-number">{g.number}</span>
-                  <span>{g.name}</span>
-                  <ChevronRight size={14} aria-hidden="true" />
-                </button>
-              ))}
-            </div>
-            <div className="stage-caption">
-              <span className="tiny-label">
-                WORKSPACE / {activeWorkspace.number}
-              </span>
-              <h3>{activeWorkspace.title}</h3>
-              <p>{activeWorkspace.description}</p>
-              <span className="gallery-disclaimer">
-                {activeWorkspace.disclaimer}
-              </span>
-            </div>
-          </div>
-
-          <div className="stage-media">
-            <div
-              className={
-                activeWorkspace.isLight
-                  ? "stage-image-wrap light-surface"
-                  : "stage-image-wrap"
-              }
-            >
-              <img
-                src={activeWorkspace.image}
-                alt={activeWorkspace.alt}
-                width={2160}
-                height={1350}
-                loading="lazy"
-                decoding="async"
-              />
-            </div>
-            <div className="stage-media-foot">
-              <span>{activeWorkspace.label}</span>
-              <button
-                type="button"
-                className="info-switch-link"
-                onClick={() => onModeChange("settings")}
+            <div className="stage-rail">
+              <div
+                className="stage-tab-list"
+                role="group"
+                aria-label="Choose a workspace view"
               >
-                Inspect Profile Settings (04)
-                <ChevronRight size={13} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div
-          id="tour-panel-settings"
-          role="tabpanel"
-          hidden={isWorkspace}
-          className="stage-body"
-        >
-          <div className="stage-rail">
-            <div
-              className="stage-tab-list"
-              role="group"
-              aria-label="Choose a profile settings tab"
-            >
-              {profileSettingScreens.map((screen, i) => (
-                <button
-                  key={screen.id}
-                  type="button"
-                  className={
-                    i === settingsIdx ? "stage-tab active" : "stage-tab"
-                  }
-                  onClick={() => setSettingsIdx(i)}
-                  aria-pressed={i === settingsIdx}
-                >
-                  <span className="tab-number">{screen.number}</span>
-                  <span>{screen.name}</span>
-                  <ChevronRight size={14} aria-hidden="true" />
-                </button>
-              ))}
-            </div>
-            <div className="stage-caption">
-              <span className="tiny-label">
-                PROFILE SETTINGS / {activeSetting.number}
-              </span>
-              <h3>{activeSetting.title}</h3>
-              <p>{activeSetting.description}</p>
-              <div className="chip-row compact-chips">
-                {activeSetting.chips.map(chip => (
-                  <span className="spec-chip" key={chip}>
-                    {chip}
-                  </span>
+                {gallery.map((g, i) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className={
+                      i === workspaceIdx ? "stage-tab active" : "stage-tab"
+                    }
+                    onClick={() => setWorkspaceIdx(i)}
+                    aria-pressed={i === workspaceIdx}
+                  >
+                    <span className="tab-number">{g.number}</span>
+                    <span>{g.name}</span>
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </button>
                 ))}
               </div>
-              <span className="gallery-disclaimer">
-                macOS HollowApp · real UI rendered with offline preview data
-              </span>
+              <div className="stage-caption">
+                <span className="tiny-label">
+                  WORKSPACE / {activeWorkspace.number}
+                </span>
+                <h3>{activeWorkspace.title}</h3>
+                <p>{activeWorkspace.description}</p>
+                <span className="gallery-disclaimer">
+                  {activeWorkspace.disclaimer}
+                </span>
+              </div>
+            </div>
+
+            <div className="stage-media">
+              <div
+                className={
+                  activeWorkspace.isLight
+                    ? "stage-image-wrap light-surface"
+                    : "stage-image-wrap"
+                }
+              >
+                <img
+                  src={activeWorkspace.image}
+                  alt={activeWorkspace.alt}
+                  width={2160}
+                  height={1350}
+                  loading="lazy"
+                  decoding="async"
+                />
+              </div>
+              <div className="stage-media-foot">
+                <span>{activeWorkspace.label}</span>
+                <button
+                  type="button"
+                  className="info-switch-link"
+                  onClick={() => onModeChange("settings")}
+                >
+                  Inspect Profile Settings (04)
+                  <ChevronRight size={13} aria-hidden="true" />
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="stage-media">
-            <div className="stage-image-wrap">
-              <img
-                src={activeSetting.image}
-                alt={activeSetting.alt}
-                width={2160}
-                height={1350}
-                loading="lazy"
-                decoding="async"
-              />
-            </div>
-            <div className="stage-media-foot">
-              <span>{activeSetting.label}</span>
-              <button
-                type="button"
-                className="info-switch-link"
-                onClick={() => onModeChange("workspace")}
+          <div
+            id="tour-panel-settings"
+            role="tabpanel"
+            hidden={isWorkspace}
+            className="stage-body"
+          >
+            <div className="stage-rail">
+              <div
+                className="stage-tab-list"
+                role="group"
+                aria-label="Choose a profile settings tab"
               >
-                Back to Workspace (04)
-                <ChevronRight size={13} aria-hidden="true" />
-              </button>
+                {profileSettingScreens.map((screen, i) => (
+                  <button
+                    key={screen.id}
+                    type="button"
+                    className={
+                      i === settingsIdx ? "stage-tab active" : "stage-tab"
+                    }
+                    onClick={() => setSettingsIdx(i)}
+                    aria-pressed={i === settingsIdx}
+                  >
+                    <span className="tab-number">{screen.number}</span>
+                    <span>{screen.name}</span>
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+              <div className="stage-caption">
+                <span className="tiny-label">
+                  PROFILE SETTINGS / {activeSetting.number}
+                </span>
+                <h3>{activeSetting.title}</h3>
+                <p>{activeSetting.description}</p>
+                <div className="chip-row compact-chips">
+                  {activeSetting.chips.map(chip => (
+                    <span className="spec-chip" key={chip}>
+                      {chip}
+                    </span>
+                  ))}
+                </div>
+                <span className="gallery-disclaimer">
+                  macOS HollowApp · real UI rendered with offline preview data
+                </span>
+              </div>
+            </div>
+
+            <div className="stage-media">
+              <div className="stage-image-wrap">
+                <img
+                  src={activeSetting.image}
+                  alt={activeSetting.alt}
+                  width={2160}
+                  height={1350}
+                  loading="lazy"
+                  decoding="async"
+                />
+              </div>
+              <div className="stage-media-foot">
+                <span>{activeSetting.label}</span>
+                <button
+                  type="button"
+                  className="info-switch-link"
+                  onClick={() => onModeChange("workspace")}
+                >
+                  Back to Workspace (04)
+                  <ChevronRight size={13} aria-hidden="true" />
+                </button>
+              </div>
             </div>
           </div>
         </div>
-      </div>
       </div>
     </section>
   );
@@ -1266,75 +1266,75 @@ function ProfileInfoContainer() {
             >
               {isControls
                 ? capabilityGroups.map(({ n, icon: GroupIcon, title }, idx) => {
-                  const active = idx === controlIdx;
-                  return (
-                    <button
-                      key={n}
-                      type="button"
-                      role="tab"
-                      id={`info-tab-control-${n}`}
-                      aria-selected={active}
-                      aria-controls={`info-item-control-${n}`}
-                      className={
-                        active ? "info-rail-item active" : "info-rail-item"
-                      }
-                      onClick={() => setControlIdx(idx)}
-                      onKeyDown={e =>
-                        handleRailKeyDown(
-                          e,
-                          idx,
-                          capabilityGroups.length,
-                          setControlIdx
-                        )
-                      }
-                    >
-                      <span className="info-rail-num">{n}</span>
-                      <GroupIcon
-                        size={15}
-                        strokeWidth={1.6}
-                        className="info-rail-icon"
-                        aria-hidden="true"
-                      />
-                      <span className="info-rail-label">{title}</span>
-                    </button>
-                  );
-                })
-                : profileSettingSpecs.map(
-                  ({ id, number, shortName, icon: SpecIcon }, idx) => {
-                    const active = idx === specIdx;
+                    const active = idx === controlIdx;
                     return (
                       <button
-                        key={id}
+                        key={n}
                         type="button"
                         role="tab"
-                        id={`info-tab-spec-${id}`}
+                        id={`info-tab-control-${n}`}
                         aria-selected={active}
-                        aria-controls={`info-item-spec-${id}`}
+                        aria-controls={`info-item-control-${n}`}
                         className={
                           active ? "info-rail-item active" : "info-rail-item"
                         }
-                        onClick={() => setSpecIdx(idx)}
+                        onClick={() => setControlIdx(idx)}
                         onKeyDown={e =>
                           handleRailKeyDown(
                             e,
                             idx,
-                            profileSettingSpecs.length,
-                            setSpecIdx
+                            capabilityGroups.length,
+                            setControlIdx
                           )
                         }
                       >
-                        <span className="info-rail-num">{number}</span>
-                        <SpecIcon
+                        <span className="info-rail-num">{n}</span>
+                        <GroupIcon
                           size={15}
                           strokeWidth={1.6}
                           className="info-rail-icon"
                           aria-hidden="true"
                         />
-                        <span className="info-rail-label">{shortName}</span>
+                        <span className="info-rail-label">{title}</span>
                       </button>
                     );
-                  }
-                )}
+                  })
+                : profileSettingSpecs.map(
+                    ({ id, number, shortName, icon: SpecIcon }, idx) => {
+                      const active = idx === specIdx;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          role="tab"
+                          id={`info-tab-spec-${id}`}
+                          aria-selected={active}
+                          aria-controls={`info-item-spec-${id}`}
+                          className={
+                            active ? "info-rail-item active" : "info-rail-item"
+                          }
+                          onClick={() => setSpecIdx(idx)}
+                          onKeyDown={e =>
+                            handleRailKeyDown(
+                              e,
+                              idx,
+                              profileSettingSpecs.length,
+                              setSpecIdx
+                            )
+                          }
+                        >
+                          <span className="info-rail-num">{number}</span>
+                          <SpecIcon
+                            size={15}
+                            strokeWidth={1.6}
+                            className="info-rail-icon"
+                            aria-hidden="true"
+                          />
+                          <span className="info-rail-label">{shortName}</span>
+                        </button>
+                      );
+                    }
+                  )}
             </div>
 
             <div className="info-hub-stage">
@@ -1957,7 +1957,7 @@ function Availability() {
       if (!response.ok || !payload.url) {
         setCheckoutError(
           payload.error ||
-          "Checkout is temporarily unavailable. Please try again shortly."
+            "Checkout is temporarily unavailable. Please try again shortly."
         );
         return;
       }
@@ -1992,7 +1992,10 @@ function Availability() {
             <a className="text-link bright" href="#questions">
               Read the details <ArrowUpRight size={16} />
             </a>
-            <Link className="text-link bright" href="/antidetect-browser-for-mac">
+            <Link
+              className="text-link bright"
+              href="/antidetect-browser-for-mac"
+            >
               Anti-detect browser for Mac <ArrowUpRight size={16} />
             </Link>
           </div>
@@ -2103,10 +2106,7 @@ function Home() {
       <a className="skip-link" href="#main">
         Skip to content
       </a>
-      <Header
-        onSelectTourMode={setTourMode}
-        onSelectStudioTab={setStudioTab}
-      />
+      <Header onSelectTourMode={setTourMode} onSelectStudioTab={setStudioTab} />
       <main id="main">
         <section
           className="hero"
@@ -2223,18 +2223,20 @@ function Home() {
             </div>
             <div className="faq-grid">
               <div className="faq-col">
-                {faqs.slice(0, Math.ceil(faqs.length / 2)).map(({ q, a }, i) => (
-                  <details key={q}>
-                    <summary>
-                      <span className="faq-number">
-                        {String(i + 1).padStart(2, "0")}
-                      </span>
-                      <span>{q}</span>
-                      <span className="faq-plus" aria-hidden="true" />
-                    </summary>
-                    <p>{a}</p>
-                  </details>
-                ))}
+                {faqs
+                  .slice(0, Math.ceil(faqs.length / 2))
+                  .map(({ q, a }, i) => (
+                    <details key={q}>
+                      <summary>
+                        <span className="faq-number">
+                          {String(i + 1).padStart(2, "0")}
+                        </span>
+                        <span>{q}</span>
+                        <span className="faq-plus" aria-hidden="true" />
+                      </summary>
+                      <p>{a}</p>
+                    </details>
+                  ))}
               </div>
               <div className="faq-col">
                 {faqs.slice(Math.ceil(faqs.length / 2)).map(({ q, a }, i) => (
