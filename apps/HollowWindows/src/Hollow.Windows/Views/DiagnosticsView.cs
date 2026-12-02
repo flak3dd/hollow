@@ -40,6 +40,8 @@ public sealed class DiagnosticsView : UserControl
     private readonly TextBlock _importReport = Text();
     private readonly TextBlock _fingerprintStatus = Text();
     private readonly StackPanel _fingerprintDetails = new();
+    private readonly TextBlock _coherenceStatus = Text();
+    private readonly StackPanel _coherenceDetails = new();
     private readonly TextBox _search = new();
     private readonly ListView _cookieList = new();
     private readonly Button _refresh = Button("Reload cookies");
@@ -48,7 +50,10 @@ public sealed class DiagnosticsView : UserControl
     private readonly Button _exportNetscape = Button("Export Netscape…");
     private readonly Button _delete = Button("Delete selected…");
     private readonly Button _clear = Button("Clear all…");
+    private readonly Button _purgeWaf = Button("Purge WAF cookies");
     private readonly Button _check = Button("Run fingerprint check");
+    private readonly Button _runCoherence = Button("Run 10-gate coherence audit");
+    private readonly Button _autoFixCoherence = Button("1-Click Auto-fix");
 
     public DiagnosticsView(WorkspaceContext context)
     {
@@ -75,7 +80,7 @@ public sealed class DiagnosticsView : UserControl
         var cookies = new StackPanel { Margin = new Thickness(12) };
         cookies.Children.Add(Paragraph("Import, export, inspect, or clear browser cookies. Imports on a stopped profile are encrypted at rest and applied automatically on next launch."));
         var cookieActions = new WrapPanel();
-        foreach (var button in new[] { _refresh, _import, _exportJson, _exportNetscape, _delete, _clear })
+        foreach (var button in new[] { _refresh, _import, _exportJson, _exportNetscape, _purgeWaf, _delete, _clear })
             cookieActions.Children.Add(button);
         cookies.Children.Add(cookieActions);
         cookies.Children.Add(_cookieStatus);
@@ -123,15 +128,29 @@ public sealed class DiagnosticsView : UserControl
         AutomationProperties.SetLiveSetting(_fingerprintStatus, AutomationLiveSetting.Polite);
         fingerprint.Children.Add(_fingerprintDetails);
         content.Children.Add(new GroupBox { Header = "Fingerprint inspector", Content = fingerprint, Margin = new Thickness(0, 16, 0, 0) });
+
+        var coherence = new StackPanel { Margin = new Thickness(12) };
+        coherence.Children.Add(Paragraph("Evaluates all 4 coherence pillars (IP/Network, Transport/Wire, Browser/Hardware, Storage/Maturity) and 10 multiplicative veto gates before launch."));
+        var coherenceButtons = new WrapPanel();
+        coherenceButtons.Children.Add(_runCoherence);
+        coherenceButtons.Children.Add(_autoFixCoherence);
+        coherence.Children.Add(coherenceButtons);
+        coherence.Children.Add(_coherenceStatus);
+        coherence.Children.Add(_coherenceDetails);
+        content.Children.Add(new GroupBox { Header = "4-Pillar · 10-Gate Coherence Matrix", Content = coherence, Margin = new Thickness(0, 16, 0, 0) });
+
         Content = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
         _refresh.Click += async (_, _) => await LoadCookiesAsync();
         _import.Click += async (_, _) => await ImportAsync();
         _exportJson.Click += async (_, _) => await ExportAsync("json");
         _exportNetscape.Click += async (_, _) => await ExportAsync("netscape");
+        _purgeWaf.Click += async (_, _) => await PurgeWafCookiesAsync();
         _delete.Click += async (_, _) => await DeleteAsync();
         _clear.Click += async (_, _) => await ClearAsync();
         _check.Click += async (_, _) => await CheckFingerprintAsync();
+        _runCoherence.Click += async (_, _) => await RunCoherenceAuditAsync();
+        _autoFixCoherence.Click += async (_, _) => await AutoFixCoherenceAsync();
         AutomationProperties.SetHelpText(_delete, "Deletes matching name and domain across all paths, not just the selected row.");
         AutomationProperties.SetHelpText(_import, "Imports a Netscape or JSON cookie file. Maximum file size is 32 MiB.");
         AutomationProperties.SetHelpText(_exportJson, "Exports the complete jar including sensitive cookie values.");
@@ -196,6 +215,8 @@ public sealed class DiagnosticsView : UserControl
         _importReport.Text = "";
         _fingerprintStatus.Text = "Not checked.";
         _fingerprintDetails.Children.Clear();
+        _coherenceStatus.Text = "Not audited yet.";
+        _coherenceDetails.Children.Clear();
         _activity.Text = "";
         UpdateControls();
     }
@@ -296,8 +317,73 @@ public sealed class DiagnosticsView : UserControl
         _clear.IsEnabled = available && live;
         _delete.IsEnabled = available && live && _cookieList.SelectedItem is CookieRow;
         _check.IsEnabled = available && live;
+        _purgeWaf.IsEnabled = available;
+        _runCoherence.IsEnabled = available;
+        _autoFixCoherence.IsEnabled = available;
         _search.IsEnabled = live && _hasCookieList;
         _cookieList.IsEnabled = live && _hasCookieList && !_busy;
+    }
+
+    private async Task PurgeWafCookiesAsync()
+    {
+        var api = _context.Api;
+        var id = _context.SelectedProfileId;
+        if (api is null || string.IsNullOrEmpty(id) || _busy) return;
+        _busy = true; UpdateControls();
+        try
+        {
+            var node = await api.PurgeWafCookiesAsync(id, _scope.Token);
+            var count = (node?["purged"] as JsonArray)?.Count ?? 0;
+            _activity.Text = $"Purged {count} stale WAF clearance cookie(s) while preserving login cookies.";
+            _context.Report(_activity.Text);
+        }
+        catch (Exception ex) { _activity.Text = "WAF purge failed: " + SafeError(ex); }
+        finally { _busy = false; UpdateControls(); }
+    }
+
+    private async Task RunCoherenceAuditAsync()
+    {
+        var api = _context.Api;
+        var id = _context.SelectedProfileId;
+        if (api is null || string.IsNullOrEmpty(id) || _busy) return;
+        _busy = true; _coherenceStatus.Text = "Running 10-gate coherence audit…"; UpdateControls();
+        try
+        {
+            var report = await api.GetCoherenceAsync(id, _scope.Token);
+            RenderCoherence(report);
+        }
+        catch (Exception ex) { _coherenceStatus.Text = "Coherence audit failed: " + SafeError(ex); }
+        finally { _busy = false; UpdateControls(); }
+    }
+
+    private async Task AutoFixCoherenceAsync()
+    {
+        var api = _context.Api;
+        var id = _context.SelectedProfileId;
+        if (api is null || string.IsNullOrEmpty(id) || _busy) return;
+        _busy = true; _coherenceStatus.Text = "Applying 1-click Auto-fix…"; UpdateControls();
+        try
+        {
+            var fix = await api.AutoFixCoherenceAsync(id, _scope.Token);
+            RenderCoherence(fix.Report);
+            _activity.Text = $"Auto-fixed coherence: {fix.BeforeScore:0} → {fix.AfterScore:0}/100 (purged {fix.PurgedWafTokens} WAF cookies).";
+            _context.Report(_activity.Text);
+        }
+        catch (Exception ex) { _coherenceStatus.Text = "Auto-fix failed: " + SafeError(ex); }
+        finally { _busy = false; UpdateControls(); }
+    }
+
+    private void RenderCoherence(CoherenceAuditSummary report)
+    {
+        _coherenceStatus.Text = $"{report.Band.ToUpperInvariant()} · {report.Score:0}/100  |  IP {report.IpNetwork:0} · Wire {report.TransportWire:0} · HW {report.BrowserHardware:0} · Storage {report.StorageMaturity:0}  |  Crowd similarity {report.CrowdSimilarityPct:0.0}%";
+        _coherenceDetails.Children.Clear();
+        if (!string.IsNullOrWhiteSpace(report.ShortReport))
+            _coherenceDetails.Children.Add(Paragraph(report.ShortReport));
+        foreach (var g in report.Gates)
+        {
+            var rem = string.IsNullOrWhiteSpace(g.Remedy) ? "" : $" → {g.Remedy}";
+            _coherenceDetails.Children.Add(Paragraph($"[{g.Status.ToUpperInvariant()}] {g.Name} (×{g.Multiplier:0.00}): {g.Summary}{rem}"));
+        }
     }
 
     private Request? StartRequest(string activity, bool requiresRunning)

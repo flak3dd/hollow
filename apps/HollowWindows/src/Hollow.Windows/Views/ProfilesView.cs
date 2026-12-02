@@ -381,12 +381,17 @@ public sealed class ProfilesView : UserControl
         {
             buttons.Children.Add(ActionButton("Launch", LaunchAsync, _context.Api != null));
             buttons.Children.Add(ActionButton("Stop", StopAsync, _context.Api != null));
+            buttons.Children.Add(ActionButton("Audit coherence", AuditCoherenceAsync, _context.Api != null));
+            buttons.Children.Add(ActionButton("1-Click Auto-fix", AutoFixCoherenceAsync, _context.Api != null));
+            buttons.Children.Add(ActionButton("Purge WAF cookies", PurgeWafAsync, _context.Api != null));
             buttons.Children.Add(ActionButton("Delete", DeleteAsync, _context.Api != null));
         }
         _editor.Children.Add(buttons);
         if (_context.Api == null) _editor.Children.Add(Help("Offline draft: edits are retained in memory, but cannot be saved until connected."));
-        Section("Profile");
+        Section("Profile & Engine");
         AddText(draft, "name", "Profile name", "Required; maximum 128 UTF-8 bytes.");
+        AddEnginePicker(draft);
+        AddWindowsBlueprintPicker(draft);
         AddText(draft, "color", "Profile colour", "CSS hex colour, e.g. #4f8ef7 or #abc. On a new profile, leave blank for the service-selected colour.");
         AddText(draft, "settings.homepage", "Homepage", "Blank uses Chrome's new tab. The default https://amiunique.org/ is an external site contacted on launch.");
         Section("Network & identity");
@@ -578,6 +583,11 @@ public sealed class ProfilesView : UserControl
         }
         foreach (string key in new[] { "proxy_id", "identity_id" })
             if (draft.Changed.Contains(key)) body[key] = OptionalText(draft.Text.GetValueOrDefault(key));
+        if (draft.Changed.Contains("engine"))
+        {
+            var eng = (draft.Text.GetValueOrDefault("engine") ?? "vendored").Trim();
+            if (eng is "vendored" or "hollow") body["engine"] = eng;
+        }
         if (draft.Changed.Contains("proxy_required")) body["proxy_required"] = draft.Flags.GetValueOrDefault("proxy_required");
         if (draft.Changed.Any(x => x.StartsWith("geometry.", StringComparison.Ordinal)))
         {
@@ -729,6 +739,133 @@ public sealed class ProfilesView : UserControl
         Render();
     }
 
+    private void AddEnginePicker(Draft draft)
+    {
+        var combo = new ComboBox { MinWidth = 220, MaxWidth = 700, HorizontalAlignment = HorizontalAlignment.Stretch };
+        AutomationProperties.SetName(combo, "Browser engine");
+        var vendored = new ComboBoxItem { Content = "Standard (Chromium 146)", Tag = "vendored" };
+        var hollow = new ComboBoxItem { Content = "Hollow Engine (Native Anti-Detect Fork)", Tag = "hollow" };
+        combo.Items.Add(vendored);
+        combo.Items.Add(hollow);
+        var current = draft.Text.GetValueOrDefault("engine") ?? "vendored";
+        combo.SelectedItem = current == "hollow" ? hollow : vendored;
+        _editor.Children.Add(new Label { Content = "Browser engine", Target = combo, Padding = new Thickness(0), Margin = new Thickness(0, 7, 0, 3) });
+        _editor.Children.Add(combo);
+        _editor.Children.Add(Help("Use Standard Chromium by default, or opt into Hollow Engine for native C++ fingerprint & TLS JA4 coherence."));
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedItem is ComboBoxItem { Tag: string tag })
+            {
+                draft.Text["engine"] = tag;
+                MarkChanged(draft, "engine");
+            }
+        };
+    }
+
+    private void AddWindowsBlueprintPicker(Draft draft)
+    {
+        var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 6) };
+        var picker = new ComboBox { MinWidth = 340, MaxWidth = 560, Margin = new Thickness(0, 0, 8, 4) };
+        AutomationProperties.SetName(picker, "Windows Chrome 146 hardware blueprint");
+        foreach (var bp in HollowCatalog.WindowsBlueprints) picker.Items.Add(bp);
+        picker.SelectedIndex = 0;
+        var apply = new Button { Content = "Apply Win11 Blueprint", Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 0, 0, 4) };
+        apply.Click += (_, _) =>
+        {
+            if (picker.SelectedItem is not WindowsHardwareBlueprint bp) return;
+            draft.Text["settings.user_agent"] = bp.UserAgent;
+            draft.Text["settings.webgl_vendor"] = bp.WebGlVendor;
+            draft.Text["settings.webgl_renderer"] = bp.WebGlRenderer;
+            draft.Text["settings.hardware_concurrency"] = bp.Cores.ToString(CultureInfo.InvariantCulture);
+            draft.Text["settings.device_memory"] = bp.MemoryGb.ToString(CultureInfo.InvariantCulture);
+            draft.Text["settings.screen_width"] = bp.ScreenWidth.ToString(CultureInfo.InvariantCulture);
+            draft.Text["settings.screen_height"] = bp.ScreenHeight.ToString(CultureInfo.InvariantCulture);
+            draft.Flags["settings.hide_automation"] = true;
+            draft.Flags["settings.canvas_noise"] = true;
+            draft.Flags["settings.audio_noise"] = true;
+            foreach (var k in new[] { "settings.user_agent", "settings.webgl_vendor", "settings.webgl_renderer", "settings.hardware_concurrency", "settings.device_memory", "settings.screen_width", "settings.screen_height", "settings.hide_automation", "settings.canvas_noise", "settings.audio_noise" })
+                draft.Changed.Add(k);
+            _notice = $"Applied blueprint: {bp.Label}. Click Save to persist.";
+            _context.Report(_notice);
+            Render();
+        };
+        row.Children.Add(picker);
+        row.Children.Add(apply);
+        _editor.Children.Add(new Label { Content = "Hardware Blueprint Preset (Chrome 146)", Padding = new Thickness(0), Margin = new Thickness(0, 7, 0, 3) });
+        _editor.Children.Add(row);
+    }
+
+    private async Task AuditCoherenceAsync()
+    {
+        var api = _context.Api;
+        var key = _activeKey;
+        if (api == null || string.IsNullOrEmpty(key) || key == NewKey || _busy) return;
+        SetBusy(true, "Running 4-pillar, 10-gate coherence audit…");
+        try
+        {
+            var report = await api.GetCoherenceAsync(key);
+            if (!ReferenceEquals(api, _context.Api)) return;
+            var fixNote = report.AutoFixableCount > 0 ? $" · {report.AutoFixableCount} auto-fixable" : "";
+            _notice = $"Coherence {report.Band.ToUpperInvariant()} · {report.Score:0}/100 (IP {report.IpNetwork:0} · Wire {report.TransportWire:0} · HW {report.BrowserHardware:0} · Storage {report.StorageMaturity:0}){fixNote}. {report.ShortReport}";
+            _context.Report(_notice, report.Band == "veto");
+            Render();
+        }
+        catch (Exception ex)
+        {
+            _notice = "Coherence audit failed: " + ex.Message;
+            _context.Report(_notice, true);
+            Render();
+        }
+        finally { SetBusy(false); }
+    }
+
+    private async Task AutoFixCoherenceAsync()
+    {
+        var api = _context.Api;
+        var key = _activeKey;
+        if (api == null || string.IsNullOrEmpty(key) || key == NewKey || _busy) return;
+        SetBusy(true, "Applying 1-click coherence auto-fix…");
+        try
+        {
+            var fix = await api.AutoFixCoherenceAsync(key);
+            if (!ReferenceEquals(api, _context.Api)) return;
+            var details = fix.AppliedFixes.Count > 0 ? " (" + string.Join("; ", fix.AppliedFixes) + ")" : "";
+            _notice = $"Auto-fixed coherence: {fix.BeforeScore:0} → {fix.AfterScore:0}/100 ({fix.Report.Band.ToUpperInvariant()}), purged {fix.PurgedWafTokens} WAF cookies{details}.";
+            _context.Report(_notice);
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _notice = "Auto-fix failed: " + ex.Message;
+            _context.Report(_notice, true);
+            Render();
+        }
+        finally { SetBusy(false); }
+    }
+
+    private async Task PurgeWafAsync()
+    {
+        var api = _context.Api;
+        var key = _activeKey;
+        if (api == null || string.IsNullOrEmpty(key) || key == NewKey || _busy) return;
+        SetBusy(true, "Purging stale WAF clearance cookies…");
+        try
+        {
+            var node = await api.PurgeWafCookiesAsync(key);
+            var purgedCount = (node?["purged"] as JsonArray)?.Count ?? 0;
+            _notice = $"Purged {purgedCount} stale WAF clearance cookie(s) while preserving login sessions.";
+            _context.Report(_notice);
+            Render();
+        }
+        catch (Exception ex)
+        {
+            _notice = "WAF purge failed: " + ex.Message;
+            _context.Report(_notice, true);
+            Render();
+        }
+        finally { SetBusy(false); }
+    }
+
     private static string ProfilePath(string id) => "/profiles/" + Uri.EscapeDataString(id);
     private static JsonObject Clone(JsonObject value) => (JsonObject)value.DeepClone();
     private static string? Str(JsonObject obj, string key)
@@ -783,7 +920,8 @@ public sealed class ProfilesView : UserControl
         }
         private void Fill(JsonObject profile)
         {
-            foreach (var key in new[] { "name", "color", "proxy_id", "identity_id" }) Text[key] = Scalar(profile, key);
+            foreach (var key in new[] { "name", "color", "proxy_id", "identity_id", "engine" }) Text[key] = Scalar(profile, key);
+            if (string.IsNullOrWhiteSpace(Text.GetValueOrDefault("engine"))) Text["engine"] = "vendored";
             Flags["proxy_required"] = Bool(profile, "proxy_required");
             foreach (var key in new[] { "user_agent", "accept_languages", "timezone", "homepage", "hardware_concurrency", "device_memory", "webgl_vendor", "webgl_renderer", "noise_seed", "screen_width", "screen_height", "extra_args", "extensions" }) Text["settings." + key] = Scalar(Settings, key);
             foreach (var key in new[] { "headless", "auto_adjust_from_proxy_geo", "hide_automation", "canvas_noise", "audio_noise", "client_rects_noise", "media_devices_spoof" }) Flags["settings." + key] = Bool(Settings, key);

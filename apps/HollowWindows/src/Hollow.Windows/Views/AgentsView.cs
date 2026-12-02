@@ -27,8 +27,9 @@ public sealed class AgentsView : UserControl
     private readonly TextBlock _runAvailability = Text();
     private readonly TextBlock _actionStatus = Text();
     private readonly ComboBox _endpoints = new() { MinWidth = 220, MaxWidth = 520, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly ComboBox _closureTier = new() { MinWidth = 180, MaxWidth = 320, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly Button _selectEndpoint = new() { Content = "Use selected endpoint" };
-    private readonly Button _refresh = new() { Content = "Refresh tasks and provider" };
+    private readonly Button _refresh = new() { Content = "Refresh tasks, batches & provider" };
     private readonly Button _run = new() { Content = "Run on selected profile" };
     private readonly TextBox _prompt = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 90, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly TextBox _url = new();
@@ -37,10 +38,13 @@ public sealed class AgentsView : UserControl
     private readonly TextBox _username = new();
     private readonly PasswordBox _password = new();
     private readonly StackPanel _taskList = new();
+    private readonly StackPanel _batchList = new();
+    private readonly TextBlock _sseStatus = Text();
     private readonly List<TaskView> _tasks = new();
     private readonly HashSet<string> _expanded = new(StringComparer.Ordinal);
     private readonly HashSet<string> _cancelling = new(StringComparer.Ordinal);
     private readonly List<(Button Button, string Id)> _cancelButtons = new();
+    private CancellationTokenSource? _sseCts;
     private bool _attached;
     private bool _refreshing;
     private bool _refreshAgain;
@@ -88,10 +92,30 @@ public sealed class AgentsView : UserControl
 
         var compose = Section("Local profile task");
         compose.Children.Add(_profile);
-        compose.Children.Add(Paragraph("An agent can navigate, click, fill forms, and pause for human review (CAPTCHA / 2FA) using Resume."));
+        compose.Children.Add(Paragraph("An agent can navigate, click, fill forms, receive mid-flight Live Steer notes, and pause at human_gate for payment or 2FA approval."));
+        compose.Children.Add(Paragraph("Quick-fill curated recipes:"));
+        var recipeBar = new WrapPanel { Margin = new Thickness(0, 2, 0, 8) };
+        foreach (var recipe in HollowCatalog.CuratedRecipes)
+        {
+            var btn = new Button { Content = recipe.Title, ToolTip = recipe.Subtitle };
+            btn.Click += (_, _) =>
+            {
+                _prompt.Text = recipe.Prompt;
+                _url.Text = recipe.DefaultUrl ?? "";
+                foreach (ComboBoxItem item in _closureTier.Items)
+                    if ((string?)item.Tag == recipe.ClosureTier) { _closureTier.SelectedItem = item; break; }
+            };
+            recipeBar.Children.Add(btn);
+        }
+        compose.Children.Add(recipeBar);
         compose.Children.Add(Labeled("Task description", _prompt));
         compose.Children.Add(Labeled("Start URL (optional)", _url));
         compose.Children.Add(Paragraph("When the URL is blank the service uses the current page, or extracts the first HTTP(S) URL from the task."));
+        _closureTier.Items.Add(new ComboBoxItem { Content = "Human Gate (pause before payment / 2FA / irreversible submit)", Tag = "human_gate" });
+        _closureTier.Items.Add(new ComboBoxItem { Content = "Autonomous (auto-complete when proof passes)", Tag = "auto" });
+        _closureTier.Items.Add(new ComboBoxItem { Content = "Skim (read-only / non-destructive)", Tag = "skim" });
+        _closureTier.SelectedIndex = 0;
+        compose.Children.Add(Labeled("Closure safety policy", _closureTier));
         compose.Children.Add(Labeled("Maximum steps (optional, 1–64; default 24)", _maxSteps));
 
         var credentials = new Expander { Header = "Optional site login (redacted from model prompts)", Margin = new Thickness(0, 8, 0, 8) };
@@ -111,19 +135,21 @@ public sealed class AgentsView : UserControl
         compose.Children.Add(_actionStatus);
         page.Children.Add(Card(compose));
 
-        var history = Section("Local task activity");
-        history.Children.Add(Paragraph("The local service owns these tasks. Leaving this screen does not stop them. History is in memory and clears when the service restarts. Steps and results may contain sensitive page information."));
+        var history = Section("Live task activity & Live Steer");
+        history.Children.Add(Paragraph("Streams live step_started / human_gate / task_finished SSE events from /agent/events with automatic 5-second fallback polling."));
+        history.Children.Add(_sseStatus);
         _refresh.Margin = new Thickness(0, 4, 0, 8);
-        _refresh.Click += (_, _) => { _ = RefreshTasksAsync(); _ = RefreshProviderAsync(); };
+        _refresh.Click += (_, _) => { _ = RefreshTasksAsync(); _ = RefreshProviderAsync(); _ = RefreshBatchesAsync(); };
         history.Children.Add(_refresh);
         history.Children.Add(_taskStatus);
         history.Children.Add(_taskActionStatus);
         history.Children.Add(_taskList);
         page.Children.Add(Card(history));
 
-        var unavailable = Section("Unavailable on this screen");
-        unavailable.Children.Add(Paragraph("Hosted Browser Use Cloud runs, cloud configuration and monitoring are unavailable. Agent presets, recipes, saved prompt history, credential-file import and MCP setup are also unavailable here."));
-        page.Children.Add(Card(unavailable));
+        var batchesCard = Section("Fleet Batches");
+        batchesCard.Children.Add(Paragraph("Multi-profile concurrent batches running across isolated regional profiles."));
+        batchesCard.Children.Add(_batchList);
+        page.Children.Add(Card(batchesCard));
 
         return new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     }
@@ -173,6 +199,7 @@ public sealed class AgentsView : UserControl
         _attached = false;
         _generation++;
         _timer.Stop();
+        StopSse();
         _context.ConnectionChanged -= OnConnectionChanged;
         _context.SelectionChanged -= OnSelectionChanged;
         // In-flight HTTP requests are not task cancellation requests.
@@ -205,14 +232,19 @@ public sealed class AgentsView : UserControl
         UpdateControls();
         if (_context.Api is null)
         {
+            StopSse();
+            _sseStatus.Text = "SSE stream: offline";
+            _batchList.Children.Clear();
             _taskStatus.Text = "Offline. Connect to a local Hollow service to load tasks.";
             _providerStatus.Text = "Offline. Provider settings are unavailable.";
         }
         else
         {
             _taskStatus.Text = "Loading tasks…";
+            StartSse(_context.Api, _generation);
             _ = RefreshTasksAsync();
             _ = RefreshProviderAsync();
+            _ = RefreshBatchesAsync();
         }
     }
 
@@ -422,6 +454,7 @@ public sealed class AgentsView : UserControl
         var body = new JsonObject { ["task"] = task };
         if (url.Length > 0) body["url"] = url;
         if (maxSteps.HasValue) body["max_steps"] = maxSteps.Value;
+        if (_closureTier.SelectedItem is ComboBoxItem { Tag: string tier }) body["closure_tier"] = tier;
         if (site.Length > 0) body["credentials"] = new JsonArray(new JsonObject { ["site"] = site, ["username"] = username, ["password"] = password });
         var generation = _generation;
         _starting = true;
@@ -542,27 +575,153 @@ public sealed class AgentsView : UserControl
             section.Children.Add(details);
             if (task.IsLive)
             {
-                var actionRow = new WrapPanel { Margin = new Thickness(0, 5, 0, 2) };
                 if (task.State == "awaiting_human")
                 {
-                    var resume = new Button { Content = "Resume task", HorizontalAlignment = HorizontalAlignment.Left };
-                    AutomationProperties.SetName(resume, $"Resume paused task {task.Id}");
-                    resume.Click += async (_, _) => await ResumeTaskAsync(task);
-                    actionRow.Children.Add(resume);
+                    var gateRow = new WrapPanel { Margin = new Thickness(0, 6, 0, 2) };
+                    var noteBox = new TextBox { MinWidth = 260, Margin = new Thickness(0, 0, 8, 4), ToolTip = "Optional 6-digit 2FA code or approval note" };
+                    AutomationProperties.SetName(noteBox, $"Operator approval note for task {task.Id}");
+                    var resume = new Button { Content = "Approve & Resume (human_gate)", HorizontalAlignment = HorizontalAlignment.Left };
+                    resume.Click += async (_, _) => await ResumeTaskAsync(task, noteBox.Text);
+                    gateRow.Children.Add(noteBox);
+                    gateRow.Children.Add(resume);
+                    section.Children.Add(gateRow);
                 }
-                var cancel = new Button { Content = "Request cancellation", HorizontalAlignment = HorizontalAlignment.Left };
+
+                var steerRow = new WrapPanel { Margin = new Thickness(0, 5, 0, 2) };
+                var steerBox = new TextBox { MinWidth = 260, Margin = new Thickness(0, 0, 8, 4), ToolTip = "Inject a mid-flight Live Steer instruction" };
+                AutomationProperties.SetName(steerBox, $"Live Steer message for task {task.Id}");
+                var steerBtn = new Button { Content = "Live Steer", HorizontalAlignment = HorizontalAlignment.Left };
+                steerBtn.Click += async (_, _) =>
+                {
+                    var msg = steerBox.Text.Trim();
+                    if (msg.Length == 0) return;
+                    steerBox.Text = "";
+                    await NudgeTaskAsync(task, msg);
+                };
+                var yieldBtn = new Button { Content = "Pause / Yield", HorizontalAlignment = HorizontalAlignment.Left };
+                yieldBtn.Click += async (_, _) => await YieldTaskAsync(task);
+                var cancel = new Button { Content = "Cancel", HorizontalAlignment = HorizontalAlignment.Left };
                 AutomationProperties.SetName(cancel, $"Request cancellation of task {task.Id} on profile {task.ProfileId}");
                 cancel.Click += async (_, _) => await CancelTaskAsync(task);
                 _cancelButtons.Add((cancel, task.Id));
-                actionRow.Children.Add(cancel);
-                section.Children.Add(actionRow);
+                steerRow.Children.Add(steerBox);
+                steerRow.Children.Add(steerBtn);
+                if (task.State != "awaiting_human") steerRow.Children.Add(yieldBtn);
+                steerRow.Children.Add(cancel);
+                section.Children.Add(steerRow);
             }
             _taskList.Children.Add(section);
         }
         UpdateControls();
     }
 
-    private async Task ResumeTaskAsync(TaskView task)
+    private void StartSse(HollowApiClient api, int generation)
+    {
+        StopSse();
+        var cts = new CancellationTokenSource();
+        _sseCts = cts;
+        _sseStatus.Text = "SSE stream: connecting to /agent/events…";
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                OnUiThread(() => { if (IsCurrent(api, generation)) _sseStatus.Text = "SSE stream: live (/agent/events)"; });
+                await foreach (var evt in api.StreamEventsAsync("/agent/events", cts.Token))
+                {
+                    OnUiThread(() =>
+                    {
+                        if (!IsCurrent(api, generation)) return;
+                        _sseStatus.Text = $"SSE live · {evt.Kind} ({evt.State})" + (string.IsNullOrWhiteSpace(evt.Detail) ? "" : $" — {evt.Detail}");
+                        _ = RefreshTasksAsync();
+                    });
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch
+            {
+                OnUiThread(() => { if (IsCurrent(api, generation)) _sseStatus.Text = "SSE stream: standby (5s polling active)"; });
+            }
+        });
+    }
+
+    private void StopSse()
+    {
+        var old = _sseCts;
+        _sseCts = null;
+        if (old is not null)
+        {
+            try { old.Cancel(); } catch { }
+            old.Dispose();
+        }
+    }
+
+    private async Task RefreshBatchesAsync()
+    {
+        var api = _context.Api;
+        if (!_attached || api is null) return;
+        var generation = _generation;
+        try
+        {
+            var node = await api.ListBatchesAsync();
+            if (!IsCurrent(api, generation)) return;
+            _batchList.Children.Clear();
+            if (node is not JsonArray arr || arr.Count == 0)
+            {
+                _batchList.Children.Add(Paragraph("No Fleet Batches recorded yet."));
+                return;
+            }
+            foreach (var b in arr.OfType<JsonObject>())
+            {
+                var name = OptionalString(b, "name") ?? OptionalString(b, "id") ?? "Fleet Batch";
+                var state = OptionalString(b, "state") ?? "unknown";
+                var total = b["total_partitions"]?.GetValue<int>() ?? 0;
+                var ok = b["succeeded_partitions"]?.GetValue<int>() ?? 0;
+                var fail = b["failed_partitions"]?.GetValue<int>() ?? 0;
+                _batchList.Children.Add(Paragraph($"• {name} — {state.ToUpperInvariant()} ({ok}/{total} succeeded, {fail} failed)"));
+            }
+        }
+        catch { }
+    }
+
+    private async Task NudgeTaskAsync(TaskView task, string message)
+    {
+        var api = _context.Api;
+        if (!_attached || api is null) return;
+        var generation = _generation;
+        _taskActionStatus.Text = "Sending Live Steer note…";
+        try
+        {
+            var response = await api.NudgeTaskAsync(task.Id, message);
+            if (!IsCurrent(api, generation)) return;
+            if (response is JsonObject) Upsert(ParseTask(response));
+            _taskActionStatus.Text = $"Live Steer delivered to task {task.Id}.";
+        }
+        catch (Exception ex)
+        {
+            if (IsCurrent(api, generation)) _taskActionStatus.Text = $"Could not send Live Steer: {ex.Message}";
+        }
+    }
+
+    private async Task YieldTaskAsync(TaskView task)
+    {
+        var api = _context.Api;
+        if (!_attached || api is null) return;
+        var generation = _generation;
+        _taskActionStatus.Text = "Pausing task for operator takeover…";
+        try
+        {
+            var response = await api.YieldTaskAsync(task.Id, "Operator requested takeover from Windows desktop");
+            if (!IsCurrent(api, generation)) return;
+            if (response is JsonObject) Upsert(ParseTask(response));
+            _taskActionStatus.Text = $"Task {task.Id} yielded to human_gate.";
+        }
+        catch (Exception ex)
+        {
+            if (IsCurrent(api, generation)) _taskActionStatus.Text = $"Could not yield task: {ex.Message}";
+        }
+    }
+
+    private async Task ResumeTaskAsync(TaskView task, string? operatorNote = null)
     {
         var api = _context.Api;
         if (!_attached || api is null || task.State != "awaiting_human") return;
@@ -570,7 +729,7 @@ public sealed class AgentsView : UserControl
         _taskActionStatus.Text = "Resuming paused task…";
         try
         {
-            var response = await api.SendAsync("POST", $"/tasks/{Uri.EscapeDataString(task.Id)}/resume", new JsonObject());
+            var response = await api.ResumeTaskAsync(task.Id, operatorNote);
             var updated = ParseTask(response);
             if (!IsCurrent(api, generation)) return;
             Upsert(updated);

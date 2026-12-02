@@ -18,6 +18,12 @@ var tests = new (string Name, Func<Task> Run)[]
     ("validates the exact health contract", TestHealth),
     ("times out stalled response bodies", TestBodyTimeout),
     ("rejects invalid configuration", TestInvalidConfiguration),
+    ("decodes 10-gate coherence audit and 1-click auto-fix", TestCoherenceAndAutoFix),
+    ("sends live steer nudge, yield, and human_gate resume notes", TestLiveSteerAndHumanGate),
+    ("mints iOS companion pairing QR URI", TestCompanionPairing),
+    ("starts, inspects, and stops the HTTPS tunnel", TestHttpsTunnelLifecycle),
+    ("streams multi-event SSE agent payloads cleanly", TestSseStreaming),
+    ("provides curated recipes and Chrome 146 Windows blueprints", TestCatalogIntegrity),
 };
 var failed = 0;
 foreach (var test in tests)
@@ -150,6 +156,175 @@ static Task TestInvalidConfiguration()
 {
     try { using var ignored = new HollowApiClient(0, new string('a', 64)); throw new Exception("invalid port accepted"); } catch (ArgumentOutOfRangeException) { }
     try { using var ignored = new HollowApiClient(8787, "bad-token"); throw new Exception("invalid token accepted"); } catch (ArgumentException) { }
+    return Task.CompletedTask;
+}
+
+static async Task TestCoherenceAndAutoFix()
+{
+    var handler = new StubHandler(req =>
+    {
+        if (req.RequestUri!.AbsolutePath.EndsWith("/coherence/fix", StringComparison.Ordinal))
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                {
+                  "before_score": 14,
+                  "after_score": 89,
+                  "purged_waf_tokens": 2,
+                  "applied_fixes": ["Synced timezone to Europe/Berlin", "Purged 2 stale cf_clearance cookies"],
+                  "report": {
+                    "score": 89,
+                    "band": "ready",
+                    "pillars": { "ip_network": 90, "transport_wire": 88, "browser_hardware": 89, "storage_maturity": 89 },
+                    "crowd_similarity_pct": 91.8,
+                    "auto_fixable_count": 0,
+                    "short_report": "All 10 coherence gates passing.",
+                    "gates": [{ "id": "g_tz", "name": "Timezone Parity", "multiplier": 1.0, "status": "pass", "summary": "Aligned to Europe/Berlin" }]
+                  }
+                }
+                """)
+            };
+        }
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+            {
+              "score": 14,
+              "band": "veto",
+              "pillars": { "ip_network": 78, "transport_wire": 82, "browser_hardware": 64, "storage_maturity": 40 },
+              "crowd_similarity_pct": 38.5,
+              "auto_fixable_count": 2,
+              "short_report": "Vetoed (14/100)",
+              "gates": [{ "id": "g_tz", "name": "Timezone Parity", "multiplier": 0.35, "status": "veto", "summary": "Mismatch", "remedy": "Auto-sync timezone" }]
+            }
+            """)
+        };
+    });
+    using var client = new HollowApiClient(8787, new string('a', 64), handler);
+    var audit = await client.GetCoherenceAsync("prof-1");
+    Check(audit.Band == "veto" && audit.AutoFixableCount == 2 && audit.Gates.Count == 1, "coherence audit decode");
+
+    var fix = await client.AutoFixCoherenceAsync("prof-1");
+    Check(fix.BeforeScore == 14 && fix.AfterScore == 89 && fix.PurgedWafTokens == 2 && fix.AppliedFixes.Count == 2 && fix.Report.Band == "ready", "coherence auto-fix decode");
+}
+
+static async Task TestLiveSteerAndHumanGate()
+{
+    var paths = new List<string>();
+    var bodies = new List<string?>();
+    var handler = new StubHandler(req =>
+    {
+        paths.Add(req.RequestUri!.AbsolutePath);
+        bodies.Add(req.Content?.ReadAsStringAsync().GetAwaiter().GetResult());
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"id\":\"t-1\",\"state\":\"running\"}") };
+    });
+    using var client = new HollowApiClient(8787, new string('b', 64), handler);
+    await client.NudgeTaskAsync("t-1", "Capture tax_id before finishing");
+    await client.YieldTaskAsync("t-1", "Manual 2FA review");
+    await client.ResumeTaskAsync("t-1", "OTP 482910 verified");
+
+    Check(paths.SequenceEqual(["/tasks/t-1/nudge", "/tasks/t-1/yield", "/tasks/t-1/resume"]), "live steer/yield/resume paths");
+    Check(bodies[0]?.Contains("tax_id") == true && bodies[2]?.Contains("482910") == true, "live steer/resume bodies");
+}
+
+static async Task TestCompanionPairing()
+{
+    var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.Created)
+    {
+        Content = new StringContent("""
+        {
+          "v": 1,
+          "token_id": "tok-win-1",
+          "token": "hlw_tok_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "device_name": "Hayden iPhone",
+          "base_url": "https://win-workstation.tailnet.ts.net:8787",
+          "host_name": "Windows Workstation",
+          "pairing_uri": "hollow://pair?v=1&url=https%3A%2F%2Fwin-workstation.tailnet.ts.net%3A8787&token=hlw_tok_123&host=Windows%20Workstation",
+          "expires_at": "2027-01-01T00:00:00Z"
+        }
+        """)
+    });
+    using var client = new HollowApiClient(8787, new string('c', 64), handler);
+    var res = await client.PairCompanionDeviceAsync("Hayden iPhone", "https://win-workstation.tailnet.ts.net:8787", "Windows Workstation");
+    Check(res.TokenId == "tok-win-1" && res.PairingUri.StartsWith("hollow://pair?", StringComparison.Ordinal), "companion pairing decode");
+    Check(HollowApiClient.IsValidToken(res.Token), "paired hlw_tok_ token passes validation");
+}
+
+static async Task TestHttpsTunnelLifecycle()
+{
+    var active = false;
+    var handler = new StubHandler(req =>
+    {
+        var path = req.RequestUri!.AbsolutePath;
+        if (path == "/tunnel/start") active = true;
+        else if (path == "/tunnel/stop") active = false;
+        var json = active
+            ? """
+              {
+                "active": true,
+                "provider": "cloudflared_quick",
+                "public_url": "https://hollow-win-42.trycloudflare.com",
+                "host": "hollow-win-42.trycloudflare.com",
+                "local_port": 8787,
+                "started_at": "2026-12-02T10:00:00Z",
+                "pid": 4242,
+                "available_providers": [
+                  { "id": "cloudflared_quick", "label": "Cloudflare Quick HTTPS Tunnel", "available": true, "requires_url": false, "requires_token": false, "detail": "Zero-account HTTPS" }
+                ]
+              }
+              """
+            : """
+              {
+                "active": false,
+                "local_port": 8787,
+                "available_providers": [
+                  { "id": "cloudflared_quick", "label": "Cloudflare Quick HTTPS Tunnel", "available": true, "requires_url": false, "requires_token": false, "detail": "Zero-account HTTPS" }
+                ]
+              }
+              """;
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) };
+    });
+    using var client = new HollowApiClient(8787, new string('c', 64), handler);
+
+    var initial = await client.GetTunnelStatusAsync();
+    Check(!initial.Active && initial.AvailableProviders.Count == 1, "initial tunnel status");
+
+    var started = await client.StartTunnelAsync("cloudflared_quick");
+    Check(started.Active && started.PublicUrl == "https://hollow-win-42.trycloudflare.com" && started.Host == "hollow-win-42.trycloudflare.com", "started tunnel status");
+
+    var stopped = await client.StopTunnelAsync();
+    Check(!stopped.Active && stopped.PublicUrl is null, "stopped tunnel status");
+}
+
+static async Task TestSseStreaming()
+{
+    const string sseBody =
+        ": keep-alive\n\n" +
+        "event: step_started\n" +
+        "data: {\"seq\":1,\"task_id\":\"t-9\",\"kind\":\"step_started\",\"state\":\"running\",\"step_index\":1,\"detail\":\"Navigate to checkout\",\"timestamp\":\"2026-12-02T09:00:00Z\"}\n\n" +
+        "event: human_gate\n" +
+        "data: {\"seq\":2,\"task_id\":\"t-9\",\"kind\":\"human_gate\",\"state\":\"awaiting_human\",\"step_index\":2,\"detail\":\"Approve payment\",\"timestamp\":\"2026-12-02T09:00:03Z\"}\n\n";
+
+    var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+    {
+        Content = new StringContent(sseBody, Encoding.UTF8, "text/event-stream")
+    });
+    using var client = new HollowApiClient(8787, new string('d', 64), handler);
+    var received = new List<HollowSseEvent>();
+    await foreach (var evt in client.StreamEventsAsync("/agent/events"))
+        received.Add(evt);
+
+    Check(received.Count == 2, $"expected 2 SSE events, got {received.Count}");
+    Check(received[0].Kind == "step_started" && received[0].StepIndex == 1, "first SSE event");
+    Check(received[1].Kind == "human_gate" && received[1].State == "awaiting_human", "second SSE event");
+}
+
+static Task TestCatalogIntegrity()
+{
+    Check(HollowCatalog.CuratedRecipes.Count >= 4, "curated recipes count");
+    Check(HollowCatalog.WindowsBlueprints.Count >= 4, "Windows hardware blueprints count");
+    Check(HollowCatalog.WindowsBlueprints.All(b => b.UserAgent.Contains("Chrome/146")), "Chrome 146 UA parity");
     return Task.CompletedTask;
 }
 

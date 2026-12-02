@@ -39,6 +39,29 @@ public sealed class ManagementView : UserControl
     private readonly Button _applyAppearance = Button("Apply skin", "Apply the appearance draft to the server");
     private readonly Button _revertAppearance = Button("Revert draft…", "Discard the appearance draft");
     private readonly Button _checkServer = Button("Check connection", "Check local service health");
+    private readonly ComboBox _tunnelProvider = new() { MinWidth = 280, Margin = new Thickness(0, 3, 0, 8) };
+    private readonly TextBox _tunnelPublicUrl = new() { MinWidth = 320, Margin = new Thickness(0, 3, 0, 8) };
+    private readonly PasswordBox _tunnelToken = new() { MinWidth = 320, Margin = new Thickness(0, 3, 0, 8) };
+    private readonly Button _tunnelStart = Button("Start HTTPS Tunnel", "Start an HTTPS tunnel so iPhone/iPad Companion can communicate remotely");
+    private readonly Button _tunnelStop = Button("Stop Tunnel", "Stop the active HTTPS tunnel and revoke its host immediately");
+    private readonly Button _tunnelRefresh = Button("Refresh Tunnel Status", "Inspect active HTTPS tunnel status and available providers");
+    private readonly Button _tunnelCopyUrl = Button("Copy HTTPS URL", "Copy the active HTTPS tunnel URL to the clipboard");
+    private readonly TextBlock _tunnelStatus = Status();
+    private string? _activeTunnelUrl;
+
+    private readonly TextBox _pairDeviceName = new() { Text = "My iPhone", MinWidth = 220, Margin = new Thickness(0, 3, 0, 8) };
+    private readonly TextBox _pairBaseUrl = new() { MinWidth = 320, Margin = new Thickness(0, 3, 0, 8) };
+    private readonly TextBox _pairHostName = new() { Text = Environment.MachineName, MinWidth = 220, Margin = new Thickness(0, 3, 0, 8) };
+    private readonly TextBox _pairUriOutput = new() { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MinHeight = 52, Margin = new Thickness(0, 4, 0, 8) };
+    private readonly Button _pairMint = Button("Mint iOS Pairing URI", "Mint a least-privilege hlw_tok_ pairing URI for Hollow iOS");
+    private readonly Button _pairCopy = Button("Copy hollow://pair URI", "Copy the pairing URI to the clipboard");
+    private readonly Button _refreshTokens = Button("Refresh scoped tokens", "Load active hlw_tok_ scoped tokens");
+    private readonly TextBlock _pairStatus = Status();
+    private readonly StackPanel _tokensList = new();
+    private readonly Button _cloudStatusBtn = Button("Refresh Cloud Vault status", "Check E2EE Cloud Vault status");
+    private readonly Button _cloudPushBtn = Button("Push encrypted snapshot", "Encrypt locally with XChaCha20-Poly1305 and push to Cloud Vault");
+    private readonly Button _cloudPullBtn = Button("Pull snapshot", "Pull and decrypt latest Cloud Vault snapshot");
+    private readonly TextBlock _cloudStatus = Status();
 
     private bool _profilesReady;
     private bool _changingProfile;
@@ -78,8 +101,35 @@ public sealed class ManagementView : UserControl
         _applyAppearance.Click += async (_, _) => await ApplySkinAsync();
         _revertAppearance.Click += (_, _) => RevertSkin();
         _checkServer.Click += async (_, _) => await CheckServerAsync();
+        PopulateTunnelProviders();
+        _tunnelStart.Click += async (_, _) => await StartTunnelAsync();
+        _tunnelStop.Click += async (_, _) => await StopTunnelAsync();
+        _tunnelRefresh.Click += async (_, _) => await RefreshTunnelAsync();
+        _tunnelCopyUrl.Click += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_activeTunnelUrl))
+            {
+                Clipboard.SetText(_activeTunnelUrl);
+                _tunnelStatus.Text = $"Copied HTTPS tunnel URL: {_activeTunnelUrl}";
+            }
+        };
+        _pairMint.Click += async (_, _) => await MintCompanionPairAsync();
+        _pairCopy.Click += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_pairUriOutput.Text))
+            {
+                Clipboard.SetText(_pairUriOutput.Text);
+                _pairStatus.Text = "Copied hollow://pair URI to clipboard. Paste or scan in Hollow iOS → Vault → Pair Desktop Host.";
+            }
+        };
+        _refreshTokens.Click += async (_, _) => await LoadScopedTokensAsync();
+        _cloudStatusBtn.Click += async (_, _) => await RefreshCloudSyncAsync();
+        _cloudPushBtn.Click += async (_, _) => await PushCloudSyncAsync();
+        _cloudPullBtn.Click += async (_, _) => await PullCloudSyncAsync();
 
         var tabs = new TabControl();
+        tabs.Items.Add(new TabItem { Header = "iOS Companion & Tokens", Content = Scroll(CompanionContent()) });
+        tabs.Items.Add(new TabItem { Header = "Cloud Vault (E2EE)", Content = Scroll(CloudVaultContent()) });
         tabs.Items.Add(new TabItem { Header = "Archives", Content = Scroll(ArchivesContent()) });
         tabs.Items.Add(new TabItem { Header = "Appearance", Content = Scroll(AppearanceContent()) });
         tabs.Items.Add(new TabItem { Header = "Server & help", Content = Scroll(HelpContent()) });
@@ -463,6 +513,235 @@ public sealed class ManagementView : UserControl
         _applyAppearance.IsEnabled = available && _skinReady && _skinDirty;
         _revertAppearance.IsEnabled = !_busy && _skinReady && _skinDirty && _serverSkin is not null;
         _checkServer.IsEnabled = available;
+        _tunnelProvider.IsEnabled = available;
+        _tunnelPublicUrl.IsEnabled = available;
+        _tunnelToken.IsEnabled = available;
+        _tunnelStart.IsEnabled = available;
+        _tunnelStop.IsEnabled = available && !string.IsNullOrWhiteSpace(_activeTunnelUrl);
+        _tunnelRefresh.IsEnabled = available;
+        _tunnelCopyUrl.IsEnabled = !string.IsNullOrWhiteSpace(_activeTunnelUrl);
+        _pairMint.IsEnabled = available && !string.IsNullOrWhiteSpace(_pairDeviceName.Text);
+        _pairCopy.IsEnabled = !string.IsNullOrWhiteSpace(_pairUriOutput.Text);
+        _refreshTokens.IsEnabled = available;
+        _cloudStatusBtn.IsEnabled = available;
+        _cloudPushBtn.IsEnabled = available;
+        _cloudPullBtn.IsEnabled = available;
+    }
+
+    private UIElement CompanionContent()
+    {
+        var panel = ContentPanel();
+        panel.Children.Add(Paragraph("HTTPS Tunnel & Hollow for iOS / iPadOS", 20, true));
+        panel.Children.Add(Paragraph("Run the local loopback server behind a CA-trusted HTTPS tunnel (Cloudflare Quick Tunnel, Named Tunnel, Tailscale Serve/Funnel, or custom reverse proxy) so Hollow on iPhone / iPad can communicate over Wi-Fi or 5G. /panel and root api.token stay strictly loopback-only; only hlw_tok_ scoped companion tokens are admitted over the tunnel."));
+        panel.Children.Add(Section("1. HTTPS Tunnel (remote iPhone connectivity)", Stack(
+            new Label { Content = "Tunnel provider", Target = _tunnelProvider }, _tunnelProvider,
+            new Label { Content = "Public HTTPS URL (required for Named Tunnel or Custom HTTPS)", Target = _tunnelPublicUrl }, _tunnelPublicUrl,
+            new Label { Content = "Cloudflare Tunnel Token (Named Tunnel only — passed via TUNNEL_TOKEN env)", Target = _tunnelToken }, _tunnelToken,
+            Buttons(_tunnelStart, _tunnelStop, _tunnelRefresh, _tunnelCopyUrl),
+            _tunnelStatus)));
+        panel.Children.Add(Section("2. Generate iPhone / iPad pairing URI", Stack(
+            new Label { Content = "iOS device label", Target = _pairDeviceName }, _pairDeviceName,
+            new Label { Content = "Reachable Companion HTTPS URL (auto-uses active HTTPS tunnel when blank)", Target = _pairBaseUrl }, _pairBaseUrl,
+            new Label { Content = "Windows host display name", Target = _pairHostName }, _pairHostName,
+            Buttons(_pairMint, _pairCopy),
+            _pairUriOutput,
+            _pairStatus)));
+        panel.Children.Add(Section("3. Active scoped tokens (hlw_tok_)", Stack(
+            Paragraph("Inspect and revoke active automation or mobile companion tokens instantly."),
+            _refreshTokens,
+            _tokensList)));
+        return panel;
+    }
+
+    private void PopulateTunnelProviders()
+    {
+        _tunnelProvider.Items.Clear();
+        _tunnelProvider.Items.Add(new ComboBoxItem { Content = "Cloudflare Quick HTTPS Tunnel (zero-account)", Tag = "cloudflared_quick" });
+        _tunnelProvider.Items.Add(new ComboBoxItem { Content = "Cloudflare Named Tunnel (custom domain)", Tag = "cloudflared_token" });
+        _tunnelProvider.Items.Add(new ComboBoxItem { Content = "Tailscale Serve (private Tailnet HTTPS)", Tag = "tailscale_serve" });
+        _tunnelProvider.Items.Add(new ComboBoxItem { Content = "Tailscale Funnel (public HTTPS)", Tag = "tailscale_funnel" });
+        _tunnelProvider.Items.Add(new ComboBoxItem { Content = "Custom HTTPS Reverse Proxy", Tag = "custom_https" });
+        _tunnelProvider.SelectedIndex = 0;
+        _tunnelStatus.Text = "Tunnel offline (loopback only). Click Start HTTPS Tunnel to expose scoped companion endpoints over HTTPS.";
+    }
+
+    private async Task RefreshTunnelAsync()
+    {
+        var api = _context.Api;
+        if (api is null || _busy) return;
+        _busy = true; UpdateEnabled();
+        try
+        {
+            ApplyTunnelStatus(await api.GetTunnelStatusAsync());
+        }
+        catch (Exception ex) { _tunnelStatus.Text = "Could not fetch tunnel status: " + ex.Message; }
+        finally { _busy = false; UpdateEnabled(); }
+    }
+
+    private async Task StartTunnelAsync()
+    {
+        var api = _context.Api;
+        if (api is null || _busy) return;
+        var provider = (_tunnelProvider.SelectedItem as ComboBoxItem)?.Tag as string ?? "cloudflared_quick";
+        _busy = true;
+        _tunnelStatus.Text = $"Starting HTTPS tunnel ({provider})…";
+        UpdateEnabled();
+        try
+        {
+            var status = await api.StartTunnelAsync(provider, _tunnelPublicUrl.Text.Trim(), _tunnelToken.Password.Trim());
+            _tunnelToken.Clear();
+            ApplyTunnelStatus(status);
+            _context.Report(status.PublicUrl is not null ? $"HTTPS tunnel active: {status.PublicUrl}" : "HTTPS tunnel started.");
+        }
+        catch (Exception ex) { _tunnelStatus.Text = "HTTPS tunnel failed to start: " + ex.Message; }
+        finally { _busy = false; UpdateEnabled(); }
+    }
+
+    private async Task StopTunnelAsync()
+    {
+        var api = _context.Api;
+        if (api is null || _busy) return;
+        _busy = true;
+        _tunnelStatus.Text = "Stopping HTTPS tunnel and revoking host…";
+        UpdateEnabled();
+        try
+        {
+            ApplyTunnelStatus(await api.StopTunnelAsync());
+            _context.Report("HTTPS tunnel stopped.");
+        }
+        catch (Exception ex) { _tunnelStatus.Text = "Could not stop tunnel: " + ex.Message; }
+        finally { _busy = false; UpdateEnabled(); }
+    }
+
+    private void ApplyTunnelStatus(TunnelStatusSummary status)
+    {
+        _activeTunnelUrl = status.Active ? status.PublicUrl : null;
+        if (status.Active && !string.IsNullOrWhiteSpace(status.PublicUrl))
+        {
+            _pairBaseUrl.Text = status.PublicUrl;
+            _tunnelStatus.Text = $"LIVE ({status.Provider}): {status.PublicUrl} → 127.0.0.1:{status.LocalPort} (scoped hlw_tok_ only).";
+        }
+        else
+        {
+            var err = string.IsNullOrWhiteSpace(status.LastError) ? "" : $" Last error: {status.LastError}";
+            _tunnelStatus.Text = $"Tunnel offline (loopback 127.0.0.1:{status.LocalPort} only).{err}";
+        }
+    }
+
+    private UIElement CloudVaultContent()
+    {
+        var panel = ContentPanel();
+        panel.Children.Add(Paragraph("Zero-Knowledge Cloud Vault (XChaCha20-Poly1305)", 20, true));
+        panel.Children.Add(Paragraph("Syncs encrypted playbooks, profiles, @vault secrets, and agent memories across macOS, Windows, and iOS via Hollow Cloud, BYO S3/R2, or encrypted local folders — with a 15-minute Active-Profile Lease Guard preventing split-brain launches."));
+        panel.Children.Add(Section("Sync controls", Stack(
+            Buttons(_cloudStatusBtn, _cloudPushBtn, _cloudPullBtn),
+            _cloudStatus)));
+        return panel;
+    }
+
+    private async Task MintCompanionPairAsync()
+    {
+        var api = _context.Api;
+        if (api is null || _busy) return;
+        _busy = true; UpdateEnabled();
+        try
+        {
+            var res = await api.PairCompanionDeviceAsync(_pairDeviceName.Text.Trim(), _pairBaseUrl.Text.Trim(), _pairHostName.Text.Trim());
+            _pairUriOutput.Text = res.PairingUri;
+            _pairStatus.Text = $"Minted scoped token ({res.TokenId}) for {res.DeviceName}. Expires: {res.ExpiresAt ?? "30 days"}.";
+            _context.Report($"Minted iOS companion token for {res.DeviceName}");
+            await LoadScopedTokensInternalAsync(api);
+        }
+        catch (Exception ex) { _pairStatus.Text = "Pairing mint failed: " + ex.Message; }
+        finally { _busy = false; UpdateEnabled(); }
+    }
+
+    private async Task LoadScopedTokensAsync()
+    {
+        var api = _context.Api;
+        if (api is null || _busy) return;
+        _busy = true; UpdateEnabled();
+        try { await LoadScopedTokensInternalAsync(api); }
+        catch (Exception ex) { _pairStatus.Text = "Could not list scoped tokens: " + ex.Message; }
+        finally { _busy = false; UpdateEnabled(); }
+    }
+
+    private async Task LoadScopedTokensInternalAsync(HollowApiClient api)
+    {
+        var node = await api.ListScopedTokensAsync();
+        _tokensList.Children.Clear();
+        if (node is not JsonArray arr || arr.Count == 0)
+        {
+            _tokensList.Children.Add(Paragraph("No active scoped tokens."));
+            return;
+        }
+        foreach (var item in arr.OfType<JsonObject>())
+        {
+            var id = item["id"]?.GetValue<string>() ?? "";
+            var name = item["name"]?.GetValue<string>() ?? id;
+            var exp = item["expires_at"]?.GetValue<string>() ?? "no expiry";
+            var row = new WrapPanel { Margin = new Thickness(0, 3, 0, 3) };
+            row.Children.Add(new TextBlock { Text = $"{name} ({id}) · exp: {exp}", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
+            var revoke = Button("Revoke", $"Revoke token {name}");
+            revoke.Click += async (_, _) =>
+            {
+                try
+                {
+                    await api.RevokeScopedTokenAsync(id);
+                    _pairStatus.Text = $"Revoked token {name}.";
+                    await LoadScopedTokensInternalAsync(api);
+                }
+                catch (Exception ex) { _pairStatus.Text = "Revoke failed: " + ex.Message; }
+            };
+            row.Children.Add(revoke);
+            _tokensList.Children.Add(row);
+        }
+    }
+
+    private async Task RefreshCloudSyncAsync()
+    {
+        var api = _context.Api;
+        if (api is null || _busy) return;
+        _busy = true; UpdateEnabled();
+        try
+        {
+            var node = await api.GetCloudSyncStatusAsync();
+            _cloudStatus.Text = node is JsonObject obj
+                ? $"Configured: {obj["configured"]} · Provider: {obj["provider"] ?? "none"} · Revision: {obj["last_revision"] ?? "0"} · Active leases: {(obj["active_leases"] as JsonArray)?.Count ?? 0}"
+                : "Cloud Vault status loaded.";
+        }
+        catch (Exception ex) { _cloudStatus.Text = "Cloud Vault status failed: " + ex.Message; }
+        finally { _busy = false; UpdateEnabled(); }
+    }
+
+    private async Task PushCloudSyncAsync()
+    {
+        var api = _context.Api;
+        if (api is null || _busy) return;
+        _busy = true; UpdateEnabled();
+        try
+        {
+            var node = await api.PushCloudSyncAsync();
+            _cloudStatus.Text = $"Encrypted snapshot pushed: {node?.ToJsonString() ?? "ok"}";
+            _context.Report("Cloud Vault snapshot pushed.");
+        }
+        catch (Exception ex) { _cloudStatus.Text = "Push failed: " + ex.Message; }
+        finally { _busy = false; UpdateEnabled(); }
+    }
+
+    private async Task PullCloudSyncAsync()
+    {
+        var api = _context.Api;
+        if (api is null || _busy) return;
+        _busy = true; UpdateEnabled();
+        try
+        {
+            var node = await api.PullCloudSyncAsync();
+            _cloudStatus.Text = $"Encrypted snapshot pulled: {node?.ToJsonString() ?? "ok"}";
+            _context.Report("Cloud Vault snapshot pulled.");
+        }
+        catch (Exception ex) { _cloudStatus.Text = "Pull failed: " + ex.Message; }
+        finally { _busy = false; UpdateEnabled(); }
     }
 
     private void PopulateProfiles(string? wantedId)

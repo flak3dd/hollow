@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -53,6 +54,143 @@ public sealed class HollowApiClient : IDisposable
     {
         var reply = await SendRawAsync("GET", "/healthz", cancellationToken: cancellationToken, expectedStatusCode: HttpStatusCode.OK).ConfigureAwait(false);
         if (!reply.AsSpan().SequenceEqual("ok"u8)) throw new HollowApiException(200, "The local service did not return the expected health response.");
+    }
+
+    // ---- Modern Hollow Calm API helpers (10-gate Coherence, Live Steer, Companion Pairing, Cloud Vault, SSE) ----
+
+    public async Task<CoherenceAuditSummary> GetCoherenceAsync(string profileId, CancellationToken ct = default)
+    {
+        var node = await SendAsync("GET", $"/profiles/{Uri.EscapeDataString(profileId)}/coherence", cancellationToken: ct).ConfigureAwait(false);
+        return HollowCatalog.ParseCoherence(node);
+    }
+
+    public async Task<CoherenceFixSummary> AutoFixCoherenceAsync(string profileId, CancellationToken ct = default)
+    {
+        var node = await SendAsync("POST", $"/profiles/{Uri.EscapeDataString(profileId)}/coherence/fix", new JsonObject(), ct).ConfigureAwait(false);
+        return HollowCatalog.ParseCoherenceFix(node);
+    }
+
+    public async Task<JsonNode?> PurgeWafCookiesAsync(string profileId, CancellationToken ct = default) =>
+        await SendAsync("POST", $"/profiles/{Uri.EscapeDataString(profileId)}/cookies/purge-waf", new JsonObject(), ct).ConfigureAwait(false);
+
+    public async Task<JsonNode?> NudgeTaskAsync(string taskId, string message, CancellationToken ct = default) =>
+        await SendAsync("POST", $"/tasks/{Uri.EscapeDataString(taskId)}/nudge", new JsonObject { ["message"] = message }, ct).ConfigureAwait(false);
+
+    public async Task<JsonNode?> YieldTaskAsync(string taskId, string? reason = null, CancellationToken ct = default)
+    {
+        var body = new JsonObject();
+        if (!string.IsNullOrWhiteSpace(reason)) body["reason"] = reason;
+        return await SendAsync("POST", $"/tasks/{Uri.EscapeDataString(taskId)}/yield", body, ct).ConfigureAwait(false);
+    }
+
+    public async Task<JsonNode?> ResumeTaskAsync(string taskId, string? operatorNote = null, CancellationToken ct = default)
+    {
+        var body = new JsonObject();
+        if (!string.IsNullOrWhiteSpace(operatorNote)) body["operator_note"] = operatorNote;
+        return await SendAsync("POST", $"/tasks/{Uri.EscapeDataString(taskId)}/resume", body, ct).ConfigureAwait(false);
+    }
+
+    public async Task<JsonNode?> ListBatchesAsync(CancellationToken ct = default) =>
+        await SendAsync("GET", "/batches", cancellationToken: ct).ConfigureAwait(false);
+
+    public async Task<CompanionPairResult> PairCompanionDeviceAsync(
+        string deviceName,
+        string? baseUrl = null,
+        string? hostName = null,
+        CancellationToken ct = default)
+    {
+        var body = new JsonObject { ["device_name"] = deviceName };
+        if (!string.IsNullOrWhiteSpace(baseUrl)) body["base_url"] = baseUrl.Trim();
+        if (!string.IsNullOrWhiteSpace(hostName)) body["host_name"] = hostName.Trim();
+        var node = await SendAsync("POST", "/companion/pair", body, ct).ConfigureAwait(false);
+        return HollowCatalog.ParseCompanionPair(node);
+    }
+
+    public async Task<TunnelStatusSummary> GetTunnelStatusAsync(CancellationToken ct = default)
+    {
+        var node = await SendAsync("GET", "/tunnel/status", cancellationToken: ct).ConfigureAwait(false);
+        return HollowCatalog.ParseTunnelStatus(node);
+    }
+
+    public async Task<TunnelStatusSummary> StartTunnelAsync(
+        string provider = "cloudflared_quick",
+        string? publicUrl = null,
+        string? tunnelToken = null,
+        CancellationToken ct = default)
+    {
+        var body = new JsonObject { ["provider"] = provider };
+        if (!string.IsNullOrWhiteSpace(publicUrl)) body["public_url"] = publicUrl.Trim();
+        if (!string.IsNullOrWhiteSpace(tunnelToken)) body["tunnel_token"] = tunnelToken.Trim();
+        var node = await SendAsync("POST", "/tunnel/start", body, ct).ConfigureAwait(false);
+        return HollowCatalog.ParseTunnelStatus(node);
+    }
+
+    public async Task<TunnelStatusSummary> StopTunnelAsync(CancellationToken ct = default)
+    {
+        var node = await SendAsync("POST", "/tunnel/stop", new JsonObject(), ct).ConfigureAwait(false);
+        return HollowCatalog.ParseTunnelStatus(node);
+    }
+
+    public async Task<JsonNode?> ListScopedTokensAsync(CancellationToken ct = default) =>
+        await SendAsync("GET", "/auth/tokens", cancellationToken: ct).ConfigureAwait(false);
+
+    public async Task RevokeScopedTokenAsync(string tokenId, CancellationToken ct = default) =>
+        await SendRawAsync("DELETE", $"/auth/tokens/{Uri.EscapeDataString(tokenId)}", cancellationToken: ct).ConfigureAwait(false);
+
+    public async Task<JsonNode?> GetCloudSyncStatusAsync(CancellationToken ct = default) =>
+        await SendAsync("GET", "/cloud-sync/status", cancellationToken: ct).ConfigureAwait(false);
+
+    public async Task<JsonNode?> PushCloudSyncAsync(CancellationToken ct = default) =>
+        await SendAsync("POST", "/cloud-sync/push", new JsonObject(), ct).ConfigureAwait(false);
+
+    public async Task<JsonNode?> PullCloudSyncAsync(CancellationToken ct = default) =>
+        await SendAsync("POST", "/cloud-sync/pull", new JsonObject(), ct).ConfigureAwait(false);
+
+    /// <summary>Streams Server-Sent Events from <c>/agent/events</c> or <c>/tasks/{id}/events</c>.</summary>
+    public async IAsyncEnumerable<HollowSseEvent> StreamEventsAsync(
+        string path = "/agent/events",
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrEmpty(path) || !path.StartsWith('/') || path.StartsWith("//", StringComparison.Ordinal) ||
+            path.Contains('\\') || path.Any(char.IsControl))
+            throw new ArgumentException("Only an absolute local API path is permitted.", nameof(path));
+        var uri = new Uri(_baseUri, path);
+        if (uri.Scheme != Uri.UriSchemeHttp || uri.Host != "127.0.0.1" || uri.Port != _baseUri.Port)
+            throw new ArgumentException("The API destination must be the configured loopback service.", nameof(path));
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new HollowApiException((int)response.StatusCode, $"SSE stream rejected with HTTP {(int)response.StatusCode}.");
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        var dataLines = new List<string>();
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+            if (line is null) break;
+            if (line.StartsWith("data:", StringComparison.Ordinal))
+            {
+                dataLines.Add(line.AsSpan(5).TrimStart().ToString());
+            }
+            else if (line.Length == 0 && dataLines.Count > 0)
+            {
+                var payload = string.Join('\n', dataLines);
+                dataLines.Clear();
+                var parsed = HollowCatalog.TryParseSseEvent(payload);
+                if (parsed is not null) yield return parsed;
+            }
+        }
+        if (dataLines.Count > 0)
+        {
+            var parsed = HollowCatalog.TryParseSseEvent(string.Join('\n', dataLines));
+            if (parsed is not null) yield return parsed;
+        }
     }
 
     public async Task<byte[]> SendRawAsync(string method, string path, byte[]? body = null, string? contentType = null, CancellationToken cancellationToken = default, HttpStatusCode? expectedStatusCode = null)

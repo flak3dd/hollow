@@ -1,42 +1,29 @@
-# Hollow for Windows — development client
+# Hollow Browser for Windows (Native WPF · .NET 10)
 
-This is a new native WPF desktop client in development, modeled on the redesigned macOS app and intended to use Hollow's local HTTP API. It is **not a complete or production-ready Windows product**. The existing Rust service contains Unix/macOS-specific code and has not been ported, built or verified on Windows. No compatible Windows service, browser engine, installer, access-key system or subscription enforcement is bundled. A successful local connection does not prove browser operations are supported or secure.
+Native Windows 10/11 WPF desktop client for Hollow Browser, styled with the **Midnight Atlas** dark theme (with native Windows 11 DWM dark title bar and embedded multi-size `hollow.ico`) and talking exclusively to Hollow's local loopback HTTP/SSE API (`127.0.0.1:8787`).
 
-## What is in this client
+## Capabilities
 
-The source includes a development shell, explicit local-service connection, and preliminary interfaces for:
+- **Connection & Local Daemon Management:** Auto-discovers and manages `hollow-api.exe` alongside `Hollow.Windows.exe` (or `%LOCALAPPDATA%\Hollow\bin`), or attaches to an already-running local service using `api.token` or a scoped `hlw_tok_` bearer token.
+- **Workspace & Profiles:** Create, edit, launch, stop, and delete isolated profiles; choose **Standard (Chromium 146)** or **Hollow Engine (Native Fork)**; apply 1-click **Windows 11 Chrome 146 Hardware Blueprints** (RTX 3060 / RTX 4070 / Iris Xe / RX 7800 XT); run inline **10-Gate Coherence Audits**, **1-Click Auto-fix**, and **WAF Cookie Purge**.
+- **Proxies & Geo Identities:** HTTP CONNECT / SOCKS5 proxy library with credential controls and geo-identity attachment.
+- **Diagnostics & 4-Pillar Coherence Matrix:** Cookie inspection, import/export, WAF cookie purge, live CDP fingerprint probe, and full **4-Pillar, 10-Gate Coherence Matrix** breakdown with 1-click Auto-fix.
+- **Agents & Live Automation:** Real-time **SSE `/agent/events`** stream, curated **Task Recipes** (`Checkout Guard`, `Portal Login & 2FA`, `Monthly Invoice Collection`, `Regional Storefront QA`), closure safety policy (`human_gate` / `auto` / `skim`), mid-flight **Live Steer** (`/nudge`), **Pause / Yield**, **`human_gate` Approval & Resume** with optional 2FA/operator note, and **Fleet Batches**.
+- **HTTPS Tunnel, iOS Companion Pairing, Scoped Tokens & E2EE Cloud Vault:** Launch a 1-click **HTTPS Tunnel** (`POST /tunnel/start` — Cloudflare Quick Tunnel, Cloudflare Named Tunnel, Tailscale Serve/Funnel, or custom reverse proxy) so Hollow iOS / iPadOS communicates over CA-trusted HTTPS while `/panel` and root `api.token` remain strictly loopback-only; mint least-privilege `hlw_tok_` pairing URIs (`POST /companion/pair`), inspect & revoke active scoped tokens, manage Zero-Knowledge `XChaCha20-Poly1305` Cloud Vault snapshots (push/pull), plus Archive transfer and Panel Appearance controls.
 
-- Workspace and profile listing, selection, creation, editing, launch and stop; deletion is disabled.
-- Proxy and geo-identity libraries, including credential-entry controls.
-- Cookie inspection and fingerprint diagnostics; cookie import, export, deletion and clearing are disabled.
-- Agent task status and cancellation requests; task submission and provider changes are disabled.
-- Archive inspection and appearance viewing; archive import/export and appearance writes are disabled.
+## Building & Packaging
 
-The disabled actions are intentional safety gates, not completed features; see [SAFETY_AND_PORTING.md](SAFETY_AND_PORTING.md). Other actions also remain experimental. These interfaces are not proof that the workflows work on Windows. They depend on a separately supplied compatible service. Some macOS functionality is not implemented here, including hosted Browser Use, endpoint creation and editing, agent presets, recipes, saved prompts, MCP setup, credential import, multiple site logins, proxy quick-paste, geo presets and the complete fingerprint-check catalog. Treat this list as known gaps, not an exhaustive parity assessment. Profile drafts are retained only in memory while the app remains open.
-
-## Build and tests
-
-Install the .NET 10 SDK. From this folder on Windows:
-
+### On Windows (full standalone bundle including Rust `hollow-api.exe` + `hollow-mcp.exe` + `hollow.exe`)
 ```powershell
-dotnet build .\src\Hollow.Windows\Hollow.Windows.csproj
-dotnet run --project .\tests\Hollow.Core.Tests\Hollow.Core.Tests.csproj
+.\apps\HollowWindows\scripts\build-windows.ps1 -IncludeRustBinaries
 ```
 
-On a non-Windows development machine, the WPF project can be cross-compiled with the Windows desktop targeting pack, but cannot be run or visually tested there. On 22 November 2026, the development project cross-compiled on macOS with .NET SDK 10.0.401: **0 warnings and 0 errors**. Eleven package-free transport tests passed: they exercise fake HTTP responses, response size and timeout checks, health validation, and an isolated loopback redirect test using a dummy token. They do not test the WPF screens, start the Hollow service, launch a browser or use a real account. Results are not a Windows build or runtime verification.
+### On macOS / Linux (cross-compile self-contained `win-x64` WPF client + tests)
+```bash
+./apps/HollowWindows/scripts/build-windows.sh
+```
 
-The first .NET SDK probe installed an ASP.NET Core development HTTPS certificate on the Mac; no certificate trust command was run. Subsequent build and test commands disabled automatic certificate generation.
+Output bundle: `apps/HollowWindows/build/Hollow-Windows-x64-Portable.zip` (self-contained `win-x64` .NET 10 runtime + `Hollow.Windows.exe` + `start-hollow.bat`).
 
-## Connection and safety
-
-Explicitly choose a trusted Hollow data directory and local API port. The client reads `api.token` from that directory and connects only to `127.0.0.1`; it does not send the token in a URL, follow redirects or use a configured proxy. The user must run a compatible service separately. A loopback connection and bearer token do not protect against a hostile process running as the same user, port impersonation, insecure file permissions or other backend issues. Do not use real accounts, cookies, credentials or sensitive profile data until Windows file protections, the backend security boundary and lifecycle have been reviewed and tested.
-
-## Work needed before release
-
-1. Port the Rust service to Windows, including browser discovery, cross-process locking, process ownership and shutdown, Windows path/archive handling, and protected secret storage. Avoid replacing security checks with no-op stubs.
-2. Implement and compare remaining macOS features and UI workflows, including the known gaps above.
-3. Run the app and service on Windows with isolated fixtures and test every profile, proxy, cookie, fingerprint, agent and archive workflow. Test accessibility, keyboard use, resizing, failure recovery, data protection and real-browser behavior on Windows.
-4. Provide and verify the Windows browser/service bundle, clean-machine installer, signing and update strategy.
-5. Implement and test subscription billing, access-key issuance and delivery, entitlement enforcement, cancellation and key rotation before enabling sales.
-
-The promotional website is separate; its checkout remains disabled. Do not interpret any interface as a guarantee of anonymity, detection evasion or macOS feature parity.
+### Automated Windows CI / Release
+[`.github/workflows/windows-release.yml`](../../.github/workflows/windows-release.yml) runs on `windows-latest` to compile the Rust backend (`hollow-api.exe`, `hollow-mcp.exe`, `hollow.exe`), execute Rust + `Hollow.Core.Tests`, publish `Hollow.Windows.exe`, and upload the complete `Hollow-Windows-x64-Portable.zip` artifact.

@@ -7,6 +7,13 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Hollow.Windows</RootNamespace>
+    <ApplicationIcon>Resources\hollow.ico</ApplicationIcon>
+    <Product>Hollow Browser</Product>
+    <Company>Hollow</Company>
+    <Description>Local-first isolated browser workspace with 10-gate coherence diagnostics and autonomous AI agents.</Description>
+    <Version>1.0.0</Version>
+    <FileVersion>1.0.0.0</FileVersion>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Hollow.Core/Hollow.Core.csproj" />

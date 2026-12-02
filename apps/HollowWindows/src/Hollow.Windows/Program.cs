@@ -451,11 +451,13 @@ public sealed class MainWindow : Window
         _pageFactories["Archives & settings"] = () => new ManagementView(_context);
 
         var root = new DockPanel();
-        var top = new Border { Background = Program.Brush("#121827"), BorderBrush = Program.Brush("#303A51"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(22, 15, 22, 15) };
+        var top = new Border { Background = Program.Brush("#121827"), BorderBrush = Program.Brush("#303A51"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(22, 14, 22, 14) };
         var titleRow = new DockPanel();
-        var title = new TextBlock { Text = "hollow.", FontSize = 22, FontWeight = FontWeights.Bold, Foreground = Program.Brush("#B2B8FF") };
-        var release = new TextBlock { Text = "WINDOWS", Foreground = Program.Brush("#AAB5D1"), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, FontSize = 11, FontWeight = FontWeights.SemiBold };
-        DockPanel.SetDock(release, Dock.Right); titleRow.Children.Add(release); titleRow.Children.Add(title); top.Child = titleRow;
+        var brandStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        brandStack.Children.Add(BuildHexMark(22));
+        brandStack.Children.Add(new TextBlock { Text = "HOLLOW", FontSize = 18, FontWeight = FontWeights.Bold, Foreground = Program.Brush("#F6F8FC"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) });
+        var release = new TextBlock { Text = "WINDOWS · LOCAL-FIRST", Foreground = Program.Brush("#7496FF"), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, FontSize = 11, FontWeight = FontWeights.SemiBold };
+        DockPanel.SetDock(release, Dock.Right); titleRow.Children.Add(release); titleRow.Children.Add(brandStack); top.Child = titleRow;
         DockPanel.SetDock(top, Dock.Top); root.Children.Add(top);
         var bottom = new Border { Background = Program.Brush("#121827"), BorderBrush = Program.Brush("#303A51"), BorderThickness = new Thickness(0, 1, 0, 0), Child = _status };
         DockPanel.SetDock(bottom, Dock.Bottom); root.Children.Add(bottom);
@@ -495,6 +497,40 @@ public sealed class MainWindow : Window
             }
         }
         catch { }
+    }
+
+    private static Canvas BuildHexMark(double size)
+    {
+        var canvas = new Canvas { Width = size, Height = size };
+        var cx = size / 2.0;
+        var cy = size / 2.0;
+        var r = size * 0.175;
+        var spacing = Math.Sqrt(3.0) * r * 1.06;
+        var gradient = new LinearGradientBrush(
+            (Color)ColorConverter.ConvertFromString("#A3B8FF")!,
+            (Color)ColorConverter.ConvertFromString("#5B79F2")!,
+            new Point(0.5, 0),
+            new Point(0.5, 1));
+        gradient.Freeze();
+
+        var centers = new List<(double X, double Y)> { (cx, cy) };
+        for (var deg = 0; deg < 360; deg += 60)
+        {
+            var rad = deg * Math.PI / 180.0;
+            centers.Add((cx + spacing * Math.Cos(rad), cy + spacing * Math.Sin(rad)));
+        }
+
+        foreach (var (hx, hy) in centers)
+        {
+            var poly = new System.Windows.Shapes.Polygon { Fill = gradient };
+            for (var i = 0; i < 6; i++)
+            {
+                var angle = (-90.0 + i * 60.0) * Math.PI / 180.0;
+                poly.Points.Add(new Point(hx + r * Math.Cos(angle), hy + r * Math.Sin(angle)));
+            }
+            canvas.Children.Add(poly);
+        }
+        return canvas;
     }
 }
 
