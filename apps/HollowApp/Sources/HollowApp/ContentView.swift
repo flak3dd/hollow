@@ -35,6 +35,7 @@ struct ContentView: View {
     @State private var showDiscardConfirm = false
     @State private var showBatchDeleteConfirm = false
     @State private var showStopAllConfirm = false
+    @State private var showActivateSheet = false
     @AppStorage(HollowPrefs.hasSeenFirstRunTour) private var hasSeenFirstRunTour = false
     @AppStorage(HollowPrefs.appearanceMode) private var appearanceModeRaw = AppearanceMode.storedDefault
     @Environment(\.colorScheme) private var colorScheme
@@ -43,7 +44,7 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-            if model.isLicensed {
+            if model.canUseApp {
                 workspaceShell
             } else {
                 LicenseLoginView(model: model)
@@ -61,6 +62,25 @@ struct ContentView: View {
     }
 
     private var workspaceShell: some View {
+        workspaceContent
+            // Re-checks the trial every minute; at expiry the browsers and
+            // server stop and the gate replaces the workspace. Data stays.
+            .task {
+                while !Task.isCancelled {
+                    await model.enforceTrial()
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            }
+            .sheet(isPresented: $showActivateSheet) {
+                LicenseLoginView(model: model, presentedAsSheet: true)
+                    .frame(width: 560, height: 700)
+            }
+            .onChange(of: model.isLicensed) { _, licensed in
+                if licensed { showActivateSheet = false }
+            }
+    }
+
+    private var workspaceContent: some View {
         VStack(spacing: 0) {
             StatusBand(
                 model: model,
@@ -79,6 +99,11 @@ struct ContentView: View {
                     requestNav(item)
                 }
             )
+            if !model.isLicensed, case let .active(expiresAt) = model.trialState {
+                TrialStrip(expiresAt: expiresAt, now: model.now) {
+                    showActivateSheet = true
+                }
+            }
             HStack(spacing: 0) {
                 Sidebar(model: model, nav: navBinding, onRequestBatchDelete: {
                     showBatchDeleteConfirm = true

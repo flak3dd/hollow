@@ -140,6 +140,29 @@ final class AppModel {
         licenseSession?.isWithinOfflineGracePeriod == true
     }
 
+    // MARK: - Free Trial
+
+    /// Earliest known trial start (Keychain, data root and server merged).
+    private(set) var trialRecord: TrialRecord?
+    /// Keychain stand-in when `useSystemKeychain` is false (unit tests).
+    private var inMemoryTrialRecord: TrialRecord?
+    private(set) var startingTrial = false
+    /// Injected so tests can move the clock; the app uses the real time.
+    var now: () -> Date = { Date() }
+    /// Hash of this Mac's hardware UUID; tests pass a fixed value.
+    var trialDeviceId: () -> String = { DeviceIdentity.trialDeviceId() }
+
+    var trialState: TrialState {
+        TrialPolicy.state(record: trialRecord, now: now())
+    }
+
+    /// The workspace opens for a verified licence or a running free trial.
+    /// After the trial ends the gate asks for a purchase or an Access Key;
+    /// profiles and data are left exactly as they were.
+    var canUseApp: Bool {
+        isLicensed || trialState.isActive
+    }
+
     /// Injection keeps previews and UI tests away from the user's real data
     /// directory while preserving the normal application default.
     init(server: ServerController = ServerController(), useSystemKeychain: Bool? = nil) {
@@ -161,6 +184,8 @@ final class AppModel {
                 }
             }
         }
+
+        loadTrialRecord()
 
         server.onUnexpectedExit = { [weak self] message in
             guard let self else { return }
@@ -296,6 +321,100 @@ final class AppModel {
                     reason: "Offline grace period expired. Connect to the internet to verify your Access Key."
                 )
             }
+        }
+    }
+
+    private func loadTrialRecord() {
+        let keychainCopy = useSystemKeychain ? TrialKeychain.load() : inMemoryTrialRecord
+        trialRecord = TrialPolicy.merge([TrialPersistence.load(from: server.dataRoot), keychainCopy])
+        if trialRecord != nil { touchTrial() }
+    }
+
+    private func persistTrial(_ record: TrialRecord) {
+        trialRecord = record
+        TrialPersistence.save(record, in: server.dataRoot)
+        if useSystemKeychain {
+            TrialKeychain.save(record)
+        } else {
+            inMemoryTrialRecord = record
+        }
+    }
+
+    /// Moves lastSeenAt forward (never back), so a rolled-back clock can't
+    /// buy extra trial time.
+    func touchTrial() {
+        guard var record = trialRecord else { return }
+        let current = now()
+        guard current > record.lastSeenAt else { return }
+        record.lastSeenAt = current
+        persistTrial(record)
+    }
+
+    /// Starts the 2-day trial (no card). The local start is written first so
+    /// the trial works offline; the server's first-seen time for this Mac then
+    /// wins if it is earlier, which is what stops a reinstall restarting it.
+    @discardableResult
+    func startTrial(
+        endpoint: URL = TrialClient.defaultStartURL,
+        session: URLSession = .shared
+    ) async -> Bool {
+        guard !isLicensed else { return true }
+        startingTrial = true
+        defer { startingTrial = false }
+        if trialRecord == nil {
+            let start = now()
+            persistTrial(TrialRecord(startedAt: start, lastSeenAt: start))
+        }
+        await syncTrialWithServer(endpoint: endpoint, session: session)
+        guard trialState.isActive else {
+            licenseError = "The free trial on this Mac has already ended. Buy Hollow or enter your Access Key to continue."
+            return false
+        }
+        licenseError = nil
+        if case let .active(expiresAt) = trialState {
+            banner = Banner(
+                level: .success,
+                text: "Free trial started: \(TrialPolicy.remainingLabel(until: expiresAt, now: now()))."
+            )
+        }
+        let autoStart = UserDefaults.standard.object(forKey: HollowPrefs.autoStartServer) as? Bool ?? true
+        if autoStart && !serverState.isRunning {
+            await startServer()
+        }
+        return true
+    }
+
+    /// Best effort: offline or a server error keeps the local record.
+    func syncTrialWithServer(
+        endpoint: URL = TrialClient.defaultStartURL,
+        session: URLSession = .shared
+    ) async {
+        guard let local = trialRecord, !isLicensed else { return }
+        guard let reply = try? await TrialClient.start(
+            deviceId: trialDeviceId(),
+            endpoint: endpoint,
+            session: session
+        ), let serverStart = reply.startedDate else { return }
+        let serverSeen = reply.serverDate ?? now()
+        guard let merged = TrialPolicy.merge([
+            local,
+            // The server's clock counts as a sighting, so winding the Mac's
+            // clock back doesn't extend the trial while online.
+            TrialRecord(startedAt: serverStart, lastSeenAt: serverSeen),
+        ]) else { return }
+        if merged != local { persistTrial(merged) }
+    }
+
+    /// Called on a timer while the workspace is open. When the trial runs out
+    /// the browsers and server stop and the gate appears; nothing is deleted.
+    func enforceTrial() async {
+        touchTrial()
+        guard !isLicensed, trialRecord != nil, !trialState.isActive else { return }
+        if licenseError == nil {
+            licenseError = "Your 2-day free trial has ended. Your profiles and data are kept. Buy Hollow or enter your Access Key to continue."
+        }
+        if serverState.isRunning {
+            await shutdown()
         }
     }
 

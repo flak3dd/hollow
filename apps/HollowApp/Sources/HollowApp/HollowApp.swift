@@ -23,8 +23,13 @@ struct HollowApp: App {
             ContentView(model: delegate.model)
                 .frame(minWidth: 980, minHeight: 600)
                 .task {
-                    if delegate.model.isLicensed {
-                        Task { await delegate.model.verifyStoredLicenseInBackground() }
+                    if !delegate.model.isLicensed, delegate.model.trialRecord != nil {
+                        await delegate.model.syncTrialWithServer()
+                    }
+                    if delegate.model.canUseApp {
+                        if delegate.model.isLicensed {
+                            Task { await delegate.model.verifyStoredLicenseInBackground() }
+                        }
                         let autoStart = UserDefaults.standard.object(forKey: HollowPrefs.autoStartServer) as? Bool ?? true
                         if autoStart {
                             await delegate.model.startServer()
@@ -44,14 +49,14 @@ struct HollowApp: App {
                     delegate.model.requestCreateProfile()
                 }
                 .keyboardShortcut("n", modifiers: .command)
-                .disabled(!delegate.model.isLicensed || !delegate.model.serverState.isRunning)
+                .disabled(!delegate.model.canUseApp || !delegate.model.serverState.isRunning)
             }
             CommandGroup(after: .newItem) {
                 Button("Refresh") {
                     Task { await delegate.model.refresh() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(!delegate.model.isLicensed || !delegate.model.serverState.isRunning)
+                .disabled(!delegate.model.canUseApp || !delegate.model.serverState.isRunning)
             }
         }
     }
