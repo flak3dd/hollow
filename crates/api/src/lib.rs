@@ -5,6 +5,7 @@
 
 pub mod agent;
 pub mod agent_memory;
+pub mod api_port;
 pub mod appearance;
 pub mod archives;
 pub mod auth;
@@ -16,10 +17,13 @@ pub mod fingerprint;
 pub mod http;
 pub mod launch;
 pub mod mcp;
+pub mod mcp_clients;
+pub mod mcp_forward;
 pub mod panel;
 pub mod playbooks;
 pub mod practice;
 pub mod proofs;
+pub mod redact;
 pub mod schedule;
 pub mod service;
 pub mod sessions;
@@ -27,6 +31,7 @@ pub mod sidepanel_extension;
 pub mod theme_extension;
 pub mod tunnel;
 pub mod vault;
+pub mod workflow;
 
 pub use agent::{
     AgentConfig, AgentConfigHealth, AgentConfigInput, AgentConfigView, AgentError,
@@ -78,5 +83,10 @@ pub use vault::{
 };
 
 pub use http::{serve, ServerHandle};
+pub use launch::OpenWindowView;
 pub use schedule::ScheduleCoordinator;
 pub use service::{ApiError, IdentityInput, ProxyInput, ProxyView, Service};
+pub use workflow::{
+    ActionRisk, FailureClass, OutputFormat, PendingApproval, ProfileContext, TaskGuardrails,
+    TokenUsage,
+};

@@ -1,7 +1,8 @@
 //! `PageDriver` trait and stateful `CdpTaskDriver` implementation.
 
 use super::copilot::encode_base64;
-use super::decision::{preview_body_snippet, Decision, StagedFieldInput};
+use super::decision::{preview_body_snippet, Decision, SiteCredential, StagedFieldInput};
+use super::prompt::{credential_matches_page, EXTRACT_CHARS_FOR_PROMPT};
 use super::registry::{TaskId, TaskState, VisionClipSpec};
 use super::risk::validate_sandboxed_upload_paths;
 use crate::launch::Launcher;
@@ -14,8 +15,259 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
+/// Characters a `read` returns: one history outcome's worth.
+pub(crate) const READ_CHARS: usize = EXTRACT_CHARS_FOR_PROMPT;
+
+/// Finds the class selectors that repeat on the page (product cards, quotes,
+/// rows), so a model counting or listing items has a real selector. Binds
+/// `blocks` to a short `"div.quote x10, span.text x10"` string.
+pub(crate) const REPEATED_BLOCKS_JS: &str = "const counts = new Map(); \
+    const all = document.body ? document.body.getElementsByTagName('*') : []; \
+    for (let i = 0; i < all.length && i < 8000; i++) { const el = all[i]; \
+      const c = el.classList && el.classList[0]; if (!c || c.length > 32) continue; \
+      if (!(el.textContent || '').trim()) continue; \
+      const k = el.tagName.toLowerCase() + '.' + c; counts.set(k, (counts.get(k) || 0) + 1); } \
+    const blocks = [...counts.entries()].filter(e => e[1] >= 3).sort((a, b) => b[1] - a[1]) \
+      .slice(0, 8).map(e => e[0] + ' x' + e[1]).join(', ');";
+
+/// Climbs from a ref to the smallest enclosing block with real content, and
+/// returns that block's selector and text. Runs on the ref's own element, so
+/// the model never writes the selector it is trying to learn.
+pub(crate) const READ_BLOCK_FN: &str = r#"function(maxChars) {
+  const desc = (n) => {
+    let s = (n.tagName || '').toLowerCase();
+    if (n.id) s += '#' + n.id;
+    const cl = Array.from(n.classList || []).slice(0, 3);
+    if (cl.length) s += '.' + cl.join('.');
+    return s;
+  };
+  const textOf = (n) => ((n.innerText || n.textContent || '') + '').replace(/\n{3,}/g, '\n\n').trim();
+  let n = this;
+  let text = textOf(n);
+  const blockMax = Math.min(maxChars, 1500);
+  while (n.parentElement && n.parentElement !== document.body && n.parentElement !== document.documentElement) {
+    const t = textOf(n.parentElement);
+    // Stop at a real block; never climb into a page-sized container, which
+    // is what the snapshot's page text already shows.
+    if (text.length >= 80 || t.length > blockMax) break;
+    n = n.parentElement;
+    text = t;
+  }
+  return desc(n) + ': ' + text.slice(0, maxChars);
+}"#;
+
+/// Prefix of a per-task site-credential handle, `{{credential:N.field}}`.
+pub const CREDENTIAL_HANDLE_PREFIX: &str = "{{credential:";
+
+/// Resolves `{{credential:N.username|password}}` handles against the task's
+/// legacy site credentials, with the same rules the vault applies: the
+/// credential's site must match the field's frame origin, and a password only
+/// goes into `<input type="password">`. Returns the filled text and whether a
+/// handle was used.
+pub fn resolve_credential_handles(
+    raw: &str,
+    creds: &[SiteCredential],
+    frame_origin: &str,
+    input_type: &str,
+) -> Result<(String, bool), String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut cursor = raw;
+    let mut used = false;
+    while let Some(start) = cursor.find(CREDENTIAL_HANDLE_PREFIX) {
+        out.push_str(&cursor[..start]);
+        let rest = &cursor[start + CREDENTIAL_HANDLE_PREFIX.len()..];
+        let Some(end) = rest.find("}}") else {
+            return Err("unclosed {{credential:...}} handle".into());
+        };
+        let spec = rest[..end].trim();
+        let (idx, field) = spec
+            .split_once('.')
+            .ok_or_else(|| format!("invalid credential handle {{{{credential:{spec}}}}}"))?;
+        let n: usize = idx
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid credential number {idx:?}"))?;
+        let cred = n
+            .checked_sub(1)
+            .and_then(|i| creds.get(i))
+            .ok_or_else(|| format!("no site credential number {n}"))?;
+        if !credential_matches_page(frame_origin, &cred.site) {
+            return Err(format!(
+                "site credential {n} is for {} and was refused on {frame_origin:?}",
+                cred.site
+            ));
+        }
+        let piece = match field.trim() {
+            "username" | "user" => cred.username.clone(),
+            "password" | "pass" => {
+                if !input_type.eq_ignore_ascii_case("password") {
+                    return Err(format!(
+                        "site credential {n} password refused: target is <input type={input_type:?}>, not type=\"password\""
+                    ));
+                }
+                cred.password.clone()
+            }
+            other => {
+                return Err(format!(
+                    "unknown credential field {other:?}; expected username or password"
+                ))
+            }
+        };
+        out.push_str(&piece);
+        used = true;
+        cursor = &rest[end + 2..];
+    }
+    out.push_str(cursor);
+    Ok((out, used))
+}
+
+/// Network quiet this long counts as idle after a navigation.
+const NAV_IDLE_QUIET: Duration = Duration::from_millis(500);
+/// Cap on the network-idle wait; long-polling pages never go idle.
+const NAV_IDLE_CAP: Duration = Duration::from_secs(5);
+/// Cap on waiting for client-rendered text to stop changing.
+const NAV_TEXT_CAP: Duration = Duration::from_secs(4);
+
+/// Waits, briefly and with hard caps, for a just-loaded page to settle:
+/// network idle, then body text that is present and stable across two
+/// polls. Returns whether the page rendered any text at all.
+async fn settle_after_navigation(client: &CdpClient) -> bool {
+    let _ = client
+        .wait_until(
+            &hollow_cdp::WaitFor::NetworkIdle {
+                quiet_for: NAV_IDLE_QUIET,
+            },
+            NAV_IDLE_CAP,
+        )
+        .await;
+    let text_len = "(() => { if (!document.body) return 0; const t = (document.body.innerText || '').trim(); if (t.includes('Content is loading')) return 1; return t.length; })()";
+    let started = std::time::Instant::now();
+    let mut prev = usize::MAX;
+    loop {
+        let len = client
+            .extract_text(text_len)
+            .await
+            .ok()
+            .and_then(|e| e.value.as_u64())
+            .unwrap_or(0) as usize;
+        if len > 1 && len == prev {
+            return true;
+        }
+        if started.elapsed() >= NAV_TEXT_CAP {
+            return len > 1;
+        }
+        prev = len;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// How long the agent keeps trying to attach to a just-launched browser. A
+/// freshly branded engine copy can take well over 20 s to open its DevTools
+/// port on first run.
+pub const ATTACH_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Attaches to the profile's first page, retrying with backoff until
+/// [`ATTACH_DEADLINE`] instead of giving up after one fixed wait.
+pub(crate) async fn attach_with_backoff(
+    port: u16,
+) -> Result<hollow_cdp::PageTarget, hollow_cdp::CdpError> {
+    let started = std::time::Instant::now();
+    let mut delay = Duration::from_millis(250);
+    loop {
+        let remaining = ATTACH_DEADLINE.saturating_sub(started.elapsed());
+        let attempt = remaining
+            .min(Duration::from_secs(10))
+            .max(Duration::from_secs(1));
+        match hollow_cdp::attach_first_page(port, attempt).await {
+            Ok(t) => return Ok(t),
+            Err(e) if started.elapsed() + delay < ATTACH_DEADLINE => {
+                tracing::info!(port, error = %e, "browser not ready for DevTools yet; retrying");
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(4));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Attaches to the profile's active/preferred page tab, retrying with backoff
+/// until [`ATTACH_DEADLINE`].
+pub(crate) async fn attach_active_with_backoff(
+    port: u16,
+) -> Result<hollow_cdp::PageTarget, hollow_cdp::CdpError> {
+    let started = std::time::Instant::now();
+    let mut delay = Duration::from_millis(250);
+    loop {
+        let remaining = ATTACH_DEADLINE.saturating_sub(started.elapsed());
+        let attempt = remaining
+            .min(Duration::from_secs(10))
+            .max(Duration::from_secs(1));
+        match hollow_cdp::attach_active_page(port, attempt).await {
+            Ok(t) => return Ok(t),
+            Err(e) if started.elapsed() + delay < ATTACH_DEADLINE => {
+                tracing::info!(port, error = %e, "browser not ready for DevTools yet; retrying");
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(4));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The `read` action over a CDP client: a ref's enclosing block, or a slice of
+/// the page's visible text. Callers scrub the result.
+async fn read_with_client(
+    client: &CdpClient,
+    table: &RefTable,
+    reference: Option<&str>,
+    from: usize,
+) -> Result<String, String> {
+    match reference {
+        Some(r) => client
+            .call_on_ref(
+                table,
+                r,
+                READ_BLOCK_FN,
+                &[serde_json::json!({ "value": READ_CHARS })],
+            )
+            .await
+            .map(|v| v.as_str().map(str::to_string).unwrap_or_default())
+            .map_err(|e| e.to_string()),
+        None => {
+            let js = format!(
+                "(() => {{ const t = document.body ? document.body.innerText : ''; \
+                 const s = t.slice({from}, {from} + {READ_CHARS}); \
+                 {REPEATED_BLOCKS_JS} \
+                 return 'page text ' + {from} + '-' + ({from} + s.length) + ' of ' + t.length + \
+                 (blocks ? '\\nrepeated blocks (selector x count): ' + blocks : '') + ':\\n' + s; }})()"
+            );
+            client
+                .evaluate_isolated(&js)
+                .await
+                .map(|e| {
+                    e.value
+                        .as_ref()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default()
+                })
+                .map_err(|e| e.to_string())
+        }
+    }
+}
+
 /// What the loop needs a browser to do.
 pub trait PageDriver: Sync {
+    /// Removes any secret this driver has handled from `text`. Every string
+    /// the loop records, prompts or streams passes through here.
+    fn scrub(&self, text: &str) -> String {
+        text.to_string()
+    }
+
+    /// Current credential-field values on the page, used to skip thumbnails
+    /// that would otherwise show a secret in pixels.
+    fn sensitive_field_values(&self) -> impl std::future::Future<Output = Vec<String>> + Send {
+        async { Vec::new() }
+    }
     fn observe(
         &self,
     ) -> impl std::future::Future<Output = Result<(PageSnapshot, RefTable), String>> + Send;
@@ -38,6 +290,17 @@ pub trait PageDriver: Sync {
         &self,
         expression: &str,
     ) -> impl std::future::Future<Output = Result<String, String>> + Send;
+
+    /// Reads text without model-written JavaScript: the enclosing block of
+    /// `reference`, or the page's visible text from character `from`.
+    fn read(
+        &self,
+        _table: &RefTable,
+        _reference: Option<&str>,
+        _from: usize,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+        async { Err("read is not supported by this driver".to_string()) }
+    }
 
     fn press(
         &self,
@@ -155,6 +418,15 @@ pub trait PageDriver: Sync {
         async move { Ok(format!("captured {f} screenshot")) }
     }
 
+    /// Bytes of a page screenshot, when the driver can produce them.
+    fn capture_screenshot(
+        &self,
+        _format: &str,
+        _full_page: bool,
+    ) -> impl std::future::Future<Output = Result<(Vec<u8>, String), String>> + Send {
+        async move { Err("screenshots are not available".into()) }
+    }
+
     fn evaluate_proofs<'a>(
         &'a self,
         last_page: &'a PageSnapshot,
@@ -251,6 +523,8 @@ pub struct CdpTaskDriver {
     navigation_policy: Option<crate::vault::NavigationPolicy>,
     scope_selector: Option<String>,
     inner: Mutex<CdpTaskConn>,
+    scrubber: crate::redact::SecretScrubber,
+    site_credentials: Vec<SiteCredential>,
 }
 
 struct CdpTaskConn {
@@ -273,22 +547,22 @@ impl CdpTaskDriver {
         target_tab_id: Option<&str>,
         scope_selector: Option<String>,
     ) -> Result<Self, hollow_cdp::CdpError> {
-        let (client, active_id) = if let Some(tid) =
-            target_tab_id.map(str::trim).filter(|s| !s.is_empty())
-        {
-            match hollow_cdp::attach_tab(port, tid, Duration::from_secs(8)).await {
-                Ok(c) => (c, tid.to_string()),
-                Err(_) => {
-                    let t = hollow_cdp::attach_active_page(port, Duration::from_secs(20)).await?;
-                    let c = CdpClient::connect(&t.ws_url).await?;
-                    (c, t.info.id)
+        let attach_timeout = launcher.attach_timeout(&profile_id).await;
+        let (client, active_id) =
+            if let Some(tid) = target_tab_id.map(str::trim).filter(|s| !s.is_empty()) {
+                match hollow_cdp::attach_tab(port, tid, Duration::from_secs(8)).await {
+                    Ok(c) => (c, tid.to_string()),
+                    Err(_) => {
+                        let t = hollow_cdp::attach_active_page(port, attach_timeout).await?;
+                        let c = CdpClient::connect(&t.ws_url).await?;
+                        (c, t.info.id)
+                    }
                 }
-            }
-        } else {
-            let target = hollow_cdp::attach_active_page(port, Duration::from_secs(20)).await?;
-            let client = CdpClient::connect(&target.ws_url).await?;
-            (client, target.info.id)
-        };
+            } else {
+                let target = hollow_cdp::attach_active_page(port, attach_timeout).await?;
+                let client = CdpClient::connect(&target.ws_url).await?;
+                (client, target.info.id)
+            };
         if let Err(e) = client.setup().await {
             client.close().await;
             return Err(e);
@@ -317,7 +591,22 @@ impl CdpTaskDriver {
                 _dialogs: dialogs,
                 taint: crate::vault::SecretTaint::default(),
             }),
+            scrubber: crate::redact::SecretScrubber::new(),
+            site_credentials: Vec::new(),
         })
+    }
+
+    /// Registers the task's legacy site credentials so they can be filled by
+    /// blind `{{credential:N.field}}` handle and scrubbed from outputs.
+    pub fn with_site_credentials(mut self, creds: &[SiteCredential]) -> Self {
+        self.scrubber.add(
+            creds
+                .iter()
+                .map(|c| c.password.clone())
+                .filter(|p| !p.is_empty()),
+        );
+        self.site_credentials = creds.to_vec();
+        self
     }
 
     pub async fn close(&self) {
@@ -388,7 +677,20 @@ impl PageDriver for CdpTaskDriver {
                 }
             }
             guard.prev_refs = table.clone();
+            let on_page = guard.client.sensitive_field_values().await;
+            crate::redact::scrub_snapshot(&mut snap, &self.scrubber, &on_page);
             Ok((snap, table))
+        }
+    }
+
+    fn scrub(&self, text: &str) -> String {
+        self.scrubber.scrub(text)
+    }
+
+    fn sensitive_field_values(&self) -> impl std::future::Future<Output = Vec<String>> + Send {
+        async {
+            let guard = self.inner.lock().await;
+            guard.client.sensitive_field_values().await
         }
     }
 
@@ -443,6 +745,31 @@ impl PageDriver for CdpTaskDriver {
                 &serde_json::json!({ "type": "lease_window", "duration_ms": 1100 }),
             )
             .await;
+            let value = if value.contains(CREDENTIAL_HANDLE_PREFIX) {
+                let meta = guard
+                    .client
+                    .ref_input_metadata(table, &reference)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let resolved = resolve_credential_handles(
+                    &value,
+                    &self.site_credentials,
+                    &meta.frame_origin,
+                    &meta.input_type,
+                )?;
+                if resolved.1 {
+                    let origins: Vec<String> = self
+                        .site_credentials
+                        .iter()
+                        .filter(|c| credential_matches_page(&meta.frame_origin, &c.site))
+                        .map(|c| c.site.clone())
+                        .collect();
+                    guard.taint.record_secret_use(origins);
+                }
+                resolved.0
+            } else {
+                value
+            };
             let final_text = if crate::vault::contains_secret_handle(&value) {
                 let meta = guard
                     .client
@@ -460,6 +787,7 @@ impl PageDriver for CdpTaskDriver {
                 if resolved.used_secrets {
                     guard.taint.record_secret_use(resolved.permitted_origins);
                 }
+                self.scrubber.add(resolved.secret_values.iter().cloned());
                 resolved.plaintext
             } else {
                 value
@@ -485,7 +813,8 @@ impl PageDriver for CdpTaskDriver {
             let wrapped = format!(
                 "(() => {{ try {{ return String({expression}); }} catch (e) {{ return 'ERR: ' + e.message; }} }})()"
             );
-            guard
+            let on_page = guard.client.sensitive_field_values().await;
+            let result = guard
                 .client
                 .evaluate_isolated(&wrapped)
                 .await
@@ -495,7 +824,29 @@ impl PageDriver for CdpTaskDriver {
                         .and_then(|v| v.as_str().map(str::to_string))
                         .unwrap_or_else(|| e.value.unwrap_or_default().to_string())
                 })
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string());
+            match result {
+                Ok(v) => Ok(self.scrubber.scrub_with(&v, &on_page)),
+                Err(e) => Err(self.scrubber.scrub_with(&e, &on_page)),
+            }
+        }
+    }
+
+    fn read(
+        &self,
+        table: &RefTable,
+        reference: Option<&str>,
+        from: usize,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+        let reference = reference.map(str::to_string);
+        async move {
+            let guard = self.inner.lock().await;
+            let on_page = guard.client.sensitive_field_values().await;
+            let result = read_with_client(&guard.client, table, reference.as_deref(), from).await;
+            match result {
+                Ok(v) => Ok(self.scrubber.scrub_with(&v, &on_page)),
+                Err(e) => Err(self.scrubber.scrub_with(&e, &on_page)),
+            }
         }
     }
 
@@ -1041,6 +1392,9 @@ impl PageDriver for CdpTaskDriver {
     fn capture_step_thumbnail(&self) -> impl std::future::Future<Output = Option<String>> + Send {
         async move {
             let guard = self.inner.lock().await;
+            if !guard.client.sensitive_field_values().await.is_empty() {
+                return None;
+            }
             let shot = guard
                 .client
                 .screenshot(hollow_cdp::ScreenshotFormat::Jpeg, false)
@@ -1053,6 +1407,32 @@ impl PageDriver for CdpTaskDriver {
                 "data:image/jpeg;base64,{}",
                 encode_base64(&shot.data)
             ))
+        }
+    }
+
+    fn capture_screenshot(
+        &self,
+        format: &str,
+        full_page: bool,
+    ) -> impl std::future::Future<Output = Result<(Vec<u8>, String), String>> + Send {
+        let fmt = if format.eq_ignore_ascii_case("jpeg") || format.eq_ignore_ascii_case("jpg") {
+            hollow_cdp::ScreenshotFormat::Jpeg
+        } else {
+            hollow_cdp::ScreenshotFormat::Png
+        };
+        async move {
+            let guard = self.inner.lock().await;
+            let shot = guard
+                .client
+                .screenshot(fmt, full_page)
+                .await
+                .map_err(|e| e.to_string())?;
+            let ext = if matches!(fmt, hollow_cdp::ScreenshotFormat::Jpeg) {
+                "jpg"
+            } else {
+                "png"
+            };
+            Ok((shot.data, ext.to_string()))
         }
     }
 
@@ -1204,43 +1584,10 @@ impl PageDriver for CdpClient {
                 }
             };
             if url.starts_with("http://") || url.starts_with("https://") {
-                let hydration_expr = "(() => { if (document.readyState !== 'complete' || !document.body) return 0; const t = (document.body.innerText || '').trim(); if (t.includes('Content is loading')) return 1; return t.length; })()";
-                tokio::time::sleep(Duration::from_millis(2000)).await;
-                let mut prev_len: usize = 0;
-                let mut stable_ticks: u8 = 0;
-                for _ in 0..15 {
-                    let len = self
-                        .extract_text(hydration_expr)
-                        .await
-                        .ok()
-                        .and_then(|e| e.value.as_u64())
-                        .unwrap_or(0) as usize;
-                    if len >= 2000 || (len >= 200 && len == prev_len && stable_ticks >= 1) {
-                        break;
-                    }
-                    if len > 1 && len == prev_len {
-                        stable_ticks += 1;
-                    } else {
-                        stable_ticks = 0;
-                    }
-                    prev_len = len;
-                    tokio::time::sleep(Duration::from_millis(600)).await;
-                }
-                if already_there && prev_len <= 1 {
+                let settled = settle_after_navigation(self).await;
+                if already_there && !settled {
                     let _ = self.navigate(url, Duration::from_secs(30)).await;
-                    tokio::time::sleep(Duration::from_millis(2000)).await;
-                    for _ in 0..10 {
-                        let len = self
-                            .extract_text(hydration_expr)
-                            .await
-                            .ok()
-                            .and_then(|e| e.value.as_u64())
-                            .unwrap_or(0) as usize;
-                        if len >= 200 {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(600)).await;
-                    }
+                    let _ = settle_after_navigation(self).await;
                 }
             }
             Ok(landed)
@@ -1287,6 +1634,38 @@ impl PageDriver for CdpClient {
                         .unwrap_or_else(|| e.value.to_string())
                 })
                 .map_err(|e| e.to_string())
+        }
+    }
+    fn read(
+        &self,
+        table: &RefTable,
+        reference: Option<&str>,
+        from: usize,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+        let reference = reference.map(str::to_string);
+        async move { read_with_client(self, table, reference.as_deref(), from).await }
+    }
+    fn capture_screenshot(
+        &self,
+        format: &str,
+        full_page: bool,
+    ) -> impl std::future::Future<Output = Result<(Vec<u8>, String), String>> + Send {
+        let fmt = if format.eq_ignore_ascii_case("jpeg") || format.eq_ignore_ascii_case("jpg") {
+            hollow_cdp::ScreenshotFormat::Jpeg
+        } else {
+            hollow_cdp::ScreenshotFormat::Png
+        };
+        async move {
+            let shot = self
+                .screenshot(fmt, full_page)
+                .await
+                .map_err(|e| e.to_string())?;
+            let ext = if matches!(fmt, hollow_cdp::ScreenshotFormat::Jpeg) {
+                "jpg"
+            } else {
+                "png"
+            };
+            Ok((shot.data, ext.to_string()))
         }
     }
 }

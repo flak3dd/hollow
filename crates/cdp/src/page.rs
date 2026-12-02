@@ -54,7 +54,7 @@ pub const DEFAULT_TEXT_LIMIT: usize = 8_000;
 pub const DEFAULT_NAME_LIMIT: usize = 120;
 
 /// A reference to one element in the current page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ref {
     /// Opaque handle, e.g. `e7`. Meaningless to the model beyond that, which
     /// is the point: a ref cannot be constructed from page text, so injected
@@ -64,8 +64,22 @@ pub struct Ref {
     pub name: String,
     /// Tag name, for the model's benefit when the role is ambiguous.
     pub tag: String,
+    /// The element's DOM `id`, so a model writing a selector need not guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dom_id: Option<String>,
+    /// The first few CSS classes, for the same reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<String>,
+    /// An `<input>`'s type (`password`, `email`, ...), so a model can tell a
+    /// password field from the username field even when their labels clash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    /// `password` or `card` when the field holds a credential or payment-card
+    /// value. Such a field's value is never read into a snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitive: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -315,7 +329,19 @@ const SNAPSHOT_SCRIPT: &str = r#"
         && r.left < (window.innerWidth || 0);
   };
 
-  // The accessible name, simplified to the sources that carry almost all of
+  const sensitiveKind = (n) => {
+    if (!n) return null;
+    const tag = (n.tagName || '').toLowerCase();
+    if (tag !== 'input' && tag !== 'select' && tag !== 'textarea') return null;
+    const attr = (k) => ((n.getAttribute && n.getAttribute(k)) || '').toLowerCase();
+    if (tag === 'input' && attr('type') === 'password') return 'password';
+    const ac = attr('autocomplete').split(/\s+/);
+    if (ac.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code')) return 'password';
+    if (ac.some((t) => t === 'cc-number' || t === 'cc-csc' || t === 'cc-exp' || t === 'cc-exp-month' || t === 'cc-exp-year')) return 'card';
+    const hint = (attr('name') + ' ' + attr('id') + ' ' + attr('data-elements-stable-field-name') + ' ' + attr('aria-label') + ' ' + attr('placeholder')).replace(/[\s_\-.]+/g, '');
+    if (/cardnumber|ccnumber|ccnum|creditcardnumber|cardno|cvc|cvv|cvn|csc|securitycode|cardcode|cardverification/.test(hint)) return 'card';
+    return null;
+  };
   // it. A full ARIA name computation is a large piece of code to get subtly
   // wrong; this covers label, aria-label, aria-labelledby, alt, title,
   // placeholder and the element's own text, which is what real pages use.
@@ -351,13 +377,8 @@ const SNAPSHOT_SCRIPT: &str = r#"
     }
     const title = n.getAttribute && n.getAttribute('title');
     if (title && title.trim()) return title.trim();
-    const isSecretField = tag === 'input' && (() => {
-      const t = ((n.getAttribute && n.getAttribute('type')) || n.type || '').toLowerCase();
-      if (t === 'password') return true;
-      const ac = ((n.getAttribute && n.getAttribute('autocomplete')) || '').toLowerCase();
-      return ac.includes('password') || ac.includes('one-time-code') || ac.includes('cc-number') || ac.includes('cc-csc');
-    })();
-    return (n.innerText || (isSecretField ? '' : n.value) || n.textContent || '').trim();
+    if (sensitiveKind(n)) return (n.getAttribute && n.getAttribute('name')) || '';
+    return (n.innerText || n.value || n.textContent || '').trim();
   };
 
   const roleOf = (n) => {
@@ -448,24 +469,21 @@ const SNAPSHOT_SCRIPT: &str = r#"
       seen.add(key);
 
       const tagLower = (n.tagName || '').toLowerCase();
-      const isSensitiveValue = tagLower === 'input' && (() => {
-        const t = ((n.getAttribute && n.getAttribute('type')) || n.type || '').toLowerCase();
-        if (t === 'password') return true;
-        const ac = ((n.getAttribute && n.getAttribute('autocomplete')) || '').toLowerCase();
-        return ac.includes('current-password')
-          || ac.includes('new-password')
-          || ac.includes('one-time-code')
-          || ac.includes('cc-number')
-          || ac.includes('cc-csc');
-      })();
+      const sens = sensitiveKind(n);
 
       elements.push({
         role,
         name,
         tag: tagLower,
-        value: (typeof n.value === 'string' && n.value)
-          ? (isSensitiveValue ? '[REDACTED]' : cut(n.value, NAME_LIMIT))
+        domId: (typeof n.id === 'string' && n.id) ? n.id.slice(0, 64) : null,
+        classes: Array.from(n.classList || []).slice(0, 3).map(c => String(c).slice(0, 40)),
+        inputType: tagLower === 'input'
+          ? String(n.type || n.getAttribute('type') || 'text').toLowerCase().slice(0, 24)
           : null,
+        value: (typeof n.value === 'string' && n.value)
+          ? (sens ? '[REDACTED]' : cut(n.value, NAME_LIMIT))
+          : null,
+        sensitive: sens,
         checked: (typeof n.checked === 'boolean') ? n.checked : null,
         disabled: n.disabled === true ? true : null,
         expanded: n.getAttribute && n.getAttribute('aria-expanded') !== null
@@ -506,6 +524,39 @@ const SNAPSHOT_SCRIPT: &str = r#"
     omittedElements: omitted,
     omittedText,
   });
+})()
+"#;
+
+/// What a sensitive field's non-empty value reads as in a snapshot.
+pub const HIDDEN_VALUE: &str = "[REDACTED]";
+
+/// Shortest credential value worth scrubbing from outputs.
+pub const MIN_SCRUB_LEN: usize = 4;
+
+/// Collects credential-field values for redaction.
+const SENSITIVE_VALUES_SCRIPT: &str = r#"
+(() => {
+  const SENSITIVE_AUTOCOMPLETE = ['current-password', 'new-password', 'one-time-code', 'cc-number', 'cc-csc'];
+  const isSensitive = (n) => {
+    if (!n || (n.tagName || '').toLowerCase() !== 'input') return false;
+    const type = ((n.getAttribute && n.getAttribute('type')) || '').toLowerCase();
+    if (type === 'password') return true;
+    const ac = ((n.getAttribute && n.getAttribute('autocomplete')) || '').toLowerCase();
+    return ac.split(/\s+/).some((t) => SENSITIVE_AUTOCOMPLETE.includes(t));
+  };
+  const out = [];
+  const walk = (doc) => {
+    try {
+      for (const n of doc.querySelectorAll('input')) {
+        if (isSensitive(n) && typeof n.value === 'string' && n.value) out.push(n.value);
+      }
+      for (const f of doc.querySelectorAll('iframe')) {
+        try { if (f.contentDocument) walk(f.contentDocument); } catch (e) {}
+      }
+    } catch (e) {}
+  };
+  walk(document);
+  return JSON.stringify(out);
 })()
 "#;
 
@@ -601,6 +652,22 @@ impl CdpClient {
         Ok(serde_json::from_value(result.clone())?)
     }
 
+    /// Collects current values of credential/card fields on the page (and
+    /// same-origin iframes) of length >= [`MIN_SCRUB_LEN`] so callers can
+    /// scrub them from outgoing outputs.
+    pub async fn sensitive_field_values(&self) -> Vec<String> {
+        let out = match self.evaluate_isolated(SENSITIVE_VALUES_SCRIPT).await {
+            Ok(v) => v,
+            Err(_) => return Vec::new(),
+        };
+        let raw = out.value.as_ref().and_then(Value::as_str).unwrap_or("[]");
+        let mut vals: Vec<String> = serde_json::from_str(raw).unwrap_or_default();
+        vals.retain(|v| v.chars().count() >= MIN_SCRUB_LEN);
+        vals.sort();
+        vals.dedup();
+        vals
+    }
+
     /// Reads the page and returns a snapshot plus the refs that go with it.
     ///
     /// Executes in an isolated world when supported by the target so
@@ -675,7 +742,18 @@ impl CdpClient {
                     role: e["role"].as_str().unwrap_or("generic").to_string(),
                     name: e["name"].as_str().unwrap_or_default().to_string(),
                     tag: e["tag"].as_str().unwrap_or_default().to_string(),
+                    dom_id: e["domId"].as_str().map(str::to_string),
+                    classes: e["classes"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|c| c.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    input_type: e["inputType"].as_str().map(str::to_string),
                     value: e["value"].as_str().map(str::to_string),
+                    sensitive: e["sensitive"].as_str().map(str::to_string),
                     checked: e["checked"].as_bool(),
                     disabled: e["disabled"].as_bool(),
                     expanded: e["expanded"].as_bool(),
@@ -1766,7 +1844,11 @@ mod tests {
             role: "button".into(),
             name: "Sign in".into(),
             tag: "button".into(),
+            dom_id: Some("submit-btn".into()),
+            classes: vec!["primary".into()],
+            input_type: None,
             value: None,
+            sensitive: None,
             checked: None,
             disabled: Some(false),
             expanded: None,

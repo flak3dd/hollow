@@ -120,6 +120,10 @@ pub trait Decider: Send {
     fn estimate_cost_usd(&self, _prompt_tokens: u64, _completion_tokens: u64) -> f64 {
         0.0
     }
+
+    fn last_prompt(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// The production decider: one chat-completions call per step.
@@ -133,6 +137,9 @@ pub struct LlmDecider {
     claim_schema: Option<serde_json::Value>,
     last_claim_cache: Option<(u64, String)>,
     context_extras: Option<String>,
+    profile_context: Option<crate::workflow::ProfileContext>,
+    output_format: crate::workflow::OutputFormat,
+    last_prompt: Option<String>,
     pending_vision_data_url: Option<String>,
     pending_step_banners: Vec<String>,
     accumulated_usage: std::sync::Mutex<Option<StepTokenUsage>>,
@@ -227,6 +234,9 @@ impl LlmDecider {
             claim_schema: None,
             last_claim_cache: None,
             context_extras: None,
+            profile_context: None,
+            output_format: crate::workflow::OutputFormat::default(),
+            last_prompt: None,
             pending_vision_data_url: None,
             pending_step_banners: Vec::new(),
             accumulated_usage: std::sync::Mutex::new(None),
@@ -256,6 +266,19 @@ impl LlmDecider {
 
     pub fn with_context_extras(mut self, extras: Option<String>) -> Self {
         self.context_extras = extras.filter(|s| !s.trim().is_empty());
+        self
+    }
+
+    pub fn with_profile_context(
+        mut self,
+        profile_context: Option<crate::workflow::ProfileContext>,
+    ) -> Self {
+        self.profile_context = profile_context;
+        self
+    }
+
+    pub fn with_output_format(mut self, output_format: crate::workflow::OutputFormat) -> Self {
+        self.output_format = output_format;
         self
     }
 
@@ -309,6 +332,17 @@ impl LlmDecider {
                     if attempt < MAX_RETRIES {
                         tokio::time::sleep(retry_delay_for_attempt(attempt)).await;
                         continue;
+                    }
+                    if e.is_timeout() {
+                        return Err(format!(
+                            "the model did not answer within {} s; it may be overloaded or too slow for this task. Try again, or pick a faster model",
+                            self.config.effective_timeout().as_secs()
+                        ));
+                    } else if e.is_connect() {
+                        return Err(format!(
+                            "could not reach the model endpoint {url}: {}",
+                            format_reqwest_error(&e)
+                        ));
                     }
                     return Err(format!(
                         "the model call failed: {}",
@@ -481,11 +515,35 @@ impl LlmDecider {
             return Err(format!("the model provider answered {status}: {detail}"));
         }
         self.record_usage_from_body(&body);
-        body.pointer("/choices/0/message/content")
-            .and_then(|c| c.as_str())
-            .map(str::to_string)
-            .ok_or_else(|| "the model's reply had no message content".into())
+        reply_text(&body).ok_or_else(|| "the model's reply had no message content".into())
     }
+}
+
+/// The decision text of a chat-completions reply. Plain `content` wins; a
+/// model that answers with a tool call (`tool_calls`, or the legacy
+/// `function_call`) instead has the call turned into the same JSON action
+/// the prompt asks for: `{"action": <name>, ...arguments}`.
+pub(crate) fn reply_text(body: &serde_json::Value) -> Option<String> {
+    let msg = body.pointer("/choices/0/message")?;
+    if let Some(c) = msg.get("content").and_then(|c| c.as_str()) {
+        if !c.trim().is_empty() {
+            return Some(c.to_string());
+        }
+    }
+    let call = msg
+        .pointer("/tool_calls/0/function")
+        .or_else(|| msg.get("function_call"))?;
+    let name = call.get("name").and_then(|n| n.as_str()).unwrap_or("");
+    let mut args = match call.get("arguments") {
+        Some(serde_json::Value::String(raw)) => serde_json::from_str(raw).ok()?,
+        Some(v @ serde_json::Value::Object(_)) => v.clone(),
+        _ => serde_json::json!({}),
+    };
+    let obj = args.as_object_mut()?;
+    if !obj.contains_key("action") && !name.is_empty() {
+        obj.insert("action".into(), serde_json::Value::String(name.to_string()));
+    }
+    Some(args.to_string())
 }
 
 #[allow(clippy::manual_async_fn)]
@@ -519,6 +577,10 @@ impl Decider for LlmDecider {
             .estimate_cost_usd(prompt_tokens, completion_tokens)
     }
 
+    fn last_prompt(&self) -> Option<&str> {
+        self.last_prompt.as_deref()
+    }
+
     fn next_action(
         &mut self,
         page: &PageSnapshot,
@@ -539,6 +601,18 @@ impl Decider for LlmDecider {
                 &self.proofs,
                 &step_banners,
             );
+            if let Some(ctx) = &self.profile_context {
+                if !ctx.is_empty() {
+                    user_msg = format!("{}\n\n{user_msg}", ctx.render());
+                }
+            }
+            if let Some(instr) = self
+                .output_format
+                .prompt_instruction(self.claim_schema.as_ref())
+            {
+                user_msg.push_str("\n\nOUTPUT FORMAT: ");
+                user_msg.push_str(&instr);
+            }
 
             if let Some(ref extras) = self.context_extras {
                 user_msg.push_str("\nCO-PILOT CONTEXT (user-pinned scope / @Tab excerpts):\n");
@@ -605,6 +679,7 @@ impl Decider for LlmDecider {
                 }
             }
 
+            self.last_prompt = Some(user_msg.clone());
             let sys_prompt = build_dynamic_system_prompt(&self.task, page, &self.playbooks);
             let step_img = self.pending_vision_data_url.take();
             let reply = self

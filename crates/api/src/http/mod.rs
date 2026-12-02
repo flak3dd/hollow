@@ -192,8 +192,11 @@ fn router_with_schedules(
         .route("/profiles/{id}/route", get(get_profile_route))
         .route("/appearance", get(get_appearance).put(put_appearance))
         .route("/running", get(list_running))
+        .route("/mcp/tools", get(list_mcp_tools))
+        .route("/mcp/clients", get(list_mcp_clients))
         .route("/profiles/{id}/launch", post(launch_profile))
         .route("/profiles/{id}/stop", post(stop_profile))
+        .route("/profiles/{id}/open-window", post(open_profile_window))
         .route("/profiles/{id}/tabs", get(list_profile_tabs))
         .route("/profiles/{id}/viewport/frame", get(profile_viewport_frame))
         .route(
@@ -282,6 +285,16 @@ fn router_with_schedules(
         .route("/tasks/{id}/yield", post(yield_task))
         .route("/tasks/{id}/nudge", post(nudge_task))
         .route("/tasks/{id}/resume", post(resume_task))
+        .route("/tasks/{id}/pause", post(pause_task))
+        .route("/tasks/{id}/takeover", post(takeover_task))
+        .route("/tasks/{id}/handback", post(handback_task))
+        .route("/tasks/{id}/message", post(message_task))
+        .route("/tasks/{id}/extend", post(extend_task))
+        .route("/tasks/{id}/approve", post(approve_task))
+        .route("/tasks/{id}/skip", post(skip_task))
+        .route("/tasks/{id}/continue", post(continue_task_run))
+        .route("/tasks/{id}/prompt", get(task_prompt))
+        .route("/tasks/{id}/artifacts/{name}", get(task_artifact))
         .route(
             "/tasks/{id}/events",
             get(stream_task_events).post(stream_task_events),
@@ -301,6 +314,11 @@ fn router_with_schedules(
         .route("/agent/memory/sync", post(sync_agent_memory_cloud))
         .route("/agent/memory/clear", post(clear_agent_memories_http))
         .route("/agent/memory/{id}", delete(delete_agent_memory_http))
+        .route("/agent/recipes", get(list_recipes).post(upsert_recipe))
+        .route("/agent/recipes/{id}", get(get_recipe).delete(delete_recipe))
+        .route("/agent/activity", get(list_activity))
+        .route("/agent/models", get(list_provider_models))
+        .route("/agent/providers/detect", get(detect_providers))
         .route("/batches", get(list_batches).post(start_batch))
         .route("/batches/{id}", get(get_batch))
         .route("/batches/{id}/cancel", post(cancel_batch))
@@ -495,6 +513,7 @@ async fn authorize_scoped_request(
             }
         }
         ["running"] => !restricted && caps.observe,
+        ["mcp", "tools"] | ["mcp", "clients"] => !restricted && is_read && caps.observe,
         ["profiles"] => {
             if restricted {
                 return false;
@@ -529,7 +548,9 @@ async fn authorize_scoped_request(
                     }
                 }
                 ["sidepanel-presence"] => caps.observe || caps.run_tasks,
-                ["launch"] | ["stop"] => caps.session_act || caps.run_tasks || caps.run_playbooks,
+                ["launch"] | ["stop"] | ["open-window"] => {
+                    caps.session_act || caps.run_tasks || caps.run_playbooks
+                }
                 ["fingerprint"] => caps.fingerprint,
                 ["coherence"] | ["coherence", "history"] => caps.fingerprint || caps.observe,
                 ["coherence", "fix"] => caps.manage_profiles || caps.fingerprint,
@@ -606,6 +627,12 @@ async fn authorize_scoped_request(
             }
         }
         ["agent", "config"] | ["agent", "config", "health"] => {
+            !restricted && is_read && caps.observe
+        }
+        ["agent", "recipes"] | ["agent", "recipes", _] => {
+            (is_read && caps.observe) || (!restricted && caps.run_tasks)
+        }
+        ["agent", "activity"] | ["agent", "models"] | ["agent", "providers", "detect"] => {
             !restricted && is_read && caps.observe
         }
         ["agent", "schedules"] => {
@@ -788,6 +815,19 @@ async fn put_appearance(State(state): State<AppState>, Json(skin): Json<Skin>) -
 
 async fn healthz() -> Response {
     (StatusCode::OK, "ok").into_response()
+}
+
+async fn list_mcp_tools() -> Response {
+    let tools: Vec<serde_json::Value> = crate::mcp::Toolset::tool_catalog()
+        .into_iter()
+        .map(|(name, description)| serde_json::json!({ "name": name, "description": description }))
+        .collect();
+    Json(serde_json::json!({ "count": tools.len(), "tools": tools })).into_response()
+}
+
+async fn list_mcp_clients(State(s): State<AppState>) -> Response {
+    let clients = crate::mcp_clients::list(s.launcher.data_root(), crate::mcp_clients::now_secs());
+    Json(serde_json::json!({ "clients": clients })).into_response()
 }
 
 /// Every live browser profile and its CDP debug port (`{ "<profile_id>": port }`).
@@ -976,16 +1016,57 @@ async fn create_profile(State(s): State<AppState>, Json(spec): Json<ProfileSpec>
     }
 }
 
-/// Applies a specification to an existing profile.
-///
-/// `name` is required. `settings` is atomic - send it to replace, send `{}` to
-/// reset to the defaults. `color` and `geometry` are merged (omit = leave).
-/// Attachment ids use three-state merge: omit = leave, `null` = clear, id =
-/// attach. See [`Service::update_profile`].
+/// The top-level keys `PATCH /profiles/{id}` understands.
+const PROFILE_PATCH_KEYS: &[&str] = &[
+    "name",
+    "color",
+    "geometry",
+    "settings",
+    "proxy_id",
+    "identity_id",
+    "proxy_required",
+    "engine",
+    "tags",
+    "folder",
+];
+
+fn profile_patch_spec(
+    existing_name: &str,
+    body: serde_json::Value,
+) -> Result<ProfileSpec, ApiError> {
+    let serde_json::Value::Object(mut map) = body else {
+        return Err(ApiError::BadRequest(
+            "The request body must be a JSON object.".into(),
+        ));
+    };
+    let mut unknown: Vec<&str> = map
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !PROFILE_PATCH_KEYS.contains(k))
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return Err(ApiError::BadRequest(format!(
+            "Unknown field(s): {}. Allowed: {}.",
+            unknown.join(", "),
+            PROFILE_PATCH_KEYS.join(", ")
+        )));
+    }
+    if !map.contains_key("name") {
+        map.insert(
+            "name".into(),
+            serde_json::Value::String(existing_name.to_string()),
+        );
+    }
+    serde_json::from_value(serde_json::Value::Object(map))
+        .map_err(|e| ApiError::BadRequest(format!("The request body has a wrong field: {e}")))
+}
+
+/// Applies a partial specification to an existing profile.
 async fn update_profile(
     State(s): State<AppState>,
     Path(id): Path<String>,
-    Json(spec): Json<ProfileSpec>,
+    Json(body): Json<serde_json::Value>,
 ) -> Response {
     let id = match parse_id(&id) {
         Ok(id) => id,
@@ -993,6 +1074,10 @@ async fn update_profile(
     };
     let existing = match s.service.get_profile(&id).await {
         Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let spec = match profile_patch_spec(&existing.name, body) {
+        Ok(spec) => spec,
         Err(e) => return e.into_response(),
     };
     if let Err(e) = s
@@ -1846,11 +1931,413 @@ fn agent_error_response(e: &AgentError) -> Response {
     let status = match e {
         AgentError::BadRequest(_) => StatusCode::BAD_REQUEST,
         AgentError::NoSuchProfile | AgentError::NoSuchTask => StatusCode::NOT_FOUND,
-        AgentError::TaskAlreadyRunning(_) | AgentError::NotAwaitingHuman(_) => StatusCode::CONFLICT,
+        AgentError::TaskAlreadyRunning(_)
+        | AgentError::NotAwaitingHuman(_)
+        | AgentError::NotPaused(_)
+        | AgentError::ModelNotConfigured => StatusCode::CONFLICT,
         AgentError::Busy(_) => StatusCode::TOO_MANY_REQUESTS,
         AgentError::ConfigStore(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    (status, Json(serde_json::json!({ "error": e.to_string() }))).into_response()
+    (
+        status,
+        Json(serde_json::json!({ "error": e.to_string(), "code": e.code() })),
+    )
+        .into_response()
+}
+
+async fn pause_task(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match parse_task_id(&id) {
+        Err(e) => e.into_response(),
+        Ok(id) => match s.agents.pause(&id).await {
+            Ok(view) => Json(view).into_response(),
+            Err(e) => agent_error_response(&e),
+        },
+    }
+}
+
+async fn takeover_task(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match parse_task_id(&id) {
+        Err(e) => e.into_response(),
+        Ok(id) => match s.agents.takeover(&id).await {
+            Ok(view) => Json(view).into_response(),
+            Err(e) => agent_error_response(&e),
+        },
+    }
+}
+
+async fn handback_task(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<ResumeTaskRequest>>,
+) -> Response {
+    let tid = match parse_task_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    match s.agents.handback(&tid, req).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => agent_error_response(&e),
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct MessageBody {
+    text: String,
+}
+
+async fn message_task(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<MessageBody>,
+) -> Response {
+    match parse_task_id(&id) {
+        Err(e) => e.into_response(),
+        Ok(id) => match s.agents.message_task(&id, &body.text).await {
+            Ok(view) => Json(view).into_response(),
+            Err(e) => agent_error_response(&e),
+        },
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ExtendBody {
+    extra_secs: Option<u64>,
+}
+
+async fn extend_task(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<ExtendBody>>,
+) -> Response {
+    let tid = match parse_task_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let extra = body.and_then(|Json(b)| b.extra_secs).unwrap_or(900);
+    match s.agents.extend_lease(&tid, extra).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => agent_error_response(&e),
+    }
+}
+
+async fn approve_task(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match parse_task_id(&id) {
+        Err(e) => e.into_response(),
+        Ok(id) => match s.agents.approve(&id).await {
+            Ok(view) => Json(view).into_response(),
+            Err(e) => agent_error_response(&e),
+        },
+    }
+}
+
+async fn skip_task(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match parse_task_id(&id) {
+        Err(e) => e.into_response(),
+        Ok(id) => match s.agents.skip_approval(&id).await {
+            Ok(view) => Json(view).into_response(),
+            Err(e) => agent_error_response(&e),
+        },
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ContinueBody {
+    extra_steps: Option<u32>,
+}
+
+async fn continue_task_run(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<ContinueBody>>,
+) -> Response {
+    let tid = match parse_task_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let extra = body.and_then(|Json(b)| b.extra_steps);
+    match s.agents.continue_task(&tid, extra).await {
+        Ok(view) => (StatusCode::CREATED, Json(view)).into_response(),
+        Err(e) => agent_error_response(&e),
+    }
+}
+
+async fn task_prompt(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match parse_task_id(&id) {
+        Err(e) => e.into_response(),
+        Ok(id) => match s.agents.step_prompt(&id, 0).await {
+            Ok(prompt) => Json(serde_json::json!({ "prompt": prompt })).into_response(),
+            Err(e) => agent_error_response(&e),
+        },
+    }
+}
+
+async fn task_artifact(
+    State(s): State<AppState>,
+    Path((id, name)): Path<(String, String)>,
+) -> Response {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains(char::from(b'\\'))
+        || name.contains("..")
+        || name.starts_with('.')
+    {
+        return ApiError::BadRequest("invalid artifact name".into()).into_response();
+    }
+    let tid = match parse_task_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let path = s.agents.artifact_dir(&tid).join(&name);
+    match std::fs::read(&path) {
+        Ok(mut bytes) => {
+            let mime = if name.ends_with(".jpg") || name.ends_with(".jpeg") {
+                "image/jpeg"
+            } else if name.ends_with(".png") {
+                "image/png"
+            } else if name.ends_with(".txt") {
+                "text/plain; charset=utf-8"
+            } else {
+                "application/octet-stream"
+            };
+            if name.ends_with(".txt") {
+                if let Ok(text) = std::str::from_utf8(&bytes) {
+                    let scrubbed = s.agents.scrub_text(text).await;
+                    bytes = scrubbed.into_bytes();
+                }
+            }
+            (
+                StatusCode::OK,
+                [(axum::http::header::CONTENT_TYPE, mime)],
+                bytes,
+            )
+                .into_response()
+        }
+        Err(_) => ApiError::NotFound(format!("artifact {name}")).into_response(),
+    }
+}
+
+async fn open_profile_window(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    let profile = match s.service.get_profile(&id).await {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let upstream = match s.service.profile_proxy(&id).await {
+        Ok(u) => u,
+        Err(e) => return e.into_response(),
+    };
+    let identity = match profile.identity_id {
+        Some(iid) => match s.service.get_identity(&iid).await {
+            Ok(i) => Some(i),
+            Err(e) => return e.into_response(),
+        },
+        None => None,
+    };
+    match s
+        .launcher
+        .open_window(&profile, upstream.as_ref(), identity.as_ref())
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => launch_error_response(&e),
+    }
+}
+
+async fn seed_recipes_if_empty(service: &Service) {
+    if let Ok(existing) = service.list_recipes().await {
+        if !existing.is_empty() {
+            return;
+        }
+    }
+    let now = hollow_store::now_rfc3339();
+    for (name, prompt, _) in crate::workflow::builtin_recipes() {
+        let vars = crate::workflow::recipe_variables(prompt);
+        let row = hollow_store::StoredRecipe {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            prompt: prompt.to_string(),
+            variables_json: serde_json::to_string(&vars).unwrap_or_else(|_| "[]".into()),
+            guardrails_json: None,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+        let _ = service.upsert_recipe(&row).await;
+    }
+}
+
+async fn list_recipes(State(s): State<AppState>) -> Response {
+    seed_recipes_if_empty(&s.service).await;
+    match s.service.list_recipes().await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct RecipeInput {
+    id: Option<String>,
+    name: String,
+    prompt: String,
+    #[serde(default)]
+    variables: Vec<String>,
+    guardrails: Option<crate::workflow::TaskGuardrails>,
+}
+
+async fn upsert_recipe(State(s): State<AppState>, Json(input): Json<RecipeInput>) -> Response {
+    let name = input.name.trim();
+    let prompt = input.prompt.trim();
+    if name.is_empty() || prompt.is_empty() {
+        return ApiError::BadRequest("recipe name and prompt are required".into()).into_response();
+    }
+    let now = hollow_store::now_rfc3339();
+    let id = input
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let vars = if input.variables.is_empty() {
+        crate::workflow::recipe_variables(prompt)
+    } else {
+        input.variables
+    };
+    let existing = s.service.get_recipe(&id).await.ok().flatten();
+    let row = hollow_store::StoredRecipe {
+        id: id.clone(),
+        name: name.to_string(),
+        prompt: prompt.to_string(),
+        variables_json: serde_json::to_string(&vars).unwrap_or_else(|_| "[]".into()),
+        guardrails_json: input
+            .guardrails
+            .as_ref()
+            .and_then(|g| serde_json::to_string(g).ok()),
+        created_at: existing
+            .as_ref()
+            .map(|e| e.created_at.clone())
+            .unwrap_or_else(|| now.clone()),
+        updated_at: now,
+    };
+    match s.service.upsert_recipe(&row).await {
+        Ok(()) => Json(row).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_recipe(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.get_recipe(&id).await {
+        Ok(Some(row)) => Json(row).into_response(),
+        Ok(None) => ApiError::NotFound(format!("recipe {id}")).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn delete_recipe(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.delete_recipe(&id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => ApiError::NotFound(format!("recipe {id}")).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn list_activity(
+    State(s): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let limit = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(100);
+    let source = q.get("source").map(String::as_str);
+    let profile_id = q.get("profile_id").map(String::as_str);
+    match s.service.list_activity(limit, source, profile_id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn list_provider_models(
+    State(s): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let full_cfg =
+        crate::agent::AgentConfig::load_sealed(s.agents.data_root(), s.service.secret_box());
+    let base = q
+        .get("base_url")
+        .cloned()
+        .unwrap_or_else(|| full_cfg.base_url.clone());
+    let base = base.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return ApiError::BadRequest("no model endpoint configured".into()).into_response();
+    }
+    let url = format!("{base}/models");
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return ApiError::Internal(e.to_string()).into_response(),
+    };
+    let mut req = client.get(&url);
+    if let Some(key) = q.get("api_key").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(key);
+    } else if base == full_cfg.base_url.trim().trim_end_matches('/') {
+        if let Some(key) = full_cfg
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            req = req.bearer_auth(key);
+        }
+    }
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            let parsed: serde_json::Value =
+                serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({ "raw": body }));
+            (
+                StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+                Json(parsed),
+            )
+                .into_response()
+        }
+        Err(e) => Json(serde_json::json!({
+            "error": format!("could not list models: {e}"),
+            "models": [],
+        }))
+        .into_response(),
+    }
+}
+
+async fn detect_providers() -> Response {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(1))
+        .build();
+    let Ok(client) = client else {
+        return Json(serde_json::json!({ "ollama": false, "lm_studio": false })).into_response();
+    };
+    let ollama = client
+        .get("http://127.0.0.1:11434/api/tags")
+        .send()
+        .await
+        .map(|r| r.status().is_success())
+        .unwrap_or(false);
+    let lm_studio = client
+        .get("http://127.0.0.1:1234/v1/models")
+        .send()
+        .await
+        .map(|r| r.status().is_success())
+        .unwrap_or(false);
+    Json(serde_json::json!({
+        "ollama": ollama,
+        "lm_studio": lm_studio,
+        "ollama_url": "http://127.0.0.1:11434/v1",
+        "lm_studio_url": "http://127.0.0.1:1234/v1",
+    }))
+    .into_response()
 }
 
 fn session_error_response(e: &SessionError) -> Response {
@@ -3090,6 +3577,7 @@ async fn post_sidepanel_presence(
                 identity_id: None,
                 proxy_required: Some(existing.proxy_required),
                 engine: None,
+                ..Default::default()
             };
             let _ = s.service.update_profile(&pid, spec).await;
         }
@@ -3287,6 +3775,7 @@ pub fn api_addr_path(data_root: &std::path::Path) -> std::path::PathBuf {
 pub struct ServerHandle {
     local_addr: SocketAddr,
     addr_file: Option<std::path::PathBuf>,
+    port_file: Option<std::path::PathBuf>,
     shutdown: tokio::sync::oneshot::Sender<()>,
     ticker_shutdown: tokio::sync::watch::Sender<bool>,
     /// Held so a test can read and write through the same service the routes
@@ -3315,6 +3804,9 @@ impl ServerHandle {
     pub async fn shutdown(self) {
         let _ = self.tunnel.stop().await;
         if let Some(ref p) = self.addr_file {
+            let _ = std::fs::remove_file(p);
+        }
+        if let Some(ref p) = self.port_file {
             let _ = std::fs::remove_file(p);
         }
         let _ = self.ticker_shutdown.send(true);
@@ -3349,6 +3841,13 @@ pub async fn serve(
 
     let addr_file = api_addr_path(data_root);
     let _ = std::fs::write(&addr_file, local_addr.to_string());
+    let port_file = match crate::api_port::write_port(data_root, local_addr.port()) {
+        Ok(()) => Some(crate::api_port::port_path(data_root)),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not write api.port");
+            None
+        }
+    };
 
     let companion_hosts: Vec<String> = std::env::var("HOLLOW_COMPANION_HOSTS")
         .unwrap_or_default()
@@ -3425,6 +3924,7 @@ pub async fn serve(
 
     let (tx, rx) = tokio::sync::oneshot::channel();
     let cleanup_addr_file = addr_file.clone();
+    let cleanup_port_file = port_file.clone();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)
             .with_graceful_shutdown(async {
@@ -3432,11 +3932,15 @@ pub async fn serve(
             })
             .await;
         let _ = std::fs::remove_file(&cleanup_addr_file);
+        if let Some(ref p) = cleanup_port_file {
+            let _ = std::fs::remove_file(p);
+        }
     });
 
     Ok(ServerHandle {
         local_addr,
         addr_file: Some(addr_file),
+        port_file,
         service: service.clone(),
         shutdown: tx,
         ticker_shutdown: ticker_tx,

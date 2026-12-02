@@ -8,7 +8,11 @@ use std::time::Duration;
 use uuid::Uuid;
 
 /// Where the agent's model configuration lives, inside the data root.
-const CONFIG_FILE: &str = "agent.json";
+pub(crate) const CONFIG_FILE: &str = "agent.json";
+/// Marks a model key in `agent.json` sealed under the master key.
+pub(crate) const SEALED_KEY_PREFIX: &str = "sealed:";
+/// Associated data binding a sealed value to this use.
+const SEALED_KEY_AAD: &str = "agent.json/api_key";
 
 /// Cap on how many named local endpoints a user may save.
 pub const MAX_LOCAL_ENDPOINTS: usize = 32;
@@ -137,6 +141,12 @@ impl Default for AgentConfig {
 }
 
 impl AgentConfig {
+    /// Whether a model endpoint is set up: the same test the first model call
+    /// (`LlmDecider::chat`) and the health probe apply.
+    pub fn has_model(&self) -> bool {
+        !self.base_url.trim().is_empty() && !self.model.trim().is_empty()
+    }
+
     /// Reads `agent.json` without applying env overrides.
     pub fn load_file(data_root: &Path) -> Self {
         let parsed: Option<Self> = std::fs::read_to_string(data_root.join(CONFIG_FILE))
@@ -264,6 +274,87 @@ impl AgentConfig {
         if let Ok(v) = std::env::var("HOLLOW_AGENT_API_KEY") {
             self.api_key = (!v.trim().is_empty()).then(|| v.trim().to_string());
         }
+    }
+
+    /// Opens sealed model keys after reading `agent.json`. Returns whether
+    /// any key was still plaintext (a file from before keys were sealed), so
+    /// the caller can rewrite it sealed. A key sealed under another master
+    /// key cannot be opened and is dropped with a warning: the endpoint then
+    /// reports `has_api_key: false` and the key must be re-entered.
+    fn open_keys(&mut self, secrets: &hollow_store::SecretBox) -> bool {
+        let mut plaintext = false;
+        let mut open = |k: &mut Option<String>| {
+            let Some(v) = k.as_deref() else { return };
+            if let Some(sealed) = v.strip_prefix(SEALED_KEY_PREFIX) {
+                match secrets.open(SEALED_KEY_AAD, sealed) {
+                    Ok(p) => *k = Some(p),
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            "agent.json model key does not open under this master key; re-enter it"
+                        );
+                        *k = None;
+                    }
+                }
+            } else if !v.is_empty() {
+                plaintext = true;
+            }
+        };
+        open(&mut self.api_key);
+        for ep in &mut self.endpoints {
+            open(&mut ep.api_key);
+        }
+        plaintext
+    }
+
+    /// A copy with every model key sealed under the master key.
+    fn sealed(&self, secrets: &hollow_store::SecretBox) -> std::io::Result<Self> {
+        let mut out = self.clone();
+        let seal = |k: &mut Option<String>| -> std::io::Result<()> {
+            if let Some(v) = k.as_deref() {
+                if !v.is_empty() && !v.starts_with(SEALED_KEY_PREFIX) {
+                    let s = secrets
+                        .seal(SEALED_KEY_AAD, v)
+                        .map_err(|e| std::io::Error::other(e.to_string()))?;
+                    *k = Some(format!("{SEALED_KEY_PREFIX}{s}"));
+                }
+            }
+            Ok(())
+        };
+        seal(&mut out.api_key)?;
+        for ep in &mut out.endpoints {
+            seal(&mut ep.api_key)?;
+        }
+        Ok(out)
+    }
+
+    /// [`Self::load_file`] with model keys opened; plaintext files are
+    /// rewritten sealed on the spot (the one-time migration).
+    pub fn load_file_sealed(data_root: &Path, secrets: &hollow_store::SecretBox) -> Self {
+        let mut cfg = Self::load_file(data_root);
+        if cfg.open_keys(secrets) {
+            match cfg.save_sealed(data_root, secrets) {
+                Ok(()) => tracing::info!("sealed plaintext model keys in agent.json"),
+                Err(e) => tracing::warn!(error = %e, "could not seal agent.json model keys"),
+            }
+        }
+        cfg
+    }
+
+    /// [`Self::load`] with model keys opened (see [`Self::load_file_sealed`]).
+    pub fn load_sealed(data_root: &Path, secrets: &hollow_store::SecretBox) -> Self {
+        let mut cfg = Self::load_file_sealed(data_root, secrets);
+        cfg.apply_env_overrides();
+        cfg
+    }
+
+    /// Saves with every model key sealed under the master key.
+    pub fn save_sealed(
+        &self,
+        data_root: &Path,
+        secrets: &hollow_store::SecretBox,
+    ) -> std::io::Result<()> {
+        self.sealed(secrets)?.save(data_root)
     }
 
     pub fn save(&self, data_root: &Path) -> std::io::Result<()> {

@@ -25,7 +25,7 @@ pub use decision::{
     parse_decision, repair_json_candidate, Decision, SiteCredential, StagedFieldInput,
     TaskWorkspaceView, WorkspaceEntityInput, WorkspaceEntityView, WorkspaceMilestoneInput,
 };
-pub use driver::{CdpTaskDriver, PageDriver};
+pub use driver::{CdpTaskDriver, PageDriver, ATTACH_DEADLINE};
 pub use prompt::{
     adaptive_history_step_limit, build_dynamic_system_prompt, build_user_message,
     build_user_message_adaptive, describe_adaptive_history,
@@ -38,13 +38,20 @@ pub use registry::{
 pub use risk::{classify_sink_risk, validate_sandboxed_upload_paths, SinkRiskTier};
 
 #[allow(unused_imports)]
+pub(crate) use config::{CONFIG_FILE, SEALED_KEY_PREFIX};
+#[allow(unused_imports)]
 pub(crate) use copilot::{build_copilot_context_extras, encode_base64};
 #[allow(unused_imports)]
 pub(crate) use decider::{
-    build_llm_http_client, format_reqwest_error, is_local_or_tailscale_endpoint,
+    build_llm_http_client, format_reqwest_error, is_local_or_tailscale_endpoint, reply_text,
 };
 #[allow(unused_imports)]
 pub(crate) use decision::{preview_body_snippet, MAX_THOUGHT_BYTES};
+#[allow(unused_imports)]
+pub(crate) use driver::{
+    attach_active_with_backoff, attach_with_backoff, resolve_credential_handles,
+    CREDENTIAL_HANDLE_PREFIX,
+};
 #[allow(unused_imports)]
 pub(crate) use prompt::{
     credential_matches_page, describe_history, describe_page, element_line,
@@ -165,7 +172,7 @@ pub struct AgentRunner {
     pub(crate) launcher: Arc<Launcher>,
     pub(crate) service: Arc<Service>,
     pub(crate) data_root: PathBuf,
-    pub(crate) tasks: Mutex<HashMap<TaskId, Arc<TaskShared>>>,
+    pub(crate) tasks: Arc<Mutex<HashMap<TaskId, Arc<TaskShared>>>>,
     sessions: Arc<crate::sessions::SessionHub>,
     batches: Arc<crate::batches::BatchCoordinator>,
     memory_coord: Arc<crate::agent_memory::AgentMemoryCoordinator>,
@@ -176,6 +183,12 @@ pub struct AgentRunner {
     max_concurrent_tasks: AtomicUsize,
     usage_atomics: RunnerUsageAtomics,
 }
+
+/// How long a live task's row may go untouched before another process may
+/// treat it as orphaned. The owning process heartbeats every
+/// [`TASK_HEARTBEAT`], so this is several missed beats.
+pub const TASK_LEASE: Duration = Duration::from_secs(45);
+pub const TASK_HEARTBEAT: Duration = Duration::from_secs(10);
 
 impl AgentRunner {
     pub fn new(
@@ -205,17 +218,38 @@ impl AgentRunner {
             crate::autofill::RedactionShield::new(),
         ));
         let (global_events, _) = tokio::sync::broadcast::channel(256);
-        let svc_wake = service.clone();
+        let tasks: Arc<Mutex<HashMap<TaskId, Arc<TaskShared>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let svc_wake = service.clone();
             handle.spawn(async move {
-                let _ = svc_wake.reconcile_tasks_cold_wake().await;
+                let _ = svc_wake.reconcile_tasks_cold_wake_after(TASK_LEASE).await;
+                tokio::time::sleep(TASK_LEASE + TASK_HEARTBEAT).await;
+                let _ = svc_wake.reconcile_tasks_cold_wake_after(TASK_LEASE).await;
+            });
+            let svc_beat = service.clone();
+            let beat_tasks = Arc::downgrade(&tasks);
+            handle.spawn(async move {
+                let mut tick = tokio::time::interval(TASK_HEARTBEAT);
+                loop {
+                    tick.tick().await;
+                    let Some(tasks) = beat_tasks.upgrade() else {
+                        break;
+                    };
+                    let ids: Vec<String> =
+                        tasks.lock().await.keys().map(|id| id.to_string()).collect();
+                    drop(tasks);
+                    if !ids.is_empty() {
+                        let _ = svc_beat.heartbeat_tasks(&ids).await;
+                    }
+                }
             });
         }
         Self {
             launcher,
             service,
             data_root: root_buf,
-            tasks: Mutex::new(HashMap::new()),
+            tasks,
             sessions,
             batches,
             memory_coord,
@@ -419,14 +453,14 @@ impl AgentRunner {
     }
 
     pub fn config(&self) -> AgentConfigView {
-        AgentConfig::load(&self.data_root).view()
+        AgentConfig::load_sealed(&self.data_root, self.service.secret_box()).view()
     }
 
     /// Probes the active OpenAI-compatible endpoint with a short-lived minimal
     /// `/chat/completions` POST so operators can confirm reachability and JSON
     /// compliance before starting a task.
     pub async fn probe_config_health(&self) -> AgentConfigHealth {
-        let cfg = AgentConfig::load(&self.data_root);
+        let cfg = AgentConfig::load_sealed(&self.data_root, self.service.secret_box());
         let base_url = cfg.base_url.trim().trim_end_matches('/').to_string();
         let model = cfg.model.trim().to_string();
         if base_url.is_empty() || model.is_empty() {
@@ -562,9 +596,9 @@ impl AgentRunner {
 
     /// Replaces parts of the provider configuration and persists it.
     pub async fn set_config(&self, input: AgentConfigInput) -> Result<AgentConfigView, AgentError> {
-        let mut cfg = AgentConfig::load_file(&self.data_root);
+        let mut cfg = AgentConfig::load_file_sealed(&self.data_root, self.service.secret_box());
         input.apply_to(&mut cfg).map_err(AgentError::BadRequest)?;
-        cfg.save(&self.data_root)
+        cfg.save_sealed(&self.data_root, self.service.secret_box())
             .map_err(|e| AgentError::ConfigStore(e.to_string()))?;
         Ok(cfg.view())
     }
@@ -584,6 +618,14 @@ impl AgentRunner {
         spec: TaskSpec,
         batch_id: Option<String>,
     ) -> Result<TaskView, AgentError> {
+        spec.clone().normalized()?;
+        self.service
+            .get_profile(&profile_id)
+            .await
+            .map_err(|_| AgentError::NoSuchProfile)?;
+        if !AgentConfig::load_sealed(&self.data_root, self.service.secret_box()).has_model() {
+            return Err(AgentError::ModelNotConfigured);
+        }
         let cap = self.max_concurrent_tasks.load(Ordering::SeqCst);
         if self.active_tasks.fetch_add(1, Ordering::SeqCst) >= cap {
             self.active_tasks.fetch_sub(1, Ordering::SeqCst);
@@ -635,15 +677,18 @@ impl AgentRunner {
             self.launcher.set_recent_prompts(recent).await;
         }
         let context_extras = build_copilot_context_extras(&self.launcher, profile_id, &spec).await;
+        let profile_context = load_profile_context(&self.service, profile_id).await;
         let decider = LlmDecider::new(
             spec.task.clone(),
-            AgentConfig::load(&self.data_root),
+            AgentConfig::load_sealed(&self.data_root, self.service.secret_box()),
             spec.credentials.clone(),
         )
         .with_vault_and_claims(vault_records, spec.claim_schema.clone())
         .with_playbooks(playbooks)
         .with_proofs(spec.proofs.clone())
-        .with_context_extras(context_extras);
+        .with_context_extras(context_extras)
+        .with_profile_context(profile_context)
+        .with_output_format(spec.output_format);
         self.register_and_spawn_with_batch(profile_id, spec, batch_id, decider, Some(slot))
             .await
     }
@@ -719,6 +764,7 @@ impl AgentRunner {
             service: self.service.clone(),
             cloud_sync: self.cloud_sync.clone(),
             usage_atomics: self.usage_atomics.clone(),
+            data_root: self.data_root.clone(),
         };
         tokio::spawn(async move {
             let _slot = slot;
@@ -748,8 +794,31 @@ impl AgentRunner {
         }
     }
 
+    /// Every vault secret value, scrubbed from the view whatever token asked.
+    async fn history_scrubber(&self) -> crate::redact::SecretScrubber {
+        let scrubber = crate::redact::SecretScrubber::new();
+        scrubber.add(self.service.vault_secret_values().await.unwrap_or_default());
+        scrubber
+    }
+
+    /// Scrubs vault secret values from a string (used for text artifacts on the way out).
+    pub async fn scrub_text(&self, text: &str) -> String {
+        self.history_scrubber().await.scrub(text)
+    }
+
+    /// Directory containing captured live/step screenshots and prompts for `id`.
+    pub fn artifact_dir(&self, id: &TaskId) -> PathBuf {
+        artifact_dir(&self.data_root, id)
+    }
+
     /// One task's current view (live memory first, then SQLite durable journal).
     pub async fn get(&self, id: &TaskId) -> Result<TaskView, AgentError> {
+        let view = self.get_unscrubbed(id).await?;
+        let scrubber = self.history_scrubber().await;
+        Ok(scrubber.scrub_serde(&view))
+    }
+
+    async fn get_unscrubbed(&self, id: &TaskId) -> Result<TaskView, AgentError> {
         if let Some(task) = self.tasks.lock().await.get(id).cloned() {
             return Ok(task.view().await);
         }
@@ -810,7 +879,8 @@ impl AgentRunner {
             }
         }
         views.sort_by_key(|v| std::cmp::Reverse(v.created_at));
-        views
+        let scrubber = self.history_scrubber().await;
+        views.iter().map(|v| scrubber.scrub_serde(v)).collect()
     }
 
     /// Queues a live operator guidance note into the running task's next step
@@ -835,7 +905,8 @@ impl AgentRunner {
             .cloned()
             .ok_or(AgentError::NoSuchTask)?;
         task.push_nudge(clean).await?;
-        Ok(task.view().await)
+        let view = task.view().await;
+        Ok(self.history_scrubber().await.scrub_serde(&view))
     }
 
     /// Resumes a task paused in `awaiting_human` (`POST /tasks/{id}/resume`).
@@ -844,23 +915,37 @@ impl AgentRunner {
         id: &TaskId,
         req: ResumeTaskRequest,
     ) -> Result<TaskView, AgentError> {
-        let task = self
-            .tasks
-            .lock()
-            .await
-            .get(id)
-            .cloned()
-            .ok_or(AgentError::NoSuchTask)?;
-        {
-            let mut inner = task.inner.lock().await;
-            if inner.state != TaskState::AwaitingHuman {
+        let task = self.tasks.lock().await.get(id).cloned();
+        let Some(task) = task else {
+            // Check that the task exists before enqueueing an IPC command.
+            let existing = self.get(id).await?;
+            if existing.state != TaskState::AwaitingHuman {
                 return Err(AgentError::NotAwaitingHuman(id.to_string()));
             }
-            if inner.human_gate.as_ref().map(|g| g.kind.as_str()) == Some("closure_approval") {
+            let payload = serde_json::to_string(&req).ok();
+            self.service
+                .enqueue_task_command(&id.to_string(), "handback", payload.as_deref())
+                .await
+                .map_err(|e| AgentError::BadRequest(e.to_string()))?;
+            return Ok(existing);
+        };
+        let row = {
+            let mut inner = task.inner.lock().await;
+            if inner.state != TaskState::AwaitingHuman && !inner.paused {
+                return Err(AgentError::NotAwaitingHuman(id.to_string()));
+            }
+            if inner.human_gate.as_ref().map(|g| g.kind.as_str()) == Some("closure_approval")
+                || inner.pending_approval.as_ref().map(|p| p.risk)
+                    == Some(crate::workflow::ActionRisk::Finish)
+            {
                 inner.human_approved_closure = true;
             }
             inner.state = TaskState::Running;
             inner.human_gate = None;
+            inner.paused = false;
+            inner.control = None;
+            inner.pending_approval = None;
+            inner.lease_deadline = None;
             inner.yield_reason = None;
             inner.operator_note = req
                 .operator_note
@@ -877,10 +962,15 @@ impl AgentRunner {
                 detail: inner.operator_note.clone(),
                 timestamp: hollow_store::now_rfc3339(),
             });
+            task.to_stored_row(&inner)
+        };
+        if let Some(ref svc) = task.service {
+            let _ = svc.upsert_task_journal(&row).await;
         }
         task.yield_requested.store(false, Ordering::SeqCst);
         task.resume_notify.notify_waiters();
-        Ok(task.view().await)
+        let view = task.view().await;
+        Ok(self.history_scrubber().await.scrub_serde(&view))
     }
 
     /// Yields control of a running task to the human operator (`POST /tasks/{id}/yield`).
@@ -903,7 +993,8 @@ impl AgentRunner {
         let last_origin = {
             let mut inner = task.inner.lock().await;
             if !inner.state.is_live() {
-                return Ok(task.view().await);
+                let view = task.view().await;
+                return Ok(self.history_scrubber().await.scrub_serde(&view));
             }
             inner.yield_reason = Some(clean_reason.clone());
             inner.had_friction = true;
@@ -928,7 +1019,8 @@ impl AgentRunner {
             timeout_policy: crate::proofs::HumanTimeoutPolicy::DetachKeepBrowser,
         })
         .await;
-        Ok(task.view().await)
+        let view = task.view().await;
+        Ok(self.history_scrubber().await.scrub_serde(&view))
     }
 
     /// Subscribes to live `SSE` events for `id` (if currently active in memory).
@@ -955,7 +1047,14 @@ impl AgentRunner {
     /// Cancels a task. Idempotent.
     pub async fn cancel(&self, id: &TaskId) -> Result<TaskView, AgentError> {
         let Some(task) = self.tasks.lock().await.get(id).cloned() else {
-            return self.get(id).await;
+            let view = self.get(id).await?;
+            if view.state.is_live() {
+                let _ = self
+                    .service
+                    .enqueue_task_command(&id.to_string(), "cancel", None)
+                    .await;
+            }
+            return Ok(view);
         };
         let last_origin = {
             let mut inner = task.inner.lock().await;
@@ -972,7 +1071,125 @@ impl AgentRunner {
         task.resume_notify.notify_waiters();
         task.finish(TaskState::Cancelled, Some("cancelled".into()))
             .await;
-        Ok(task.view().await)
+        let view = task.view().await;
+        Ok(self.history_scrubber().await.scrub_serde(&view))
+    }
+
+    pub async fn pause(&self, id: &TaskId) -> Result<TaskView, AgentError> {
+        self.control(id, "pause", None).await
+    }
+
+    pub async fn takeover(&self, id: &TaskId) -> Result<TaskView, AgentError> {
+        self.control(id, "takeover", None).await
+    }
+
+    pub async fn handback(
+        &self,
+        id: &TaskId,
+        req: ResumeTaskRequest,
+    ) -> Result<TaskView, AgentError> {
+        let payload = serde_json::to_string(&req).ok();
+        self.control(id, "handback", payload.as_deref()).await
+    }
+
+    pub async fn message_task(&self, id: &TaskId, text: &str) -> Result<TaskView, AgentError> {
+        let payload = serde_json::json!({ "text": text }).to_string();
+        self.control(id, "message", Some(&payload)).await
+    }
+
+    pub async fn extend_lease(&self, id: &TaskId, extra_secs: u64) -> Result<TaskView, AgentError> {
+        let payload = serde_json::json!({ "extra_secs": extra_secs }).to_string();
+        self.control(id, "extend", Some(&payload)).await
+    }
+
+    pub async fn approve(&self, id: &TaskId) -> Result<TaskView, AgentError> {
+        self.control(id, "approve", None).await
+    }
+
+    pub async fn skip_approval(&self, id: &TaskId) -> Result<TaskView, AgentError> {
+        self.control(id, "skip", None).await
+    }
+
+    /// Starts a follow-on task on the same profile with a summary of the work so far.
+    pub async fn continue_task(
+        &self,
+        id: &TaskId,
+        extra_steps: Option<u32>,
+    ) -> Result<TaskView, AgentError> {
+        let view = self.get(id).await?;
+        if view.state.is_live() {
+            return Err(AgentError::TaskAlreadyRunning(id.to_string()));
+        }
+        let extra = extra_steps.unwrap_or(10).clamp(1, MAX_STEPS_CAP);
+        let summary: String = view
+            .steps
+            .iter()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|s| {
+                let label = s.label.clone().unwrap_or_else(|| s.action.brief_label());
+                format!("{}. {label} -> {}", s.index, s.outcome)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut spec = TaskSpec {
+            task: format!(
+                "Continue the previous task from the current page.\nOriginal task: {}\nSteps so far:\n{summary}",
+                view.task
+            ),
+            url: None,
+            max_steps: Some(extra),
+            ..Default::default()
+        };
+        if let Ok(Some(row)) = self.service.get_task_journal(&id.to_string()).await {
+            if let Ok(prev) = serde_json::from_str::<TaskSpec>(&row.spec_json) {
+                spec.guardrails = prev.guardrails;
+                spec.output_format = prev.output_format;
+                spec.input_realism = prev.input_realism;
+                spec.navigation_policy = prev.navigation_policy;
+                spec.claim_schema = prev.claim_schema;
+            }
+        }
+        self.start(view.profile_id, spec).await
+    }
+
+    pub async fn step_prompt(&self, id: &TaskId, index: u32) -> Result<Option<String>, AgentError> {
+        let scrubber = self.history_scrubber().await;
+        let file = self.artifact_dir(id).join(format!("prompt-{index}.txt"));
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            return Ok(Some(scrubber.scrub(&text)));
+        }
+        let task = self
+            .tasks
+            .lock()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or(AgentError::NoSuchTask)?;
+        let prompt = task.inner.lock().await.last_prompt.clone();
+        Ok(prompt.map(|p| scrubber.scrub(&p)))
+    }
+
+    async fn control(
+        &self,
+        id: &TaskId,
+        command: &str,
+        payload: Option<&str>,
+    ) -> Result<TaskView, AgentError> {
+        if let Some(task) = self.tasks.lock().await.get(id).cloned() {
+            apply_task_command(&task, command, payload).await?;
+            let view = task.view().await;
+            return Ok(self.history_scrubber().await.scrub_serde(&view));
+        }
+        let view = self.get(id).await?;
+        self.service
+            .enqueue_task_command(&id.to_string(), command, payload)
+            .await
+            .map_err(|e| AgentError::BadRequest(e.to_string()))?;
+        Ok(view)
     }
 }
 
@@ -1017,7 +1234,18 @@ fn stored_to_view(
         .into_iter()
         .filter_map(|s| {
             let action: Decision = serde_json::from_str(&s.action_json).ok()?;
-            Some(StepRecord::simple(s.step_index, action, s.outcome))
+            let elapsed = s.elapsed_ms.map(|n| n.max(0) as u64);
+            Some(StepRecord {
+                index: s.step_index,
+                action,
+                outcome: s.outcome,
+                label: s.label,
+                screenshot: s.screenshot,
+                elapsed_ms: elapsed,
+                duration_ms: elapsed,
+                usage: None,
+                screenshot_data_url: None,
+            })
         })
         .collect();
     let closure_tier = match row.closure_tier.as_str() {
@@ -1032,6 +1260,20 @@ fn stored_to_view(
     let proof_results = serde_json::from_str(&row.proof_results_json).unwrap_or_default();
     let state = TaskState::from_str_lossy(&row.state);
     let failure_kind = infer_stored_failure_kind(state, row.error.as_deref());
+    let (error_class, error_message) = match row.error.as_deref() {
+        Some(raw) if !raw.is_empty() => {
+            let class = crate::workflow::FailureClass::classify(raw);
+            (Some(class.as_str().to_string()), Some(class.message(raw)))
+        }
+        _ => (None, None),
+    };
+    let output_format = serde_json::from_str::<serde_json::Value>(&row.spec_json)
+        .ok()
+        .and_then(|v| {
+            v.get("output_format")
+                .and_then(|f| f.as_str())
+                .map(str::to_string)
+        });
 
     TaskView {
         id,
@@ -1041,12 +1283,20 @@ fn stored_to_view(
         steps,
         result: row.result,
         error: row.error,
+        error_class,
+        error_message,
         failure_kind,
         usage: TaskUsageView::default(),
         idempotency_key: row.idempotency_key,
         closure_tier,
         human_gate,
         proof_results,
+        phase: None,
+        live_screenshot: None,
+        control: None,
+        pending_approval: None,
+        output_format,
+        structured_result: None,
         workspace: None,
         recalled_memories: Vec::new(),
         created_at,
@@ -1054,11 +1304,276 @@ fn stored_to_view(
     }
 }
 
+async fn load_profile_context(
+    service: &Service,
+    profile_id: ProfileId,
+) -> Option<crate::workflow::ProfileContext> {
+    let profile = service.get_profile(&profile_id).await.ok()?;
+    let mut ctx = crate::workflow::ProfileContext {
+        name: profile.name.clone(),
+        expected_country: None,
+        timezone: profile.settings.timezone.clone(),
+        language: profile.settings.accept_languages.clone(),
+    };
+    if let Some(proxy_id) = profile.proxy_id {
+        if let Ok(proxy) = service.get_proxy(&proxy_id).await {
+            if ctx.expected_country.is_none() {
+                ctx.expected_country = proxy.expected_country.clone();
+            }
+        }
+    }
+    if let Some(identity_id) = profile.identity_id {
+        if let Ok(identity) = service.get_identity(&identity_id).await {
+            if ctx.timezone.as_deref().is_none_or(str::is_empty) {
+                ctx.timezone = Some(identity.timezone.clone());
+            }
+            if ctx.language.as_deref().is_none_or(str::is_empty) {
+                ctx.language = Some(if identity.languages.is_empty() {
+                    identity.language.clone()
+                } else {
+                    identity.languages.join(",")
+                });
+            }
+        }
+    }
+    Some(ctx)
+}
+
+async fn apply_task_command(
+    task: &TaskShared,
+    command: &str,
+    payload: Option<&str>,
+) -> Result<(), AgentError> {
+    let payload_json: serde_json::Value = payload
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or(serde_json::Value::Null);
+    match command {
+        "cancel" => {
+            task.cancelled.store(true, Ordering::Relaxed);
+            task.resume_notify.notify_waiters();
+            task.finish(TaskState::Cancelled, Some("cancelled".into()))
+                .await;
+            Ok(())
+        }
+        "pause" | "takeover" => {
+            let mut inner = task.inner.lock().await;
+            if !inner.state.is_live() {
+                return Err(AgentError::BadRequest(format!(
+                    "task {} is not running",
+                    task.id
+                )));
+            }
+            inner.paused = true;
+            inner.control = Some(command.to_string());
+            inner.updated_at = OffsetDateTime::now_utc();
+            drop(inner);
+            task.set_state(
+                TaskState::AwaitingHuman,
+                "task_paused",
+                Some(command.to_string()),
+            )
+            .await;
+            Ok(())
+        }
+        "handback" | "resume" => {
+            let note = payload_json
+                .get("operator_note")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let row = {
+                let mut inner = task.inner.lock().await;
+                if inner.state != TaskState::AwaitingHuman && !inner.paused {
+                    return Err(AgentError::NotAwaitingHuman(task.id.to_string()));
+                }
+                if inner.human_gate.as_ref().map(|g| g.kind.as_str()) == Some("closure_approval")
+                    || inner.pending_approval.as_ref().map(|p| p.risk)
+                        == Some(crate::workflow::ActionRisk::Finish)
+                {
+                    inner.human_approved_closure = true;
+                }
+                inner.state = TaskState::Running;
+                inner.human_gate = None;
+                inner.paused = false;
+                inner.control = None;
+                inner.pending_approval = None;
+                inner.approval_resolution = None;
+                inner.lease_deadline = None;
+                inner.yield_reason = None;
+                inner.operator_note = note.clone();
+                inner.updated_at = OffsetDateTime::now_utc();
+                inner.event_seq += 1;
+                task.emit_event(TaskEvent {
+                    seq: inner.event_seq,
+                    task_id: task.id,
+                    kind: "gate_resumed".into(),
+                    state: TaskState::Running,
+                    step_index: None,
+                    detail: note,
+                    timestamp: hollow_store::now_rfc3339(),
+                });
+                task.to_stored_row(&inner)
+            };
+            if let Some(ref svc) = task.service {
+                let _ = svc.upsert_task_journal(&row).await;
+            }
+            task.yield_requested.store(false, Ordering::SeqCst);
+            task.resume_notify.notify_waiters();
+            Ok(())
+        }
+        "message" => {
+            let text = payload_json
+                .get("text")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AgentError::BadRequest("message text is empty".into()))?;
+            let mut inner = task.inner.lock().await;
+            match inner.operator_note.as_mut() {
+                Some(existing) => {
+                    existing.push('\n');
+                    existing.push_str(text);
+                }
+                None => inner.operator_note = Some(text.to_string()),
+            }
+            inner.updated_at = OffsetDateTime::now_utc();
+            Ok(())
+        }
+        "extend" => {
+            let extra = payload_json
+                .get("extra_secs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(900)
+                .clamp(5, 14_400);
+            let mut inner = task.inner.lock().await;
+            let new_deadline = OffsetDateTime::now_utc() + time::Duration::seconds(extra as i64);
+            inner.lease_deadline = Some(new_deadline);
+            if let Some(gate) = inner.human_gate.as_mut() {
+                let fmt = &time::format_description::well_known::Rfc3339;
+                gate.lease_expires_at = new_deadline.format(fmt).unwrap_or_default();
+            }
+            inner.updated_at = OffsetDateTime::now_utc();
+            Ok(())
+        }
+        "approve" | "skip" | "stop" => {
+            let mut inner = task.inner.lock().await;
+            if inner.pending_approval.is_none() && inner.state != TaskState::AwaitingHuman {
+                return Err(AgentError::NotPaused(task.id.to_string()));
+            }
+            inner.approval_resolution = Some(command.to_string());
+            if command == "stop" {
+                drop(inner);
+                task.cancelled.store(true, Ordering::Relaxed);
+                task.resume_notify.notify_waiters();
+                task.finish(TaskState::Cancelled, Some("stopped by operator".into()))
+                    .await;
+                return Ok(());
+            }
+            if command == "approve"
+                && (inner.human_gate.as_ref().map(|g| g.kind.as_str()) == Some("closure_approval")
+                    || inner.pending_approval.as_ref().map(|p| p.risk)
+                        == Some(crate::workflow::ActionRisk::Finish))
+            {
+                inner.human_approved_closure = true;
+            }
+            inner.state = TaskState::Running;
+            inner.human_gate = None;
+            inner.paused = false;
+            inner.control = None;
+            inner.pending_approval = None;
+            inner.lease_deadline = None;
+            inner.yield_reason = None;
+            inner.updated_at = OffsetDateTime::now_utc();
+            let row = task.to_stored_row(&inner);
+            drop(inner);
+            if let Some(ref svc) = task.service {
+                let _ = svc.upsert_task_journal(&row).await;
+            }
+            task.yield_requested.store(false, Ordering::SeqCst);
+            task.resume_notify.notify_waiters();
+            Ok(())
+        }
+        other => Err(AgentError::BadRequest(format!("unknown command {other}"))),
+    }
+}
+
+async fn apply_pending_commands(shared: &TaskShared) {
+    let Some(svc) = shared.service.as_ref() else {
+        return;
+    };
+    if let Ok(cmds) = svc.take_task_commands(&shared.id.to_string()).await {
+        for c in cmds {
+            let _ = apply_task_command(shared, &c.command, c.payload_json.as_deref()).await;
+        }
+    }
+}
+
+async fn wait_if_paused(shared: &TaskShared, spec: &TaskSpec) -> Option<Terminal> {
+    apply_pending_commands(shared).await;
+    if shared.is_cancelled() {
+        shared
+            .finish(TaskState::Cancelled, Some("cancelled".into()))
+            .await;
+        return Some(Terminal::Cancelled);
+    }
+    let paused = shared.inner.lock().await.paused;
+    if !paused {
+        return None;
+    }
+    let kind = shared
+        .inner
+        .lock()
+        .await
+        .control
+        .clone()
+        .unwrap_or_else(|| "pause".into());
+    wait_at_human_gate(
+        shared,
+        spec,
+        kind,
+        "The agent is paused. Hand back when you want it to continue.".into(),
+        String::new(),
+    )
+    .await
+}
+
+fn artifact_dir(data_root: &std::path::Path, id: &TaskId) -> std::path::PathBuf {
+    data_root.join("task-artifacts").join(id.to_string())
+}
+
+fn write_artifact(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Option<String> {
+    if std::fs::create_dir_all(dir).is_err() {
+        return None;
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).ok()?;
+    Some(name.to_string())
+}
+
+async fn write_safe_thumbnail(
+    driver: &impl PageDriver,
+    root: &std::path::Path,
+    task_id: &TaskId,
+    stem: &str,
+) -> Option<String> {
+    if !driver.sensitive_field_values().await.is_empty() {
+        return None;
+    }
+    let (bytes, ext) = driver.capture_screenshot("jpeg", false).await.ok()?;
+    write_artifact(
+        &artifact_dir(root, task_id),
+        &format!("{stem}.{ext}"),
+        &bytes,
+    )
+}
+
 struct RunCtx {
     launcher: Arc<Launcher>,
     service: Arc<Service>,
     cloud_sync: Arc<crate::cloud_sync::CloudSyncCoordinator>,
     usage_atomics: RunnerUsageAtomics,
+    data_root: PathBuf,
 }
 
 async fn run_task<D: Decider + Send>(
@@ -1216,10 +1731,9 @@ async fn run_task<D: Decider + Send>(
     };
 
     let effective_mode = match spec.input_realism {
-        crate::sessions::InputRealismMode::Instant if profile_humanize => {
-            crate::sessions::InputRealismMode::NaturalSeeded
-        }
-        other => other,
+        Some(mode) => mode,
+        None if profile_humanize => crate::sessions::InputRealismMode::NaturalSeeded,
+        None => spec.resolved_input_realism(),
     };
     let realism = effective_mode.to_cdp(shared.profile_id);
     let driver = match CdpTaskDriver::connect(
@@ -1234,7 +1748,7 @@ async fn run_task<D: Decider + Send>(
     )
     .await
     {
-        Ok(d) => d,
+        Ok(d) => d.with_site_credentials(&spec.credentials),
         Err(e) => {
             ctx.usage_atomics
                 .failed_tasks
@@ -1256,6 +1770,7 @@ async fn run_task<D: Decider + Send>(
         &spec,
         &shared,
         Some(&ctx.usage_atomics),
+        Some(&ctx.data_root),
     )
     .await;
     match outcome {
@@ -1352,9 +1867,8 @@ async fn wait_at_human_gate_inner(
     entered_via_yield: bool,
 ) -> Option<Terminal> {
     let ttl_secs = spec.human_timeout_secs.unwrap_or(900).clamp(5, 14_400);
-    let notified = shared.resume_notify.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
+    let now = OffsetDateTime::now_utc();
+    let exp = now + time::Duration::seconds(ttl_secs as i64);
 
     if shared.is_cancelled() {
         shared
@@ -1373,6 +1887,10 @@ async fn wait_at_human_gate_inner(
             {
                 g.observed_url = observed_url.clone();
             }
+            if inner.lease_deadline.is_none() {
+                inner.lease_deadline = Some(exp);
+            }
+            inner.phase = Some("needs_you".into());
             true
         } else {
             false
@@ -1391,8 +1909,6 @@ async fn wait_at_human_gate_inner(
             }
             return None;
         }
-        let now = OffsetDateTime::now_utc();
-        let exp = now + time::Duration::seconds(ttl_secs as i64);
         let fmt = &time::format_description::well_known::Rfc3339;
         let gate = crate::proofs::HumanGateView {
             kind,
@@ -1402,50 +1918,66 @@ async fn wait_at_human_gate_inner(
             lease_expires_at: exp.format(fmt).unwrap_or_default(),
             timeout_policy: spec.human_timeout_policy,
         };
+        {
+            let mut inner = shared.inner.lock().await;
+            inner.lease_deadline = Some(exp);
+            inner.phase = Some("needs_you".into());
+        }
         shared.enter_human_gate(gate).await;
     }
 
-    if shared.is_cancelled() {
-        shared
-            .finish(TaskState::Cancelled, Some("cancelled".into()))
-            .await;
-        return Some(Terminal::Cancelled);
-    }
-    if shared.inner.lock().await.state != TaskState::AwaitingHuman {
-        return None;
-    }
+    loop {
+        let notified = shared.resume_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
 
-    let timed = tokio::time::timeout(Duration::from_secs(ttl_secs), notified).await;
-    if shared.is_cancelled() {
-        shared
-            .finish(TaskState::Cancelled, Some("cancelled".into()))
-            .await;
-        return Some(Terminal::Cancelled);
-    }
-    if timed.is_err() {
-        match spec.human_timeout_policy {
-            crate::proofs::HumanTimeoutPolicy::DetachKeepBrowser => {
-                shared
-                    .finish(
-                        TaskState::Detached,
-                        Some("human gate timeout reached; detached while keeping browser session open".into()),
-                    )
-                    .await;
-                return Some(Terminal::DetachedKeepBrowser);
+        apply_pending_commands(shared).await;
+        if shared.is_cancelled() {
+            shared
+                .finish(TaskState::Cancelled, Some("cancelled".into()))
+                .await;
+            return Some(Terminal::Cancelled);
+        }
+        let deadline = {
+            let inner = shared.inner.lock().await;
+            if inner.state == TaskState::Running && !inner.paused {
+                return None;
             }
-            crate::proofs::HumanTimeoutPolicy::StopBrowser => {
-                shared
-                    .finish_with_kind(
-                        TaskState::Failed,
-                        Some("human gate timeout reached; browser stopped".into()),
-                        Some("gate_timeout"),
-                    )
-                    .await;
-                return Some(Terminal::DetachedStopBrowser);
+            if !inner.state.is_live() {
+                return Some(Terminal::Failed(String::new()));
+            }
+            inner.lease_deadline.unwrap_or(exp)
+        };
+        let remaining = deadline - OffsetDateTime::now_utc();
+        if remaining <= time::Duration::ZERO {
+            match spec.human_timeout_policy {
+                crate::proofs::HumanTimeoutPolicy::DetachKeepBrowser => {
+                    shared
+                        .finish(
+                            TaskState::Detached,
+                            Some("human gate timeout reached; detached while keeping browser session open".into()),
+                        )
+                        .await;
+                    return Some(Terminal::DetachedKeepBrowser);
+                }
+                crate::proofs::HumanTimeoutPolicy::StopBrowser => {
+                    shared
+                        .finish_with_kind(
+                            TaskState::Failed,
+                            Some("human gate timeout reached; browser stopped".into()),
+                            Some("gate_timeout"),
+                        )
+                        .await;
+                    return Some(Terminal::DetachedStopBrowser);
+                }
             }
         }
+        let rem_std = remaining
+            .try_into()
+            .unwrap_or_else(|_| Duration::from_millis(1));
+        let slice = rem_std.min(Duration::from_millis(500));
+        let _ = tokio::time::timeout(slice, notified).await;
     }
-    None
 }
 
 fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
@@ -1513,6 +2045,7 @@ pub(crate) fn decision_stall_signature(decision: &Decision) -> Option<String> {
         // Read-only / planning / terminal / wait steps are intentionally excluded.
         Decision::Wait { .. }
         | Decision::Extract { .. }
+        | Decision::Read { .. }
         | Decision::UpdateWorkspace { .. }
         | Decision::Screenshot { .. }
         | Decision::StageFills { .. }
@@ -1628,6 +2161,92 @@ pub(crate) fn check_task_budget_breach(spec: &TaskSpec, usage: TaskUsageView) ->
     None
 }
 
+/// How many times a failed completion proof lets the model try `done` again
+/// before the task is ended for review. The first failure is not a retry.
+const MAX_DONE_PROOF_RETRIES: u32 = 2;
+
+/// Identical unproductive steps before the loop tells the model to change approach.
+const REPEAT_WARN_AFTER: u32 = 3;
+/// Identical unproductive steps after which the task fails instead of burning budget.
+const REPEAT_FAIL_AFTER: u32 = REPEAT_WARN_AFTER + 1;
+
+fn repeat_signature(decision: &Decision) -> String {
+    match serde_json::to_value(decision) {
+        Ok(serde_json::Value::Object(mut m)) => {
+            m.remove("thought");
+            serde_json::Value::Object(m).to_string()
+        }
+        Ok(v) => v.to_string(),
+        Err(_) => decision.kind().to_string(),
+    }
+}
+
+fn unproductive_outcome(outcome: &str) -> bool {
+    let o = outcome.trim();
+    let lower = o.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "" | "null" | "undefined" | "[]" | "{}" | "\"\""
+    ) || lower.starts_with("err:")
+        || lower.starts_with("the expression failed")
+        || lower.starts_with("could not")
+        || lower.contains(" refused")
+        || lower.contains("is not a valid ref")
+        || lower.contains("stale")
+}
+
+fn is_pure_read(decision: &Decision) -> bool {
+    matches!(decision, Decision::Extract { .. } | Decision::Read { .. })
+}
+
+#[derive(Default)]
+struct RepeatGuard {
+    signature: String,
+    outcome: String,
+    count: u32,
+}
+
+impl RepeatGuard {
+    fn observe(&mut self, decision: &Decision, outcome: &str) -> u32 {
+        if !unproductive_outcome(outcome) && !is_pure_read(decision) {
+            *self = Self::default();
+            return 0;
+        }
+        let sig = repeat_signature(decision);
+        if self.count > 0 && sig == self.signature && outcome.trim() == self.outcome {
+            self.count += 1;
+        } else {
+            self.signature = sig;
+            self.outcome = outcome.trim().to_string();
+            self.count = 1;
+        }
+        self.count
+    }
+}
+
+const OBSERVE_ATTEMPTS: u32 = 3;
+const OBSERVE_RETRY_DELAY: Duration = Duration::from_millis(400);
+
+async fn observe_with_retry(
+    driver: &impl PageDriver,
+    shared: &TaskShared,
+) -> Result<(PageSnapshot, RefTable), String> {
+    let mut last = String::new();
+    for attempt in 0..OBSERVE_ATTEMPTS {
+        if attempt > 0 {
+            if shared.is_cancelled() {
+                break;
+            }
+            tokio::time::sleep(OBSERVE_RETRY_DELAY).await;
+        }
+        match driver.observe().await {
+            Ok(observed) => return Ok(observed),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
 #[allow(dead_code)]
 pub(crate) async fn drive_to_completion<D: Decider>(
     driver: &impl PageDriver,
@@ -1635,7 +2254,7 @@ pub(crate) async fn drive_to_completion<D: Decider>(
     spec: &TaskSpec,
     shared: &TaskShared,
 ) -> Terminal {
-    drive_to_completion_with_usage(driver, decider, spec, shared, None).await
+    drive_to_completion_with_usage(driver, decider, spec, shared, None, None).await
 }
 
 async fn drive_to_completion_with_usage<D: Decider>(
@@ -1644,8 +2263,17 @@ async fn drive_to_completion_with_usage<D: Decider>(
     spec: &TaskSpec,
     shared: &TaskShared,
     runner_usage: Option<&RunnerUsageAtomics>,
+    artifacts: Option<&std::path::Path>,
 ) -> Terminal {
     let max_steps = spec.max_steps.unwrap_or(DEFAULT_MAX_STEPS);
+    // The starting url is step 0 and counts against the budget, so a task
+    // records at most `max_steps` steps in all. The model still always gets
+    // at least one decision.
+    let last_index = if spec.url.is_some() {
+        max_steps.saturating_sub(1).max(1)
+    } else {
+        max_steps
+    };
 
     if let Some(url) = &spec.url {
         if shared.is_cancelled() {
@@ -1662,17 +2290,15 @@ async fn drive_to_completion_with_usage<D: Decider>(
         shared.emit_step_started(0, start_nav.brief_label()).await;
         let outcome = match driver.navigate(url).await {
             Ok(_) => format!("navigated to {url}"),
-            Err(e) => format!("could not navigate to {url}: {e}"),
+            Err(e) => format!("could not navigate to {url}: {}", driver.scrub(&e)),
         };
+        let outcome = driver.scrub(&outcome);
         shared
-            .record(StepRecord {
-                index: 0,
-                action: start_nav,
-                outcome,
-                duration_ms: Some(nav_started.elapsed().as_millis() as u64),
-                usage: None,
-                screenshot_data_url: None,
-            })
+            .record(
+                StepRecord::new(0, start_nav, outcome)
+                    .with_page(None)
+                    .with_elapsed(nav_started.elapsed().as_millis() as u64),
+            )
             .await;
     }
 
@@ -1682,6 +2308,8 @@ async fn drive_to_completion_with_usage<D: Decider>(
     let mut cached_memory_origin: Option<Option<String>> = None;
     let mut cached_memory_banner: Option<String> = None;
     let mut stall_tracker = StallTracker::default();
+    let mut failed_done_attempts: u32 = 0;
+    let mut repeats = RepeatGuard::default();
     loop {
         if shared.is_cancelled() {
             driver
@@ -1753,7 +2381,7 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 .await;
             return Terminal::Failed(String::new());
         }
-        if index > max_steps {
+        if index > last_index {
             let reason =
                 format!("the step budget of {max_steps} was exhausted before the task completed");
             driver
@@ -1771,12 +2399,20 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 .await;
             return Terminal::Failed(String::new());
         }
+        if let Some(term) = wait_if_paused(shared, spec).await {
+            return term;
+        }
+
+        {
+            let mut inner = shared.inner.lock().await;
+            inner.phase = Some("reading".into());
+        }
 
         let step_started_at = Instant::now();
-        let (mut page, refs) = match driver.observe().await {
+        let (mut page, refs) = match observe_with_retry(driver, shared).await {
             Ok(p) => p,
             Err(e) => {
-                let reason = format!("could not observe the page: {e}");
+                let reason = format!("could not observe the page: {}", driver.scrub(&e));
                 driver
                     .notify_task_status(
                         &shared.id,
@@ -1897,13 +2533,13 @@ async fn drive_to_completion_with_usage<D: Decider>(
         }
 
         if let Some(note) = shared.inner.lock().await.operator_note.take() {
-            step_banners.push(format!("OPERATOR RESUME NOTE: {note}"));
+            step_banners.push(format!("OPERATOR RESUME NOTE: {}", driver.scrub(&note)));
         }
 
         let nudges = shared.take_nudges().await;
         if !nudges.is_empty() {
             let joined = nudges.join(" | ");
-            step_banners.push(format!("LIVE OPERATOR NUDGE: {joined}"));
+            step_banners.push(format!("LIVE OPERATOR NUDGE: {}", driver.scrub(&joined)));
         }
 
         if let Some(ref stall_msg) = stall_banner {
@@ -1948,6 +2584,12 @@ async fn drive_to_completion_with_usage<D: Decider>(
             page.text = format!("{}\n{}", step_banners.join("\n"), page.text);
         }
 
+        if let Some(root) = artifacts {
+            if let Some(name) = write_safe_thumbnail(driver, root, &shared.id, "live").await {
+                shared.inner.lock().await.live_screenshot = Some(name);
+            }
+        }
+
         let mut step_screenshot: Option<String> = None;
         if let Some(clip) = vision_clip_pending.take() {
             if let Some(data_url) = driver.capture_vision_clip(clip).await {
@@ -1967,9 +2609,14 @@ async fn drive_to_completion_with_usage<D: Decider>(
             let inner = shared.inner.lock().await;
             inner.steps.clone()
         };
+        {
+            let mut inner = shared.inner.lock().await;
+            inner.phase = Some("thinking".into());
+        }
         let decision = match decider.next_action(&page, &history).await {
-            Ok(d) => d,
+            Ok(d) => scrub_decision(driver, &d),
             Err(e) => {
+                let e = driver.scrub(&e);
                 if let Some(u) = decider.take_last_usage() {
                     let cost = decider
                         .estimate_cost_usd(u.prompt_tokens as u64, u.completion_tokens as u64);
@@ -1997,6 +2644,14 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 ru.record_step(u, cost);
             }
         }
+        if let Some(prompt) = decider.last_prompt() {
+            let text = driver.scrub(prompt);
+            shared.inner.lock().await.last_prompt = Some(text.clone());
+            if let Some(root) = artifacts {
+                let dir = artifact_dir(root, &shared.id);
+                let _ = write_artifact(&dir, &format!("prompt-{index}.txt"), text.as_bytes());
+            }
+        }
 
         if shared.is_cancelled() {
             driver
@@ -2013,6 +2668,9 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 .finish(TaskState::Cancelled, Some("cancelled".into()))
                 .await;
             return Terminal::Cancelled;
+        }
+        if let Some(term) = wait_if_paused(shared, spec).await {
+            return term;
         }
         if let Some(yield_reason) = shared.take_yield_reason().await {
             let gate_url = page.url.clone();
@@ -2043,6 +2701,58 @@ async fn drive_to_completion_with_usage<D: Decider>(
             continue;
         }
 
+        let start_host = shared.inner.lock().await.start_host.clone();
+        let risk = crate::workflow::classify_risk(&decision, Some(&page), start_host.as_deref());
+        if spec.guardrails.requires(risk) {
+            let label = driver.scrub(&crate::workflow::plain_label(&decision, Some(&page)));
+            let approval = crate::workflow::PendingApproval {
+                risk,
+                label: label.clone(),
+                url: driver.scrub(&page.url),
+            };
+            {
+                let mut inner = shared.inner.lock().await;
+                inner.pending_approval = Some(approval);
+                inner.approval_resolution = None;
+            }
+            let gate_kind = risk.gate_kind();
+            let gate_msg = format!("Approve this action: {label}");
+            driver
+                .notify_task_status(
+                    &shared.id,
+                    TaskState::AwaitingHuman,
+                    index,
+                    max_steps,
+                    &gate_msg,
+                    Some((&gate_kind, &gate_msg)),
+                )
+                .await;
+            if let Some(term) =
+                wait_at_human_gate(shared, spec, gate_kind, gate_msg, page.url.clone()).await
+            {
+                return term;
+            }
+            let resolution = shared.inner.lock().await.approval_resolution.clone();
+            if resolution.as_deref() == Some("skip") {
+                shared
+                    .record(
+                        StepRecord::new(index, decision, format!("operator skipped: {label}"))
+                            .with_page(Some(&page))
+                            .with_elapsed(step_started_at.elapsed().as_millis() as u64)
+                            .with_usage(step_usage)
+                            .with_screenshot_data_url(step_screenshot),
+                    )
+                    .await;
+                index += 1;
+                continue;
+            }
+        }
+
+        {
+            let mut inner = shared.inner.lock().await;
+            inner.phase = Some("acting".into());
+        }
+
         if let Decision::RequestHuman {
             ref kind,
             ref reason,
@@ -2050,14 +2760,17 @@ async fn drive_to_completion_with_usage<D: Decider>(
         {
             let gate_url = page.url.clone();
             shared
-                .record(StepRecord {
-                    index,
-                    action: decision.clone(),
-                    outcome: format!("paused awaiting human ({kind}): {reason}"),
-                    duration_ms: Some(step_started_at.elapsed().as_millis() as u64),
-                    usage: step_usage,
-                    screenshot_data_url: step_screenshot,
-                })
+                .record(
+                    StepRecord::new(
+                        index,
+                        decision.clone(),
+                        format!("paused awaiting human ({kind}): {reason}"),
+                    )
+                    .with_page(Some(&page))
+                    .with_elapsed(step_started_at.elapsed().as_millis() as u64)
+                    .with_usage(step_usage)
+                    .with_screenshot_data_url(step_screenshot),
+                )
                 .await;
             driver
                 .notify_task_status(
@@ -2112,8 +2825,10 @@ async fn drive_to_completion_with_usage<D: Decider>(
                             pending.id, pending.preset_label, pending.origin
                         ),
                         format!(
-                            "Approve encrypted fill [{}] for {} ({}) on {} — Hollow fills only and never submits automatically.",
-                            pending.id, pending.preset_label, pending.preset_summary, pending.origin
+                            "Approve encrypted fill [{}] for {} ({}) — Hollow fills only and never submits automatically.",
+                            pending.id,
+                            pending.preset_label,
+                            pending.approval_target_summary()
                         ),
                     ),
                     Err(e) => (
@@ -2130,14 +2845,13 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 )
             };
             shared
-                .record(StepRecord {
-                    index,
-                    action: decision.clone(),
-                    outcome,
-                    duration_ms: Some(step_started_at.elapsed().as_millis() as u64),
-                    usage: step_usage,
-                    screenshot_data_url: step_screenshot,
-                })
+                .record(
+                    StepRecord::new(index, decision.clone(), outcome)
+                        .with_page(Some(&page))
+                        .with_elapsed(step_started_at.elapsed().as_millis() as u64)
+                        .with_usage(step_usage)
+                        .with_screenshot_data_url(step_screenshot),
+                )
                 .await;
             driver
                 .notify_task_status(
@@ -2175,14 +2889,17 @@ async fn drive_to_completion_with_usage<D: Decider>(
             }) {
                 let gate_url = page.url.clone();
                 shared
-                    .record(StepRecord {
-                        index,
-                        action: decision.clone(),
-                        outcome: format!("blocked by post-card non-submit freeze: {freeze_reason}"),
-                        duration_ms: Some(step_started_at.elapsed().as_millis() as u64),
-                        usage: step_usage,
-                        screenshot_data_url: step_screenshot,
-                    })
+                    .record(
+                        StepRecord::new(
+                            index,
+                            decision.clone(),
+                            format!("blocked by post-card non-submit freeze: {freeze_reason}"),
+                        )
+                        .with_page(Some(&page))
+                        .with_elapsed(step_started_at.elapsed().as_millis() as u64)
+                        .with_usage(step_usage)
+                        .with_screenshot_data_url(step_screenshot),
+                    )
                     .await;
                 driver
                     .notify_task_status(
@@ -2224,23 +2941,29 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 .notify_workspace(&shared.task, done_cnt, total_cnt)
                 .await;
             shared
-                .record(StepRecord {
-                    index,
-                    action: decision.clone(),
-                    outcome: format!(
-                        "updated workspace ({done_cnt}/{total_cnt} milestones, {verified_cnt}/{} provenance-verified entities)",
-                        entities.len()
-                    ),
-                    duration_ms: Some(step_started_at.elapsed().as_millis() as u64),
-                    usage: step_usage,
-                    screenshot_data_url: step_screenshot,
-                })
+                .record(
+                    StepRecord::new(
+                        index,
+                        decision.clone(),
+                        format!(
+                            "updated workspace ({done_cnt}/{total_cnt} milestones, {verified_cnt}/{} provenance-verified entities)",
+                            entities.len()
+                        ),
+                    )
+                    .with_page(Some(&page))
+                    .with_elapsed(step_started_at.elapsed().as_millis() as u64)
+                    .with_usage(step_usage)
+                    .with_screenshot_data_url(step_screenshot),
+                )
                 .await;
             index += 1;
             continue;
         }
 
-        let recorded_action = redact_legacy_credentials(&decision, &spec.credentials);
+        let recorded_action = scrub_decision(
+            driver,
+            &redact_legacy_credentials(&decision, &spec.credentials),
+        );
         let taint_active = driver.is_secret_tainted().await;
         let sink_risk = classify_sink_risk(&decision, &page, taint_active);
         let origin_trust_tier = match (&shared.service, &current_origin) {
@@ -2309,7 +3032,19 @@ async fn drive_to_completion_with_usage<D: Decider>(
         }
 
         stall_tracker.record_action(page_fp, &decision);
-        let outcome = execute(driver, &refs, &decision, spec.closure_tier).await;
+        let outcome = driver.scrub(&execute(driver, &refs, &decision, spec.closure_tier).await);
+        let elapsed_ms = step_started_at.elapsed().as_millis() as u64;
+        let mut step_shot = None;
+        if let Some(root) = artifacts {
+            if let Some(name) =
+                write_safe_thumbnail(driver, root, &shared.id, &format!("step-{index}")).await
+            {
+                step_shot = Some(name);
+                if let Some(live) = write_safe_thumbnail(driver, root, &shared.id, "live").await {
+                    shared.inner.lock().await.live_screenshot = Some(live);
+                }
+            }
+        }
         // Always capture a compact post-action viewport frame when none was captured yet so the
         // Mirrored Focus Browser Filmstrip Scrubber and Replay Viewer have every step's visual state!
         if step_screenshot.is_none() {
@@ -2335,16 +3070,40 @@ async fn drive_to_completion_with_usage<D: Decider>(
                     if !failed.is_empty() {
                         let fail_msg = format!("completion proof failed: {}", failed.join("; "));
                         shared
-                            .record(StepRecord {
-                                index,
-                                action: recorded_action,
-                                outcome: fail_msg.clone(),
-                                duration_ms: Some(step_started_at.elapsed().as_millis() as u64),
-                                usage: step_usage,
-                                screenshot_data_url: step_screenshot,
-                            })
+                            .record(
+                                StepRecord::new(index, recorded_action, fail_msg.clone())
+                                    .with_page(Some(&page))
+                                    .with_shot(step_shot.clone())
+                                    .with_elapsed(elapsed_ms)
+                                    .with_usage(step_usage)
+                                    .with_screenshot_data_url(step_screenshot),
+                            )
                             .await;
-                        if index >= max_steps {
+                        failed_done_attempts += 1;
+                        if failed_done_attempts > MAX_DONE_PROOF_RETRIES {
+                            let gave_up = format!(
+                                "{fail_msg} (gave up after {failed_done_attempts} attempts to finish; needs review)"
+                            );
+                            driver
+                                .notify_task_status(
+                                    &shared.id,
+                                    TaskState::Failed,
+                                    index,
+                                    max_steps,
+                                    &gave_up,
+                                    None,
+                                )
+                                .await;
+                            shared
+                                .finish_with_kind(
+                                    TaskState::Failed,
+                                    Some(gave_up),
+                                    Some("proof_failed"),
+                                )
+                                .await;
+                            return Terminal::Failed(String::new());
+                        }
+                        if index >= last_index {
                             driver
                                 .notify_task_status(
                                     &shared.id,
@@ -2396,15 +3155,21 @@ async fn drive_to_completion_with_usage<D: Decider>(
                     }
                 }
 
+                if spec.output_format == crate::workflow::OutputFormat::Json {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(result.trim()) {
+                        shared.inner.lock().await.structured_result = Some(val);
+                    }
+                }
+
                 shared
-                    .record(StepRecord {
-                        index,
-                        action: recorded_action,
-                        outcome,
-                        duration_ms: Some(step_started_at.elapsed().as_millis() as u64),
-                        usage: step_usage,
-                        screenshot_data_url: step_screenshot,
-                    })
+                    .record(
+                        StepRecord::new(index, recorded_action, outcome)
+                            .with_page(Some(&page))
+                            .with_shot(step_shot.clone())
+                            .with_elapsed(elapsed_ms)
+                            .with_usage(step_usage)
+                            .with_screenshot_data_url(step_screenshot),
+                    )
                     .await;
                 let clean_finish = !shared.inner.lock().await.had_friction;
                 if clean_finish {
@@ -2420,14 +3185,14 @@ async fn drive_to_completion_with_usage<D: Decider>(
             }
             Decision::Fail { reason } => {
                 shared
-                    .record(StepRecord {
-                        index,
-                        action: recorded_action,
-                        outcome,
-                        duration_ms: Some(step_started_at.elapsed().as_millis() as u64),
-                        usage: step_usage,
-                        screenshot_data_url: step_screenshot,
-                    })
+                    .record(
+                        StepRecord::new(index, recorded_action, outcome)
+                            .with_page(Some(&page))
+                            .with_shot(step_shot.clone())
+                            .with_elapsed(elapsed_ms)
+                            .with_usage(step_usage)
+                            .with_screenshot_data_url(step_screenshot),
+                    )
                     .await;
                 driver
                     .notify_task_status(
@@ -2445,20 +3210,82 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 return Terminal::Failed(String::new());
             }
             _ => {
+                let streak = repeats.observe(&decision, &outcome);
+                let kind = decision.kind();
+                let shown = if streak >= REPEAT_FAIL_AFTER {
+                    format!("{outcome} [repeat guard: stopped after {streak} identical attempts]")
+                } else if streak >= REPEAT_WARN_AFTER && !unproductive_outcome(&outcome) {
+                    format!(
+                        "{outcome} [repeat guard: this exact {kind} has returned this same result \
+                         {streak} times in a row. Reading it again will not change it. Use what it \
+                         says: if it answers the task, finish with done now; otherwise do something \
+                         different. Repeating it once more ends the task.]"
+                    )
+                } else if streak >= REPEAT_WARN_AFTER {
+                    format!(
+                        "{outcome} [repeat guard: this exact {kind} has returned the same empty or \
+                         error result {streak} times in a row, so it will not work. Do something \
+                         different: use another action or arguments, answer from the page text and \
+                         elements you can see, or finish with done or fail. Repeating it once more \
+                         ends the task.]"
+                    )
+                } else {
+                    outcome
+                };
                 shared
-                    .record(StepRecord {
-                        index,
-                        action: recorded_action,
-                        outcome,
-                        duration_ms: Some(step_started_at.elapsed().as_millis() as u64),
-                        usage: step_usage,
-                        screenshot_data_url: step_screenshot,
-                    })
+                    .record(
+                        StepRecord::new(index, recorded_action, shown)
+                            .with_page(Some(&page))
+                            .with_shot(step_shot.clone())
+                            .with_elapsed(elapsed_ms)
+                            .with_usage(step_usage)
+                            .with_screenshot_data_url(step_screenshot),
+                    )
                     .await;
+                if streak >= REPEAT_FAIL_AFTER {
+                    let fail_reason = format!(
+                        "stopped by the repeat guard: the same {kind} returned the same result \
+                         {streak} times in a row without progress; needs review"
+                    );
+                    driver
+                        .notify_task_status(
+                            &shared.id,
+                            TaskState::Failed,
+                            index,
+                            max_steps,
+                            &fail_reason,
+                            None,
+                        )
+                        .await;
+                    shared
+                        .finish_with_kind(
+                            TaskState::Failed,
+                            Some(fail_reason),
+                            Some("model_refused"),
+                        )
+                        .await;
+                    return Terminal::Failed(String::new());
+                }
             }
         }
         index += 1;
     }
+}
+
+fn scrub_decision(driver: &impl PageDriver, decision: &Decision) -> Decision {
+    let Ok(mut v) = serde_json::to_value(decision) else {
+        return decision.clone();
+    };
+    fn walk(v: &mut serde_json::Value, d: &impl PageDriver) {
+        match v {
+            serde_json::Value::String(s) => *s = d.scrub(s),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| walk(x, d)),
+            serde_json::Value::Object(m) => m.values_mut().for_each(|x| walk(x, d)),
+            _ => {}
+        }
+    }
+    walk(&mut v, driver);
+    serde_json::from_value(v).unwrap_or_else(|_| decision.clone())
 }
 
 fn redact_legacy_credentials(decision: &Decision, creds: &[SiteCredential]) -> Decision {
@@ -2617,6 +3444,15 @@ async fn execute(
                 }
             }
             Err(e) => format!("the expression failed: {e}"),
+        },
+        Decision::Read {
+            reference, from, ..
+        } => match driver
+            .read(refs, reference.as_deref(), from.unwrap_or(0))
+            .await
+        {
+            Ok(text) => text,
+            Err(e) => format!("could not read: {e}"),
         },
         Decision::Screenshot {
             format, full_page, ..

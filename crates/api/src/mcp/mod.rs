@@ -20,9 +20,13 @@ use std::sync::Arc;
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ErrorData, ServerCapabilities, ServerConfig};
-use rmcp::tool_handler;
-use rmcp::{tool, tool_router, ErrorData as McpError, ServerHandler, ServiceExt};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
+    Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+    Tool,
+};
+use rmcp::service::RequestContext;
+use rmcp::{tool, tool_router, ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
 use serde_json::json;
 
 use crate::service::{IdentityInput, ProfileSpec, ProxyInput, Service};
@@ -40,6 +44,13 @@ pub struct Toolset {
     launcher: Arc<crate::launch::Launcher>,
     agents: Arc<crate::agent::AgentRunner>,
     tool_router: ToolRouter<Self>,
+    /// Cached client for a live `hollow-api` in the same data directory.
+    forward: Arc<tokio::sync::Mutex<ForwardCache>>,
+}
+
+struct ForwardCache {
+    client: Option<crate::mcp_forward::ApiForward>,
+    checked_at: Option<std::time::Instant>,
 }
 
 impl Toolset {
@@ -53,45 +64,114 @@ impl Toolset {
             launcher,
             agents,
             tool_router: Self::tool_router(),
+            forward: Arc::new(tokio::sync::Mutex::new(ForwardCache {
+                client: None,
+                checked_at: None,
+            })),
         }
     }
 
-    /// Discovers a live `hollow-api` loopback listener in `<data_root>/api.addr` so
-    /// MCP agent tasks run on the same live session bus visible in `HollowApp`, the
-    /// Chrome Side Panel, and the in-browser Co-Pilot pill (falling back seamlessly
-    /// to in-process `self.agents` when standalone).
-    fn live_api_bus(&self) -> Option<(reqwest::Client, String, String)> {
-        let root = self.launcher.data_root();
-        let addr = std::fs::read_to_string(crate::http::api_addr_path(root))
-            .ok()?
-            .trim()
-            .to_string();
-        if !addr.starts_with("127.0.0.1:") {
-            return None;
+    /// Name and description of every MCP tool, sorted alphabetically.
+    pub fn tool_catalog() -> Vec<(String, String)> {
+        let mut tools: Vec<(String, String)> = Self::tool_router()
+            .list_all()
+            .into_iter()
+            .map(|t| {
+                (
+                    t.name.to_string(),
+                    t.description.map(|d| d.to_string()).unwrap_or_default(),
+                )
+            })
+            .collect();
+        tools.sort_by(|a, b| a.0.cmp(&b.0));
+        tools
+    }
+
+    /// A live `hollow-api` in this data directory, if one is healthy.
+    /// Cached for a few seconds so list/get polling does not hammer `/healthz`.
+    async fn api(&self) -> Option<crate::mcp_forward::ApiForward> {
+        let mut cache = self.forward.lock().await;
+        if let Some(at) = cache.checked_at {
+            if at.elapsed() < std::time::Duration::from_secs(5) {
+                return cache.client.clone();
+            }
         }
-        let token = std::fs::read_to_string(crate::auth::token_path(root))
-            .ok()?
-            .trim()
-            .to_string();
-        if token.is_empty() {
-            return None;
-        }
-        let client = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_millis(800))
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-            .ok()?;
-        Some((client, addr, token))
+        let client = crate::mcp_forward::ApiForward::discover(self.agents.data_root()).await;
+        cache.client = client.clone();
+        cache.checked_at = Some(std::time::Instant::now());
+        client
     }
 }
 
-#[tool_handler(router = self.tool_router)]
+/// Name and description of every MCP tool, sorted alphabetically.
+pub fn tool_catalog() -> Vec<(String, String)> {
+    Toolset::tool_catalog()
+}
+
 impl ServerHandler for Toolset {
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::default();
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
+        info.server_info = Implementation::new("hollow-mcp", env!("CARGO_PKG_VERSION"));
+        info.instructions = Some(
+            "Hollow antidetect browser manager. Use list_profiles, then run_task with a clear goal in words. Pass wait: false and poll get_task if you want to return immediately. If a task is awaiting_human, tell the user what is needed and call resume_task after they finish; include an operator_note when they left instructions. Use cancel_task to stop work (idempotent). Never ask Hollow to auto-submit a payment, purchase, or public post — those wait for the operator. No tool ever returns a credential, cookie value intended for reuse as a secret, or vault secret value."
+                .into(),
+        );
         info
     }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        Ok(ListToolsResult {
+            tools: self.tool_router.list_all(),
+            ..Default::default()
+        })
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tool_router.get(name).cloned()
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        if let Some(info) = context.peer.peer_info() {
+            let now = crate::mcp_clients::now_secs();
+            let _ = crate::mcp_clients::touch(
+                self.launcher.data_root(),
+                &info.client_info.name,
+                Some(&info.client_info.version),
+                now,
+            );
+        }
+        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        tool_failure_as_result(self.tool_router.call(tcc).await)
+    }
+}
+
+fn tool_failure_as_result(
+    outcome: Result<CallToolResponse, McpError>,
+) -> Result<CallToolResponse, McpError> {
+    match outcome {
+        Err(e) if !is_protocol_error(&e) => {
+            Ok(CallToolResult::error(vec![ContentBlock::text(e.message.into_owned())]).into())
+        }
+        other => other,
+    }
+}
+
+fn is_protocol_error(e: &McpError) -> bool {
+    e.code == rmcp::model::ErrorCode::INVALID_REQUEST
+        || e.code == rmcp::model::ErrorCode::METHOD_NOT_FOUND
+        || e.code == rmcp::model::ErrorCode::PARSE_ERROR
+        || (e.code == rmcp::model::ErrorCode::INVALID_PARAMS
+            && (e.message == "tool not found"
+                || e.message.starts_with("failed to deserialize parameters")))
 }
 
 #[tool_router(router = tool_router)]
@@ -627,30 +707,14 @@ impl Toolset {
     ) -> Result<CallToolResult, McpError> {
         let id = profile_id(&args.id)?;
         let should_wait = args.wait.unwrap_or(true);
-        if let Some((client, addr, token)) = self.live_api_bus() {
-            let url = format!("http://{addr}/profiles/{id}/tasks");
-            if let Ok(resp) = client
-                .post(&url)
-                .bearer_auth(&token)
-                .json(&args.spec)
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    let mut view: crate::agent::TaskView = resp.json().await.map_err(internal)?;
-                    if should_wait {
-                        view = wait_for_task_over_bus(&client, &addr, &token, view).await;
-                    }
-                    return ok(json!(view));
-                } else if resp.status().is_client_error() {
-                    let err_body: serde_json::Value = resp.json().await.unwrap_or_default();
-                    let msg = err_body["error"]
-                        .as_str()
-                        .unwrap_or("task request rejected by hollow-api")
-                        .to_string();
-                    return Err(McpError::invalid_params(msg, None));
-                }
+        if let Some(api) = self.api().await {
+            let view: crate::agent::TaskView = api
+                .post(&format!("/profiles/{id}/tasks"), Some(&args.spec))
+                .await?;
+            if should_wait {
+                return ok(json!(wait_for_forwarded_task(&api, view).await));
             }
+            return ok(json!(view));
         }
         let view = self
             .agents
@@ -667,18 +731,9 @@ impl Toolset {
     /// Lists every agent task, newest first.
     #[tool]
     pub async fn list_tasks(&self) -> Result<CallToolResult, McpError> {
-        if let Some((client, addr, token)) = self.live_api_bus() {
-            if let Ok(resp) = client
-                .get(format!("http://{addr}/tasks"))
-                .bearer_auth(&token)
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    let val: serde_json::Value = resp.json().await.map_err(internal)?;
-                    return ok(val);
-                }
-            }
+        if let Some(api) = self.api().await {
+            let val: serde_json::Value = api.get("/tasks").await?;
+            return ok(val);
         }
         let tasks = self.agents.list().await;
         ok(serde_json::to_value(tasks).map_err(internal)?)
@@ -691,18 +746,9 @@ impl Toolset {
         Parameters(args): Parameters<ByTaskId>,
     ) -> Result<CallToolResult, McpError> {
         let id = task_id(&args.id)?;
-        if let Some((client, addr, token)) = self.live_api_bus() {
-            if let Ok(resp) = client
-                .get(format!("http://{addr}/tasks/{id}"))
-                .bearer_auth(&token)
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    let val: serde_json::Value = resp.json().await.map_err(internal)?;
-                    return ok(val);
-                }
-            }
+        if let Some(api) = self.api().await {
+            let val: serde_json::Value = api.get(&format!("/tasks/{id}")).await?;
+            return ok(val);
         }
         let view = self.agents.get(&id).await.map_err(agent_error)?;
         ok(json!(view))
@@ -716,18 +762,11 @@ impl Toolset {
         Parameters(args): Parameters<ByTaskId>,
     ) -> Result<CallToolResult, McpError> {
         let id = task_id(&args.id)?;
-        if let Some((client, addr, token)) = self.live_api_bus() {
-            if let Ok(resp) = client
-                .post(format!("http://{addr}/tasks/{id}/cancel"))
-                .bearer_auth(&token)
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    let val: serde_json::Value = resp.json().await.map_err(internal)?;
-                    return ok(val);
-                }
-            }
+        if let Some(api) = self.api().await {
+            let val: serde_json::Value = api
+                .post(&format!("/tasks/{id}/cancel"), None::<&()>)
+                .await?;
+            return ok(val);
         }
         let view = self.agents.cancel(&id).await.map_err(agent_error)?;
         ok(json!(view))
@@ -764,19 +803,11 @@ impl Toolset {
         let req_body = crate::agent::ResumeTaskRequest {
             operator_note: args.operator_note,
         };
-        if let Some((client, addr, token)) = self.live_api_bus() {
-            if let Ok(resp) = client
-                .post(format!("http://{addr}/tasks/{id}/resume"))
-                .bearer_auth(&token)
-                .json(&req_body)
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    let val: serde_json::Value = resp.json().await.map_err(internal)?;
-                    return ok(val);
-                }
-            }
+        if let Some(api) = self.api().await {
+            let val: serde_json::Value = api
+                .post(&format!("/tasks/{id}/resume"), Some(&req_body))
+                .await?;
+            return ok(val);
         }
         let view = self
             .agents
@@ -1108,6 +1139,10 @@ impl Toolset {
         &self,
         Parameters(spec): Parameters<crate::batches::BatchSpec>,
     ) -> Result<CallToolResult, McpError> {
+        if let Some(api) = self.api().await {
+            let view: serde_json::Value = api.post("/batches", Some(&spec)).await?;
+            return ok(view);
+        }
         let view = self
             .agents
             .batches()
@@ -1120,6 +1155,10 @@ impl Toolset {
     /// Lists multi-profile fleet batches, newest first.
     #[tool]
     pub async fn list_batches(&self) -> Result<CallToolResult, McpError> {
+        if let Some(api) = self.api().await {
+            let list: serde_json::Value = api.get("/batches").await?;
+            return ok(list);
+        }
         let list = self.agents.batches().list().await.map_err(internal)?;
         ok(json!(list))
     }
@@ -1130,6 +1169,10 @@ impl Toolset {
         &self,
         Parameters(args): Parameters<ByStringId>,
     ) -> Result<CallToolResult, McpError> {
+        if let Some(api) = self.api().await {
+            let view: serde_json::Value = api.get(&format!("/batches/{}", args.id)).await?;
+            return ok(view);
+        }
         let view = self.agents.batches().get(&args.id).await.map_err(lookup)?;
         ok(json!(view))
     }
@@ -1140,6 +1183,12 @@ impl Toolset {
         &self,
         Parameters(args): Parameters<ByStringId>,
     ) -> Result<CallToolResult, McpError> {
+        if let Some(api) = self.api().await {
+            let view: serde_json::Value = api
+                .post(&format!("/batches/{}/cancel", args.id), None::<&()>)
+                .await?;
+            return ok(view);
+        }
         let view = self
             .agents
             .batches()
@@ -1312,10 +1361,8 @@ async fn wait_for_task(
     view
 }
 
-async fn wait_for_task_over_bus(
-    client: &reqwest::Client,
-    addr: &str,
-    token: &str,
+async fn wait_for_forwarded_task(
+    api: &crate::mcp_forward::ApiForward,
     mut view: crate::agent::TaskView,
 ) -> crate::agent::TaskView {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60 * 30);
@@ -1324,18 +1371,12 @@ async fn wait_for_task_over_bus(
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        let Ok(resp) = client
-            .get(format!("http://{addr}/tasks/{}", view.id))
-            .bearer_auth(token)
-            .send()
+        match api
+            .get::<crate::agent::TaskView>(&format!("/tasks/{}", view.id))
             .await
-        else {
-            break;
-        };
-        if let Ok(next) = resp.json::<crate::agent::TaskView>().await {
-            view = next;
-        } else {
-            break;
+        {
+            Ok(next) => view = next,
+            Err(_) => break,
         }
     }
     view
@@ -1355,12 +1396,57 @@ pub async fn serve_stdio(
     launcher: Arc<crate::launch::Launcher>,
     agents: Arc<crate::agent::AgentRunner>,
 ) -> Result<(), McpError> {
-    Toolset::new(service, launcher, agents)
-        .serve(rmcp::transport::stdio())
+    serve_on(service, launcher, agents, rmcp::transport::stdio()).await
+}
+
+/// [`serve_stdio`] over any transport, so the connection record can be tested
+/// without a real client process.
+pub async fn serve_on<T, E, A>(
+    service: Arc<Service>,
+    launcher: Arc<crate::launch::Launcher>,
+    agents: Arc<crate::agent::AgentRunner>,
+    transport: T,
+) -> Result<(), McpError>
+where
+    T: rmcp::transport::IntoTransport<RoleServer, E, A>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let data_root = agents.data_root().to_path_buf();
+    let running = Toolset::new(service, launcher, agents)
+        .serve(transport)
         .await
-        .map_err(|e| ErrorData::internal_error(format!("handshake failed: {e}"), None))?
-        .waiting()
-        .await
+        .map_err(|e| ErrorData::internal_error(format!("handshake failed: {e}"), None))?;
+
+    let client = running.peer().peer_info().map(|info| {
+        (
+            info.client_info.name.clone(),
+            info.client_info.version.clone(),
+        )
+    });
+    let heartbeat = client.clone().map(|(name, version)| {
+        let root = data_root.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(
+                crate::mcp_clients::HEARTBEAT_SECS,
+            ));
+            loop {
+                tick.tick().await;
+                let now = crate::mcp_clients::now_secs();
+                if let Err(e) = crate::mcp_clients::touch(&root, &name, Some(&version), now) {
+                    tracing::warn!(error = %e, "could not record the MCP client");
+                }
+            }
+        })
+    });
+
+    let ended = running.waiting().await;
+    if let Some(task) = heartbeat {
+        task.abort();
+    }
+    if let Some((name, _)) = &client {
+        let _ = crate::mcp_clients::end(&data_root, name, crate::mcp_clients::now_secs());
+    }
+    ended
         .map(|_quit| ())
         .map_err(|e| ErrorData::internal_error(format!("transport ended badly: {e}"), None))
 }

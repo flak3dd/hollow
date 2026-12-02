@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hollow_cdp::PageSnapshot;
+use hollow_cdp::{AutofillScan, FillWrite, PageSnapshot, ScannedField, ScannedFrame};
 use hollow_core::ProfileId;
 use hollow_store::{
     now_rfc3339, sha256_hex, AutofillPresetKind, AutofillPresetMetadata, AutofillPresetRecord,
@@ -29,23 +29,161 @@ use crate::service::{ApiError, Service};
 const APPROVAL_TTL: Duration = Duration::from_secs(90);
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 
-/// Recognized PCI-DSS hosted payment iframe hosts (+ loopback for local practice sandbox).
-const KNOWN_PCI_PSP_HOSTS: &[&str] = &[
+/// Payment providers whose hosted card fields (cross-origin OOPIF iframes) a
+/// card preset may be typed into without listing the provider host explicitly.
+/// Subdomains of each entry match (`assets.braintreegateway.com`,
+/// `checkoutshopper-live.adyen.com`, etc.), while `js.stripe.com` stays narrow
+/// so bare `stripe.com` or `m.stripe.network` are excluded.
+pub const PAYMENT_FIELD_HOSTS: &[&str] = &[
     "js.stripe.com",
     "checkout.stripe.com",
     "elements.stripe.com",
-    "checkoutshopper-live.adyen.com",
-    "checkoutshopper-test.adyen.com",
-    "assets.braintreegateway.com",
-    "pci-connect.squareup.com",
-    "web.squarecdn.com",
-    "checkout.pci.shopifyinc.com",
+    "braintreegateway.com",
+    "adyen.com",
+    "checkout.com",
+    "squarecdn.com",
+    "squareup.com",
+    "paypal.com",
+    "shopifyinc.com",
+    "shopifycs.com",
     "pay.shopify.com",
-    "www.paypal.com",
-    "www.sandbox.paypal.com",
-    "127.0.0.1",
-    "localhost",
+    "spreedly.com",
+    "recurly.com",
+    "chargebee.com",
 ];
+
+/// Whether `host_or_origin` serves a recognized payment provider's hosted card fields.
+pub fn is_payment_field_host(host_or_origin: &str) -> bool {
+    let Some(host) = extract_origin_host(host_or_origin) else {
+        return false;
+    };
+    PAYMENT_FIELD_HOSTS.iter().any(|d| domain_matches(&host, d))
+}
+
+fn domain_matches(host: &str, entry: &str) -> bool {
+    let cleaned = entry.trim().trim_start_matches("*.").to_ascii_lowercase();
+    let Some(target) = extract_origin_host(&cleaned) else {
+        return false;
+    };
+    host == target || host.ends_with(&format!(".{target}"))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host == "127.0.0.1" || host == "localhost" || host == "::1" || host.ends_with(".localhost")
+}
+
+/// Whether `preset` is permitted to write values into `frame` when the page's
+/// top-level origin is `top_origin`.
+pub fn frame_permitted(
+    preset: &AutofillPresetRecord,
+    top_origin: &str,
+    frame: &ScannedFrame,
+) -> bool {
+    if frame.is_top || (!frame.origin.is_empty() && frame.origin.eq_ignore_ascii_case(top_origin)) {
+        return true;
+    }
+    let Some(fhost) = extract_origin_host(&frame.origin) else {
+        return false;
+    };
+    if preset
+        .metadata
+        .allowed_origins
+        .iter()
+        .any(|o| domain_matches(&fhost, o))
+        || preset
+            .metadata
+            .allowed_merchants
+            .iter()
+            .any(|m| domain_matches(&fhost, m))
+    {
+        return true;
+    }
+    match preset.kind {
+        AutofillPresetKind::Card => {
+            if is_payment_field_host(&fhost) {
+                return true;
+            }
+            let top_loopback =
+                extract_origin_host(top_origin).is_some_and(|h| is_loopback_host(&h));
+            if preset.metadata.allowed_origins.is_empty()
+                && top_loopback
+                && is_loopback_host(&fhost)
+            {
+                return true;
+            }
+            !preset.metadata.require_known_psp_iframe
+        }
+        AutofillPresetKind::Personal
+        | AutofillPresetKind::Entity
+        | AutofillPresetKind::Document => false,
+    }
+}
+
+fn field_relevant_to_preset(kind: AutofillPresetKind, scanned_kind: &str) -> bool {
+    match kind {
+        AutofillPresetKind::Card => scanned_kind.starts_with("cc-"),
+        AutofillPresetKind::Personal | AutofillPresetKind::Entity => {
+            !scanned_kind.starts_with("cc-")
+        }
+        AutofillPresetKind::Document => false,
+    }
+}
+
+/// Permitted cross-origin frame origins holding fields relevant to `preset`.
+/// Recorded in [`PendingFillApprovalView::frame_origins`] and pinned on execute.
+pub fn fill_frame_origins(preset: &AutofillPresetRecord, scan: &AutofillScan) -> Vec<String> {
+    let mut out: Vec<String> = scan
+        .frames
+        .iter()
+        .filter(|f| {
+            !f.is_top && !f.origin.is_empty() && !f.origin.eq_ignore_ascii_case(&scan.top_origin)
+        })
+        .filter(|f| frame_permitted(preset, &scan.top_origin, f))
+        .filter(|f| {
+            f.fields
+                .iter()
+                .any(|x| field_relevant_to_preset(preset.kind, &x.kind))
+        })
+        .map(|f| f.origin.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Cross-origin frame origins holding relevant fields that `preset` is NOT
+/// permitted to fill.
+pub fn blocked_frame_origins(preset: &AutofillPresetRecord, scan: &AutofillScan) -> Vec<String> {
+    let mut out: Vec<String> = scan
+        .frames
+        .iter()
+        .filter(|f| !frame_permitted(preset, &scan.top_origin, f))
+        .filter(|f| {
+            f.fields
+                .iter()
+                .any(|x| field_relevant_to_preset(preset.kind, &x.kind))
+        })
+        .map(|f| f.origin.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Scans and immediately releases flattened child targets to check whether any
+/// `cc-number` or `cc-csc` input on the page currently holds a value.
+pub async fn card_fields_hold_values(client: &hollow_cdp::CdpClient) -> bool {
+    let Ok(scan) = client.autofill_scan(&[]).await else {
+        return false;
+    };
+    let held = scan
+        .frames
+        .iter()
+        .flat_map(|f| &f.fields)
+        .any(|f| f.has_value && matches!(f.kind.as_str(), "cc-number" | "cc-csc"));
+    client.autofill_release(&scan).await;
+    held
+}
 
 // ---------------------------------------------------------------------------
 // Wire DTOs
@@ -261,6 +399,10 @@ pub struct PendingFillApprovalView {
     pub form_action: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_origin: Option<String>,
+    /// Cross-origin provider frame origins (`https://js.stripe.com`) discovered
+    /// during live scan and pinned for this approval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_origins: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible_total: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -272,6 +414,29 @@ pub struct PendingFillApprovalView {
     pub non_submit_enforced: bool,
     pub created_at: String,
     pub expires_at: String,
+}
+
+impl PendingFillApprovalView {
+    /// Human-readable target summary naming cross-origin payment frames when present.
+    pub fn approval_target_summary(&self) -> String {
+        if self.frame_origins.is_empty() {
+            return self.preset_summary.clone();
+        }
+        let hosts: Vec<String> = self
+            .frame_origins
+            .iter()
+            .filter_map(|o| extract_origin_host(o))
+            .collect();
+        if hosts.is_empty() {
+            self.preset_summary.clone()
+        } else {
+            format!(
+                "{} into fields hosted by {}",
+                self.preset_summary,
+                hosts.join(", ")
+            )
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -883,6 +1048,18 @@ impl AutofillCoordinator {
         &self.shield
     }
 
+    /// Scans same-process and cross-origin OOPIF frames via `hollow_cdp::autofill`.
+    pub async fn scan(
+        &self,
+        client: &hollow_cdp::CdpClient,
+        custom_keys: &[String],
+    ) -> Result<AutofillScan, ApiError> {
+        client
+            .autofill_scan(custom_keys)
+            .await
+            .map_err(|e| ApiError::Internal(format!("autofill scan failed: {e}")))
+    }
+
     /// Lists all active (unconsumed, unexpired) fill approval requests.
     pub fn list_pending(&self) -> Vec<PendingFillApprovalView> {
         let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -1029,9 +1206,20 @@ impl AutofillCoordinator {
                 if let Some(ref frame_orig) = req.frame_origin {
                     let fhost = extract_origin_host(frame_orig).unwrap_or_default();
                     let same_origin = fhost == origin_host && !fhost.is_empty();
-                    let known_psp = KNOWN_PCI_PSP_HOSTS
-                        .iter()
-                        .any(|h| fhost == *h || fhost.ends_with(&format!(".{h}")));
+                    let known_psp = is_payment_field_host(&fhost)
+                        || (preset.metadata.allowed_origins.is_empty()
+                            && is_loopback_host(&origin_host)
+                            && is_loopback_host(&fhost))
+                        || preset
+                            .metadata
+                            .allowed_origins
+                            .iter()
+                            .any(|o| domain_matches(&fhost, o))
+                        || preset
+                            .metadata
+                            .allowed_merchants
+                            .iter()
+                            .any(|m| domain_matches(&fhost, m));
                     if !same_origin && !known_psp {
                         guardrails.push(AutofillGuardrail {
                             code: "unrecognized_payment_iframe".into(),
@@ -1040,6 +1228,59 @@ impl AutofillCoordinator {
                                 "Card frame host {fhost:?} is not a recognized PCI processor or same-origin host."
                             ),
                         });
+                    }
+                }
+            }
+        }
+
+        // Live CDP OOPIF scan when attached to a running profile browser:
+        // record permitted cross-origin frame origins for operator approval &
+        // pin enforcement, and immediately release flattened child sessions so
+        // `Target.setAutoAttach` is never held open across the 90s human gate.
+        let mut frame_origin = req.frame_origin;
+        let mut frame_origins: Vec<String> = Vec::new();
+        if let Some(pid) = req.profile_id {
+            if let Some(debug_port) = self.launcher.debug_port(&pid).await {
+                if let Ok(targets) = hollow_cdp::list_targets(debug_port).await {
+                    if let Ok(target) = hollow_cdp::preferred_page(&targets) {
+                        if let Ok(client) = hollow_cdp::CdpClient::connect_with_timeout(
+                            &target.ws_url,
+                            Duration::from_secs(8),
+                        )
+                        .await
+                        {
+                            let _ = client.setup().await;
+                            if let Ok(scan) = client.autofill_scan(&[]).await {
+                                client.autofill_release(&scan).await;
+                                frame_origins = fill_frame_origins(&preset, &scan);
+                                let blocked = blocked_frame_origins(&preset, &scan);
+                                let has_permitted_fields = scan
+                                    .frames
+                                    .iter()
+                                    .filter(|f| frame_permitted(&preset, &scan.top_origin, f))
+                                    .any(|f| {
+                                        f.fields
+                                            .iter()
+                                            .any(|x| field_relevant_to_preset(preset.kind, &x.kind))
+                                    });
+                                if frame_origin.is_none() && !frame_origins.is_empty() {
+                                    frame_origin = frame_origins.first().cloned();
+                                }
+                                if !blocked.is_empty() && !has_permitted_fields {
+                                    hard_blocked = true;
+                                    guardrails.push(AutofillGuardrail {
+                                        code: "unrecognized_payment_iframe".into(),
+                                        severity: "block".into(),
+                                        message: format!(
+                                            "Fields for {:?} exist only in unapproved cross-origin frames ({}).",
+                                            preset.alias,
+                                            blocked.join(", ")
+                                        ),
+                                    });
+                                }
+                            }
+                            client.close().await;
+                        }
                     }
                 }
             }
@@ -1081,7 +1322,8 @@ impl AutofillCoordinator {
             task_id: req.task_id,
             origin,
             form_action: req.form_action,
-            frame_origin: req.frame_origin,
+            frame_origin,
+            frame_origins,
             visible_total: req.visible_total,
             currency: req.currency,
             dom_form_hash,
@@ -1223,6 +1465,10 @@ impl AutofillCoordinator {
         }
 
         // Decrypt sealed preset ONLY now, after nonce + drift verification succeeded.
+        let preset_record = self
+            .service
+            .get_autofill_preset_record(&entry_view.preset_id)
+            .await?;
         let payload = self
             .service
             .open_autofill_payload(&entry_view.preset_id)
@@ -1231,7 +1477,10 @@ impl AutofillCoordinator {
         let field_map = extract_decrypted_fields(&payload);
         let mut to_inject: Vec<(ProposedFillField, String)> = Vec::new();
         for f in &entry_view.fields {
-            if !allowed_keys.contains(&f.field_key) {
+            let key_selected = allowed_keys.contains(&f.field_key)
+                || (allowed_keys.contains("card_exp")
+                    && matches!(f.field_key.as_str(), "card_exp_month" | "card_exp_year"));
+            if !key_selected {
                 continue;
             }
             if let Some(val) = field_map.get(&f.field_key) {
@@ -1244,7 +1493,8 @@ impl AutofillCoordinator {
             ));
         }
 
-        // Perform live CDP injection when a running profile browser with selectors is attached.
+        // Perform live CDP injection (including cross-origin OOPIF frames) when a
+        // running profile browser is attached.
         let mut cdp_injected_count = 0usize;
         if let Some(pid) = entry_view.profile_id {
             if let Some(debug_port) = self.launcher.debug_port(&pid).await {
@@ -1256,6 +1506,12 @@ impl AutofillCoordinator {
                             extract_origin_host(&target.info.url),
                         ) {
                             if expected_host != live_host {
+                                self.record_aborted_mutated_receipt(
+                                    &entry_view,
+                                    &body.approval_source,
+                                    body.current_visible_total.as_ref(),
+                                )
+                                .await;
                                 return Err(ApiError::Conflict {
                                     message: format!(
                                         "fill aborted: live browser tab navigated to {live_host:?} (expected {expected_host:?})"
@@ -1270,8 +1526,33 @@ impl AutofillCoordinator {
                         )
                         .await
                         {
-                            cdp_injected_count =
-                                self.inject_via_cdp(&client, &payload, &to_inject).await;
+                            let _ = client.setup().await;
+                            let exec_res = self
+                                .execute_live_cdp_fill(
+                                    &client,
+                                    &entry_view,
+                                    &preset_record,
+                                    &payload,
+                                    &allowed_keys,
+                                    &to_inject,
+                                )
+                                .await;
+                            client.close().await;
+                            match exec_res {
+                                Ok(count) => cdp_injected_count = count,
+                                Err(msg) => {
+                                    self.record_aborted_mutated_receipt(
+                                        &entry_view,
+                                        &body.approval_source,
+                                        body.current_visible_total.as_ref(),
+                                    )
+                                    .await;
+                                    return Err(ApiError::Conflict {
+                                        message: msg,
+                                        detail: None,
+                                    });
+                                }
+                            }
                         }
                     }
                 }
@@ -1365,11 +1646,101 @@ impl AutofillCoordinator {
         Ok(receipt)
     }
 
+    async fn record_aborted_mutated_receipt(
+        &self,
+        entry_view: &PendingFillApprovalView,
+        approval_source: &str,
+        current_visible_total: Option<&String>,
+    ) {
+        let receipt = AutofillReceiptRecord {
+            id: Uuid::new_v4().to_string(),
+            task_id: entry_view.task_id.clone(),
+            profile_id: entry_view.profile_id,
+            origin: entry_view.origin.clone(),
+            preset_id: entry_view.preset_id.clone(),
+            preset_alias: entry_view.preset_alias.clone(),
+            preset_kind: entry_view.preset_kind,
+            preset_label: entry_view.preset_label.clone(),
+            fields_filled: Vec::new(),
+            approval_source: approval_source.to_string(),
+            visible_total: current_visible_total
+                .cloned()
+                .or_else(|| entry_view.visible_total.clone()),
+            status: "aborted_mutated".into(),
+            submitted_by_human: false,
+            created_at: now_rfc3339(),
+        };
+        let _ = self.service.record_autofill_receipt(&receipt).await;
+    }
+
+    async fn execute_live_cdp_fill(
+        &self,
+        client: &hollow_cdp::CdpClient,
+        entry_view: &PendingFillApprovalView,
+        preset: &AutofillPresetRecord,
+        payload: &SealedAutofillPayload,
+        allowed_keys: &HashSet<String>,
+        to_inject: &[(ProposedFillField, String)],
+    ) -> Result<usize, String> {
+        let mut injected = 0usize;
+        let mut scanned_filled = false;
+
+        if preset.kind != AutofillPresetKind::Document {
+            if let Ok(scan) = client.autofill_scan(&[]).await {
+                // Pin check 1: top-level page host must still match the approved origin!
+                if let (Some(expected_host), Some(scan_host)) = (
+                    extract_origin_host(&entry_view.origin),
+                    extract_origin_host(&scan.top_origin),
+                ) {
+                    if expected_host != scan_host {
+                        client.autofill_release(&scan).await;
+                        return Err(format!(
+                            "fill aborted: live page moved from {expected_host:?} to {scan_host:?} before injection"
+                        ));
+                    }
+                }
+                // Pin check 2: no new unapproved cross-origin payment/form frame may appear!
+                let now_frames = fill_frame_origins(preset, &scan);
+                let unapproved: Vec<String> = now_frames
+                    .iter()
+                    .filter(|o| !entry_view.frame_origins.contains(o))
+                    .cloned()
+                    .collect();
+                if !unapproved.is_empty() {
+                    client.autofill_release(&scan).await;
+                    let hosts: Vec<String> = unapproved
+                        .iter()
+                        .map(|o| extract_origin_host(o).unwrap_or_else(|| o.clone()))
+                        .collect();
+                    return Err(format!(
+                        "fill aborted: fields moved into unapproved cross-origin frames ({}) after approval",
+                        hosts.join(", ")
+                    ));
+                }
+
+                let writes = build_fill_writes(preset, payload, &scan, allowed_keys);
+                if !writes.is_empty() {
+                    let report = client.autofill_fill(&scan, &writes).await;
+                    injected += report.filled.len();
+                    scanned_filled = !report.filled.is_empty();
+                }
+                client.autofill_release(&scan).await;
+            }
+        }
+
+        // Document attachments and any explicit CSS selectors not already filled by scan.
+        injected += self
+            .inject_via_cdp(client, payload, to_inject, scanned_filled)
+            .await;
+        Ok(injected)
+    }
+
     async fn inject_via_cdp(
         &self,
         client: &hollow_cdp::CdpClient,
         payload: &SealedAutofillPayload,
         items: &[(ProposedFillField, String)],
+        skip_text_if_scanned: bool,
     ) -> usize {
         let mut injected = 0usize;
         for (field, value) in items {
@@ -1399,7 +1770,10 @@ impl AutofillCoordinator {
                 }
                 continue;
             }
-            // Inject text into input via CDP without clicking Submit or pressing Enter.
+            if skip_text_if_scanned {
+                continue;
+            }
+            // Fallback for explicit same-origin CSS selectors not matched by autocomplete scan.
             if client
                 .type_text(
                     &hollow_cdp::Locator::css(selector.clone()),
@@ -1408,13 +1782,269 @@ impl AutofillCoordinator {
                 )
                 .await
                 .is_ok()
-                || fill_in_accessible_iframe(client, selector, value).await
             {
                 injected += 1;
             }
         }
         injected
     }
+}
+
+/// Maps decrypted [`SealedAutofillPayload`] fields allowed by `allowed_keys`
+/// onto [`FillWrite`] items across permitted frames in `scan`.
+pub fn build_fill_writes(
+    preset: &AutofillPresetRecord,
+    payload: &SealedAutofillPayload,
+    scan: &AutofillScan,
+    allowed_keys: &HashSet<String>,
+) -> Vec<FillWrite> {
+    let mut writes = Vec::new();
+    let any_section_marked = scan
+        .frames
+        .iter()
+        .flat_map(|f| &f.fields)
+        .any(|f| !f.section.is_empty());
+    let has_non_billing = scan
+        .frames
+        .iter()
+        .flat_map(|f| &f.fields)
+        .any(|f| !f.kind.starts_with("cc-") && f.section != "billing");
+
+    for frame in scan
+        .frames
+        .iter()
+        .filter(|f| frame_permitted(preset, &scan.top_origin, f))
+    {
+        for field in &frame.fields {
+            let k = field.kind.as_str();
+            let val = match payload {
+                SealedAutofillPayload::Card {
+                    number,
+                    cvv,
+                    exp_month,
+                    exp_year,
+                    cardholder_name,
+                    billing_postal_code,
+                } => {
+                    let exp_allowed = allowed_keys.contains("card_exp")
+                        || (allowed_keys.contains("card_exp_month")
+                            && allowed_keys.contains("card_exp_year"));
+                    let exp_month_allowed = allowed_keys.contains("card_exp_month")
+                        || allowed_keys.contains("card_exp");
+                    let exp_year_allowed =
+                        allowed_keys.contains("card_exp_year") || allowed_keys.contains("card_exp");
+                    match k {
+                        "cc-number" if allowed_keys.contains("card_number") => Some(number.clone()),
+                        "cc-csc" if allowed_keys.contains("card_cvv") => cvv.clone(),
+                        "cc-exp" if exp_allowed => Some(format_exp(field, *exp_month, *exp_year)),
+                        "cc-exp-month" if exp_month_allowed => Some(if field.tag == "select" {
+                            exp_month.to_string()
+                        } else {
+                            format!("{exp_month:02}")
+                        }),
+                        "cc-exp-year" if exp_year_allowed => {
+                            Some(if field.tag != "select" && field.max_length == 2 {
+                                format!("{:02}", exp_year % 100)
+                            } else {
+                                exp_year.to_string()
+                            })
+                        }
+                        "cc-name" if allowed_keys.contains("cardholder_name") => {
+                            Some(cardholder_name.clone())
+                        }
+                        "cc-given-name" if allowed_keys.contains("cardholder_name") => {
+                            cardholder_name
+                                .split_whitespace()
+                                .next()
+                                .map(str::to_string)
+                        }
+                        "cc-family-name" if allowed_keys.contains("cardholder_name") => {
+                            let mut it = cardholder_name.split_whitespace();
+                            it.next();
+                            let rest: Vec<&str> = it.collect();
+                            (!rest.is_empty()).then(|| rest.join(" "))
+                        }
+                        "postal-code"
+                            if allowed_keys.contains("billing_postal_code")
+                                && (field.section == "billing" || !any_section_marked) =>
+                        {
+                            billing_postal_code.clone()
+                        }
+                        _ => None,
+                    }
+                }
+                SealedAutofillPayload::Personal {
+                    full_name,
+                    first_name,
+                    last_name,
+                    email,
+                    phone,
+                    address_line1,
+                    address_line2,
+                    city,
+                    state,
+                    postal_code,
+                    country,
+                    date_of_birth,
+                    ..
+                } => {
+                    if k.starts_with("cc-") || (field.section == "billing" && has_non_billing) {
+                        None
+                    } else {
+                        match k {
+                            "name" if allowed_keys.contains("full_name") => full_name.clone(),
+                            "given-name" if allowed_keys.contains("first_name") => {
+                                first_name.clone()
+                            }
+                            "family-name" if allowed_keys.contains("last_name") => {
+                                last_name.clone()
+                            }
+                            "email" if allowed_keys.contains("email") => email.clone(),
+                            "tel" if allowed_keys.contains("phone") => phone.clone(),
+                            "street-address" if allowed_keys.contains("address_line1") => {
+                                match (address_line1, address_line2) {
+                                    (Some(a), Some(b))
+                                        if allowed_keys.contains("address_line2") =>
+                                    {
+                                        Some(format!("{a}, {b}"))
+                                    }
+                                    (Some(a), _) => Some(a.clone()),
+                                    _ => None,
+                                }
+                            }
+                            "address-line1" if allowed_keys.contains("address_line1") => {
+                                address_line1.clone()
+                            }
+                            "address-line2" if allowed_keys.contains("address_line2") => {
+                                address_line2.clone()
+                            }
+                            "address-level2" if allowed_keys.contains("city") => city.clone(),
+                            "address-level1" if allowed_keys.contains("state") => state.clone(),
+                            "postal-code" if allowed_keys.contains("postal_code") => {
+                                postal_code.clone()
+                            }
+                            "country" | "country-name" if allowed_keys.contains("country") => {
+                                country.clone()
+                            }
+                            "bday" | "bday-day" | "bday-month" | "bday-year"
+                                if allowed_keys.contains("date_of_birth") =>
+                            {
+                                date_of_birth
+                                    .as_deref()
+                                    .and_then(|iso| format_birth(field, iso))
+                            }
+                            _ => None,
+                        }
+                    }
+                }
+                SealedAutofillPayload::Entity {
+                    legal_name,
+                    trade_name,
+                    billing_email,
+                    billing_phone,
+                    address_line1,
+                    address_line2,
+                    city,
+                    state,
+                    postal_code,
+                    country,
+                    ..
+                } => {
+                    if k.starts_with("cc-") {
+                        None
+                    } else {
+                        match k {
+                            "name" if allowed_keys.contains("legal_name") => {
+                                Some(legal_name.clone())
+                            }
+                            "organization" => {
+                                if allowed_keys.contains("legal_name") {
+                                    Some(legal_name.clone())
+                                } else if allowed_keys.contains("trade_name") {
+                                    trade_name.clone()
+                                } else {
+                                    None
+                                }
+                            }
+                            "email" if allowed_keys.contains("billing_email") => {
+                                billing_email.clone()
+                            }
+                            "tel" if allowed_keys.contains("billing_phone") => {
+                                billing_phone.clone()
+                            }
+                            "street-address" if allowed_keys.contains("address_line1") => {
+                                match (address_line1, address_line2) {
+                                    (Some(a), Some(b))
+                                        if allowed_keys.contains("address_line2") =>
+                                    {
+                                        Some(format!("{a}, {b}"))
+                                    }
+                                    (Some(a), _) => Some(a.clone()),
+                                    _ => None,
+                                }
+                            }
+                            "address-line1" if allowed_keys.contains("address_line1") => {
+                                address_line1.clone()
+                            }
+                            "address-line2" if allowed_keys.contains("address_line2") => {
+                                address_line2.clone()
+                            }
+                            "address-level2" if allowed_keys.contains("city") => city.clone(),
+                            "address-level1" if allowed_keys.contains("state") => state.clone(),
+                            "postal-code" if allowed_keys.contains("postal_code") => {
+                                postal_code.clone()
+                            }
+                            "country" | "country-name" if allowed_keys.contains("country") => {
+                                country.clone()
+                            }
+                            _ => None,
+                        }
+                    }
+                }
+                SealedAutofillPayload::Document { .. } => None,
+            };
+
+            if let Some(v) = val.filter(|s| !s.trim().is_empty()) {
+                writes.push(FillWrite {
+                    frame_id: frame.frame_id.clone(),
+                    index: field.index,
+                    kind: field.kind.clone(),
+                    value: v,
+                });
+            }
+        }
+    }
+    writes
+}
+
+fn format_exp(field: &ScannedField, month: u8, year: u16) -> String {
+    let yy = year % 100;
+    if field.input_type == "month" {
+        return format!("{year:04}-{month:02}");
+    }
+    match field.exp_format.as_str() {
+        "MM / YYYY" => format!("{month:02} / {year:04}"),
+        "MM/YYYY" => format!("{month:02}/{year:04}"),
+        "MM / YY" => format!("{month:02} / {yy:02}"),
+        "MMYY" => format!("{month:02}{yy:02}"),
+        _ => format!("{month:02}/{yy:02}"),
+    }
+}
+
+fn format_birth(field: &ScannedField, iso: &str) -> Option<String> {
+    let mut it = iso.split('-');
+    let (y, m, d) = (it.next()?, it.next()?, it.next()?);
+    let ph = field.placeholder.to_ascii_lowercase();
+    let ph = ph.trim_start();
+    Some(match field.kind.as_str() {
+        "bday-day" => d.trim_start_matches('0').to_string(),
+        "bday-month" => m.trim_start_matches('0').to_string(),
+        "bday-year" => y.to_string(),
+        _ if field.input_type == "date" => iso.to_string(),
+        _ if ph.starts_with("dd") => format!("{d}/{m}/{y}"),
+        _ if ph.starts_with("mm") => format!("{m}/{d}/{y}"),
+        _ => iso.to_string(),
+    })
 }
 
 async fn attach_file_via_css_selector(
@@ -1465,47 +2095,6 @@ async fn attach_file_via_css_selector(
         )
         .await
         .is_ok()
-}
-
-async fn fill_in_accessible_iframe(
-    client: &hollow_cdp::CdpClient,
-    selector: &str,
-    value: &str,
-) -> bool {
-    let sel_lit = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".into());
-    let val_lit = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into());
-    let js = format!(
-        r#"(() => {{
-            const sel = {sel_lit};
-            const val = {val_lit};
-            const frames = Array.from(document.querySelectorAll('iframe'));
-            for (const f of frames) {{
-                try {{
-                    const doc = f.contentDocument;
-                    if (!doc) continue;
-                    const el = doc.querySelector(sel);
-                    if (!el) continue;
-                    el.focus();
-                    const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
-                    if (proto && proto.set) proto.set.call(el, val);
-                    else el.value = val;
-                    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-                    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                    return true;
-                }} catch (_) {{}}
-            }}
-            return false;
-        }})()"#
-    );
-    client
-        .send(
-            "Runtime.evaluate",
-            serde_json::json!({ "expression": js, "returnByValue": true }),
-        )
-        .await
-        .ok()
-        .and_then(|v| v.get("result")?.get("value")?.as_bool())
-        .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------
@@ -1956,5 +2545,188 @@ mod tests {
         assert!(shield
             .post_card_freeze_reason(&pid, "https://other.example/")
             .is_none());
+    }
+
+    fn mock_field(index: usize, kind: &str, section: &str) -> ScannedField {
+        ScannedField {
+            index,
+            kind: kind.into(),
+            section: section.into(),
+            tag: "input".into(),
+            input_type: "text".into(),
+            label: kind.into(),
+            has_value: false,
+            exp_format: "MM / YY".into(),
+            max_length: 0,
+            placeholder: String::new(),
+        }
+    }
+
+    fn mock_frame(origin: &str, is_top: bool, fields: Vec<ScannedField>) -> ScannedFrame {
+        serde_json::from_value(serde_json::json!({
+            "frame_id": origin,
+            "origin": origin,
+            "is_top": is_top,
+            "out_of_process": !is_top,
+            "fields": fields,
+        }))
+        .unwrap()
+    }
+
+    fn mock_card_preset(allowed_origins: Vec<String>) -> AutofillPresetRecord {
+        AutofillPresetRecord {
+            id: "p_card".into(),
+            kind: AutofillPresetKind::Card,
+            alias: "visa_biz".into(),
+            label: "Business Visa".into(),
+            tier: 2,
+            profile_id: None,
+            country_code: Some("US".into()),
+            metadata: AutofillPresetMetadata {
+                card_brand: Some("Visa".into()),
+                last4: Some("4242".into()),
+                exp_month: Some(4),
+                exp_year: Some(2031),
+                require_known_psp_iframe: true,
+                allowed_origins,
+                masked_summary: Some("Visa •••• 4242 (04/2031)".into()),
+                ..Default::default()
+            },
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn payment_provider_allowlist_is_explicit_and_narrow() {
+        for host in [
+            "js.stripe.com",
+            "https://js.stripe.com",
+            "assets.braintreegateway.com",
+            "checkoutshopper-live.adyen.com",
+            "checkoutshopper-test.adyen.com",
+            "checkoutshopper-live-us.adyen.com",
+            "frames.checkout.com",
+            "web.squarecdn.com",
+            "pci-connect.squareup.com",
+            "www.paypal.com",
+            "checkout.shopifycs.com",
+            "pay.shopify.com",
+        ] {
+            assert!(
+                is_payment_field_host(host),
+                "{host} should be recognized as a payment field host"
+            );
+        }
+        for host in [
+            "stripe.com",
+            "stripe.com.evil.test",
+            "evilstripe.com",
+            "m.stripe.network",
+            "notadyen.com",
+            "shop.test",
+            "127.0.0.1",
+            "localhost",
+            "",
+        ] {
+            assert!(
+                !is_payment_field_host(host),
+                "{host} must NOT be recognized as a payment field host"
+            );
+        }
+    }
+
+    #[test]
+    fn provider_frames_are_permitted_pinned_and_blocked_when_untrusted() {
+        let top = "https://shop.test";
+        let card_preset = mock_card_preset(vec![]);
+        let mut personal_preset = mock_card_preset(vec![]);
+        personal_preset.kind = AutofillPresetKind::Personal;
+
+        let same = mock_frame(top, false, vec![]);
+        let stripe = mock_frame("https://js.stripe.com", false, vec![]);
+        let ad = mock_frame("https://ads.evil.test", false, vec![]);
+
+        assert!(frame_permitted(&card_preset, top, &same));
+        assert!(frame_permitted(&card_preset, top, &stripe));
+        assert!(!frame_permitted(&personal_preset, top, &stripe));
+        assert!(!frame_permitted(&card_preset, top, &ad));
+
+        let allowlisted = mock_card_preset(vec!["evil.test".into()]);
+        assert!(frame_permitted(&allowlisted, top, &ad));
+
+        // Loopback-to-loopback cross-port is permitted when allowed_origins is empty.
+        let loop_frame = mock_frame("http://127.0.0.1:19999", false, vec![]);
+        assert!(frame_permitted(
+            &card_preset,
+            "http://localhost:18888",
+            &loop_frame
+        ));
+        // Non-loopback top_origin never permits a loopback iframe unless allowlisted.
+        assert!(!frame_permitted(&card_preset, top, &loop_frame));
+
+        let scan = AutofillScan::new(
+            top.into(),
+            vec![
+                mock_frame(
+                    top,
+                    true,
+                    vec![mock_field(0, "email", ""), mock_field(1, "cc-name", "")],
+                ),
+                mock_frame(
+                    "https://js.stripe.com",
+                    false,
+                    vec![mock_field(0, "cc-number", ""), mock_field(1, "cc-exp", "")],
+                ),
+                mock_frame(
+                    "https://ads.evil.test",
+                    false,
+                    vec![mock_field(0, "cc-csc", "")],
+                ),
+            ],
+            vec![],
+        );
+
+        assert_eq!(
+            fill_frame_origins(&card_preset, &scan),
+            vec!["https://js.stripe.com".to_string()]
+        );
+        assert_eq!(
+            blocked_frame_origins(&card_preset, &scan),
+            vec!["https://ads.evil.test".to_string()]
+        );
+        assert!(fill_frame_origins(&personal_preset, &scan).is_empty());
+
+        let payload = SealedAutofillPayload::Card {
+            number: "4242424242424242".into(),
+            cvv: Some("737".into()),
+            exp_month: 4,
+            exp_year: 2031,
+            cardholder_name: "Jane Tester".into(),
+            billing_postal_code: Some("94107".into()),
+        };
+        let allowed_keys: HashSet<String> = [
+            "card_number",
+            "card_cvv",
+            "card_exp_month",
+            "card_exp_year",
+            "cardholder_name",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+
+        let writes = build_fill_writes(&card_preset, &payload, &scan, &allowed_keys);
+        assert!(writes.iter().all(|w| w.frame_id != "https://ads.evil.test"));
+        assert!(writes
+            .iter()
+            .any(|w| w.kind == "cc-number" && w.frame_id == "https://js.stripe.com"));
+        assert!(writes
+            .iter()
+            .any(|w| w.kind == "cc-exp" && w.value == "04 / 31"));
+        assert!(writes
+            .iter()
+            .any(|w| w.kind == "cc-name" && w.frame_id == top));
+        assert!(!writes.iter().any(|w| w.kind == "cc-csc"));
     }
 }

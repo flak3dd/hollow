@@ -554,3 +554,112 @@ async fn ids_do_not_cross_over() {
         .await
         .is_ok());
 }
+
+#[test]
+fn tool_failures_become_is_error_results_and_protocol_errors_stay() {
+    let failed =
+        tool_failure_as_result(Err(ErrorData::invalid_params("no such profile 1234", None)))
+            .unwrap();
+    let failed_json = serde_json::to_string(&rmcp::model::ServerResult::from(failed)).unwrap();
+    assert!(failed_json.contains("\"isError\":true"), "{failed_json}");
+    assert!(
+        failed_json.contains("no such profile 1234"),
+        "{failed_json}"
+    );
+
+    let internal_res = tool_failure_as_result(Err(internal("disk full"))).unwrap();
+    let internal_json =
+        serde_json::to_string(&rmcp::model::ServerResult::from(internal_res)).unwrap();
+    assert!(
+        internal_json.contains("\"isError\":true"),
+        "{internal_json}"
+    );
+
+    for protocol in [
+        ErrorData::invalid_params("tool not found", None),
+        ErrorData::invalid_params("failed to deserialize parameters: missing field `id`", None),
+        ErrorData::method_not_found::<rmcp::model::CallToolRequestMethod>(),
+    ] {
+        assert!(tool_failure_as_result(Err(protocol)).is_err());
+    }
+}
+
+#[test]
+fn tool_catalog_is_sorted_and_non_empty() {
+    let cat = Toolset::tool_catalog();
+    assert_eq!(cat.len(), 70, "got {} tools", cat.len());
+    let mut sorted = cat.clone();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(cat, sorted);
+    assert!(cat.iter().any(|(n, _)| n == "list_profiles"));
+    assert!(
+        cat.iter().all(|(_n, d)| !d.is_empty()),
+        "empty description in {cat:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_connecting_client_is_recorded_and_ended_on_disconnect() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let root = std::env::temp_dir().join(format!(
+        "hollow-mcp-seen-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let launcher = Arc::new(crate::launch::Launcher::new(&root));
+    let svc = service();
+    let agents = Arc::new(crate::agent::AgentRunner::new(
+        launcher.clone(),
+        svc.clone(),
+        &root,
+    ));
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (server_r, server_w) = tokio::io::split(server_io);
+    let server = tokio::spawn(serve_on(svc, launcher, agents, (server_r, server_w)));
+
+    let (client_r, mut client_w) = tokio::io::split(client_io);
+    let init = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "claude-ai", "version": "0.14.0" }
+        }
+    });
+    client_w
+        .write_all(format!("{init}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut lines = BufReader::new(client_r).lines();
+    let _reply = lines.next_line().await.unwrap().unwrap();
+    let initialized = serde_json::json!({
+        "jsonrpc": "2.0", "method": "notifications/initialized"
+    });
+    client_w
+        .write_all(format!("{initialized}\n").as_bytes())
+        .await
+        .unwrap();
+
+    let mut seen_connected = false;
+    for _ in 0..40 {
+        let list = crate::mcp_clients::list(&root, crate::mcp_clients::now_secs());
+        if list
+            .iter()
+            .any(|c| c.name == "claude-ai" && c.connected && c.version.as_deref() == Some("0.14.0"))
+        {
+            seen_connected = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(seen_connected, "client was not recorded as connected");
+
+    drop(client_w);
+    drop(lines);
+    let _ = server.await;
+    let after = crate::mcp_clients::list(&root, crate::mcp_clients::now_secs());
+    assert!(after.iter().any(|c| c.name == "claude-ai" && !c.connected));
+    let _ = std::fs::remove_dir_all(&root);
+}

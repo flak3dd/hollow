@@ -1,0 +1,71 @@
+name: stress-nightly
+
+# Live stress suite, stub-model tier (tools/stress). The scripted stub decides
+# every step, so this never calls a real or paid model.
+
+on:
+  schedule:
+    - cron: "17 15 * * *"   # 15:17 UTC (about 02:17 Melbourne)
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: "harness tier (nightly, phase1..phase4, full)"
+        required: false
+        default: nightly
+      soak_secs:
+        description: "L03 schedule soak seconds (max 600)"
+        required: false
+        default: "120"
+      real_model:
+        description: "real-model tier (needs explicit sign-off; off by default)"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: stress-nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  HOLLOW_NO_KEYCHAIN: "1"
+
+jobs:
+  stub:
+    name: stress (stub model)
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build hollow-api and hollow-mcp (release)
+        run: cargo build --release -p hollow-api --bin hollow-api --bin hollow-mcp
+      - name: Run stub tier and diff against the baseline
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          SKIP_BUILD: "1"
+          TIER: ${{ inputs.tier || 'nightly' }}
+          SOAK_SECS: ${{ inputs.soak_secs || '120' }}
+          LABEL: ci-${{ github.run_id }}
+        run: tools/stress/run-nightly.sh
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-results-${{ github.run_id }}
+          path: tools/stress/results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  real-model:
+    name: stress (real model, gated)
+    if: github.event_name == 'workflow_dispatch' && inputs.real_model
+    runs-on: macos-14
+    environment: stress-real-model   # protect with required reviewers
+    steps:
+      - name: Not enabled
+        run: |
+          echo "The real-model tier is not wired into tools/stress yet and needs"
+          echo "explicit sign-off (cost, rate limits, live sites). Stub tier only."
+          exit 1

@@ -140,7 +140,7 @@ pub async fn inspect(
         .await
         .ok_or(FingerprintError::NotRunning)?;
 
-    let target = hollow_cdp::attach_first_page(port, std::time::Duration::from_secs(20))
+    let target = crate::agent::attach_with_backoff(port)
         .await
         .map_err(|e| FingerprintError::Attach(e.to_string()))?;
     let client = hollow_cdp::CdpClient::connect(&target.ws_url)
@@ -1102,6 +1102,8 @@ pub async fn auto_fix_coherence_with_options(
             identity_id: Some(profile.identity_id),
             proxy_required: Some(proxy_required),
             engine: None,
+            tags: None,
+            folder: None,
         };
         profile = service.update_profile(id, spec).await?;
     }

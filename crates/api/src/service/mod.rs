@@ -88,6 +88,19 @@ pub struct ProfileSpec {
     /// Omitted leaves the current choice unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<hollow_core::ProfileEngine>,
+    /// Labels for finding and filtering profiles. Atomic: present replaces
+    /// the whole list (`[]` clears it); omitted leaves it alone. Trimmed and
+    /// de-duplicated; at most 20 tags of 32 characters, no commas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    /// One-level folder. Three-state like `proxy_id`: omitted → leave alone;
+    /// `null` or blank → no folder; a name → move into that folder.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_explicit_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub folder: Option<Option<String>>,
 }
 
 /// A proxy as the outside world is allowed to see it.
@@ -414,7 +427,13 @@ impl axum::response::IntoResponse for ApiError {
         if status.is_server_error() {
             tracing::error!(error = %self, "api request failed");
         }
-        let mut body = json!({ "error": self.sentence() });
+        let code = match &self {
+            ApiError::BadRequest(_) => "bad_request",
+            ApiError::NotFound(_) => "not_found",
+            ApiError::Conflict { .. } => "conflict",
+            ApiError::Internal(_) => "internal",
+        };
+        let mut body = json!({ "error": self.sentence(), "code": code });
         if let Some(detail) = self.detail() {
             // Additive keys only; a client that ignores them still decodes the
             // message exactly as before.
@@ -438,7 +457,6 @@ pub struct Service {
     conn: Mutex<Connection>,
     /// Needed to seal credentials on write. Held here rather than passed per
     /// call so no handler can forget it, and never handed back out.
-    #[allow(dead_code)]
     secrets: Arc<SecretBox>,
     /// The control panel's skin. Owned here so the HTTP route and the MCP tool
     /// are one operation on one value rather than two that can disagree.
@@ -446,6 +464,12 @@ pub struct Service {
 }
 
 impl Service {
+    /// The master-key box, for crate code that seals its own files
+    /// (`agent.json` model keys).
+    pub(crate) fn secret_box(&self) -> &SecretBox {
+        &self.secrets
+    }
+
     pub fn new(conn: Connection, secrets: Arc<SecretBox>, appearance: Arc<Appearance>) -> Self {
         Self {
             conn: Mutex::new(conn),
@@ -997,6 +1021,15 @@ impl Service {
         if let Some(identity_id) = spec.identity_id {
             profile.identity_id = identity_id;
         }
+        if let Some(tags) = &spec.tags {
+            profile.tags = hollow_core::normalize_tags(tags)?;
+        }
+        if let Some(folder) = &spec.folder {
+            profile.folder = match folder {
+                Some(name) => hollow_core::normalize_folder(name)?,
+                None => None,
+            };
+        }
         if let Some(engine) = spec.engine {
             profile.engine = engine;
         }
@@ -1251,6 +1284,81 @@ impl Service {
         Ok(crate::vault::VaultSecretView::from(rec))
     }
 
+    /// The one-time startup cleanup of history written before outputs were
+    /// scrubbed at the source. Guarded by a `store_meta` flag so it runs once
+    /// per database; returns `None` when it already ran.
+    pub async fn scrub_task_history_once(
+        &self,
+    ) -> Result<Option<hollow_store::HistoryScrubReport>, ApiError> {
+        const FLAG: &str = "task_history_scrubbed_v1";
+        {
+            let conn = self.conn.lock().await;
+            let done: Option<String> = rusqlite::OptionalExtension::optional(conn.query_row(
+                "SELECT value FROM store_meta WHERE key = ?1",
+                [FLAG],
+                |r| r.get(0),
+            ))
+            .map_err(|e| ApiError::from(hollow_store::StoreError::from(e)))?;
+            if done.is_some() {
+                return Ok(None);
+            }
+        }
+        let report = self.scrub_task_history(false).await?;
+        let conn = self.conn.lock().await;
+        conn.execute(
+            "INSERT INTO store_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![FLAG, hollow_store::now_rfc3339()],
+        )
+        .map_err(|e| ApiError::from(hollow_store::StoreError::from(e)))?;
+        Ok(Some(report))
+    }
+
+    /// Every secret value held in the vault (passwords, API tokens and TOTP
+    /// seeds; usernames are identifiers, not secrets). Only ever used to scrub
+    /// outputs and history - never returned to a caller.
+    pub(crate) async fn vault_secret_values(&self) -> Result<Vec<String>, ApiError> {
+        let conn = self.conn.lock().await;
+        let store = hollow_store::VaultStore::new(&conn, &self.secrets);
+        let mut out = Vec::new();
+        for rec in store.list().map_err(ApiError::from)? {
+            // A row sealed under another key is skipped rather than failing
+            // every task read.
+            if let Ok((_, mat)) = store.get_by_id(&rec.id) {
+                out.extend(
+                    [
+                        mat.password.clone(),
+                        mat.api_token.clone(),
+                        mat.totp_secret.clone(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .filter(|v| !v.is_empty()),
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    /// Scrubs every vault secret value from stored task history (task text,
+    /// spec, result, error, step actions, outcomes and URLs). With `dry_run`
+    /// nothing is written; the counts say what would change.
+    pub async fn scrub_task_history(
+        &self,
+        dry_run: bool,
+    ) -> Result<hollow_store::HistoryScrubReport, ApiError> {
+        let values = self.vault_secret_values().await?;
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .scrub_history(
+                &values,
+                crate::redact::REDACTED,
+                hollow_cdp::MIN_SCRUB_LEN,
+                dry_run,
+            )
+            .map_err(ApiError::from)
+    }
+
     pub(crate) async fn open_vault_secret_by_alias(
         &self,
         alias: &str,
@@ -1385,6 +1493,16 @@ impl Service {
         Ok(crate::autofill::AutofillPresetView::from(rec))
     }
 
+    pub(crate) async fn get_autofill_preset_record(
+        &self,
+        id: &str,
+    ) -> Result<hollow_store::AutofillPresetRecord, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::AutofillStore::new(&conn, &self.secrets)
+            .get_by_id(id)
+            .map_err(ApiError::from)
+    }
+
     pub async fn get_autofill_preset_by_alias(
         &self,
         alias: &str,
@@ -1501,6 +1619,13 @@ impl Service {
         &self,
         input: crate::vault::ScopedTokenInput,
     ) -> Result<crate::vault::MintedScopedToken, ApiError> {
+        // `0` used to mean "never expires", the opposite of what it says.
+        // Omit ttl_seconds for a token that does not expire.
+        if input.ttl_seconds == Some(0) {
+            return Err(ApiError::BadRequest(
+                "ttl_seconds must be at least 1; omit it for a token that never expires".into(),
+            ));
+        }
         for pid in &input.allowed_profiles {
             let _ = self.get_profile(pid).await?;
         }
@@ -1642,6 +1767,109 @@ impl Service {
             .map_err(ApiError::from)
     }
 
+    pub async fn reconcile_tasks_cold_wake_after(
+        &self,
+        stale_after: std::time::Duration,
+    ) -> Result<usize, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .reconcile_cold_wake_after(stale_after)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn heartbeat_tasks(&self, ids: &[String]) -> Result<usize, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .heartbeat_tasks(ids)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn complete_task_step_meta(
+        &self,
+        task_id: &str,
+        step_index: u32,
+        label: Option<&str>,
+        screenshot: Option<&str>,
+        elapsed_ms: Option<i64>,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskJournalStore::new(&conn)
+            .complete_step_meta(task_id, step_index, label, screenshot, elapsed_ms)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_recipes(&self) -> Result<Vec<hollow_store::StoredRecipe>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::RecipeStore::new(&conn)
+            .list()
+            .map_err(ApiError::from)
+    }
+
+    pub async fn upsert_recipe(&self, row: &hollow_store::StoredRecipe) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::RecipeStore::new(&conn)
+            .upsert(row)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn get_recipe(
+        &self,
+        id: &str,
+    ) -> Result<Option<hollow_store::StoredRecipe>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::RecipeStore::new(&conn)
+            .get(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn delete_recipe(&self, id: &str) -> Result<bool, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::RecipeStore::new(&conn)
+            .delete(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn log_activity(&self, row: &hollow_store::StoredActivity) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ActivityStore::new(&conn)
+            .insert(row)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_activity(
+        &self,
+        limit: usize,
+        source: Option<&str>,
+        profile_id: Option<&str>,
+    ) -> Result<Vec<hollow_store::StoredActivity>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ActivityStore::new(&conn)
+            .list(limit, source, profile_id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn enqueue_task_command(
+        &self,
+        task_id: &str,
+        command: &str,
+        payload_json: Option<&str>,
+    ) -> Result<hollow_store::StoredTaskCommand, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskCommandStore::new(&conn)
+            .enqueue(task_id, command, payload_json)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn take_task_commands(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<hollow_store::StoredTaskCommand>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::TaskCommandStore::new(&conn)
+            .take_pending(task_id)
+            .map_err(ApiError::from)
+    }
+
     // ---- hybrid playbooks & quarantined heals (Pillar 6 / Decision A4) ----
 
     pub async fn create_playbook(
@@ -1758,6 +1986,21 @@ impl Service {
             serde_json::from_str(&row.steps_json).unwrap_or_default();
         let heals: Vec<hollow_store::PendingSelectorHeal> =
             serde_json::from_str(&row.pending_heals_json).unwrap_or_default();
+        // An id that names no pending heal is a caller mistake (a typo, or a
+        // heal already promoted or discarded); refuse it rather than report
+        // success having changed nothing.
+        let unknown: Vec<&str> = heal_ids
+            .iter()
+            .filter(|h| !heals.iter().any(|p| &p.heal_id == *h))
+            .map(String::as_str)
+            .collect();
+        if heal_ids.is_empty() || !unknown.is_empty() {
+            return Err(ApiError::BadRequest(if heal_ids.is_empty() {
+                "name at least one heal id to promote".into()
+            } else {
+                format!("playbook {id} has no pending heal {}", unknown.join(", "))
+            }));
+        }
         let (next_steps, remaining_heals) =
             crate::playbooks::apply_promoted_heals(steps, heals, heal_ids);
         let next_steps_json =

@@ -96,8 +96,15 @@ pub struct TaskSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation_policy: Option<crate::vault::NavigationPolicy>,
     /// Behavioral pointer & typing cadence mode (`instant` or `natural_seeded`).
+    /// Omitted chooses automatically (`instant` on loopback, `natural_seeded` on external sites).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_realism: Option<crate::sessions::InputRealismMode>,
+    /// Per-task confirmation guardrails (submit, payment, post, leave-site, finish).
     #[serde(default)]
-    pub input_realism: crate::sessions::InputRealismMode,
+    pub guardrails: crate::workflow::TaskGuardrails,
+    /// Requested structured/prose output shape (`plain`, `json`, `markdown`, `table`).
+    #[serde(default)]
+    pub output_format: crate::workflow::OutputFormat,
     /// External world-truth assertions required before `verifying -> done`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proofs: Vec<crate::proofs::ProofSpec>,
@@ -184,6 +191,13 @@ impl TaskSpec {
                 .filter(|s| !s.is_empty())
                 .map(|s| s.chars().take(max_chars).collect())
         };
+        let closure_tier = if self.guardrails.ask_before_finish
+            && self.closure_tier == crate::proofs::ClosureTier::Auto
+        {
+            crate::proofs::ClosureTier::HumanGate
+        } else {
+            self.closure_tier
+        };
         Ok(TaskSpec {
             task,
             url: explicit_url,
@@ -192,11 +206,13 @@ impl TaskSpec {
             max_cost_usd: self.max_cost_usd,
             credentials: self.credentials.clone(),
             idempotency_key: idem,
-            closure_tier: self.closure_tier,
+            closure_tier,
             human_timeout_secs: self.human_timeout_secs,
             human_timeout_policy: self.human_timeout_policy,
             navigation_policy: self.navigation_policy.clone(),
             input_realism: self.input_realism,
+            guardrails: self.guardrails.clone(),
+            output_format: self.output_format,
             proofs: self.proofs.clone(),
             claim_schema: self.claim_schema.clone(),
             selected_text: clean_opt(&self.selected_text, 3_000),
@@ -212,6 +228,12 @@ impl TaskSpec {
         let mut copy = self.clone();
         copy.credentials.clear();
         copy
+    }
+
+    /// The effective typing/pointer mode after applying the auto default.
+    pub fn resolved_input_realism(&self) -> crate::sessions::InputRealismMode {
+        self.input_realism
+            .unwrap_or_else(|| crate::workflow::default_input_realism(self.url.as_deref()))
     }
 }
 
@@ -241,6 +263,15 @@ pub struct StepRecord {
     pub action: Decision,
     /// What came of it: the page it produced, the value an extract read, or the error it failed with.
     pub outcome: String,
+    /// Plain-language title, e.g. `Click 'Sign in' button`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Screenshot filename under the task artifact directory, when one was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot: Option<String>,
+    /// Wall time for this step, in milliseconds, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
     /// Wall-clock step execution time in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
@@ -253,15 +284,49 @@ pub struct StepRecord {
 }
 
 impl StepRecord {
-    pub fn simple(index: u32, action: Decision, outcome: String) -> Self {
+    pub fn new(index: u32, action: Decision, outcome: impl Into<String>) -> Self {
+        let label = Some(crate::workflow::plain_label(&action, None));
         Self {
             index,
             action,
-            outcome,
+            outcome: outcome.into(),
+            label,
+            screenshot: None,
+            elapsed_ms: None,
             duration_ms: None,
             usage: None,
             screenshot_data_url: None,
         }
+    }
+
+    pub fn simple(index: u32, action: Decision, outcome: String) -> Self {
+        Self::new(index, action, outcome)
+    }
+
+    pub(crate) fn with_page(mut self, page: Option<&hollow_cdp::PageSnapshot>) -> Self {
+        self.label = Some(crate::workflow::plain_label(&self.action, page));
+        self
+    }
+
+    pub(crate) fn with_shot(mut self, name: Option<String>) -> Self {
+        self.screenshot = name;
+        self
+    }
+
+    pub(crate) fn with_elapsed(mut self, ms: u64) -> Self {
+        self.elapsed_ms = Some(ms);
+        self.duration_ms = Some(ms);
+        self
+    }
+
+    pub(crate) fn with_usage(mut self, usage: Option<StepTokenUsage>) -> Self {
+        self.usage = usage;
+        self
+    }
+
+    pub(crate) fn with_screenshot_data_url(mut self, data_url: Option<String>) -> Self {
+        self.screenshot_data_url = data_url;
+        self
     }
 
     pub(crate) fn thought(&self) -> Option<&str> {
@@ -378,6 +443,10 @@ pub struct TaskView {
     pub result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
     /// Structured failure classification (`provider_error`, `model_refused`, `budget_exhausted`, `proof_failed`, `browser_error`, `gate_timeout`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_kind: Option<String>,
@@ -392,6 +461,21 @@ pub struct TaskView {
     pub human_gate: Option<crate::proofs::HumanGateView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proof_results: Vec<crate::proofs::ProofResult>,
+    /// `reading`, `thinking`, `acting`, `waiting`, or `needs_you`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Filename of the latest live page thumbnail, when one has been captured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_screenshot: Option<String>,
+    /// Operator pause / take-over (`pause` or `takeover`), when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_approval: Option<crate::workflow::PendingApproval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_result: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<TaskWorkspaceView>,
     /// Titles of learned per-account memories recalled during this task run.
@@ -448,6 +532,21 @@ pub(crate) struct TaskInner {
     pub(crate) event_seq: u64,
     pub(crate) created_at: OffsetDateTime,
     pub(crate) updated_at: OffsetDateTime,
+    /// Operator-initiated pause or take-over. The run loop waits on `resume_notify`.
+    pub(crate) paused: bool,
+    /// `pause` or `takeover`.
+    pub(crate) control: Option<String>,
+    pub(crate) pending_approval: Option<crate::workflow::PendingApproval>,
+    /// How the last approval wait was resolved: `approve`, `skip`, or `stop`.
+    pub(crate) approval_resolution: Option<String>,
+    /// Current lease deadline while awaiting a human or approval.
+    pub(crate) lease_deadline: Option<OffsetDateTime>,
+    pub(crate) phase: Option<String>,
+    pub(crate) live_screenshot: Option<String>,
+    pub(crate) last_prompt: Option<String>,
+    pub(crate) output_format: crate::workflow::OutputFormat,
+    pub(crate) structured_result: Option<serde_json::Value>,
+    pub(crate) start_host: Option<String>,
 }
 
 impl TaskShared {
@@ -511,6 +610,17 @@ impl TaskShared {
                 event_seq: 0,
                 created_at: now,
                 updated_at: now,
+                paused: false,
+                control: None,
+                pending_approval: None,
+                approval_resolution: None,
+                lease_deadline: None,
+                phase: None,
+                live_screenshot: None,
+                last_prompt: None,
+                output_format: spec.output_format,
+                structured_result: None,
+                start_host: spec.url.as_deref().and_then(crate::workflow::host_of),
             }),
             cancelled: AtomicBool::new(false),
             yield_requested: AtomicBool::new(false),
@@ -607,6 +717,13 @@ impl TaskShared {
 
     pub(crate) async fn view(&self) -> TaskView {
         let inner = self.inner.lock().await;
+        let (error_class, error_message) = match inner.error.as_deref() {
+            Some(raw) if !raw.is_empty() => {
+                let class = crate::workflow::FailureClass::classify(raw);
+                (Some(class.as_str().to_string()), Some(class.message(raw)))
+            }
+            _ => (None, None),
+        };
         TaskView {
             id: self.id,
             profile_id: self.profile_id,
@@ -615,12 +732,20 @@ impl TaskShared {
             steps: inner.steps.clone(),
             result: inner.result.clone(),
             error: inner.error.clone(),
+            error_class,
+            error_message,
             failure_kind: inner.failure_kind.clone(),
             usage: inner.usage,
             idempotency_key: self.idempotency_key.clone(),
             closure_tier: self.closure_tier,
             human_gate: inner.human_gate.clone(),
             proof_results: inner.proof_results.clone(),
+            phase: inner.phase.clone(),
+            live_screenshot: inner.live_screenshot.clone(),
+            control: inner.control.clone(),
+            pending_approval: inner.pending_approval.clone(),
+            output_format: Some(inner.output_format.as_str().to_string()),
+            structured_result: inner.structured_result.clone(),
             workspace: inner.workspace.clone(),
             recalled_memories: inner.recalled_memories.clone(),
             created_at: inner.created_at,
@@ -745,13 +870,16 @@ impl TaskShared {
     }
 
     pub(crate) async fn record(&self, step: StepRecord) {
-        let (row, step_idx, action_json, outcome) = {
+        let (row, step_idx, action_json, outcome, step_label, step_shot, step_elapsed) = {
             let mut inner = self.inner.lock().await;
             inner.state = TaskState::Running;
             inner.updated_at = OffsetDateTime::now_utc();
             inner.event_seq += 1;
             let step_idx = step.index;
             let outcome = step.outcome.clone();
+            let step_label = step.label.clone();
+            let step_shot = step.screenshot.clone();
+            let step_elapsed = step.elapsed_ms;
             let action_json = serde_json::to_string(&step.action).unwrap_or_else(|_| "{}".into());
             self.emit_event(TaskEvent {
                 seq: inner.event_seq,
@@ -763,7 +891,15 @@ impl TaskShared {
                 timestamp: hollow_store::now_rfc3339(),
             });
             inner.steps.push(step);
-            (self.to_stored_row(&inner), step_idx, action_json, outcome)
+            (
+                self.to_stored_row(&inner),
+                step_idx,
+                action_json,
+                outcome,
+                step_label,
+                step_shot,
+                step_elapsed,
+            )
         };
         if let Some(ref svc) = self.service {
             let _ = svc.upsert_task_journal(&row).await;
@@ -772,6 +908,15 @@ impl TaskShared {
                 .await;
             let _ = svc
                 .complete_task_step(&self.id.to_string(), step_idx, "completed", &outcome, None)
+                .await;
+            let _ = svc
+                .complete_task_step_meta(
+                    &self.id.to_string(),
+                    step_idx,
+                    step_label.as_deref(),
+                    step_shot.as_deref(),
+                    step_elapsed.map(|n| n as i64),
+                )
                 .await;
         }
     }
@@ -931,11 +1076,38 @@ pub enum AgentError {
     #[error("task {0} is not paused awaiting human input")]
     NotAwaitingHuman(String),
 
+    #[error("task {0} is not paused")]
+    NotPaused(String),
+
     #[error("all {0} concurrent task slots are in use; try again when one finishes")]
     Busy(usize),
 
+    /// No model endpoint is set up, so a task could never take a step.
+    /// Refused before any browser is launched.
+    #[error(
+        "No AI model is set up yet. Add a model endpoint (base URL and model) in Agents settings, then start the task again."
+    )]
+    ModelNotConfigured,
+
     #[error("could not store the agent configuration: {0}")]
     ConfigStore(String),
+}
+
+impl AgentError {
+    /// A stable machine-readable code for the wire body's `code` key.
+    pub fn code(&self) -> &'static str {
+        match self {
+            AgentError::BadRequest(_) => "bad_request",
+            AgentError::NoSuchProfile => "no_such_profile",
+            AgentError::TaskAlreadyRunning(_) => "task_already_running",
+            AgentError::NoSuchTask => "no_such_task",
+            AgentError::NotAwaitingHuman(_) => "not_awaiting_human",
+            AgentError::NotPaused(_) => "not_paused",
+            AgentError::Busy(_) => "busy",
+            AgentError::ModelNotConfigured => "model_not_configured",
+            AgentError::ConfigStore(_) => "config_store",
+        }
+    }
 }
 
 pub(crate) fn overlay_refusal(e: AgentError) -> String {

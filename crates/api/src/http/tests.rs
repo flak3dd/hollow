@@ -411,10 +411,10 @@ async fn patch_updates_the_profile() {
     handle.shutdown().await;
 }
 
-/// `name` is required on both verbs. A patch without one is not a patch, it
-/// is a request to rename a profile to nothing.
+/// `PATCH` is a partial update: every key is optional, an omitted `name`
+/// keeps the current one, and an unknown key is refused by name.
 #[tokio::test]
-async fn a_patch_without_a_name_is_a_400() {
+async fn a_patch_without_a_name_keeps_the_name_and_unknown_keys_are_refused() {
     let (handle, token, _dir) = boot().await;
     let auth = format!("Bearer {token}");
     let (_, body) = send(
@@ -438,15 +438,23 @@ async fn a_patch_without_a_name_is_a_400() {
         Some(&serde_json::json!({ "settings": { "headless": true } })),
     )
     .await;
-    // A body that is valid JSON but missing a required field is
-    // unprocessable rather than malformed, so the framework answers 422.
-    // Either way it is a client error, and either way it has to say which
-    // field was wrong.
-    assert!(status == 400 || status == 422, "got {status}: {body}");
-    assert!(
-        body.contains("name"),
-        "the error does not name the field: {body}"
-    );
+    assert_eq!(status, 200, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["name"], "before", "{body}");
+    assert_eq!(v["settings"]["headless"], true, "{body}");
+
+    let (status, body) = send(
+        handle.local_addr(),
+        "PATCH",
+        &format!("/profiles/{id}"),
+        &auth,
+        Some(&serde_json::json!({ "proxyId": null })),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "bad_request");
+    assert!(v["error"].as_str().unwrap().contains("proxyId"), "{body}");
     handle.shutdown().await;
 }
 
@@ -960,4 +968,107 @@ pub(super) async fn send_inner(
         .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
         .collect();
     (status, headers, body.to_string())
+}
+
+#[tokio::test]
+async fn partial_profile_patch_tags_folder_mcp_tools_ttl_zero_and_recipes_work() {
+    let (handle, token, dir) = boot().await;
+    let addr = handle.local_addr();
+    let auth = format!("Bearer {token}");
+
+    // 1. api.port is written on serve().
+    assert_eq!(crate::api_port::read_port(dir.path()), Some(addr.port()));
+
+    // 2. GET /mcp/tools and GET /mcp/clients return valid payloads.
+    let tools = get(addr, &[("authorization", &auth)], "/mcp/tools").await;
+    assert_eq!(tools.0, 200, "{}", tools.1);
+    let tools_json: serde_json::Value = serde_json::from_str(&tools.1).unwrap();
+    assert!(tools_json["count"].as_u64().unwrap_or(0) >= 68);
+
+    let clients = get(addr, &[("authorization", &auth)], "/mcp/clients").await;
+    assert_eq!(clients.0, 200, "{}", clients.1);
+
+    // 3. POST /auth/tokens rejects ttl_seconds: 0 with 400.
+    let ttl_zero = send(
+        addr,
+        "POST",
+        "/auth/tokens",
+        &auth,
+        Some(&serde_json::json!({
+            "name": "zero-ttl",
+            "ttl_seconds": 0
+        })),
+    )
+    .await;
+    assert_eq!(ttl_zero.0, 400, "{}", ttl_zero.1);
+
+    // 4. Create profile with tags & folder, then PATCH without name, clear folder, reject typo key.
+    let created = send(
+        addr,
+        "POST",
+        "/profiles",
+        &auth,
+        Some(&serde_json::json!({
+            "name": "tagged-prof",
+            "tags": ["  Shop ", "shop", "VIP"],
+            "folder": "  Retail  "
+        })),
+    )
+    .await;
+    assert_eq!(created.0, 201, "{}", created.1);
+    let prof_json: serde_json::Value = serde_json::from_str(&created.1).unwrap();
+    let pid = prof_json["id"].as_str().unwrap().to_string();
+    assert_eq!(prof_json["tags"], serde_json::json!(["Shop", "VIP"]));
+    assert_eq!(prof_json["folder"], serde_json::json!("Retail"));
+
+    let patched = send(
+        addr,
+        "PATCH",
+        &format!("/profiles/{pid}"),
+        &auth,
+        Some(&serde_json::json!({
+            "tags": ["Checkout"]
+        })),
+    )
+    .await;
+    assert_eq!(patched.0, 200, "{}", patched.1);
+    let patched_json: serde_json::Value = serde_json::from_str(&patched.1).unwrap();
+    assert_eq!(patched_json["name"], "tagged-prof");
+    assert_eq!(patched_json["tags"], serde_json::json!(["Checkout"]));
+    assert_eq!(patched_json["folder"], serde_json::json!("Retail"));
+
+    let cleared = send(
+        addr,
+        "PATCH",
+        &format!("/profiles/{pid}"),
+        &auth,
+        Some(&serde_json::json!({
+            "folder": null
+        })),
+    )
+    .await;
+    assert_eq!(cleared.0, 200, "{}", cleared.1);
+    let cleared_json: serde_json::Value = serde_json::from_str(&cleared.1).unwrap();
+    assert!(cleared_json.get("folder").is_none() || cleared_json["folder"].is_null());
+
+    let bad_patch = send(
+        addr,
+        "PATCH",
+        &format!("/profiles/{pid}"),
+        &auth,
+        Some(&serde_json::json!({
+            "proxyId": "typo"
+        })),
+    )
+    .await;
+    assert_eq!(bad_patch.0, 400, "{}", bad_patch.1);
+
+    // 5. GET /agent/recipes seeds built-in recipes.
+    let recipes = get(addr, &[("authorization", &auth)], "/agent/recipes").await;
+    assert_eq!(recipes.0, 200, "{}", recipes.1);
+    let recipes_arr: serde_json::Value = serde_json::from_str(&recipes.1).unwrap();
+    assert!(!recipes_arr.as_array().unwrap().is_empty());
+
+    handle.shutdown().await;
+    assert_eq!(crate::api_port::read_port(dir.path()), None);
 }

@@ -235,6 +235,14 @@ pub enum Decision {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thought: Option<String>,
     },
+    Read {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thought: Option<String>,
+    },
     Screenshot {
         format: String,
         #[serde(default)]
@@ -292,6 +300,7 @@ impl Decision {
             | Decision::UpdateWorkspace { thought, .. }
             | Decision::InvokePlaybook { thought, .. }
             | Decision::Extract { thought, .. }
+            | Decision::Read { thought, .. }
             | Decision::Screenshot { thought, .. }
             | Decision::RequestAutofill { thought, .. } => {
                 thought.as_deref().map(str::trim).filter(|s| !s.is_empty())
@@ -324,6 +333,7 @@ impl Decision {
             Decision::UpdateWorkspace { .. } => "update_workspace",
             Decision::InvokePlaybook { .. } => "invoke_playbook",
             Decision::Extract { .. } => "extract",
+            Decision::Read { .. } => "read",
             Decision::Screenshot { .. } => "screenshot",
             Decision::RequestHuman { .. } => "request_human",
             Decision::RequestAutofill { .. } => "request_autofill",
@@ -397,6 +407,13 @@ impl Decision {
             Decision::Extract { expression, .. } => {
                 format!("extract {}", preview_body_snippet(expression, 100))
             }
+            Decision::Read {
+                reference, from, ..
+            } => match (reference, from) {
+                (Some(r), _) => format!("read {r}"),
+                (None, Some(f)) if *f > 0 => format!("read page text from {f}"),
+                _ => "read page text".into(),
+            },
             Decision::Screenshot { format, .. } => format!("screenshot ({format})"),
             Decision::RequestHuman { kind, .. } => format!("request_human ({kind})"),
             Decision::RequestAutofill {
@@ -439,9 +456,9 @@ impl Decision {
             | Decision::Hover { reference, .. }
             | Decision::UploadFile { reference, .. } => Some(reference.as_str()),
             Decision::StageFills { fields, .. } => fields.first().map(|f| f.reference.as_str()),
-            Decision::Press { reference, .. } | Decision::Scroll { reference, .. } => {
-                reference.as_deref()
-            }
+            Decision::Press { reference, .. }
+            | Decision::Scroll { reference, .. }
+            | Decision::Read { reference, .. } => reference.as_deref(),
             _ => None,
         }
     }
@@ -467,6 +484,7 @@ impl Decision {
             | Decision::UpdateWorkspace { thought, .. }
             | Decision::InvokePlaybook { thought, .. }
             | Decision::Extract { thought, .. }
+            | Decision::Read { thought, .. }
             | Decision::Screenshot { thought, .. }
             | Decision::RequestAutofill { thought, .. } => thought.as_deref(),
             _ => None,
@@ -644,6 +662,12 @@ impl Decision {
                     return Err("extract needs an expression".into());
                 }
                 cap(expression, 2048, "expression")
+            }
+            Decision::Read { reference, .. } => {
+                if let Some(r) = reference {
+                    cap(r, 64, "reference")?;
+                }
+                Ok(())
             }
             Decision::Screenshot { format, .. } => {
                 if !matches!(format.to_ascii_lowercase().as_str(), "png" | "jpeg" | "jpg") {

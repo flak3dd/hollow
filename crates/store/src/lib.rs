@@ -40,9 +40,6 @@ pub use automation::{
     StoredTaskWorkspaceRow, TaskJournalStore, TaskWorkspaceStore, TokenCapabilities,
     VaultSecretRecord, VaultStore, WorkspaceEntityFact, WorkspaceMilestone,
 };
-pub use workflow::{
-    ActivityStore, RecipeStore, StoredActivity, StoredRecipe, StoredTaskCommand, TaskCommandStore,
-};
 pub use cookies::{CookieStagingStore, StagedCookieImport};
 pub use crypto::{CryptoError, MasterKey, SecretBox};
 pub use diagnostics::{
@@ -60,6 +57,9 @@ pub use memory::{
     StoredAgentMemoryRow, DEFAULT_MEMORY_ACCOUNT_ID,
 };
 pub use proxy::{ProxyStore, ProxySummary, StoredProxy};
+pub use workflow::{
+    ActivityStore, RecipeStore, StoredActivity, StoredRecipe, StoredTaskCommand, TaskCommandStore,
+};
 
 #[cfg(all(target_os = "macos", feature = "keychain"))]
 pub use keys::KeychainKeySource;

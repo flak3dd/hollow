@@ -98,6 +98,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let conn = hollow_store::open(&data_root.join("hollow.db"), &secrets)?;
     let appearance = Arc::new(Appearance::load(&data_root));
     let service = Arc::new(Service::new(conn, secrets, appearance));
+
+    // `--scrub-task-history [--dry-run]`: remove vault secret values from
+    // stored task history, then exit. The same cleanup also runs once, on its
+    // own, at the first normal start after the upgrade (below).
+    if std::env::args().any(|a| a == "--scrub-task-history") {
+        let dry_run = std::env::args().any(|a| a == "--dry-run");
+        let report = service.scrub_task_history(dry_run).await?;
+        eprintln!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    match service.scrub_task_history_once().await {
+        Ok(Some(report)) => tracing::info!(?report, "scrubbed vault secrets from task history"),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(error = %e, "task history scrub failed; will retry next start"),
+    }
     let launcher = std::sync::Arc::new(launch::Launcher::new(&data_root));
     let agents = std::sync::Arc::new(hollow_api::AgentRunner::new(
         launcher.clone(),

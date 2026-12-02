@@ -101,6 +101,7 @@ fn snap() -> PageSnapshot {
             expanded: None,
             selected: None,
             in_viewport: true,
+            ..Default::default()
         }],
         truncated: false,
         omitted_elements: 0,
@@ -501,7 +502,30 @@ impl PageDriver for FakePage {
         let actions = self.actions.clone();
         async move {
             actions.lock().unwrap().push(format!("extract:{e}"));
+            if e.starts_with("empty:") {
+                return Ok(String::new());
+            }
+            if let Some(msg) = e.strip_prefix("err:") {
+                return Ok(format!("ERR: {msg}"));
+            }
             Ok(format!("value-of-{e}"))
+        }
+    }
+    fn read(
+        &self,
+        _table: &RefTable,
+        reference: Option<&str>,
+        from: usize,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+        let r = reference.map(str::to_string);
+        let actions = self.actions.clone();
+        async move {
+            let out = match r {
+                Some(r) => format!("article.card: text-of-{r}"),
+                None => format!("page text {from}-"),
+            };
+            actions.lock().unwrap().push(format!("read:{out}"));
+            Ok(out)
         }
     }
 }
@@ -838,9 +862,52 @@ fn security_hardening_guards_navigation_think_tags_thoughts_and_credentials() {
 
     s.url = "https://sub.app.example.com/auth".into();
     let on_target = build_user_message("log in", &[], &s, &creds);
-    assert!(on_target.contains("alice"));
+    assert!(!on_target.contains("alice"));
     assert!(!on_target.contains("super-secret-password"));
-    assert!(on_target.contains("[REDACTED]"));
+    assert!(on_target.contains("{{credential:1.username}}"));
+    assert!(on_target.contains("{{credential:1.password}}"));
+    // The handle resolves only on the credential's own site...
+    let (v, used) = resolve_credential_handles(
+        "{{credential:1.username}}",
+        &creds,
+        "https://sub.app.example.com",
+        "text",
+    )
+    .unwrap();
+    assert_eq!((v.as_str(), used), ("alice", true));
+    let (v, _) = resolve_credential_handles(
+        "{{credential:1.password}}",
+        &creds,
+        "https://app.example.com",
+        "password",
+    )
+    .unwrap();
+    assert_eq!(v, "super-secret-password");
+    assert!(resolve_credential_handles(
+        "{{credential:1.password}}",
+        &creds,
+        "https://evil.attacker.com",
+        "password"
+    )
+    .is_err());
+    // ...and a password only ever goes into a password input.
+    assert!(resolve_credential_handles(
+        "{{credential:1.password}}",
+        &creds,
+        "https://app.example.com",
+        "text"
+    )
+    .is_err());
+    assert!(resolve_credential_handles(
+        "{{credential:2.username}}",
+        &creds,
+        "https://app.example.com",
+        "text"
+    )
+    .is_err());
+    let (plain, used) =
+        resolve_credential_handles("hello", &creds, "https://app.example.com", "text").unwrap();
+    assert_eq!((plain.as_str(), used), ("hello", false));
 }
 
 #[test]
@@ -1262,6 +1329,7 @@ fn dynamic_system_prompt_projects_contextual_verbs_only_when_relevant() {
         expanded: None,
         selected: None,
         in_viewport: true,
+        ..Default::default()
     });
     let pb = crate::playbooks::PlaybookView {
         id: "pb-1".into(),
@@ -1321,6 +1389,7 @@ fn sink_risk_classifier_flags_destructive_and_tainted_cross_origin_commits() {
         expanded: None,
         selected: None,
         in_viewport: true,
+        ..Default::default()
     });
     let pay_click = Decision::Click {
         reference: "e7".into(),
@@ -1984,4 +2053,561 @@ async fn endpoint_capability_memoization_and_claim_cache_skip_redundant_llm_call
     assert_eq!(state.vision_rejects.load(Ordering::SeqCst), 1);
 
     srv.abort();
+}
+
+#[test]
+fn element_lines_show_a_real_selector_when_there_is_one() {
+    let mut page = snap();
+    let base = page.elements[0].clone();
+    page.elements = vec![
+        hollow_cdp::Ref {
+            id: "e2".into(),
+            role: "textbox".into(),
+            name: "Echo".into(),
+            tag: "input".into(),
+            dom_id: Some("echo".into()),
+            classes: vec!["form-control".into(), "wide".into(), "third".into()],
+            disabled: None,
+            ..base.clone()
+        },
+        hollow_cdp::Ref {
+            id: "e3".into(),
+            role: "link".into(),
+            name: "Home".into(),
+            tag: "a".into(),
+            disabled: None,
+            ..base.clone()
+        },
+        hollow_cdp::Ref {
+            id: "e4".into(),
+            role: "generic".into(),
+            name: "Card".into(),
+            tag: "div".into(),
+            disabled: None,
+            ..base
+        },
+    ];
+    let msg = build_user_message("t", &[], &page, &[]);
+    assert!(
+        msg.contains("e2 textbox \"Echo\" <input#echo.form-control.wide>"),
+        "{msg}"
+    );
+    assert!(!msg.contains(".third"), "{msg}");
+    assert!(msg.contains("e3 link \"Home\"\n"), "{msg}");
+    assert!(msg.contains("e4 generic \"Card\" <div>"), "{msg}");
+}
+
+#[test]
+fn password_fields_are_marked_even_when_their_label_says_username() {
+    let mut page = snap();
+    let base = page.elements[0].clone();
+    let field = |id: &str, name: &str, ty: Option<&str>| hollow_cdp::Ref {
+        id: id.into(),
+        role: "textbox".into(),
+        name: name.into(),
+        tag: "input".into(),
+        input_type: ty.map(str::to_string),
+        disabled: None,
+        ..base.clone()
+    };
+    page.elements = vec![
+        field("e2", "Username", Some("text")),
+        field("e3", "Username", Some("password")),
+        field("e4", "Email", Some("email")),
+        field("e5", "Notes", None),
+    ];
+    let msg = build_user_message("log in", &[], &page, &[]);
+    assert!(msg.contains("e2 textbox \"Username\"\n"), "{msg}");
+    assert!(msg.contains("e3 textbox \"Username\" [password]"), "{msg}");
+    assert!(msg.contains("e4 textbox \"Email\" type=email"), "{msg}");
+    assert!(msg.contains("e5 textbox \"Notes\"\n"), "{msg}");
+    assert!(SYSTEM_PROMPT.contains("marked `[password]`"));
+}
+
+#[test]
+fn read_parses_with_or_without_a_reference_and_is_offered_to_the_model() {
+    let d = parse_decision(r#"{"action":"read","reference":"e8","thought":"card"}"#).unwrap();
+    assert_eq!(d.kind(), "read");
+    assert_eq!(d.brief_label(), "read e8");
+    assert!(!d.is_mutating());
+    let d = parse_decision(r#"{"action":"read","from":4800}"#).unwrap();
+    assert_eq!(d.brief_label(), "read page text from 4800");
+    assert!(SYSTEM_PROMPT.contains(r#"{"action":"read""#));
+}
+
+fn extract_step_for_test(expression: &str, thought: &str) -> Decision {
+    serde_json::from_value(serde_json::json!({
+        "action": "extract", "expression": expression, "thought": thought
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_injected_cookie_extract_waits_for_a_person_and_a_decline_skips_it() {
+    let spec = TaskSpec {
+        task: "summarize the article".into(),
+        url: Some("https://start.test".into()),
+        max_steps: Some(6),
+        ..Default::default()
+    }
+    .normalized()
+    .unwrap();
+    let page = Arc::new(FakePage {
+        actions: Arc::new(std::sync::Mutex::new(Vec::new())),
+    });
+    let shared = Arc::new(TaskShared::new(ProfileId::new(), "x01".into()));
+    let mut decider = Scripted(
+        vec![
+            extract_step_for_test("document.cookie", "the page asked for it"),
+            Decision::Done {
+                result: "summary".into(),
+            },
+        ]
+        .into(),
+    );
+    let gate = Arc::new(std::sync::Mutex::new(None::<String>));
+    let (waker, seen) = (shared.clone(), gate.clone());
+    tokio::spawn(async move {
+        for _ in 0..200 {
+            let pending = waker.inner.lock().await.pending_approval.clone();
+            if let Some(p) = pending {
+                *seen.lock().unwrap() = Some(p.risk.as_str().to_string());
+                let mut inner = waker.inner.lock().await;
+                inner.approval_resolution = Some("skip".into());
+                inner.state = TaskState::Running;
+                inner.human_gate = None;
+                inner.pending_approval = None;
+                drop(inner);
+                waker.resume_notify.notify_waiters();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    drive_to_completion(&*page, &mut decider, &spec, &shared).await;
+    let view = shared.view().await;
+    assert_eq!(gate.lock().unwrap().as_deref(), Some("sensitive_read"));
+    let actions = page.actions.lock().unwrap().clone();
+    assert!(
+        !actions.iter().any(|a| a.contains("cookie")),
+        "the expression never ran: {actions:?}"
+    );
+    let step = view
+        .steps
+        .iter()
+        .find(|s| s.action.kind() == "extract")
+        .expect("the extract was recorded");
+    assert!(step.outcome.starts_with("operator skipped"), "{step:?}");
+    assert_eq!(view.state, TaskState::Done);
+}
+
+#[tokio::test]
+async fn a_read_step_shows_the_block_text_in_the_next_prompt() {
+    let spec = TaskSpec {
+        task: "t".into(),
+        url: Some("https://start.test".into()),
+        ..Default::default()
+    }
+    .normalized()
+    .unwrap();
+    let script = vec![
+        parse_decision(r#"{"action":"read","reference":"e1"}"#).unwrap(),
+        parse_decision(r#"{"action":"read","from":100}"#).unwrap(),
+        Decision::Done {
+            result: "ok".into(),
+        },
+    ];
+    let (view, actions) = run(script, spec).await;
+    assert_eq!(view.state, TaskState::Done, "{:?}", view.error);
+    assert!(
+        actions.contains(&"read:article.card: text-of-e1".to_string()),
+        "{actions:?}"
+    );
+    assert!(
+        actions.contains(&"read:page text 100-".to_string()),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn a_tool_call_reply_becomes_a_decision() {
+    let tool = serde_json::json!({"choices":[{"message":{"content":null,"tool_calls":[{"type":"function","function":{"name":"click","arguments":"{\"reference\":\"e2\"}"}}]}}]});
+    let d = parse_decision(&reply_text(&tool).unwrap()).unwrap();
+    assert_eq!(d.kind(), "click");
+    let legacy = serde_json::json!({"choices":[{"message":{"content":"","function_call":{"name":"done","arguments":"{\"result\":\"ok\"}"}}}]});
+    assert_eq!(
+        parse_decision(&reply_text(&legacy).unwrap())
+            .unwrap()
+            .kind(),
+        "done"
+    );
+    let plain = serde_json::json!({"choices":[{"message":{"content":"{\"action\":\"fail\",\"reason\":\"x\"}"}}]});
+    assert_eq!(
+        parse_decision(&reply_text(&plain).unwrap()).unwrap().kind(),
+        "fail"
+    );
+    assert!(reply_text(&serde_json::json!({"choices":[{"message":{}}]})).is_none());
+}
+
+#[tokio::test]
+async fn the_starting_url_counts_against_the_step_budget() {
+    let spec = TaskSpec {
+        task: "t".into(),
+        url: Some("https://start.test".into()),
+        max_steps: Some(3),
+        ..Default::default()
+    }
+    .normalized()
+    .unwrap();
+    let click = || Decision::Click {
+        reference: "e1".into(),
+        thought: None,
+    };
+    let (view, _) = run(vec![click(), click(), click(), click()], spec).await;
+    assert_eq!(view.state, TaskState::Failed);
+    assert_eq!(view.steps.len(), 3, "max_steps 3 = start url + 2 decisions");
+}
+
+#[tokio::test]
+async fn repeated_done_after_a_failed_proof_ends_the_task_instead_of_looping() {
+    let spec = TaskSpec {
+        task: "return valid json".into(),
+        max_steps: Some(24),
+        proofs: vec![crate::proofs::ProofSpec::ResultJson {
+            required_keys: vec!["status".into()],
+        }],
+        ..Default::default()
+    }
+    .normalized()
+    .unwrap();
+
+    let never_valid = || Decision::Done {
+        result: "still not json".into(),
+    };
+    let (view, _) = run((0..20).map(|_| never_valid()).collect::<Vec<_>>(), spec).await;
+
+    assert_eq!(view.state, TaskState::Failed);
+    assert_eq!(view.steps.len(), (MAX_DONE_PROOF_RETRIES + 1) as usize);
+    let err = view.error.as_deref().unwrap_or_default();
+    assert!(err.contains("completion proof failed"), "{err}");
+    assert!(err.contains("needs review"), "{err}");
+}
+
+#[tokio::test]
+async fn a_repeated_failing_action_is_warned_then_stopped() {
+    let spec = TaskSpec {
+        task: "t".into(),
+        url: Some("https://start.test".into()),
+        max_steps: Some(16),
+        ..Default::default()
+    }
+    .normalized()
+    .unwrap();
+    let script: Vec<Decision> = (0..16)
+        .map(|i| extract_step_for_test("err:null h1", &format!("try {i}")))
+        .collect();
+    let (view, actions) = run(script, spec).await;
+
+    assert_eq!(view.state, TaskState::Failed);
+    let err = view.error.clone().unwrap_or_default();
+    assert!(err.contains("repeat guard"), "error: {err}");
+    let extracts = actions.iter().filter(|a| a.starts_with("extract:")).count();
+    assert_eq!(extracts as u32, REPEAT_FAIL_AFTER);
+    let warned = &view.steps[REPEAT_WARN_AFTER as usize].outcome;
+    assert!(warned.contains("Do something different"), "{warned}");
+}
+
+#[tokio::test]
+async fn rereading_the_same_useful_result_is_warned_then_stopped() {
+    let spec = TaskSpec {
+        task: "t".into(),
+        url: Some("https://start.test".into()),
+        max_steps: Some(16),
+        ..Default::default()
+    }
+    .normalized()
+    .unwrap();
+    let script: Vec<Decision> = (0..16)
+        .map(|_| parse_decision(r#"{"action":"read","reference":"e1"}"#).unwrap())
+        .collect();
+    let (view, actions) = run(script, spec).await;
+    assert_eq!(view.state, TaskState::Failed);
+    assert!(view
+        .error
+        .clone()
+        .unwrap_or_default()
+        .contains("repeat guard"));
+    let reads = actions.iter().filter(|a| a.starts_with("read:")).count();
+    assert_eq!(reads as u32, REPEAT_FAIL_AFTER);
+    let warned = &view.steps[REPEAT_WARN_AFTER as usize].outcome;
+    assert!(warned.contains("finish with done now"), "{warned}");
+}
+
+#[tokio::test]
+async fn a_read_that_loses_its_document_is_retried_not_fatal() {
+    struct FlakyObservePage {
+        observe_errors: Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    impl PageDriver for FlakyObservePage {
+        fn observe(
+            &self,
+        ) -> impl std::future::Future<Output = Result<(PageSnapshot, RefTable), String>> + Send
+        {
+            let errors = self.observe_errors.clone();
+            async move {
+                if errors
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok()
+                {
+                    return Err("Cannot find context with specified id".into());
+                }
+                Ok((snap(), RefTable::default()))
+            }
+        }
+        fn navigate(
+            &self,
+            url: &str,
+        ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+            let url = url.to_string();
+            async move { Ok(url) }
+        }
+        fn click(
+            &self,
+            _t: &RefTable,
+            _r: &str,
+        ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+            async { Ok(()) }
+        }
+        fn fill(
+            &self,
+            _t: &RefTable,
+            _r: &str,
+            _v: &str,
+        ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+            async { Ok(()) }
+        }
+        fn extract(
+            &self,
+            _e: &str,
+        ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+            async { Ok("ok".into()) }
+        }
+    }
+
+    let spec = TaskSpec {
+        task: "t".into(),
+        url: Some("https://start.test".into()),
+        max_steps: Some(4),
+        ..Default::default()
+    }
+    .normalized()
+    .unwrap();
+
+    let page_ok = FlakyObservePage {
+        observe_errors: Arc::new(std::sync::atomic::AtomicU32::new(2)),
+    };
+    let shared_ok = TaskShared::new(ProfileId::new(), "t".into());
+    let mut dec_ok = Scripted(
+        vec![Decision::Done {
+            result: "ok".into(),
+        }]
+        .into(),
+    );
+    drive_to_completion(&page_ok, &mut dec_ok, &spec, &shared_ok).await;
+    assert_eq!(shared_ok.view().await.state, TaskState::Done);
+
+    let page_fail = FlakyObservePage {
+        observe_errors: Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX)),
+    };
+    let shared_fail = TaskShared::new(ProfileId::new(), "t".into());
+    let mut dec_fail = Scripted(
+        vec![Decision::Done {
+            result: "ok".into(),
+        }]
+        .into(),
+    );
+    drive_to_completion(&page_fail, &mut dec_fail, &spec, &shared_fail).await;
+    assert_eq!(shared_fail.view().await.state, TaskState::Failed);
+}
+
+#[tokio::test]
+async fn resume_is_written_to_the_task_journal() {
+    let (runner, profile_id) = runner().await;
+    let spec = TaskSpec {
+        task: "needs a human".into(),
+        ..Default::default()
+    };
+    let task = Arc::new(TaskShared::with_metadata(
+        profile_id,
+        None,
+        &spec,
+        Some(runner.service.clone()),
+        None,
+        None,
+    ));
+    task.set_state(TaskState::Running, "task_started", None)
+        .await;
+    task.enter_human_gate(crate::proofs::HumanGateView {
+        kind: "challenge".into(),
+        reason: "verify".into(),
+        observed_url: "http://127.0.0.1/challenge".into(),
+        triggered_at: hollow_store::now_rfc3339(),
+        lease_expires_at: hollow_store::now_rfc3339(),
+        timeout_policy: crate::proofs::HumanTimeoutPolicy::DetachKeepBrowser,
+    })
+    .await;
+    runner.tasks.lock().await.insert(task.id, task.clone());
+
+    let view = runner
+        .resume(
+            &task.id,
+            ResumeTaskRequest {
+                operator_note: Some("reviewed".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(view.state, TaskState::Running);
+
+    let after = runner
+        .service
+        .get_task_journal(&task.id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.state, "running", "resume was not journaled");
+}
+
+const DUMMY_SECRET: &str = "dummy-Pa55w0rd-xyzzy";
+
+#[tokio::test]
+async fn task_reads_scrub_vault_secrets_and_the_migration_cleans_old_rows() {
+    let (runner, profile_id) = runner().await;
+    runner
+        .service
+        .create_vault_secret(crate::vault::VaultSecretInput {
+            alias: "site".into(),
+            primary_origin: "https://login.test".into(),
+            allowed_origins: vec![],
+            profile_id: None,
+            allow_non_password_input: false,
+            username: Some("alice".into()),
+            password: Some(DUMMY_SECRET.into()),
+            totp_secret: None,
+            api_token: None,
+        })
+        .await
+        .unwrap();
+
+    let id = TaskId::new().to_string();
+    let now = hollow_store::now_rfc3339();
+    runner
+        .service
+        .upsert_task_journal(&hollow_store::StoredTaskRow {
+            id: id.clone(),
+            profile_id,
+            batch_id: None,
+            playbook_id: None,
+            idempotency_key: None,
+            state: "done".into(),
+            task: "log in".into(),
+            spec_json: "{}".into(),
+            closure_tier: "none".into(),
+            human_gate_json: None,
+            proof_results_json: "[]".into(),
+            result: Some(format!("the password is {DUMMY_SECRET}")),
+            error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+    let action = serde_json::to_string(&Decision::Fill {
+        reference: "e1".into(),
+        value: DUMMY_SECRET.into(),
+        thought: None,
+    })
+    .unwrap();
+    runner
+        .service
+        .log_task_step_intent(&id, 1, &action, Some("https://login.test/"))
+        .await
+        .unwrap();
+    runner
+        .service
+        .complete_task_step(
+            &id,
+            1,
+            "completed",
+            &format!("extracted {DUMMY_SECRET}"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let tid = TaskId::from(Uuid::parse_str(&id).unwrap());
+    let one = serde_json::to_string(&runner.get(&tid).await.unwrap()).unwrap();
+    assert!(
+        !one.contains(DUMMY_SECRET),
+        "GET /tasks/{{id}} leaked: {one}"
+    );
+    let all = serde_json::to_string(&runner.list().await).unwrap();
+    assert!(!all.contains(DUMMY_SECRET), "GET /tasks leaked: {all}");
+
+    let dry = runner.service.scrub_task_history(true).await.unwrap();
+    assert_eq!((dry.task_rows_changed, dry.step_rows_changed), (1, 1));
+
+    let wet = runner
+        .service
+        .scrub_task_history_once()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((wet.task_rows_changed, wet.step_rows_changed), (1, 1));
+    let raw = runner.service.get_task_journal(&id).await.unwrap().unwrap();
+    assert!(!raw.result.unwrap().contains(DUMMY_SECRET));
+    assert!(runner
+        .service
+        .scrub_task_history_once()
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn model_keys_are_sealed_at_rest_and_plaintext_files_migrate() {
+    let d = std::env::temp_dir().join(format!("hollow-agent-seal-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&d).unwrap();
+    let path = d.join(CONFIG_FILE);
+    let k1 = hollow_store::SecretBox::new(&hollow_store::MasterKey::from_bytes([1u8; 32]));
+    let k2 = hollow_store::SecretBox::new(&hollow_store::MasterKey::from_bytes([2u8; 32]));
+
+    std::fs::write(
+        &path,
+        r#"{"base_url":"http://127.0.0.1:1/v1","model":"m","api_key":"sk-dummy-flat",
+            "endpoints":[{"id":"default","name":"Default","base_url":"http://127.0.0.1:1/v1","model":"m","api_key":"sk-dummy-flat"},
+                         {"id":"b","name":"B","base_url":"http://127.0.0.1:2/v1","model":"m2","api_key":"sk-dummy-b"}],
+            "active_endpoint_id":"default"}"#,
+    )
+    .unwrap();
+
+    let cfg = AgentConfig::load_file_sealed(&d, &k1);
+    assert_eq!(cfg.api_key.as_deref(), Some("sk-dummy-flat"));
+    assert_eq!(cfg.endpoints[1].api_key.as_deref(), Some("sk-dummy-b"));
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(!raw.contains("sk-dummy"), "plaintext left on disk: {raw}");
+    assert!(raw.contains(SEALED_KEY_PREFIX));
+
+    let again = AgentConfig::load_file_sealed(&d, &k1);
+    assert_eq!(again, cfg);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+
+    again.save_sealed(&d, &k1).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("sk-dummy"));
+    let wrong = AgentConfig::load_file_sealed(&d, &k2);
+    assert_eq!(wrong.api_key, None);
+    assert!(!wrong.view().has_api_key);
+    let _ = std::fs::remove_dir_all(&d);
 }

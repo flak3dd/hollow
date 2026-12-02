@@ -208,6 +208,21 @@ async fn a_task_that_cannot_start_reports_its_failure_through_the_routes() {
     )
     .unwrap();
 
+    // A model has to be set up or the task is refused before launch. It
+    // is never called: the browser fails to start first.
+    let (status, body) = send(
+        handle.local_addr(),
+        "PUT",
+        "/agent/config",
+        &auth,
+        Some(&serde_json::json!({
+            "base_url": "http://127.0.0.1:9/v1",
+            "model": "unused"
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
     let (status, body) = send(
         handle.local_addr(),
         "POST",

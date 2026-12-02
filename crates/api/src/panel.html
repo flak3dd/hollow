@@ -2915,6 +2915,52 @@
         width: auto;
       }
     }
+
+    .lite {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: .02em;
+      color: var(--text-secondary);
+      border: 1px solid var(--border-subtle);
+      border-radius: 999px;
+      padding: 1px 7px;
+    }
+    .gate-steps {
+      margin: 0 0 10px;
+      padding-left: 20px;
+      color: var(--text-primary);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .gate-steps li { margin: 3px 0; }
+    details.advanced { margin-top: 8px; }
+    details.advanced summary {
+      cursor: pointer;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+    }
+    details.advanced[open] summary { margin-bottom: 8px; }
+    .badge.tag {
+      display: inline-flex;
+      align-items: center;
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: transparent;
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      opacity: 0.85;
+    }
+    .folder-head {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      opacity: 0.8;
+      margin: 10px 6px 4px;
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
   </style>
 </head>
 
@@ -2931,17 +2977,26 @@
             <circle cx="10" cy="10" r="3" fill="var(--accent)" />
           </svg>
           <span>Hollow</span>
+          <span class="lite" title="A remote lite panel: profiles, agent tasks, proxies and appearance.">Remote lite</span>
         </span>
         <span class="auth-host mono" id="auth-endpoint-badge">127.0.0.1</span>
       </div>
-      <h1>Unlock the control panel</h1>
-      <p class="auth-sub">Use <code>api.token</code> from your Hollow folder.</p>
-      <form class="auth-form" id="auth-form">
-        <label for="auth-token-input" class="sr-only">Local API token</label>
-        <input type="password" id="auth-token-input" class="mono" placeholder="Local API token" autocomplete="off" required>
-        <button type="submit">Unlock</button>
-      </form>
-      <p class="status" id="auth-status" role="status" aria-live="polite">Open from Hollow.app to unlock automatically.</p>
+      <h1>Open this panel from the Hollow app</h1>
+      <p class="auth-sub">The app unlocks it for you automatically, with no token to copy.</p>
+      <ol class="gate-steps">
+        <li>Open Hollow on this Mac.</li>
+        <li>Click the web panel button in the sidebar, or choose <strong>Settings &rsaquo; Server &rsaquo; Open web panel</strong>.</li>
+      </ol>
+      <details class="advanced">
+        <summary>Advanced: unlock with the API token</summary>
+        <form class="auth-form" id="auth-form">
+          <label for="auth-token-input" class="sr-only">Local API token</label>
+          <input type="password" id="auth-token-input" class="mono" placeholder="Local API token" autocomplete="off" required>
+          <button type="submit">Unlock</button>
+        </form>
+        <p class="auth-sub" style="margin-top:6px">Use <code>api.token</code> from your Hollow data folder.</p>
+      </details>
+      <p class="status" id="auth-status" role="status" aria-live="polite"></p>
       <div class="auth-foot">
         <button type="button" class="subtle xs" id="auth-theme-btn">Switch theme</button>
         <button type="button" class="ghost xs is-hidden" id="enter-demo-btn">Open Demo &rarr;</button>
@@ -3000,6 +3055,12 @@
       </div>
 
       <div class="sidebar-profiles-wrap">
+        <div style="padding:0 8px 6px">
+          <label for="profile-folder-filter" class="sr-only">Show folder</label>
+          <select id="profile-folder-filter" aria-label="Show folder" style="display:none;width:100%">
+            <option value="*">All folders</option>
+          </select>
+        </div>
         <div id="profiles"><p class="empty">Loading&hellip;</p></div>
       </div>
 
@@ -3546,6 +3607,17 @@
           <input type="text" id="insp-homepage" class="mono" placeholder="https://amiunique.org/fingerprint" autocomplete="off">
         </div>
 
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="insp-profile-folder">Folder</label>
+            <input type="text" id="insp-profile-folder" name="folder" maxlength="64" placeholder="e.g. Retail" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="insp-profile-tags">Tags</label>
+            <input type="text" id="insp-profile-tags" name="tags" placeholder="Shop, VIP" autocomplete="off">
+          </div>
+        </div>
+
         <div class="field">
           <span style="font-size:12.5px;font-weight:500;color:var(--text-secondary)">Marker color</span>
           <div class="swatch-strip" id="insp-swatch-strip" role="group" aria-label="Profile marker color"></div>
@@ -3790,9 +3862,9 @@
           <div class="field">
             <label for="agent-cadence">Input cadence</label>
             <select id="agent-cadence">
-              <option value="humanized">Humanized</option>
-              <option value="balanced">Balanced</option>
-              <option value="fast">Fast</option>
+              <option value="profile_default">Profile default</option>
+              <option value="natural_seeded">Humanized</option>
+              <option value="instant">Instant</option>
             </select>
           </div>
         </div>
@@ -3858,6 +3930,16 @@
         <div class="field">
           <label for="new-profile-ua">User-Agent override (optional)</label>
           <input type="text" name="user_agent" id="new-profile-ua" class="mono" placeholder="Auto-filled from blueprint" autocomplete="off">
+        </div>
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="new-profile-folder">Folder (optional)</label>
+            <input type="text" name="folder" id="new-profile-folder" maxlength="64" placeholder="e.g. Retail" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="new-profile-tags">Tags (optional)</label>
+            <input type="text" name="tags" id="new-profile-tags" placeholder="Shop, VIP" autocomplete="off">
+          </div>
         </div>
         <div class="modal-actions">
           <button type="button" class="ghost sm" id="cancel-new-profile-btn">Cancel</button>
@@ -4627,7 +4709,7 @@
       const cancelBtn = document.getElementById("confirm-cancel");
       const okBtn = document.getElementById("confirm-ok");
       if (!dlg || typeof dlg.showModal !== "function") {
-        return Promise.resolve(window.confirm(title + "\n\n" + message));
+        return Promise.resolve(false);
       }
       titleEl.textContent = title;
       msgEl.textContent = message;
@@ -4954,43 +5036,102 @@
     }
 
     // ---- Sidebar Profile List (#profiles) ----
+    let profileFolderFilter = "*";
+    const compareText = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base" });
+    const PROFILE_META_FIELDS = [
+      { id: "insp-profile-folder", name: "folder" },
+      { id: "insp-profile-tags", name: "tags" },
+    ];
+    function groupProfilesByFolder(profiles) {
+      const groups = new Map();
+      for (const p of profiles) {
+        const key = p.folder || "";
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(p);
+      }
+      return [...groups.keys()]
+        .sort((a, b) => (a === "" ? -1 : b === "" ? 1 : compareText(a, b)))
+        .map((folder) => ({ folder, profiles: groups.get(folder) }));
+    }
+    function parseTagText(text) {
+      const out = [];
+      for (const raw of String(text || "").split(",")) {
+        const tag = raw.trim().split(/\s+/).join(" ");
+        if (tag && !out.some((t) => t.toLowerCase() === tag.toLowerCase())) out.push(tag);
+      }
+      return out;
+    }
+
     function renderSidebarProfiles() {
       const host = document.getElementById("profiles");
       host.textContent = "";
       const liveCount = Object.keys(cachedRunning).length;
       document.getElementById("nav-live-count").textContent = liveCount > 0 ? (liveCount + " live") : "";
 
-      if (!cachedProfiles.length) {
+      const profiles = cachedProfiles;
+      const folderSelect = document.getElementById("profile-folder-filter");
+      if (!profiles.length) {
+        if (folderSelect) folderSelect.style.display = "none";
         host.append(el("p", { class: "empty" }, ["No profiles yet."]));
         return;
       }
 
-      for (const p of cachedProfiles) {
-        const isLive = Boolean(cachedRunning[p.id]);
-        const coh = cachedCoherence[p.id];
-        const isVeto = Boolean(coh && coh.band === "veto");
-        const isCaution = Boolean(coh && coh.band === "caution");
-        const isActive = activeView === "profile" && p.id === selectedProfileId;
-
-        const dotCls = isLive ? "dot live" : isVeto ? "dot bad" : isCaution ? "dot warn" : "dot";
-        const children = [
-          el("span", { class: dotCls }),
-          el("span", { class: "profile-row-name" }, [p.name]),
-        ];
-        if (isLive) {
-          children.push(el("span", { class: "profile-row-tag live" }, ["Live"]));
-        } else if (isVeto) {
-          children.push(el("span", { class: "profile-row-tag fix" }, ["Fix"]));
+      const allGroups = groupProfilesByFolder(profiles);
+      const hasFolders = allGroups.some((g) => g.folder !== "");
+      if (folderSelect) {
+        folderSelect.textContent = "";
+        folderSelect.append(el("option", { value: "*" }, ["All folders"]));
+        for (const g of allGroups) {
+          folderSelect.append(el("option", { value: g.folder }, [(g.folder || "Unfiled") + " (" + g.profiles.length + ")"]));
         }
+        if (profileFolderFilter !== "*" && !allGroups.some((g) => g.folder === profileFolderFilter)) {
+          profileFolderFilter = "*";
+        }
+        folderSelect.value = profileFolderFilter;
+        folderSelect.style.display = hasFolders ? "" : "none";
+        folderSelect.onchange = () => {
+          profileFolderFilter = folderSelect.value;
+          renderSidebarProfiles();
+        };
+      }
+      const shownGroups = allGroups.filter((g) => profileFolderFilter === "*" || g.folder === profileFolderFilter);
 
-        const btn = el("button", {
-          type: "button",
-          class: "profile-row" + (isActive ? " active" : ""),
-          "aria-current": isActive ? "page" : "false",
-          title: p.name,
-        }, children);
-        btn.addEventListener("click", () => selectProfile(p.id));
-        host.append(btn);
+      for (const group of shownGroups) {
+        if (hasFolders) {
+          host.append(el("div", { class: "folder-head", role: "heading", "aria-level": "3" }, [
+            (group.folder || "Unfiled") + " · " + group.profiles.length,
+          ]));
+        }
+        for (const p of group.profiles) {
+          const isLive = Boolean(cachedRunning[p.id]);
+          const coh = cachedCoherence[p.id];
+          const isVeto = Boolean(coh && coh.band === "veto");
+          const isCaution = Boolean(coh && coh.band === "caution");
+          const isActive = activeView === "profile" && p.id === selectedProfileId;
+
+          const dotCls = isLive ? "dot live" : isVeto ? "dot bad" : isCaution ? "dot warn" : "dot";
+          const children = [
+            el("span", { class: dotCls }),
+            el("span", { class: "profile-row-name" }, [p.name]),
+          ];
+          for (const t of (p.tags || []).slice(0, 2)) {
+            children.push(el("span", { class: "badge tag" }, [t]));
+          }
+          if (isLive) {
+            children.push(el("span", { class: "profile-row-tag live" }, ["Live"]));
+          } else if (isVeto) {
+            children.push(el("span", { class: "profile-row-tag fix" }, ["Fix"]));
+          }
+
+          const btn = el("button", {
+            type: "button",
+            class: "profile-row" + (isActive ? " active" : ""),
+            "aria-current": isActive ? "page" : "false",
+            title: p.name,
+          }, children);
+          btn.addEventListener("click", () => selectProfile(p.id));
+          host.append(btn);
+        }
       }
     }
 
@@ -5182,6 +5323,8 @@
       // Hydrate Settings Drawer — Route Tab
       document.getElementById("insp-profile-name").value = p.name || "";
       document.getElementById("insp-homepage").value = s.homepage || "";
+      document.getElementById(PROFILE_META_FIELDS[0].id).value = p.folder || "";
+      document.getElementById(PROFILE_META_FIELDS[1].id).value = (p.tags || []).join(", ");
 
       const swatchHost = document.getElementById("insp-swatch-strip");
       swatchHost.textContent = "";
@@ -6240,7 +6383,7 @@
         if (fleetFilter === "issues" && !(coh && (coh.band === "veto" || coh.band === "caution"))) return false;
         if (["macos", "win11", "android", "linux"].includes(fleetFilter) && detectOsKey(p) !== fleetFilter) return false;
         if (q) {
-          const hay = (p.name + " " + detectOsLabel(p) + " " + (p.observed_egress_ip || "") + " " + p.id).toLowerCase();
+          const hay = (p.name + " " + (p.folder || "") + " " + (p.tags || []).join(" ") + " " + detectOsLabel(p) + " " + (p.observed_egress_ip || "") + " " + p.id).toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -6637,7 +6780,7 @@
           require_coherence_ready: document.getElementById("stage2-require-ready").checked,
         }
       );
-      const patchBody = {
+      const body = {
         name: nameVal,
         color: p.color || "#7496FF",
         proxy_id: nextProxyId,
@@ -6646,14 +6789,18 @@
         settings,
       };
       if (hw.screen_width && hw.screen_height) {
-        patchBody.geometry = Object.assign({}, p.geometry || {}, {
+        body.geometry = Object.assign({}, p.geometry || {}, {
           max_width: hw.screen_width,
           max_height: hw.screen_height,
         });
       }
+      const nextTags = parseTagText(document.getElementById("insp-profile-tags").value);
+      if (JSON.stringify(nextTags) !== JSON.stringify(p.tags || [])) body.tags = nextTags;
+      const nextFolder = document.getElementById("insp-profile-folder").value.trim() || null;
+      if (nextFolder !== (p.folder || null)) body.folder = nextFolder;
       say(statusEl, "Saving " + nameVal + "…", false);
       try {
-        await api("PATCH", "/profiles/" + encodeURIComponent(p.id), patchBody);
+        await api("PATCH", "/profiles/" + encodeURIComponent(p.id), body);
         say(statusEl, "Saved " + nameVal + ".", false, true);
         await refresh();
       } catch (e) {
@@ -7190,12 +7337,13 @@
       }
       const urlVal = document.getElementById("task-url").value.trim();
       const stepsVal = Number(document.getElementById("task-max-steps").value.trim());
+      const cadenceVal = document.getElementById("agent-cadence").value;
       const spec = {
         task: taskText,
         ...(urlVal ? { url: urlVal } : {}),
         ...(stepsVal > 0 ? { max_steps: Math.min(stepsVal, 64) } : {}),
         closure_tier: document.getElementById("agent-closure-tier").value,
-        input_realism: document.getElementById("agent-cadence").value,
+        ...(cadenceVal && cadenceVal !== "profile_default" ? { input_realism: cadenceVal } : {}),
         require_action_approval: document.getElementById("task-approve").checked,
         ...(pendingRecipeProofs.length ? { proofs: pendingRecipeProofs } : {}),
       };
@@ -7397,6 +7545,10 @@
       const ua = (f.user_agent.value || "").trim();
       const bp = FOOTPRINT_BLUEPRINTS.find((x) => x.id === document.getElementById("new-profile-blueprint").value);
       const payload = { name };
+      const folderVal = (f.folder && f.folder.value || "").trim();
+      const tagsVal = parseTagText(f.tags && f.tags.value || "");
+      if (folderVal) payload.folder = folderVal;
+      if (tagsVal.length) payload.tags = tagsVal;
       if (bp && bp.settings) {
         payload.settings = Object.assign({}, bp.settings, ua ? { user_agent: ua } : {});
         if (bp.settings.screen_width && bp.settings.screen_height) {

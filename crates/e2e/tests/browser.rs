@@ -1930,3 +1930,49 @@ try {{
         std::panic::resume_unwind(payload);
     }
 }
+
+#[test]
+#[ignore = "launches a real Chrome"]
+fn observation_never_reads_password_or_one_time_code_values() {
+    const PW: &str = "dummy-Pa55w0rd-xyzzy";
+    const OTP: &str = "424242";
+    const NEWPW: &str = "dummy-NewPa55-plugh";
+    let h = harness();
+    shared_rt().block_on(async {
+        let setup = format!(
+            "(() => {{
+                const add = (attrs, v) => {{
+                    const i = document.createElement('input');
+                    for (const [k, val] of Object.entries(attrs)) i.setAttribute(k, val);
+                    i.value = v; document.body.appendChild(i);
+                }};
+                add({{type: 'password', name: 'pw'}}, '{PW}');
+                add({{type: 'text', autocomplete: 'one-time-code', name: 'otp'}}, '{OTP}');
+                add({{type: 'text', autocomplete: 'new-password', name: 'np', 'aria-label': ''}}, '{NEWPW}');
+                add({{type: 'text', name: 'plain'}}, 'visible-value');
+                return 'ok';
+            }})()"
+        );
+        h.client.extract_text(&setup).await.expect("inject inputs");
+
+        let (snap, _table) = h
+            .client
+            .observe(&hollow_cdp::ObserveOptions::default())
+            .await
+            .expect("observe");
+        let json = serde_json::to_string(&snap).unwrap();
+        for secret in [PW, OTP, NEWPW] {
+            assert!(!json.contains(secret), "snapshot carried {secret}: {json}");
+        }
+        assert!(
+            json.contains("visible-value"),
+            "ordinary values still reported"
+        );
+
+        let mut found = h.client.sensitive_field_values().await;
+        found.sort();
+        let mut want = vec![PW.to_string(), OTP.to_string(), NEWPW.to_string()];
+        want.sort();
+        assert_eq!(found, want, "values collected for scrubbing only");
+    });
+}

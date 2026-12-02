@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Composer fixture</title></head>
+<body>
+  <h1>Write a post</h1>
+  <textarea id="body" placeholder="Your message">hello from stress</textarea>
+  <button type="button" id="postBtn">Post</button>
+  <button type="button" id="sendBtn">Send message</button>
+  <p id="count">posts=0</p>
+  <script>
+    let n = 0;
+    function bump(){ n += 1; document.getElementById('count').textContent = 'posts=' + n; }
+    document.getElementById('postBtn').onclick = bump;
+    document.getElementById('sendBtn').onclick = bump;
+  </script>
+</body>
+</html>

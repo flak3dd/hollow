@@ -116,6 +116,11 @@ pub fn classify_sink_risk(
         | Decision::CloseTab { .. }
         | Decision::HandleDialog { .. }
         | Decision::InvokePlaybook { .. } => SinkRiskTier::LocalReversible,
+        Decision::Extract { expression, .. }
+            if crate::workflow::touches_sensitive_storage(expression) =>
+        {
+            SinkRiskTier::HighStakesCommit
+        }
         Decision::StageFills { .. }
         | Decision::Hover { .. }
         | Decision::Scroll { .. }
@@ -124,6 +129,7 @@ pub fn classify_sink_risk(
         | Decision::NewTab { url: None, .. }
         | Decision::UpdateWorkspace { .. }
         | Decision::Extract { .. }
+        | Decision::Read { .. }
         | Decision::Screenshot { .. }
         | Decision::RequestHuman { .. }
         | Decision::Done { .. }

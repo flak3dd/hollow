@@ -125,6 +125,31 @@ pub struct Launched {
     pub fingerprint_applied_by: FingerprintAppliedBy,
 }
 
+/// Result of [`Launcher::open_window`].
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct OpenWindowView {
+    pub mode: String,
+    pub headless: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+}
+
+fn activate_pid(pid: u32) {
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "tell application \"System Events\" to set frontmost of the first process whose unix id is {pid} to true"
+        );
+        let _ = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .status();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+    }
+}
+
 /// Where a vendored engine version is pinned, if anywhere.
 ///
 /// Read from `<data_root>/engines/current` so the version can be changed
@@ -1604,6 +1629,57 @@ impl Launcher {
             }
         }
         Ok(())
+    }
+
+    /// Bring a headed browser to the front, or relaunch a headless profile
+    /// headed for this session without changing the saved setting.
+    pub async fn open_window(
+        &self,
+        profile: &Profile,
+        upstream: Option<&hollow_core::ProxyConfig>,
+        identity: Option<&GeoIdentity>,
+    ) -> Result<OpenWindowView, LaunchError> {
+        let id = profile.id;
+        let (pid, headless) = {
+            let running = self.running.lock().await;
+            match running.get(&id) {
+                Some(t) => (t.instance.pid, t.headless_expected),
+                None => {
+                    return Ok(OpenWindowView {
+                        mode: "not_running".into(),
+                        headless: profile.settings.headless,
+                        pid: None,
+                    });
+                }
+            }
+        };
+        if !headless {
+            if let Some(pid) = pid {
+                activate_pid(pid);
+            }
+            return Ok(OpenWindowView {
+                mode: "activated".into(),
+                headless: false,
+                pid,
+            });
+        }
+        // Headless: stop and relaunch headed on the same profile data, without
+        // writing the saved headless setting.
+        self.stop(&id).await?;
+        let mut headed = profile.clone();
+        headed.settings.headless = false;
+        self.launch(&headed, upstream, identity, false).await?;
+        let pid = self
+            .running
+            .lock()
+            .await
+            .get(&id)
+            .and_then(|t| t.instance.pid);
+        Ok(OpenWindowView {
+            mode: "relaunched_headed".into(),
+            headless: false,
+            pid,
+        })
     }
 
     /// Every live profile and its CDP debug port.
