@@ -973,6 +973,14 @@ pub struct StoredStepRow {
     pub url_after: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Plain-language label for the UI (optional, v11+).
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Screenshot filename under the task artifact directory (optional, v11+).
+    #[serde(default)]
+    pub screenshot: Option<String>,
+    #[serde(default)]
+    pub elapsed_ms: Option<i64>,
 }
 
 /// What [`TaskJournalStore::scrub_history`] found (and, unless a dry run, fixed).
@@ -1221,9 +1229,32 @@ impl<'a> TaskJournalStore<'a> {
         Ok(())
     }
 
+    /// Attaches presentation metadata to a step (plain label, screenshot file, timing).
+    pub fn complete_step_meta(
+        &self,
+        task_id: &str,
+        step_index: u32,
+        label: Option<&str>,
+        screenshot: Option<&str>,
+        elapsed_ms: Option<i64>,
+    ) -> Result<(), StoreError> {
+        let now = now_rfc3339();
+        self.conn.execute(
+            "UPDATE automation_steps
+             SET label = COALESCE(?1, label),
+                 screenshot = COALESCE(?2, screenshot),
+                 elapsed_ms = COALESCE(?3, elapsed_ms),
+                 updated_at = ?4
+             WHERE task_id = ?5 AND step_index = ?6",
+            params![label, screenshot, elapsed_ms, now, task_id, step_index],
+        )?;
+        Ok(())
+    }
+
     pub fn list_steps(&self, task_id: &str) -> Result<Vec<StoredStepRow>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT task_id, step_index, phase, action_json, outcome, url_before, url_after, created_at, updated_at
+            "SELECT task_id, step_index, phase, action_json, outcome, url_before, url_after, created_at, updated_at,
+                    label, screenshot, elapsed_ms
              FROM automation_steps WHERE task_id = ?1 ORDER BY step_index ASC",
         )?;
         let rows = stmt.query_map([task_id], |r| {
@@ -1237,6 +1268,9 @@ impl<'a> TaskJournalStore<'a> {
                 url_after: r.get(6)?,
                 created_at: r.get(7)?,
                 updated_at: r.get(8)?,
+                label: r.get(9)?,
+                screenshot: r.get(10)?,
+                elapsed_ms: r.get(11)?,
             })
         })?;
         let mut out = Vec::new();

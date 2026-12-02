@@ -897,21 +897,34 @@ pub const ATTACH_DEADLINE: Duration = Duration::from_secs(60);
 pub(crate) async fn attach_with_backoff(
     port: u16,
 ) -> Result<hollow_cdp::PageTarget, hollow_cdp::CdpError> {
+    attach_with_backoff_within(port, ATTACH_DEADLINE).await
+}
+
+/// [`attach_with_backoff`] with a caller-chosen deadline (the launcher's
+/// per-profile attach timeout for agent tasks). Gives up once `deadline` has
+/// passed, never much before it.
+pub(crate) async fn attach_with_backoff_within(
+    port: u16,
+    deadline: Duration,
+) -> Result<hollow_cdp::PageTarget, hollow_cdp::CdpError> {
     let started = std::time::Instant::now();
     let mut delay = Duration::from_millis(250);
     loop {
-        let remaining = ATTACH_DEADLINE.saturating_sub(started.elapsed());
+        let remaining = deadline.saturating_sub(started.elapsed());
         let attempt = remaining
             .min(Duration::from_secs(10))
-            .max(Duration::from_secs(1));
+            .max(Duration::from_millis(250));
         match hollow_cdp::attach_first_page(port, attempt).await {
             Ok(t) => return Ok(t),
-            Err(e) if started.elapsed() + delay < ATTACH_DEADLINE => {
+            Err(e) => {
+                let remaining = deadline.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Err(e);
+                }
                 tracing::info!(port, error = %e, "browser not ready for DevTools yet; retrying");
-                tokio::time::sleep(delay).await;
+                tokio::time::sleep(delay.min(remaining)).await;
                 delay = (delay * 2).min(Duration::from_secs(4));
             }
-            Err(e) => return Err(e),
         }
     }
 }
@@ -1040,6 +1053,14 @@ pub trait PageDriver: Sync {
     /// the loop records, prompts or streams passes through here.
     fn scrub(&self, text: &str) -> String {
         text.to_string()
+    }
+
+    /// Current credential-field values on the page, used to skip thumbnails
+    /// that would otherwise show a secret in pixels.
+    fn sensitive_field_values(
+        &self,
+    ) -> impl std::future::Future<Output = Vec<String>> + Send {
+        async { Vec::new() }
     }
 
     fn observe(
@@ -1181,6 +1202,15 @@ pub trait PageDriver: Sync {
         async move { Ok(format!("captured {f} screenshot")) }
     }
 
+    /// Bytes of a page screenshot, when the driver can produce them.
+    fn capture_screenshot(
+        &self,
+        _format: &str,
+        _full_page: bool,
+    ) -> impl std::future::Future<Output = Result<(Vec<u8>, String), String>> + Send {
+        async move { Err("screenshots are not available".into()) }
+    }
+
     fn evaluate_proofs<'a>(
         &'a self,
         last_page: &'a PageSnapshot,
@@ -1225,8 +1255,12 @@ impl CdpTaskDriver {
         service: Arc<Service>,
         realism: hollow_cdp::InputRealism,
         navigation_policy: Option<crate::vault::NavigationPolicy>,
+        attach_timeout: Duration,
     ) -> Result<Self, hollow_cdp::CdpError> {
-        let target = attach_with_backoff(port).await?;
+        // The launcher picks the deadline: a freshly branded profile needs far
+        // longer than 20s on first launch while macOS verifies its signature.
+        // Retried with backoff inside that deadline rather than one fixed wait.
+        let target = attach_with_backoff_within(port, attach_timeout).await?;
         let client = CdpClient::connect(&target.ws_url).await?;
         if let Err(e) = client.setup().await {
             client.close().await;
@@ -1317,6 +1351,15 @@ impl PageDriver for CdpTaskDriver {
 
     fn scrub(&self, text: &str) -> String {
         self.scrubber.scrub(text)
+    }
+
+    fn sensitive_field_values(
+        &self,
+    ) -> impl std::future::Future<Output = Vec<String>> + Send {
+        async {
+            let guard = self.inner.lock().await;
+            guard.client.sensitive_field_values().await
+        }
     }
 
     fn navigate(
@@ -1768,6 +1811,32 @@ impl PageDriver for CdpTaskDriver {
         }
     }
 
+    fn capture_screenshot(
+        &self,
+        format: &str,
+        full_page: bool,
+    ) -> impl std::future::Future<Output = Result<(Vec<u8>, String), String>> + Send {
+        let fmt = if format.eq_ignore_ascii_case("jpeg") || format.eq_ignore_ascii_case("jpg") {
+            hollow_cdp::ScreenshotFormat::Jpeg
+        } else {
+            hollow_cdp::ScreenshotFormat::Png
+        };
+        async move {
+            let guard = self.inner.lock().await;
+            let shot = guard
+                .client
+                .screenshot(fmt, full_page)
+                .await
+                .map_err(|e| e.to_string())?;
+            let ext = if matches!(fmt, hollow_cdp::ScreenshotFormat::Jpeg) {
+                "jpg"
+            } else {
+                "png"
+            };
+            Ok((shot.data, ext.to_string()))
+        }
+    }
+
     fn evaluate_proofs<'a>(
         &'a self,
         _last_page: &'a PageSnapshot,
@@ -1903,6 +1972,14 @@ pub trait Decider: Send {
         page: &PageSnapshot,
         history: &[StepRecord],
     ) -> impl std::future::Future<Output = Result<Decision, String>> + Send;
+
+    fn take_usage(&mut self) -> Option<crate::workflow::TokenUsage> {
+        None
+    }
+
+    fn last_prompt(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// The production decider: one chat-completions call per step.
@@ -1916,6 +1993,10 @@ pub struct LlmDecider {
     credentials: Vec<SiteCredential>,
     vault_records: Vec<hollow_store::VaultSecretRecord>,
     claim_schema: Option<serde_json::Value>,
+    profile_context: Option<crate::workflow::ProfileContext>,
+    output_format: crate::workflow::OutputFormat,
+    last_prompt: Option<String>,
+    last_usage: Option<crate::workflow::TokenUsage>,
     http: reqwest::Client,
 }
 
@@ -1927,6 +2008,10 @@ impl LlmDecider {
             credentials,
             vault_records: Vec::new(),
             claim_schema: None,
+            profile_context: None,
+            output_format: crate::workflow::OutputFormat::Text,
+            last_prompt: None,
+            last_usage: None,
             http: reqwest::Client::builder()
                 .timeout(LLM_TIMEOUT)
                 .build()
@@ -1941,6 +2026,16 @@ impl LlmDecider {
     ) -> Self {
         self.vault_records = vault_records;
         self.claim_schema = claim_schema;
+        self
+    }
+
+    pub fn with_profile_context(mut self, ctx: Option<crate::workflow::ProfileContext>) -> Self {
+        self.profile_context = ctx;
+        self
+    }
+
+    pub fn with_output_format(mut self, format: crate::workflow::OutputFormat) -> Self {
+        self.output_format = format;
         self
     }
 
@@ -1980,6 +2075,19 @@ impl Decider for LlmDecider {
     ) -> impl std::future::Future<Output = Result<Decision, String>> + Send {
         async {
             let mut user_msg = build_user_message(&self.task, history, page, &self.credentials);
+            if let Some(ctx) = &self.profile_context {
+                if !ctx.is_empty() {
+                    user_msg = format!("{}
+
+{user_msg}", ctx.render());
+                }
+            }
+            if let Some(instr) = self.output_format.prompt_instruction(self.claim_schema.as_ref()) {
+                user_msg.push_str("
+
+OUTPUT FORMAT: ");
+                user_msg.push_str(&instr);
+            }
 
             // Inject origin-matched Vault handles (`{{secret:alias.field}}`) — never plaintext secrets!
             let matching_vault: Vec<&hollow_store::VaultSecretRecord> = self
@@ -2018,6 +2126,7 @@ impl Decider for LlmDecider {
                 }
             }
 
+            self.last_prompt = Some(user_msg.clone());
             let reply = self.chat(SYSTEM_PROMPT, &user_msg).await?;
             match parse_decision(&reply) {
                 Ok(d) => Ok(d),
@@ -2028,6 +2137,14 @@ impl Decider for LlmDecider {
             }
         }
     }
+
+    fn take_usage(&mut self) -> Option<crate::workflow::TokenUsage> {
+        self.last_usage.take()
+    }
+
+    fn last_prompt(&self) -> Option<&str> {
+        self.last_prompt.as_deref()
+    }
 }
 
 impl LlmDecider {
@@ -2037,18 +2154,19 @@ impl LlmDecider {
     /// because the OpenAI-compatible world is wider than OpenAI and some
     /// members reject the field; a provider that does should still get to
     /// answer, with the prompt's own "JSON only" doing the enforcing.
-    async fn chat(&self, system: &str, user: &str) -> Result<String, String> {
+    async fn chat(&mut self, system: &str, user: &str) -> Result<String, String> {
         if self.config.base_url.trim().is_empty() || self.config.model.trim().is_empty() {
             return Err(
                 "No LLM model endpoint configured. Set base_url and model in Agents settings."
                     .into(),
             );
         }
-        self.chat_with_model(&self.config.model, system, user).await
+        let model = self.config.model.clone();
+        self.chat_with_model(&model, system, user).await
     }
 
     async fn chat_with_model(
-        &self,
+        &mut self,
         model: &str,
         system: &str,
         user: &str,
@@ -2120,6 +2238,9 @@ impl LlmDecider {
                 .or_else(|| body.get("detail").and_then(|d| d.as_str()))
                 .unwrap_or("no detail given");
             return Err(format!("the model provider answered {status}: {detail}"));
+        }
+        if let Some(usage) = crate::workflow::TokenUsage::from_json(&body) {
+            self.last_usage = Some(usage);
         }
         reply_text(&body).ok_or_else(|| "the model's reply had no message content".into())
     }
@@ -2740,8 +2861,15 @@ pub struct TaskSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation_policy: Option<crate::vault::NavigationPolicy>,
     /// Behavioral pointer & typing cadence mode (`instant` or `natural_seeded`).
+    /// Omitted means auto: `natural_seeded` on non-loopback start URLs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_realism: Option<crate::sessions::InputRealismMode>,
+    /// Confirmation gates. Submit, payment and post ask by default.
     #[serde(default)]
-    pub input_realism: crate::sessions::InputRealismMode,
+    pub guardrails: crate::workflow::TaskGuardrails,
+    /// How the final result should be shaped (`text`, `table`, or `json`).
+    #[serde(default)]
+    pub output_format: crate::workflow::OutputFormat,
     /// External world-truth assertions required before `verifying -> done`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proofs: Vec<crate::proofs::ProofSpec>,
@@ -2792,17 +2920,26 @@ impl TaskSpec {
                 ));
             }
         }
+        let closure_tier = if self.guardrails.ask_before_finish
+            && self.closure_tier == crate::proofs::ClosureTier::Auto
+        {
+            crate::proofs::ClosureTier::HumanGate
+        } else {
+            self.closure_tier
+        };
         Ok(TaskSpec {
             task,
             url: explicit_url,
             max_steps: Some(max_steps),
             credentials: self.credentials.clone(),
             idempotency_key: idem,
-            closure_tier: self.closure_tier,
+            closure_tier,
             human_timeout_secs: self.human_timeout_secs,
             human_timeout_policy: self.human_timeout_policy,
             navigation_policy: self.navigation_policy.clone(),
             input_realism: self.input_realism,
+            guardrails: self.guardrails.clone(),
+            output_format: self.output_format,
             proofs: self.proofs.clone(),
             claim_schema: self.claim_schema.clone(),
         })
@@ -2814,6 +2951,13 @@ impl TaskSpec {
         let mut copy = self.clone();
         copy.credentials.clear();
         copy
+    }
+
+    /// The effective typing/pointer mode after applying the auto default.
+    pub fn resolved_input_realism(&self) -> crate::sessions::InputRealismMode {
+        self.input_realism.unwrap_or_else(|| {
+            crate::workflow::default_input_realism(self.url.as_deref())
+        })
     }
 }
 
@@ -2837,6 +2981,10 @@ fn extract_url_from_task(task: &str) -> Option<String> {
     None
 }
 
+fn start_host_of(url: &str) -> Option<String> {
+    crate::workflow::host_of(url)
+}
+
 /// One recorded step: what the model chose, and what happened.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct StepRecord {
@@ -2846,11 +2994,47 @@ pub struct StepRecord {
     /// What came of it: the page it produced, the value an extract read, or
     /// the error it failed with.
     pub outcome: String,
+    /// Plain-language title, e.g. `Click 'Sign in' button`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Screenshot filename under the task artifact directory, when one was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot: Option<String>,
+    /// Wall time for this step, in milliseconds, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
 }
 
 impl StepRecord {
     fn thought(&self) -> Option<&str> {
         self.action.thought()
+    }
+
+    pub fn new(index: u32, action: Decision, outcome: impl Into<String>) -> Self {
+        let label = Some(crate::workflow::plain_label(&action, None));
+        Self {
+            index,
+            action,
+            outcome: outcome.into(),
+            label,
+            screenshot: None,
+            elapsed_ms: None,
+        }
+    }
+
+    fn with_page(mut self, page: Option<&hollow_cdp::PageSnapshot>) -> Self {
+        self.label = Some(crate::workflow::plain_label(&self.action, page));
+        self
+    }
+
+    fn with_shot(mut self, name: Option<String>) -> Self {
+        self.screenshot = name;
+        self
+    }
+
+    fn with_elapsed(mut self, ms: u64) -> Self {
+        self.elapsed_ms = Some(ms);
+        self
     }
 }
 
@@ -2946,6 +3130,10 @@ pub struct TaskView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
     #[serde(default)]
     pub closure_tier: crate::proofs::ClosureTier,
@@ -2953,6 +3141,23 @@ pub struct TaskView {
     pub human_gate: Option<crate::proofs::HumanGateView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proof_results: Vec<crate::proofs::ProofResult>,
+    /// `reading`, `thinking`, `acting`, `waiting`, or `needs_you`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Filename of the latest live page thumbnail, when one has been captured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_screenshot: Option<String>,
+    /// Operator pause / take-over (`pause` or `takeover`), when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_approval: Option<crate::workflow::PendingApproval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::workflow::TokenUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_result: Option<serde_json::Value>,
     #[serde(with = "time::serde::rfc3339")]
     #[schemars(with = "String")]
     pub created_at: OffsetDateTime,
@@ -2990,6 +3195,22 @@ struct TaskInner {
     event_seq: u64,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
+    /// Operator-initiated pause or take-over. The run loop waits on `resume_notify`.
+    paused: bool,
+    /// `pause` or `takeover`.
+    control: Option<String>,
+    pending_approval: Option<crate::workflow::PendingApproval>,
+    /// How the last approval wait was resolved: `approve`, `skip`, or `stop`.
+    approval_resolution: Option<String>,
+    /// Current lease deadline while awaiting a human or approval.
+    lease_deadline: Option<OffsetDateTime>,
+    phase: Option<String>,
+    live_screenshot: Option<String>,
+    last_prompt: Option<String>,
+    usage: crate::workflow::TokenUsage,
+    output_format: crate::workflow::OutputFormat,
+    structured_result: Option<serde_json::Value>,
+    start_host: Option<String>,
 }
 
 impl TaskShared {
@@ -3037,6 +3258,18 @@ impl TaskShared {
                 event_seq: 0,
                 created_at: now,
                 updated_at: now,
+                paused: false,
+                control: None,
+                pending_approval: None,
+                approval_resolution: None,
+                lease_deadline: None,
+                phase: None,
+                live_screenshot: None,
+                last_prompt: None,
+                usage: crate::workflow::TokenUsage::default(),
+                output_format: spec.output_format,
+                structured_result: None,
+                start_host: spec.url.as_deref().and_then(start_host_of),
             }),
             cancelled: AtomicBool::new(false),
             resume_notify: tokio::sync::Notify::new(),
@@ -3050,6 +3283,16 @@ impl TaskShared {
 
     async fn view(&self) -> TaskView {
         let inner = self.inner.lock().await;
+        let (error_class, error_message) = match inner.error.as_deref() {
+            Some(raw) if !raw.is_empty() => {
+                let class = crate::workflow::FailureClass::classify(raw);
+                (
+                    Some(class.as_str().to_string()),
+                    Some(class.message(raw)),
+                )
+            }
+            _ => (None, None),
+        };
         TaskView {
             id: self.id,
             profile_id: self.profile_id,
@@ -3058,10 +3301,23 @@ impl TaskShared {
             steps: inner.steps.clone(),
             result: inner.result.clone(),
             error: inner.error.clone(),
+            error_class,
+            error_message,
             idempotency_key: self.idempotency_key.clone(),
             closure_tier: self.closure_tier,
             human_gate: inner.human_gate.clone(),
             proof_results: inner.proof_results.clone(),
+            phase: inner.phase.clone(),
+            live_screenshot: inner.live_screenshot.clone(),
+            control: inner.control.clone(),
+            pending_approval: inner.pending_approval.clone(),
+            usage: if inner.usage.total_tokens > 0 {
+                Some(inner.usage.clone())
+            } else {
+                None
+            },
+            output_format: Some(inner.output_format.as_str().to_string()),
+            structured_result: inner.structured_result.clone(),
             created_at: inner.created_at,
             updated_at: inner.updated_at,
         }
@@ -3150,6 +3406,20 @@ impl TaskShared {
             let _ = svc
                 .complete_task_step(&self.id.to_string(), step_idx, "completed", &outcome, None)
                 .await;
+            if let Some(step) = {
+                let inner = self.inner.lock().await;
+                inner.steps.iter().find(|s| s.index == step_idx).cloned()
+            } {
+                let _ = svc
+                    .complete_task_step_meta(
+                        &self.id.to_string(),
+                        step_idx,
+                        step.label.as_deref(),
+                        step.screenshot.as_deref(),
+                        step.elapsed_ms.map(|n| n as i64),
+                    )
+                    .await;
+            }
         }
     }
 
@@ -3290,6 +3560,9 @@ pub enum AgentError {
     #[error("task {0} is not paused awaiting human input")]
     NotAwaitingHuman(String),
 
+    #[error("task {0} is not paused")]
+    NotPaused(String),
+
     /// The runner-wide live-task cap is saturated. Distinct from
     /// `TaskAlreadyRunning` (which is per-profile) so a caller polling the
     /// budget snapshot knows whether retrying now can possibly succeed.
@@ -3316,6 +3589,7 @@ impl AgentError {
             AgentError::TaskAlreadyRunning { .. } => "task_already_running",
             AgentError::NoSuchTask => "no_such_task",
             AgentError::NotAwaitingHuman(_) => "not_awaiting_human",
+            AgentError::NotPaused(_) => "not_paused",
             AgentError::Busy(_) => "busy",
             AgentError::ModelNotConfigured => "model_not_configured",
             AgentError::ConfigStore(_) => "config_store",
@@ -3445,6 +3719,10 @@ impl AgentRunner {
 
     pub fn batches(&self) -> &Arc<crate::batches::BatchCoordinator> {
         &self.batches
+    }
+
+    pub fn data_root(&self) -> &std::path::Path {
+        &self.data_root
     }
 
     /// Live tasks the runner is driving right now, against
@@ -3685,12 +3963,15 @@ impl AgentRunner {
                 updated_at: v.updated_at,
             })
             .collect();
+        let profile_context = load_profile_context(&self.service, profile_id).await;
         let decider = LlmDecider::new(
             spec.task.clone(),
             AgentConfig::load_sealed(&self.data_root, self.service.secret_box()),
             spec.credentials.clone(),
         )
-        .with_vault_and_claims(vault_records, spec.claim_schema.clone());
+        .with_vault_and_claims(vault_records, spec.claim_schema.clone())
+        .with_profile_context(profile_context)
+        .with_output_format(spec.output_format);
         self.register_and_spawn_with_batch(profile_id, spec, batch_id, decider, Some(slot))
             .await
     }
@@ -3796,6 +4077,7 @@ impl AgentRunner {
         let ctx = RunCtx {
             launcher: self.launcher.clone(),
             service: self.service.clone(),
+            data_root: self.data_root.clone(),
         };
         tokio::spawn(async move {
             let _slot = slot;
@@ -3832,14 +4114,18 @@ impl AgentRunner {
         Ok(scrubber.scrub_serde(&view))
     }
 
-    /// Defence in depth for every task read (HTTP, MCP, panel, app): every
-    /// vault secret value, scrubbed from the view whatever token asked. The
+    /// Every vault secret value, scrubbed from the view whatever token asked. The
     /// task loop already scrubs at the source; this catches history written
-    /// before that existed and anything a future code path forgets.
+    /// before that, and any slip.
     async fn history_scrubber(&self) -> crate::redact::SecretScrubber {
         let scrubber = crate::redact::SecretScrubber::new();
         scrubber.add(self.service.vault_secret_values().await.unwrap_or_default());
         scrubber
+    }
+
+    /// Scrubs vault secret values from a string (used for text artifacts on the way out).
+    pub async fn scrub_text(&self, text: &str) -> String {
+        self.history_scrubber().await.scrub(text)
     }
 
     async fn get_unscrubbed(&self, id: &TaskId) -> Result<TaskView, AgentError> {
@@ -3895,20 +4181,26 @@ impl AgentRunner {
         id: &TaskId,
         req: ResumeTaskRequest,
     ) -> Result<TaskView, AgentError> {
-        let task = self
-            .tasks
-            .lock()
-            .await
-            .get(id)
-            .cloned()
-            .ok_or(AgentError::NoSuchTask)?;
+        let task = self.tasks.lock().await.get(id).cloned();
+        let Some(task) = task else {
+            let payload = serde_json::to_string(&req).ok();
+            self.service
+                .enqueue_task_command(&id.to_string(), "handback", payload.as_deref())
+                .await
+                .map_err(|e| AgentError::BadRequest(e.to_string()))?;
+            return self.get(id).await;
+        };
         {
             let mut inner = task.inner.lock().await;
-            if inner.state != TaskState::AwaitingHuman {
+            if inner.state != TaskState::AwaitingHuman && !inner.paused {
                 return Err(AgentError::NotAwaitingHuman(id.to_string()));
             }
             inner.state = TaskState::Running;
             inner.human_gate = None;
+            inner.paused = false;
+            inner.control = None;
+            inner.pending_approval = None;
+            inner.lease_deadline = None;
             inner.human_approved_closure = true;
             inner.operator_note = req
                 .operator_note
@@ -3954,6 +4246,10 @@ impl AgentRunner {
     /// Cancels a task. Idempotent.
     pub async fn cancel(&self, id: &TaskId) -> Result<TaskView, AgentError> {
         let Some(task) = self.tasks.lock().await.get(id).cloned() else {
+            let _ = self
+                .service
+                .enqueue_task_command(&id.to_string(), "cancel", None)
+                .await;
             return self.get(id).await;
         };
         task.cancelled.store(true, Ordering::Relaxed);
@@ -3961,6 +4257,129 @@ impl AgentRunner {
         task.finish(TaskState::Cancelled, Some("cancelled".into()))
             .await;
         Ok(task.view().await)
+    }
+
+    pub async fn pause(&self, id: &TaskId) -> Result<TaskView, AgentError> {
+        self.control(id, "pause", None).await
+    }
+
+    pub async fn takeover(&self, id: &TaskId) -> Result<TaskView, AgentError> {
+        self.control(id, "takeover", None).await
+    }
+
+    pub async fn handback(
+        &self,
+        id: &TaskId,
+        req: ResumeTaskRequest,
+    ) -> Result<TaskView, AgentError> {
+        let payload = serde_json::to_string(&req).ok();
+        self.control(id, "handback", payload.as_deref()).await
+    }
+
+    pub async fn message_task(&self, id: &TaskId, text: &str) -> Result<TaskView, AgentError> {
+        let payload = serde_json::json!({ "text": text }).to_string();
+        self.control(id, "message", Some(&payload)).await
+    }
+
+    pub async fn extend_lease(&self, id: &TaskId, extra_secs: u64) -> Result<TaskView, AgentError> {
+        let payload = serde_json::json!({ "extra_secs": extra_secs }).to_string();
+        self.control(id, "extend", Some(&payload)).await
+    }
+
+    pub async fn approve(&self, id: &TaskId) -> Result<TaskView, AgentError> {
+        self.control(id, "approve", None).await
+    }
+
+    pub async fn skip_approval(&self, id: &TaskId) -> Result<TaskView, AgentError> {
+        self.control(id, "skip", None).await
+    }
+
+    /// Starts a follow-on task on the same profile with a summary of the work so far.
+    pub async fn continue_task(
+        &self,
+        id: &TaskId,
+        extra_steps: Option<u32>,
+    ) -> Result<TaskView, AgentError> {
+        let view = self.get(id).await?;
+        if view.state.is_live() {
+            return Err(AgentError::TaskAlreadyRunning {
+                profile: view.profile_id.to_string(),
+                task: id.to_string(),
+            });
+        }
+        let extra = extra_steps.unwrap_or(10).clamp(1, MAX_STEPS_CAP);
+        let summary: String = view
+            .steps
+            .iter()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|s| {
+                let label = s
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| s.action.brief_label());
+                format!("{}. {label} -> {}", s.index, s.outcome)
+            })
+            .collect::<Vec<_>>()
+            .join("
+");
+        let mut spec = TaskSpec {
+            task: format!(
+                "Continue the previous task from the current page.\nOriginal task: {}\nSteps so far:\n{summary}",
+                view.task
+            ),
+            url: None,
+            max_steps: Some(extra),
+            ..Default::default()
+        };
+        if let Ok(Some(row)) = self.service.get_task_journal(&id.to_string()).await {
+            if let Ok(prev) = serde_json::from_str::<TaskSpec>(&row.spec_json) {
+                spec.guardrails = prev.guardrails;
+                spec.output_format = prev.output_format;
+                spec.input_realism = prev.input_realism;
+                spec.navigation_policy = prev.navigation_policy;
+                spec.claim_schema = prev.claim_schema;
+            }
+        }
+        self.start(view.profile_id, spec).await
+    }
+
+    pub async fn step_prompt(&self, id: &TaskId, _index: u32) -> Result<Option<String>, AgentError> {
+        let task = self
+            .tasks
+            .lock()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or(AgentError::NoSuchTask)?;
+        let inner = task.inner.lock().await;
+        let prompt = inner.last_prompt.clone();
+        drop(inner);
+        let scrubber = self.history_scrubber().await;
+        Ok(prompt.map(|p| scrubber.scrub(&p)))
+    }
+
+    async fn control(
+        &self,
+        id: &TaskId,
+        command: &str,
+        payload: Option<&str>,
+    ) -> Result<TaskView, AgentError> {
+        if let Some(task) = self.tasks.lock().await.get(id).cloned() {
+            apply_task_command(&task, command, payload).await?;
+            let view = task.view().await;
+            return Ok(self.history_scrubber().await.scrub_serde(&view));
+        }
+        // The task may be live in another process (hollow-mcp). Leave a command
+        // for that process and return the journaled view.
+        self.service
+            .enqueue_task_command(&id.to_string(), command, payload)
+            .await
+            .map_err(|e| AgentError::BadRequest(e.to_string()))?;
+        self.get(id).await
     }
 }
 
@@ -3983,6 +4402,9 @@ fn stored_to_view(
                 index: s.step_index,
                 action,
                 outcome: s.outcome,
+                label: s.label,
+                screenshot: s.screenshot,
+                elapsed_ms: s.elapsed_ms.map(|n| n.max(0) as u64),
             })
         })
         .collect();
@@ -3997,6 +4419,16 @@ fn stored_to_view(
         .and_then(|s| serde_json::from_str(s).ok());
     let proof_results = serde_json::from_str(&row.proof_results_json).unwrap_or_default();
 
+    let (error_class, error_message) = match row.error.as_deref() {
+        Some(raw) if !raw.is_empty() => {
+            let class = crate::workflow::FailureClass::classify(raw);
+            (Some(class.as_str().to_string()), Some(class.message(raw)))
+        }
+        _ => (None, None),
+    };
+    let output_format = serde_json::from_str::<serde_json::Value>(&row.spec_json)
+        .ok()
+        .and_then(|v| v.get("output_format").and_then(|f| f.as_str()).map(str::to_string));
     TaskView {
         id,
         profile_id: row.profile_id,
@@ -4005,18 +4437,266 @@ fn stored_to_view(
         steps,
         result: row.result,
         error: row.error,
+        error_class,
+        error_message,
         idempotency_key: row.idempotency_key,
         closure_tier,
         human_gate,
         proof_results,
+        phase: None,
+        live_screenshot: None,
+        control: None,
+        pending_approval: None,
+        usage: None,
+        output_format,
+        structured_result: None,
         created_at,
         updated_at,
     }
 }
 
+async fn load_profile_context(
+    service: &Service,
+    profile_id: ProfileId,
+) -> Option<crate::workflow::ProfileContext> {
+    let profile = service.get_profile(&profile_id).await.ok()?;
+    let mut ctx = crate::workflow::ProfileContext {
+        name: profile.name.clone(),
+        expected_country: None,
+        timezone: profile.settings.timezone.clone(),
+        language: profile.settings.accept_languages.clone(),
+    };
+    if let Some(proxy_id) = profile.proxy_id {
+        if let Ok(proxy) = service.get_proxy(&proxy_id).await {
+            if ctx.expected_country.is_none() {
+                ctx.expected_country = proxy.expected_country.clone();
+            }
+        }
+    }
+    if let Some(identity_id) = profile.identity_id {
+        if let Ok(identity) = service.get_identity(&identity_id).await {
+            if ctx.timezone.as_deref().is_none_or(str::is_empty) {
+                ctx.timezone = Some(identity.timezone.clone());
+            }
+            if ctx.language.as_deref().is_none_or(str::is_empty) {
+                ctx.language = Some(if identity.languages.is_empty() {
+                    identity.language.clone()
+                } else {
+                    identity.languages.join(",")
+                });
+            }
+        }
+    }
+    Some(ctx)
+}
+
+async fn apply_task_command(
+    task: &TaskShared,
+    command: &str,
+    payload: Option<&str>,
+) -> Result<(), AgentError> {
+    let payload_json: serde_json::Value = payload
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or(serde_json::Value::Null);
+    match command {
+        "cancel" => {
+            task.cancelled.store(true, Ordering::Relaxed);
+            task.resume_notify.notify_waiters();
+            task.finish(TaskState::Cancelled, Some("cancelled".into()))
+                .await;
+            Ok(())
+        }
+        "pause" | "takeover" => {
+            let mut inner = task.inner.lock().await;
+            if !inner.state.is_live() {
+                return Err(AgentError::BadRequest(format!(
+                    "task {} is not running",
+                    task.id
+                )));
+            }
+            inner.paused = true;
+            inner.control = Some(command.to_string());
+            inner.updated_at = OffsetDateTime::now_utc();
+            drop(inner);
+            task.set_state(
+                TaskState::AwaitingHuman,
+                "task_paused",
+                Some(command.to_string()),
+            )
+            .await;
+            Ok(())
+        }
+        "handback" | "resume" => {
+            let note = payload_json
+                .get("operator_note")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            {
+                let mut inner = task.inner.lock().await;
+                if inner.state != TaskState::AwaitingHuman && !inner.paused {
+                    return Err(AgentError::NotAwaitingHuman(task.id.to_string()));
+                }
+                inner.state = TaskState::Running;
+                inner.human_gate = None;
+                inner.paused = false;
+                inner.control = None;
+                inner.pending_approval = None;
+                inner.approval_resolution = None;
+                inner.lease_deadline = None;
+                inner.human_approved_closure = true;
+                inner.operator_note = note.clone();
+                inner.updated_at = OffsetDateTime::now_utc();
+                inner.event_seq += 1;
+                let _ = task.events.send(TaskEvent {
+                    seq: inner.event_seq,
+                    task_id: task.id,
+                    kind: "gate_resumed".into(),
+                    state: TaskState::Running,
+                    step_index: None,
+                    detail: note,
+                    timestamp: hollow_store::now_rfc3339(),
+                });
+            }
+            task.resume_notify.notify_waiters();
+            Ok(())
+        }
+        "message" => {
+            let text = payload_json
+                .get("text")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AgentError::BadRequest("message text is empty".into()))?;
+            let mut inner = task.inner.lock().await;
+            match inner.operator_note.as_mut() {
+                Some(existing) => {
+                    existing.push('\n');
+                    existing.push_str(text);
+                }
+                None => inner.operator_note = Some(text.to_string()),
+            }
+            inner.updated_at = OffsetDateTime::now_utc();
+            Ok(())
+        }
+        "extend" => {
+            let extra = payload_json
+                .get("extra_secs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(900)
+                .clamp(5, 14_400);
+            let mut inner = task.inner.lock().await;
+            let new_deadline = OffsetDateTime::now_utc() + time::Duration::seconds(extra as i64);
+            inner.lease_deadline = Some(new_deadline);
+            if let Some(gate) = inner.human_gate.as_mut() {
+                let fmt = &time::format_description::well_known::Rfc3339;
+                gate.lease_expires_at = new_deadline.format(fmt).unwrap_or_default();
+            }
+            inner.updated_at = OffsetDateTime::now_utc();
+            Ok(())
+        }
+        "approve" | "skip" | "stop" => {
+            let mut inner = task.inner.lock().await;
+            if inner.pending_approval.is_none() && inner.state != TaskState::AwaitingHuman {
+                return Err(AgentError::NotPaused(task.id.to_string()));
+            }
+            inner.approval_resolution = Some(command.to_string());
+            if command == "stop" {
+                drop(inner);
+                task.cancelled.store(true, Ordering::Relaxed);
+                task.resume_notify.notify_waiters();
+                task.finish(TaskState::Cancelled, Some("stopped by operator".into()))
+                    .await;
+                return Ok(());
+            }
+            inner.state = TaskState::Running;
+            inner.human_gate = None;
+            inner.paused = false;
+            inner.pending_approval = None;
+            inner.lease_deadline = None;
+            inner.updated_at = OffsetDateTime::now_utc();
+            drop(inner);
+            task.resume_notify.notify_waiters();
+            Ok(())
+        }
+        other => Err(AgentError::BadRequest(format!("unknown command {other}"))),
+    }
+}
+
+async fn apply_pending_commands(shared: &TaskShared) {
+    let Some(svc) = shared.service.as_ref() else {
+        return;
+    };
+    if let Ok(cmds) = svc.take_task_commands(&shared.id.to_string()).await {
+        for c in cmds {
+            let _ = apply_task_command(shared, &c.command, c.payload_json.as_deref()).await;
+        }
+    }
+}
+
+async fn wait_if_paused(shared: &TaskShared, spec: &TaskSpec) -> Option<Terminal> {
+    apply_pending_commands(shared).await;
+    if shared.is_cancelled() {
+        shared
+            .finish(TaskState::Cancelled, Some("cancelled".into()))
+            .await;
+        return Some(Terminal::Cancelled);
+    }
+    let paused = shared.inner.lock().await.paused;
+    if !paused {
+        return None;
+    }
+    let kind = shared
+        .inner
+        .lock()
+        .await
+        .control
+        .clone()
+        .unwrap_or_else(|| "pause".into());
+    wait_at_human_gate(
+        shared,
+        spec,
+        kind,
+        "The agent is paused. Hand back when you want it to continue.".into(),
+        String::new(),
+    )
+    .await
+}
+
+fn artifact_dir(data_root: &std::path::Path, id: &TaskId) -> std::path::PathBuf {
+    data_root.join("task-artifacts").join(id.to_string())
+}
+
+fn write_artifact(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Option<String> {
+    if std::fs::create_dir_all(dir).is_err() {
+        return None;
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).ok()?;
+    Some(name.to_string())
+}
+
+/// Writes a JPEG/PNG thumbnail only when no credential field on the page
+/// currently holds a value. A screenshot cannot be scrubbed the way text can,
+/// so the Run view must not be given one that would show a secret in pixels.
+async fn write_safe_thumbnail(
+    driver: &impl PageDriver,
+    root: &std::path::Path,
+    task_id: &TaskId,
+    stem: &str,
+) -> Option<String> {
+    if !driver.sensitive_field_values().await.is_empty() {
+        return None;
+    }
+    let (bytes, ext) = driver.capture_screenshot("jpeg", false).await.ok()?;
+    write_artifact(&artifact_dir(root, task_id), &format!("{stem}.{ext}"), &bytes)
+}
+
 struct RunCtx {
     launcher: Arc<Launcher>,
     service: Arc<Service>,
+    data_root: PathBuf,
 }
 
 async fn run_task<D: Decider + Send>(
@@ -4095,13 +4775,21 @@ async fn run_task<D: Decider + Send>(
         }
     };
 
-    let realism = spec.input_realism.to_cdp(shared.profile_id);
+    let realism = spec.resolved_input_realism().to_cdp(shared.profile_id);
+    // The launcher's per-profile timeout (90 s for a freshly branded copy,
+    // 20 s otherwise), but never shorter than the shared backoff deadline.
+    let attach_timeout = ctx
+        .launcher
+        .attach_timeout(&shared.profile_id)
+        .await
+        .max(ATTACH_DEADLINE);
     let driver = match CdpTaskDriver::connect(
         port,
         shared.profile_id,
         ctx.service.clone(),
         realism,
         spec.navigation_policy.clone(),
+        attach_timeout,
     )
     .await
     {
@@ -4112,7 +4800,7 @@ async fn run_task<D: Decider + Send>(
                     TaskState::Failed,
                     Some(format!(
                         "the browser on port {port} did not accept a DevTools connection within {} s (last error: {e}). It may still be starting; run the task again, or stop and relaunch the profile.",
-                        ATTACH_DEADLINE.as_secs()
+                        attach_timeout.as_secs()
                     )),
                 )
                 .await;
@@ -4120,7 +4808,7 @@ async fn run_task<D: Decider + Send>(
         }
     };
 
-    let outcome = drive_to_completion(&driver, &mut decider, &spec, &shared).await;
+    let outcome = drive_to_completion(&driver, &mut decider, &spec, &shared, Some(&ctx.data_root)).await;
     driver.close().await;
     if matches!(outcome, Terminal::DetachedStopBrowser) {
         let _ = ctx.launcher.stop(&shared.profile_id).await;
@@ -4155,46 +4843,76 @@ async fn wait_at_human_gate(
         lease_expires_at: exp.format(fmt).unwrap_or_default(),
         timeout_policy: spec.human_timeout_policy,
     };
+    {
+        let mut inner = shared.inner.lock().await;
+        inner.lease_deadline = Some(exp);
+        inner.phase = Some("needs_you".into());
+    }
     shared.enter_human_gate(gate).await;
 
-    let notified = shared.resume_notify.notified();
-    let timed = tokio::time::timeout(Duration::from_secs(ttl_secs), notified).await;
-    if shared.is_cancelled() {
-        shared
-            .finish(TaskState::Cancelled, Some("cancelled".into()))
-            .await;
-        return Some(Terminal::Cancelled);
-    }
-    if timed.is_err() {
-        match spec.human_timeout_policy {
-            crate::proofs::HumanTimeoutPolicy::DetachKeepBrowser => {
-                shared
-                    .finish(
-                        TaskState::Detached,
-                        Some("human gate timeout reached; detached while keeping browser session open".into()),
-                    )
-                    .await;
-                return Some(Terminal::DetachedKeepBrowser);
+    loop {
+        apply_pending_commands(shared).await;
+        if shared.is_cancelled() {
+            shared
+                .finish(TaskState::Cancelled, Some("cancelled".into()))
+                .await;
+            return Some(Terminal::Cancelled);
+        }
+        {
+            let inner = shared.inner.lock().await;
+            if inner.state == TaskState::Running && !inner.paused {
+                return None;
             }
-            crate::proofs::HumanTimeoutPolicy::StopBrowser => {
-                shared
-                    .finish(
-                        TaskState::Failed,
-                        Some("human gate timeout reached; browser stopped".into()),
-                    )
-                    .await;
-                return Some(Terminal::DetachedStopBrowser);
+            if !inner.state.is_live() {
+                return Some(Terminal::Failed(String::new()));
             }
         }
+        let deadline = shared
+            .inner
+            .lock()
+            .await
+            .lease_deadline
+            .unwrap_or(exp);
+        let remaining = (deadline - OffsetDateTime::now_utc()).whole_seconds();
+        if remaining <= 0 {
+            match spec.human_timeout_policy {
+                crate::proofs::HumanTimeoutPolicy::DetachKeepBrowser => {
+                    shared
+                        .finish(
+                            TaskState::Detached,
+                            Some("human gate timeout reached; detached while keeping browser session open".into()),
+                        )
+                        .await;
+                    return Some(Terminal::DetachedKeepBrowser);
+                }
+                crate::proofs::HumanTimeoutPolicy::StopBrowser => {
+                    shared
+                        .finish(
+                            TaskState::Failed,
+                            Some("human gate timeout reached; browser stopped".into()),
+                        )
+                        .await;
+                    return Some(Terminal::DetachedStopBrowser);
+                }
+            }
+        }
+        // Cap the wait at 500ms so extend/cancel is noticed quickly.
+        let slice = Duration::from_millis(500);
+        let notified = shared.resume_notify.notified();
+        let _ = tokio::time::timeout(slice, notified).await;
     }
-    None
 }
+
+/// How many times a failed completion proof lets the model try `done` again
+/// before the task is ended for review. The first failure is not a retry.
+const MAX_DONE_PROOF_RETRIES: u32 = 2;
 
 async fn drive_to_completion<D: Decider>(
     driver: &impl PageDriver,
     decider: &mut D,
     spec: &TaskSpec,
     shared: &TaskShared,
+    artifacts: Option<&std::path::Path>,
 ) -> Terminal {
     let max_steps = spec.max_steps.unwrap_or(DEFAULT_MAX_STEPS);
     // The starting url is step 0 and counts against the budget, so a task
@@ -4220,18 +4938,19 @@ async fn drive_to_completion<D: Decider>(
         shared.emit_step_started(0, start_nav.brief_label()).await;
         let outcome = match driver.navigate(url).await {
             Ok(_) => format!("navigated to {url}"),
-            Err(e) => format!("could not navigate to {url}: {e}"),
+            Err(e) => format!("could not navigate to {url}: {}", driver.scrub(&e)),
         };
+        let outcome = driver.scrub(&outcome);
         shared
-            .record(StepRecord {
-                index: 0,
-                action: start_nav,
-                outcome,
-            })
+            .record(StepRecord::new(0, start_nav, outcome).with_page(None))
             .await;
     }
 
     let mut index: u32 = 1;
+    // `done` attempts that failed their completion proofs. A model that keeps
+    // repeating the same `done` is not going to satisfy the proof, so the
+    // task ends instead of burning the rest of the step budget.
+    let mut failed_done_attempts: u32 = 0;
     loop {
         if shared.is_cancelled() {
             shared
@@ -4245,11 +4964,19 @@ async fn drive_to_completion<D: Decider>(
             shared.finish(TaskState::Failed, Some(reason)).await;
             return Terminal::Failed(String::new());
         }
+        if let Some(term) = wait_if_paused(shared, spec).await {
+            return term;
+        }
+
+        {
+            let mut inner = shared.inner.lock().await;
+            inner.phase = Some("reading".into());
+        }
 
         let (mut page, refs) = match driver.observe().await {
             Ok(p) => p,
             Err(e) => {
-                let reason = format!("could not observe the page: {e}");
+                let reason = format!("could not observe the page: {}", driver.scrub(&e));
                 shared.finish(TaskState::Failed, Some(reason)).await;
                 return Terminal::Failed(String::new());
             }
@@ -4267,26 +4994,95 @@ async fn drive_to_completion<D: Decider>(
 
         // Surface any operator resume note into the next observation.
         if let Some(note) = shared.inner.lock().await.operator_note.take() {
-            page.text = format!("OPERATOR RESUME NOTE: {note}\n{}", page.text);
+            page.text = format!("OPERATOR RESUME NOTE: {}\n{}", driver.scrub(&note), page.text);
+        }
+
+        if let Some(root) = artifacts {
+            if let Some(name) = write_safe_thumbnail(driver, root, &shared.id, "live").await {
+                shared.inner.lock().await.live_screenshot = Some(name);
+            }
         }
 
         let history = {
             let inner = shared.inner.lock().await;
             inner.steps.clone()
         };
+        {
+            let mut inner = shared.inner.lock().await;
+            inner.phase = Some("thinking".into());
+        }
+        let step_started = std::time::Instant::now();
         let decision = match decider.next_action(&page, &history).await {
-            Ok(d) => d,
+            Ok(d) => scrub_decision(driver, &d),
             Err(e) => {
                 let e = driver.scrub(&e);
                 shared.finish(TaskState::Failed, Some(e.clone())).await;
                 return Terminal::Failed(e);
             }
         };
+        if let Some(usage) = decider.take_usage() {
+            shared.inner.lock().await.usage.add(&usage);
+        }
+        if let Some(prompt) = decider.last_prompt() {
+            let text = driver.scrub(prompt);
+            shared.inner.lock().await.last_prompt = Some(text.clone());
+            if let Some(root) = artifacts {
+                let dir = artifact_dir(root, &shared.id);
+                let _ = write_artifact(&dir, &format!("prompt-{index}.txt"), text.as_bytes());
+            }
+        }
         if shared.is_cancelled() {
             shared
                 .finish(TaskState::Cancelled, Some("cancelled".into()))
                 .await;
             return Terminal::Cancelled;
+        }
+        if let Some(term) = wait_if_paused(shared, spec).await {
+            return term;
+        }
+
+        let start_host = shared.inner.lock().await.start_host.clone();
+        let risk = crate::workflow::classify_risk(&decision, Some(&page), start_host.as_deref());
+        if spec.guardrails.requires(risk) {
+            let label = driver.scrub(&crate::workflow::plain_label(&decision, Some(&page)));
+            let approval = crate::workflow::PendingApproval {
+                risk,
+                label: label.clone(),
+                url: driver.scrub(&page.url),
+            };
+            {
+                let mut inner = shared.inner.lock().await;
+                inner.pending_approval = Some(approval.clone());
+                inner.approval_resolution = None;
+            }
+            if let Some(term) = wait_at_human_gate(
+                shared,
+                spec,
+                risk.gate_kind(),
+                format!("Approve this action: {label}"),
+                page.url.clone(),
+            )
+            .await
+            {
+                return term;
+            }
+            let resolution = shared.inner.lock().await.approval_resolution.clone();
+            if resolution.as_deref() == Some("skip") {
+                shared
+                    .record(
+                        StepRecord::new(index, decision, format!("operator skipped: {label}"))
+                            .with_page(Some(&page))
+                            .with_elapsed(step_started.elapsed().as_millis() as u64),
+                    )
+                    .await;
+                index += 1;
+                continue;
+            }
+        }
+
+        {
+            let mut inner = shared.inner.lock().await;
+            inner.phase = Some("acting".into());
         }
 
         if let Decision::RequestHuman {
@@ -4295,11 +5091,14 @@ async fn drive_to_completion<D: Decider>(
         } = decision
         {
             shared
-                .record(StepRecord {
-                    index,
-                    action: decision.clone(),
-                    outcome: format!("paused awaiting human ({kind}): {reason}"),
-                })
+                .record(
+                    StepRecord::new(
+                        index,
+                        decision.clone(),
+                        format!("paused awaiting human ({kind}): {reason}"),
+                    )
+                    .with_page(Some(&page)),
+                )
                 .await;
             if let Some(term) =
                 wait_at_human_gate(shared, spec, kind.clone(), reason.clone(), page.url.clone())
@@ -4326,6 +5125,20 @@ async fn drive_to_completion<D: Decider>(
 
         let outcome = driver.scrub(&execute(driver, &refs, &decision).await);
         let decision = scrub_decision(driver, &decision);
+        let elapsed_ms = step_started.elapsed().as_millis() as u64;
+        let mut step_shot = None;
+        if let Some(root) = artifacts {
+            if let Some(name) =
+                write_safe_thumbnail(driver, root, &shared.id, &format!("step-{index}")).await
+            {
+                step_shot = Some(name);
+                if let Some(live) =
+                    write_safe_thumbnail(driver, root, &shared.id, "live").await
+                {
+                    shared.inner.lock().await.live_screenshot = Some(live);
+                }
+            }
+        }
 
         match decision {
             Decision::Done { result } => {
@@ -4346,12 +5159,25 @@ async fn drive_to_completion<D: Decider>(
                     if !failed.is_empty() {
                         let fail_msg = format!("completion proof failed: {}", failed.join("; "));
                         shared
-                            .record(StepRecord {
-                                index,
-                                action: recorded_action,
-                                outcome: fail_msg.clone(),
-                            })
+                            .record(
+                                StepRecord::new(index, recorded_action, fail_msg.clone())
+                                    .with_page(Some(&page))
+                                    .with_shot(step_shot.clone())
+                                    .with_elapsed(elapsed_ms),
+                            )
                             .await;
+                        failed_done_attempts += 1;
+                        if failed_done_attempts > MAX_DONE_PROOF_RETRIES {
+                            shared
+                                .finish(
+                                    TaskState::Failed,
+                                    Some(format!(
+                                        "{fail_msg} (gave up after {failed_done_attempts} attempts to finish; needs review)"
+                                    )),
+                                )
+                                .await;
+                            return Terminal::Failed(String::new());
+                        }
                         if index >= last_index {
                             shared.finish(TaskState::Failed, Some(fail_msg)).await;
                             return Terminal::Failed(String::new());
@@ -4378,33 +5204,21 @@ async fn drive_to_completion<D: Decider>(
                 }
 
                 shared
-                    .record(StepRecord {
-                        index,
-                        action: recorded_action,
-                        outcome,
-                    })
+                    .record(StepRecord::new(index, recorded_action, outcome).with_page(Some(&page)).with_shot(step_shot.clone()).with_elapsed(elapsed_ms))
                     .await;
                 shared.finish(TaskState::Done, Some(result)).await;
                 return Terminal::Done(String::new());
             }
             Decision::Fail { reason } => {
                 shared
-                    .record(StepRecord {
-                        index,
-                        action: recorded_action,
-                        outcome,
-                    })
+                    .record(StepRecord::new(index, recorded_action, outcome).with_page(Some(&page)).with_shot(step_shot.clone()).with_elapsed(elapsed_ms))
                     .await;
                 shared.finish(TaskState::Failed, Some(reason)).await;
                 return Terminal::Failed(String::new());
             }
             _ => {
                 shared
-                    .record(StepRecord {
-                        index,
-                        action: recorded_action,
-                        outcome,
-                    })
+                    .record(StepRecord::new(index, recorded_action, outcome).with_page(Some(&page)).with_shot(step_shot.clone()).with_elapsed(elapsed_ms))
                     .await;
             }
         }
@@ -4705,22 +5519,22 @@ mod tests {
     #[test]
     fn the_prompt_carries_history_with_extracts_and_errors() {
         let history = vec![
-            StepRecord {
-                index: 1,
-                action: Decision::Extract {
+            StepRecord::new(
+                1,
+                Decision::Extract {
                     expression: "document.title".into(),
                     thought: None,
                 },
-                outcome: "Example".into(),
-            },
-            StepRecord {
-                index: 2,
-                action: Decision::Click {
+                "Example",
+            ),
+            StepRecord::new(
+                2,
+                Decision::Click {
                     reference: "e9".into(),
                     thought: None,
                 },
-                outcome: "could not click e9: stale".into(),
-            },
+                "could not click e9: stale",
+            ),
         ];
         let msg = build_user_message("t", &history, &snap(), &[]);
         assert!(msg.contains("-> Example"), "{msg}");
@@ -4730,11 +5544,7 @@ mod tests {
     #[test]
     fn a_long_history_is_bounded_in_the_prompt() {
         let history: Vec<_> = (0..40)
-            .map(|i| StepRecord {
-                index: i,
-                action: Decision::Done { result: "r".into() },
-                outcome: "ok".into(),
-            })
+            .map(|i| StepRecord::new(i, Decision::Done { result: "r".into() }, "ok"))
             .collect();
         let msg = build_user_message("t", &history, &snap(), &[]);
         let recorded = msg.matches("\n   -> ").count();
@@ -5170,7 +5980,7 @@ mod tests {
         });
         let shared = Arc::new(TaskShared::new(ProfileId::new(), "t".into()));
         let mut decider = Scripted(script.into());
-        drive_to_completion(&*page, &mut decider, &spec, &shared).await;
+        drive_to_completion(&*page, &mut decider, &spec, &shared, None).await;
         let view = shared.view().await;
         let actions = page.actions.lock().unwrap().clone();
         (view, actions)
@@ -5340,7 +6150,7 @@ mod tests {
         };
         let shared = Arc::new(TaskShared::new(ProfileId::new(), "t".into()));
         let mut decider = Scripted(vec![].into()); // empty script errors immediately
-        let terminal = drive_to_completion(&page, &mut decider, &spec, &shared).await;
+        let terminal = drive_to_completion(&page, &mut decider, &spec, &shared, None).await;
         assert!(matches!(terminal, Terminal::Failed(_)));
         assert_eq!(shared.view().await.state, TaskState::Failed);
     }
@@ -5360,9 +6170,50 @@ mod tests {
         let shared = Arc::new(TaskShared::new(ProfileId::new(), "t".into()));
         let mut decider = Scripted(vec![].into());
         shared.cancelled.store(true, Ordering::Relaxed);
-        let terminal = drive_to_completion(&page, &mut decider, &spec, &shared).await;
+        let terminal = drive_to_completion(&page, &mut decider, &spec, &shared, None).await;
         assert!(matches!(terminal, Terminal::Cancelled));
         assert_eq!(shared.view().await.state, TaskState::Cancelled);
+    }
+
+    // ---- attach timeout ----
+
+    /// Regression: `CdpTaskDriver::connect` used to ignore the launcher's
+    /// attach timeout and always wait 20s, so freshly branded profiles (90s)
+    /// failed at zero steps. The caller's timeout must be the one honoured.
+    #[tokio::test]
+    async fn connect_honours_the_attach_timeout_it_is_given() {
+        let secrets = Arc::new(hollow_store::SecretBox::new(
+            &hollow_store::MasterKey::from_bytes([7u8; 32]),
+        ));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        let appearance = Arc::new(crate::appearance::Appearance::transient());
+        let service = Arc::new(Service::new(conn, secrets, appearance));
+        // A port nothing listens on: bind, note it, release it.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let started = std::time::Instant::now();
+        let res = CdpTaskDriver::connect(
+            port,
+            ProfileId::new(),
+            service,
+            hollow_cdp::InputRealism::Instant,
+            None,
+            Duration::from_millis(1200),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert!(res.is_err(), "nothing is listening, so attach must fail");
+        assert!(
+            elapsed >= Duration::from_millis(1100),
+            "attach gave up early: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "attach ignored the 1.2s timeout it was given (the old hardcoded 20s?): {elapsed:?}"
+        );
     }
 
     // ---- the registry ----
@@ -5596,6 +6447,38 @@ mod tests {
         }
     }
 
+    /// Regression (stress S01): a `done` that keeps failing its proof used to
+    /// be retried until the step budget ran out (17 identical dones).
+    #[tokio::test]
+    async fn repeated_done_after_a_failed_proof_ends_the_task_instead_of_looping() {
+        let spec = TaskSpec {
+            task: "return valid json".into(),
+            max_steps: Some(24),
+            proofs: vec![crate::proofs::ProofSpec::ResultJson {
+                required_keys: vec!["status".into()],
+            }],
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+
+        let never_valid = || Decision::Done {
+            result: "still not json".into(),
+        };
+        let (view, _) = run(
+            (0..20).map(|_| never_valid()).collect::<Vec<_>>(),
+            spec,
+        )
+        .await;
+
+        assert_eq!(view.state, TaskState::Failed);
+        // One attempt plus MAX_DONE_PROOF_RETRIES retries, not the whole budget.
+        assert_eq!(view.steps.len(), (MAX_DONE_PROOF_RETRIES + 1) as usize);
+        let err = view.error.as_deref().unwrap_or_default();
+        assert!(err.contains("completion proof failed"), "{err}");
+        assert!(err.contains("needs review"), "{err}");
+    }
+
     #[tokio::test]
     async fn proof_verification_rejects_premature_done_and_allows_self_correction() {
         let spec = TaskSpec {
@@ -5678,7 +6561,7 @@ mod tests {
             }
         });
 
-        drive_to_completion(&*page, &mut decider, &spec, &shared).await;
+        drive_to_completion(&*page, &mut decider, &spec, &shared, None).await;
         let final_view = shared.view().await;
         assert_eq!(final_view.state, TaskState::Done);
         assert_eq!(final_view.result.as_deref(), Some("authenticated"));
@@ -5719,7 +6602,7 @@ mod tests {
         )
         .await;
 
-        let decider = LlmDecider::new(
+        let mut decider = LlmDecider::new(
             "inspect page".into(),
             AgentConfig {
                 base_url,
@@ -5783,7 +6666,7 @@ mod tests {
             .into(),
         );
 
-        drive_to_completion(&page, &mut decider, &spec, &shared).await;
+        drive_to_completion(&page, &mut decider, &spec, &shared, None).await;
 
         let mut events = Vec::new();
         while let Ok(ev) = rx.try_recv() {
@@ -5843,6 +6726,7 @@ mod tests {
             .normalized()
             .unwrap(),
             &shared_fail,
+            None,
         )
         .await;
         let mut fail_events = Vec::new();
@@ -6038,7 +6922,7 @@ mod tests {
         .normalized()
         .unwrap();
         let shared = Arc::new(TaskShared::new(ProfileId::new(), "t".into()));
-        drive_to_completion(&page, &mut decider, &spec, &shared).await;
+        drive_to_completion(&page, &mut decider, &spec, &shared, None).await;
         let view = shared.view().await;
 
         let everything = serde_json::to_string(&view).unwrap();

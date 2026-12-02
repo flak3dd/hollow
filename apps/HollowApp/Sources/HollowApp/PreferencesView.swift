@@ -38,6 +38,8 @@ enum HollowPrefs {
     /// earlier choice into `appearanceMode`; never written any more.
     static let lightColorScheme = "hollow.lightColorScheme"
     static let appearanceMode = "hollow.appearanceMode"
+    /// Seconds the agent waits at a needs-you gate before pausing. Default 3600.
+    static let agentHumanTimeoutSecs = "hollow.agentHumanTimeoutSecs"
 }
 
 /// Which appearance the workspace uses. `.system` follows macOS (the default).

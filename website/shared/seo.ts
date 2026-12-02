@@ -123,7 +123,7 @@ const HOME_FALLBACK = `<main class="fallback">
           />
           <p>
             Run multi-step browser tasks inside any profile with local
-            Ollama/vLLM/LM Studio or hosted OpenRouter/OpenAI vision models,
+            Ollama/vLLM/LM Studio or hosted OpenRouter/OpenAI models,
             connect Claude Desktop, Cursor or Codex via 68 native stdio MCP
             tools (hollow-mcp), or drive the loopback REST API (127.0.0.1:8787)
             with Hybrid Playbooks and Fleet Batches.

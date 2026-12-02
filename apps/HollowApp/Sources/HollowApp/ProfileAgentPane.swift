@@ -109,6 +109,11 @@ struct ProfileAgentPane: View {
         VStack(alignment: .leading, spacing: 16) {
             SectionLabel(text: "Local profile agent")
 
+            if let task = displayedTask {
+                AgentRunView(model: model, profileId: profileId, task: task)
+            }
+
+            if !isRunning {
             Card {
                 VStack(alignment: .leading, spacing: 14) {
                     composerHeader
@@ -119,32 +124,20 @@ struct ProfileAgentPane: View {
 
                     promptComposer
 
-                    if !isRunning {
-                        starterRecipesBar
-                    }
+                    starterRecipesBar
 
                     promptHistoryPicker
 
                     advancedDisclosure
 
                     actionBar
-
-                    if liveTask != nil {
-                        HStack(alignment: .top, spacing: 7) {
-                            Image(systemName: "info.circle")
-                                .font(.system(.subheadline))
-                                .foregroundStyle(Palette.textFaint)
-                                .padding(.top, 1)
-                            Text("The local API owns this task. Switching tabs or closing this pane won’t stop it; the agent checks for cancellation between steps.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
                 }
             }
+            }
 
-            stepFeed
+            if displayedTask == nil {
+                stepFeed
+            }
         }
         .onAppear {
             consumePendingPrompt()
