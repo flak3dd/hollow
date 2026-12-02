@@ -41,10 +41,12 @@ describe("website colours come from design/tokens.json", () => {
     expect(shell).toContain(`background: ${pageNavy};`);
   });
 
-  it("uses 50% opacity on all white background sections and cards on the website", () => {
+  it("renders former white bands as 50% translucent glassmorphism over dark holo backgrounds", () => {
     const css = read("client/src/index.css");
-    expect(css).toContain("rgba(249, 251, 254, 0.5)");
-    expect(css).toContain("rgba(255, 255, 255, 0.5)");
+    expect(css).toContain("color-mix(in srgb, var(--navy) 50%, transparent)");
+    expect(css).toContain("backdrop-filter: blur(24px) saturate(165%)");
+    expect(css).toContain('url("/hollow-midpage-orbit.webp")');
+    expect(css).toContain('url("/manus-storage/hollow-emblem-bg.webp")');
     expect(css).not.toMatch(/^\s*background:\s*#fff(fff)?;/m);
     expect(css).not.toMatch(
       /\.band-light[\s\S]*?background:\s*#(f|e)[0-9a-f]{5}/i

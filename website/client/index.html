@@ -95,29 +95,35 @@
         background: #0b0e19;
         color: #edf0ff;
       }
+
       #root .fallback {
         font-family: system-ui, sans-serif;
         max-width: 1100px;
         margin: auto;
         padding: 48px 24px;
       }
+
       #root .fallback a {
         color: #b0b6ff;
       }
+
       #root .fallback h1 {
         font-size: clamp(44px, 7vw, 84px);
         letter-spacing: -0.06em;
         line-height: 1.05;
       }
+
       #root .fallback p {
         max-width: 660px;
         color: #bbc2d5;
         line-height: 1.7;
       }
+
       #root .fallback section {
         padding: 35px 0;
         border-top: 1px solid #30364a;
       }
+
       #root .fallback img {
         max-width: 100%;
         height: auto;
@@ -130,23 +136,26 @@
     <!-- Meta Pixel Code -->
     <!-- prettier-ignore -->
     <script>
-!function(f,b,e,v,n,t,s)
-{if(f.fbq)return;n=f.fbq=function(){n.callMethod?
-n.callMethod.apply(n,arguments):n.queue.push(arguments)};
-if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';
-n.queue=[];t=b.createElement(e);t.async=!0;
-t.src=v;s=b.getElementsByTagName(e)[0];
-s.parentNode.insertBefore(t,s)}(window, document,'script',
-'https://connect.facebook.net/en_US/fbevents.js');
-fbq('init', '2185965598683269');
-fbq('track', 'PageView');
-    </script>
+    !function (f, b, e, v, n, t, s) {
+      if (f.fbq) return; n = f.fbq = function () {
+        n.callMethod ?
+          n.callMethod.apply(n, arguments) : n.queue.push(arguments)
+      };
+      if (!f._fbq) f._fbq = n; n.push = n; n.loaded = !0; n.version = '2.0';
+      n.queue = []; t = b.createElement(e); t.async = !0;
+      t.src = v; s = b.getElementsByTagName(e)[0];
+      s.parentNode.insertBefore(t, s)
+    }(window, document, 'script',
+      'https://connect.facebook.net/en_US/fbevents.js');
+    fbq('init', '2185965598683269');
+    fbq('track', 'PageView');
+  </script>
     <!-- prettier-ignore -->
     <noscript><img height="1" width="1" style="display:none"
-src="https://www.facebook.com/tr?id=2185965598683269&ev=PageView&noscript=1"
-/></noscript>
+      src="https://www.facebook.com/tr?id=2185965598683269&ev=PageView&noscript=1" /></noscript>
     <!-- End Meta Pixel Code -->
   </head>
+
   <body>
     <div id="root">
       <main class="fallback">

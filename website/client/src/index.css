@@ -731,47 +731,48 @@ summary:focus-visible {
     border-color 280ms var(--ease);
 }
 
-/* Light blueprint theme active when viewing "TECHNICAL DETAILS / Under the hood" */
+/* Dark holographic glassmorphism theme when viewing "TECHNICAL DETAILS / Under the hood" */
 .capabilities.capabilities-light {
-  background: radial-gradient(
-    ellipse 90% 65% at 50% 0%,
-    rgba(248, 250, 253, 0.5) 0%,
-    rgba(238, 243, 250, 0.5) 56%,
-    rgba(229, 236, 246, 0.5) 100%
-  );
-  color: #0b101d;
-  border-top-color: rgba(20, 31, 51, 0.18);
-  border-bottom-color: rgba(20, 31, 51, 0.18);
+  background:
+    radial-gradient(
+      ellipse 80% 58% at 50% 18%,
+      rgba(128, 146, 255, 0.2),
+      transparent 70%
+    ),
+    color-mix(in srgb, var(--night) 50%, transparent);
+  color: #edf0ff;
+  border-top-color: rgba(168, 182, 255, 0.22);
+  border-bottom-color: rgba(168, 182, 255, 0.22);
 }
 
 .capabilities.capabilities-light .eyebrow,
 .capabilities.capabilities-light .tiny-label {
-  color: #0e2f8a;
+  color: #c2c8f7;
 }
 
 .capabilities.capabilities-light .eyebrow-dot {
-  background: #173db8;
-  box-shadow: 0 0 12px rgba(23, 61, 184, 0.45);
+  background: var(--accent);
+  box-shadow: 0 0 15px #8f98ff;
 }
 
 .capabilities.capabilities-light .cap-heading h2 {
-  color: #0b101d;
+  color: #f4f6ff;
 }
 
 .capabilities.capabilities-light .cap-heading h2 span {
-  color: #173db8;
+  color: var(--accent);
 }
 
 .capabilities.capabilities-light .cap-heading > p {
-  color: #162033;
+  color: #bcc4dc;
 }
 
 .capabilities.capabilities-light .cap-foot {
-  color: #162033;
+  color: #aeb7d1;
 }
 
 .capabilities.capabilities-light .cap-foot svg {
-  color: #173db8;
+  color: var(--accent);
 }
 
 .cap-grid {
@@ -1314,195 +1315,200 @@ summary:focus-visible {
   color: #ffffff;
 }
 
-/* Light container color theme when "Under the hood" tab is active */
+/* 50% translucent dark-holo glass container when "Under the hood" tab is active */
 .capabilities-light .info-hub {
-  border-color: rgba(20, 31, 51, 0.18);
-  background: rgba(255, 255, 255, 0.5);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.14);
+  border-color: rgba(178, 192, 255, 0.3);
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    color-mix(in srgb, var(--navy) 50%, transparent) 48%,
+    color-mix(in srgb, var(--night-raised) 50%, transparent) 100%
+  );
+  backdrop-filter: blur(24px) saturate(165%);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 28px 86px rgba(0, 0, 0, 0.44);
 }
 
 .capabilities-light .info-hub-topbar {
-  border-bottom-color: rgba(20, 31, 51, 0.14);
-  background: rgba(244, 247, 251, 0.5);
+  border-bottom-color: rgba(168, 182, 255, 0.18);
+  background: color-mix(in srgb, var(--night-raised) 50%, transparent);
 }
 
 .capabilities-light .frame-dots i {
-  background: #64748b;
+  background: #67728e;
 }
 
 .capabilities-light .frame-dots i:first-child {
-  background: #173db8;
+  background: var(--accent);
 }
 
 .capabilities-light .info-hub-crumb {
-  color: #1e293b;
+  color: #a4aecb;
 }
 
 .capabilities-light .info-hub-modes {
-  border-color: rgba(20, 31, 51, 0.16);
-  background: rgba(231, 236, 244, 0.5);
+  border-color: rgba(168, 182, 255, 0.24);
+  background: color-mix(in srgb, var(--night) 50%, transparent);
 }
 
 .capabilities-light .info-mode-btn {
-  color: #1e293b;
+  color: #aeb7d2;
 }
 
 .capabilities-light .info-mode-btn:hover {
-  color: #0b101d;
+  color: #f4f6ff;
 }
 
 .capabilities-light .info-mode-btn.active {
-  background: rgba(255, 255, 255, 0.5);
-  color: #0b101d;
-  box-shadow:
-    0 1px 3px rgba(15, 23, 42, 0.1),
-    inset 0 0 0 1px rgba(23, 61, 184, 0.32);
+  background: color-mix(in srgb, var(--accent) 22%, rgba(20, 26, 46, 0.5));
+  color: #f6f8ff;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 48%, transparent);
 }
 
 .capabilities-light .info-mode-count {
-  color: #1e293b;
+  color: #9ba5c4;
 }
 
 .capabilities-light .info-mode-btn.active .info-mode-count {
-  color: #173db8;
+  color: var(--accent-soft);
 }
 
 .capabilities-light .info-step-btn {
-  border-color: rgba(20, 31, 51, 0.2);
-  background: rgba(255, 255, 255, 0.5);
-  color: #0f172a;
+  border-color: rgba(168, 182, 255, 0.24);
+  background: rgba(255, 255, 255, 0.06);
+  color: #d6dcf2;
 }
 
 .capabilities-light .info-step-btn:hover {
-  border-color: rgba(23, 61, 184, 0.5);
-  background: rgba(238, 243, 253, 0.5);
-  color: #0b101d;
+  border-color: color-mix(in srgb, var(--accent) 58%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: #ffffff;
 }
 
 .capabilities-light .info-step-counter {
-  color: #162033;
+  color: #b4bdd8;
 }
 
 .capabilities-light .info-hub-rail {
-  border-right-color: rgba(20, 31, 51, 0.14);
-  border-bottom-color: rgba(20, 31, 51, 0.14);
-  background: rgba(244, 247, 251, 0.5);
+  border-right-color: rgba(168, 182, 255, 0.16);
+  border-bottom-color: rgba(168, 182, 255, 0.16);
+  background: color-mix(in srgb, var(--night) 50%, transparent);
 }
 
 .capabilities-light .info-rail-item {
-  color: #162033;
+  color: #aab3ce;
 }
 
 .capabilities-light .info-rail-item:hover {
-  background: rgba(255, 255, 255, 0.32);
-  color: #0b101d;
+  background: rgba(255, 255, 255, 0.06);
+  color: #f2f4ff;
 }
 
 .capabilities-light .info-rail-item.active {
-  background: rgba(255, 255, 255, 0.5);
-  border-color: rgba(23, 61, 184, 0.36);
-  color: #0b101d;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+  background: color-mix(in srgb, var(--accent) 18%, rgba(20, 26, 46, 0.5));
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  color: #f6f8ff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .capabilities-light .info-rail-num,
 .capabilities-light .info-rail-icon {
-  color: #334155;
+  color: #8c96b6;
 }
 
 .capabilities-light .info-rail-item.active .info-rail-num,
 .capabilities-light .info-rail-item.active .info-rail-icon {
-  color: #173db8;
+  color: var(--accent-soft);
 }
 
 .capabilities-light .info-hub-stage {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.5) 0%,
-    rgba(249, 251, 254, 0.5) 100%
+    color-mix(in srgb, var(--navy) 50%, transparent) 0%,
+    color-mix(in srgb, var(--night-raised) 50%, transparent) 100%
   );
 }
 
 .capabilities-light .info-stage-kicker {
-  border-bottom-color: rgba(20, 31, 51, 0.14);
-  color: #1e293b;
+  border-bottom-color: rgba(168, 182, 255, 0.16);
+  color: #a8b2cf;
 }
 
 .capabilities-light .cap-icon {
-  border-color: rgba(23, 61, 184, 0.32);
-  background: rgba(238, 243, 253, 0.5);
-  color: #173db8;
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent-soft);
 }
 
 .capabilities-light .number-mark {
-  color: #1e293b;
+  color: #9ea8c6;
 }
 
 .capabilities-light .info-hub .info-hub-spec-card h3,
 .capabilities-light .info-hub .info-hub-cap-card h3 {
-  color: #0b101d;
+  color: #f4f6ff;
 }
 
 .capabilities-light .info-hub .info-hub-spec-card p,
 .capabilities-light .info-hub .info-hub-cap-card .cap-summary {
-  color: #162033;
+  color: #c2cadf;
 }
 
 .capabilities-light .spec-chip {
-  border-color: rgba(23, 61, 184, 0.28);
-  background: rgba(238, 243, 253, 0.5);
-  color: #0e2f8a;
+  border-color: rgba(168, 182, 255, 0.28);
+  background: rgba(255, 255, 255, 0.06);
+  color: #dde2ff;
 }
 
 .capabilities-light .info-crosslinks {
-  border-top-color: rgba(20, 31, 51, 0.14);
+  border-top-color: rgba(168, 182, 255, 0.16);
 }
 
 .capabilities-light .info-jump-chip {
-  border-color: rgba(23, 61, 184, 0.28);
-  background: rgba(242, 246, 255, 0.5);
-  color: #0e2f8a;
+  border-color: rgba(168, 182, 255, 0.28);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: #dce1ff;
 }
 
 .capabilities-light .info-jump-chip:hover {
-  border-color: rgba(23, 61, 184, 0.55);
-  background: rgba(227, 236, 254, 0.5);
-  color: #0b101d;
+  border-color: color-mix(in srgb, var(--accent) 62%, transparent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: #ffffff;
 }
 
 .capabilities-light .info-hub-bottombar {
-  border-top-color: rgba(20, 31, 51, 0.14);
-  background: rgba(244, 247, 251, 0.5);
+  border-top-color: rgba(168, 182, 255, 0.16);
+  background: color-mix(in srgb, var(--navy) 50%, transparent);
 }
 
 .capabilities-light .info-hub-progress-track {
-  background: rgba(20, 31, 51, 0.16);
+  background: rgba(168, 182, 255, 0.18);
 }
 
 .capabilities-light .info-hub-progress-fill {
-  background: #173db8;
+  background: var(--accent);
 }
 
 .capabilities-light .info-hub-progress-label {
-  color: #162033;
+  color: #aab4d0;
 }
 
 .capabilities-light .info-hub-bottom-actions {
-  border-top-color: rgba(20, 31, 51, 0.14);
+  border-top-color: rgba(168, 182, 255, 0.16);
 }
 
 .capabilities-light .info-switch-link {
-  color: #0e2f8a;
+  color: #d4d9ff;
 }
 
 .capabilities-light .info-switch-link:hover {
-  color: #0b101d;
+  color: #ffffff;
 }
 
 .capabilities-light button:focus-visible {
-  outline-color: #173db8;
+  outline-color: var(--accent-soft);
 }
 
 @media (max-width: 960px) {
@@ -2853,7 +2859,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
 }
 
 .gallery-image.light-surface {
-  background: rgba(238, 241, 247, 0.5);
+  background: color-mix(in srgb, var(--night-raised) 50%, transparent);
 }
 
 .chip-row {
@@ -3705,7 +3711,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
 }
 
 .stage-image-wrap.light-surface {
-  background: rgba(238, 241, 247, 0.5);
+  background: color-mix(in srgb, var(--night-raised) 50%, transparent);
 }
 
 .stage-image-wrap img {
@@ -4118,243 +4124,298 @@ a.text-link:hover svg.lucide-arrow-down-right {
 }
 
 /* =============================================================
-   Alternating Light & Dark Section Shading (.band-light, .faq-band)
-   Creates crisp visual rhythm across every homepage band using
-   Hollow's design/tokens.json Midnight Atlas & Swiss Daylight palettes.
+   Dark Holographic Background + 50% Translucent Glassmorphism (.band-light)
+   Layers Hollow's dark orbital/emblem holo artwork underneath 50%-translucent
+   frosted glass panels with iridescent specular borders.
    ============================================================= */
 
 .band-light {
-  background: radial-gradient(
-    ellipse 92% 68% at 50% 0%,
-    rgba(249, 251, 254, 0.5) 0%,
-    rgba(238, 243, 250, 0.5) 58%,
-    rgba(229, 236, 246, 0.5) 100%
-  );
-  color: #0b101d;
-  border-top: 1px solid rgba(20, 31, 51, 0.18);
-  border-bottom: 1px solid rgba(20, 31, 51, 0.18);
+  position: relative;
+  background-color: var(--night);
+  background-image:
+    linear-gradient(
+      180deg,
+      var(--night) 0%,
+      color-mix(in srgb, var(--night) 46%, transparent) 18%,
+      color-mix(in srgb, var(--night) 38%, transparent) 52%,
+      color-mix(in srgb, var(--night) 48%, transparent) 84%,
+      var(--night) 100%
+    ),
+    radial-gradient(
+      ellipse 68% 54% at 76% 36%,
+      rgba(124, 142, 255, 0.22),
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 54% 48% at 20% 70%,
+      rgba(74, 192, 255, 0.12),
+      transparent 64%
+    ),
+    url("/hollow-midpage-orbit.webp");
+  background-size: cover;
+  background-position: center 42%;
+  background-repeat: no-repeat;
+  color: #edf0ff;
+  border-top: 1px solid rgba(168, 182, 255, 0.18);
+  border-bottom: 1px solid rgba(168, 182, 255, 0.18);
+}
+
+.auto-spotlight-section.band-light {
+  background-image:
+    linear-gradient(
+      180deg,
+      var(--night) 0%,
+      color-mix(in srgb, var(--night) 48%, transparent) 16%,
+      color-mix(in srgb, var(--night) 36%, transparent) 50%,
+      color-mix(in srgb, var(--night) 50%, transparent) 84%,
+      var(--night) 100%
+    ),
+    radial-gradient(
+      ellipse 64% 52% at 24% 32%,
+      rgba(132, 148, 255, 0.22),
+      transparent 66%
+    ),
+    radial-gradient(
+      ellipse 56% 48% at 82% 72%,
+      rgba(82, 196, 255, 0.13),
+      transparent 64%
+    ),
+    url("/manus-storage/hollow-promo-hero.webp");
+  background-position: center 50%;
 }
 
 .band-light .eyebrow,
 .band-light .tiny-label {
-  color: #0e2f8a;
+  color: #c2c8f7;
 }
 
 .band-light .eyebrow-dot {
-  background: #173db8;
-  box-shadow: 0 0 12px rgba(23, 61, 184, 0.35);
+  background: var(--accent);
+  box-shadow: 0 0 15px #8f98ff;
 }
 
 .band-light h2,
 .band-light h3 {
-  color: #0b101d;
+  color: #f4f6ff;
 }
 
 .band-light h2 span {
-  color: #173db8;
+  color: var(--accent);
 }
 
 .band-light .section-heading > p,
 .band-light .compact-heading > p,
 .band-light .availability-copy > p {
-  color: #162033;
+  color: #bcc4dc;
 }
 
 .band-light .cap-icon {
-  border-color: rgba(23, 61, 184, 0.28);
-  background: rgba(238, 243, 253, 0.5);
-  color: #173db8;
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent-soft);
 }
 
 .band-light .spec-chip {
-  border-color: rgba(23, 61, 184, 0.28);
-  background: rgba(238, 243, 253, 0.5);
-  color: #0e2f8a;
+  border-color: rgba(168, 182, 255, 0.28);
+  background: rgba(255, 255, 255, 0.06);
+  color: #dde2ff;
 }
 
 .band-light .gallery-disclaimer {
-  color: #1e293b;
+  color: #939fbe;
 }
 
 .band-light .text-link,
 .band-light .text-link.bright {
-  color: #0e2f8a;
+  color: #dfe4ff;
 }
 
 .band-light .text-link:hover,
 .band-light .text-link.bright:hover {
-  color: #0b101d;
+  color: #ffffff;
 }
 
 .band-light button:focus-visible,
 .band-light a:focus-visible,
 .band-light summary:focus-visible {
-  outline-color: #173db8;
+  outline-color: var(--accent-soft);
 }
 
-/* Light Band: Product Tour Stage Hub */
+/* 50% Translucent Glassmorph: Product Tour Stage Hub */
 .band-light .stage-hub {
-  border-color: rgba(20, 31, 51, 0.18);
-  background: rgba(255, 255, 255, 0.5);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 24px 72px rgba(15, 23, 42, 0.14);
+  border-color: rgba(178, 192, 255, 0.3);
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    color-mix(in srgb, var(--navy) 50%, transparent) 48%,
+    color-mix(in srgb, var(--night-raised) 50%, transparent) 100%
+  );
+  backdrop-filter: blur(24px) saturate(165%);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 28px 84px rgba(0, 0, 0, 0.45);
 }
 
 .band-light .stage-topbar {
-  border-bottom-color: rgba(20, 31, 51, 0.14);
-  background: rgba(244, 247, 251, 0.5);
+  border-bottom-color: rgba(168, 182, 255, 0.18);
+  background: color-mix(in srgb, var(--night-raised) 50%, transparent);
 }
 
 .band-light .stage-topbar .frame-dots i {
-  background: #64748b;
+  background: #67728e;
 }
 
 .band-light .stage-topbar .frame-dots i:first-child {
-  background: #173db8;
+  background: var(--accent);
 }
 
 .band-light .info-hub-crumb {
-  color: #1e293b;
+  color: #a4aecb;
 }
 
 .band-light .info-hub-modes {
-  border-color: rgba(20, 31, 51, 0.16);
-  background: rgba(231, 236, 244, 0.5);
+  border-color: rgba(168, 182, 255, 0.24);
+  background: color-mix(in srgb, var(--night) 50%, transparent);
 }
 
 .band-light .info-mode-btn {
-  color: #1e293b;
+  color: #aeb7d2;
 }
 
 .band-light .info-mode-btn:hover {
-  color: #0b101d;
+  color: #f4f6ff;
 }
 
 .band-light .info-mode-btn.active {
-  background: rgba(255, 255, 255, 0.5);
-  color: #0b101d;
-  box-shadow:
-    0 1px 3px rgba(15, 23, 42, 0.1),
-    inset 0 0 0 1px rgba(23, 61, 184, 0.32);
+  background: color-mix(in srgb, var(--accent) 22%, rgba(20, 26, 46, 0.5));
+  color: #f6f8ff;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 48%, transparent);
 }
 
 .band-light .info-mode-count {
-  color: #1e293b;
+  color: #9ba5c4;
 }
 
 .band-light .info-mode-btn.active .info-mode-count {
-  color: #173db8;
+  color: var(--accent-soft);
 }
 
 .band-light .info-step-btn {
-  border-color: rgba(20, 31, 51, 0.2);
-  background: rgba(255, 255, 255, 0.5);
-  color: #0f172a;
+  border-color: rgba(168, 182, 255, 0.24);
+  background: rgba(255, 255, 255, 0.06);
+  color: #d6dcf2;
 }
 
 .band-light .info-step-btn:hover {
-  border-color: rgba(23, 61, 184, 0.5);
-  background: rgba(238, 243, 253, 0.5);
-  color: #0b101d;
+  border-color: color-mix(in srgb, var(--accent) 58%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: #ffffff;
 }
 
 .band-light .info-step-counter {
-  color: #162033;
+  color: #b4bdd8;
 }
 
 .band-light .stage-rail {
-  border-right-color: rgba(20, 31, 51, 0.14);
-  border-bottom-color: rgba(20, 31, 51, 0.14);
-  background: rgba(248, 250, 253, 0.5);
+  border-right-color: rgba(168, 182, 255, 0.16);
+  border-bottom-color: rgba(168, 182, 255, 0.16);
+  background: color-mix(in srgb, var(--night) 50%, transparent);
 }
 
 .band-light .stage-tab {
-  color: #162033;
+  color: #aab3ce;
 }
 
 .band-light .stage-tab:hover {
-  background: rgba(255, 255, 255, 0.32);
-  color: #0b101d;
+  background: rgba(255, 255, 255, 0.06);
+  color: #f2f4ff;
 }
 
 .band-light .stage-tab.active {
-  background: rgba(255, 255, 255, 0.5);
-  border-color: rgba(23, 61, 184, 0.36);
-  color: #0b101d;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+  background: color-mix(in srgb, var(--accent) 18%, rgba(20, 26, 46, 0.5));
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  color: #f6f8ff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .band-light .stage-tab .tab-number,
 .band-light .stage-tab svg {
-  color: #334155;
+  color: #8c96b6;
 }
 
 .band-light .stage-tab.active .tab-number,
 .band-light .stage-tab.active svg {
-  color: #173db8;
+  color: var(--accent-soft);
 }
 
 .band-light .stage-caption {
-  border-top-color: rgba(20, 31, 51, 0.14);
+  border-top-color: rgba(168, 182, 255, 0.16);
 }
 
 .band-light .stage-caption h3 {
-  color: #0b101d;
+  color: #f4f6ff;
 }
 
 .band-light .stage-caption p {
-  color: #162033;
+  color: #bcc4dc;
 }
 
 .band-light .stage-media {
-  background: rgba(238, 242, 248, 0.5);
+  background: color-mix(in srgb, var(--night-raised) 50%, transparent);
 }
 
 .band-light .stage-media-foot {
-  border-top-color: rgba(20, 31, 51, 0.14);
-  background: rgba(244, 247, 251, 0.5);
-  color: #1e293b;
+  border-top-color: rgba(168, 182, 255, 0.16);
+  background: color-mix(in srgb, var(--navy) 50%, transparent);
+  color: #a4aecb;
 }
 
 .band-light .info-switch-link {
-  color: #0e2f8a;
+  color: #d4d9ff;
 }
 
 .band-light .info-switch-link:hover {
-  color: #0b101d;
+  color: #ffffff;
 }
 
-/* Light Band: Staggered Agent Workspace, Model Hub & Autofill Wallet */
+/* 50% Translucent Glassmorph: Agent Workspace, Model Hub & Autofill Wallet */
 .band-light .auto-spotlight-row {
-  border-color: rgba(20, 31, 51, 0.18);
-  background: rgba(255, 255, 255, 0.5);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 20px 58px rgba(15, 23, 42, 0.14);
+  border-color: rgba(178, 192, 255, 0.3);
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    color-mix(in srgb, var(--navy) 50%, transparent) 48%,
+    color-mix(in srgb, var(--night-raised) 50%, transparent) 100%
+  );
+  backdrop-filter: blur(24px) saturate(165%);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 24px 70px rgba(0, 0, 0, 0.44);
 }
 
 .band-light .auto-spotlight-copy h3 {
-  color: #0b101d;
+  color: #f4f6ff;
 }
 
 .band-light .auto-spotlight-copy p {
-  color: #162033;
+  color: #c2cadf;
 }
 
 .band-light .auto-spotlight-media {
-  border-color: rgba(20, 31, 51, 0.22);
-  background: var(--night-raised);
-  box-shadow: 0 22px 54px rgba(15, 23, 42, 0.26);
+  border-color: rgba(168, 182, 255, 0.24);
+  background: color-mix(in srgb, var(--night-raised) 70%, transparent);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.42);
 }
 
 .band-light .auto-spotlight-media:hover {
-  border-color: rgba(23, 61, 184, 0.45);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .band-light .auto-spotlight-chrome {
-  background: var(--night-raised);
-  border-bottom-color: rgba(154, 166, 235, 0.18);
+  background: color-mix(in srgb, var(--night-raised) 82%, transparent);
+  border-bottom-color: rgba(168, 182, 255, 0.18);
 }
 
 .band-light .auto-spotlight-chrome-label {
@@ -4366,107 +4427,130 @@ a.text-link:hover svg.lucide-arrow-down-right {
 }
 
 .band-light .auto-spotlight-foot {
-  background: var(--navy);
-  border-top-color: rgba(154, 166, 235, 0.16);
-  color: #a9b4cf;
+  background: color-mix(in srgb, var(--navy) 72%, transparent);
+  border-top-color: rgba(168, 182, 255, 0.16);
+  color: #b4bdd8;
 }
 
-/* Light Band: Availability & High-Trust Purchase Card */
+/* 50% Translucent Glassmorph: Availability & Purchase Card over Dark Holo Emblem */
 .availability.band-light {
-  background: radial-gradient(
-    ellipse 85% 65% at 75% 25%,
-    rgba(255, 255, 255, 0.5) 0%,
-    rgba(239, 244, 251, 0.5) 56%,
-    rgba(228, 236, 246, 0.5) 100%
-  );
-  border-top: 1px solid rgba(20, 31, 51, 0.18);
-  border-bottom: 1px solid rgba(20, 31, 51, 0.18);
+  background-color: var(--night);
+  background-image:
+    linear-gradient(
+      180deg,
+      var(--night) 0%,
+      color-mix(in srgb, var(--night) 44%, transparent) 20%,
+      color-mix(in srgb, var(--night) 40%, transparent) 80%,
+      var(--night) 100%
+    ),
+    radial-gradient(
+      ellipse 68% 60% at 74% 42%,
+      rgba(126, 144, 255, 0.26),
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 52% 48% at 22% 62%,
+      rgba(74, 192, 255, 0.12),
+      transparent 64%
+    ),
+    url("/manus-storage/hollow-emblem-bg.webp");
+  background-size: cover;
+  background-position: center;
+  border-top: 1px solid rgba(168, 182, 255, 0.2);
+  border-bottom: 1px solid rgba(168, 182, 255, 0.2);
 }
 
 .availability.band-light .purchase-card {
-  background: rgba(255, 255, 255, 0.5);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border-color: rgba(20, 31, 51, 0.18);
-  box-shadow: 0 26px 76px rgba(15, 23, 42, 0.15);
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    color-mix(in srgb, var(--navy) 50%, transparent) 46%,
+    color-mix(in srgb, var(--night-raised) 50%, transparent) 100%
+  );
+  backdrop-filter: blur(26px) saturate(175%);
+  -webkit-backdrop-filter: blur(26px) saturate(175%);
+  border-color: rgba(182, 196, 255, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 30px 90px rgba(0, 0, 0, 0.48);
 }
 
 .availability.band-light .purchase-status {
-  color: #0e2f8a;
+  color: #d6dcff;
 }
 
 .availability.band-light .status-dot {
-  background: #10a26d;
-  box-shadow: 0 0 10px rgba(16, 162, 109, 0.35);
+  background: #2ee59d;
+  box-shadow: 0 0 12px rgba(46, 229, 157, 0.5);
 }
 
 .availability.band-light .purchase-kicker {
-  color: #1e293b;
+  color: #a6b0cd;
 }
 
 .availability.band-light .purchase-card h3 {
-  color: #0b101d;
+  color: #f6f8ff;
 }
 
 .availability.band-light .purchase-sub {
-  color: #162033;
+  color: #c2cadf;
 }
 
 .availability.band-light .purchase-divider {
-  border-top-color: rgba(20, 31, 51, 0.16);
+  border-top-color: rgba(168, 182, 255, 0.2);
 }
 
 .availability.band-light .purchase-line {
-  color: #1e293b;
+  color: #aab4d0;
 }
 
 .availability.band-light .purchase-line strong {
-  color: #0b101d;
+  color: #f4f6ff;
 }
 
 .availability.band-light .button.primary {
-  background: #173db8;
-  color: #ffffff;
-  box-shadow: 0 10px 26px rgba(23, 61, 184, 0.26);
+  background: var(--accent);
+  color: #121528;
+  box-shadow: 0 0 35px color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 .availability.band-light .button.primary:hover {
-  background: #123196;
+  background: var(--accent-soft);
 }
 
 .availability.band-light .button.secondary {
-  border-color: rgba(20, 31, 51, 0.22);
-  background: rgba(244, 247, 251, 0.5);
-  color: #0b101d;
+  border-color: rgba(178, 192, 255, 0.3);
+  background: rgba(255, 255, 255, 0.07);
+  color: #f2f4ff;
 }
 
 .availability.band-light .button.secondary:hover {
-  background: rgba(231, 238, 249, 0.5);
-  border-color: rgba(23, 61, 184, 0.42);
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(196, 208, 255, 0.5);
 }
 
 .availability.band-light .purchase-note {
-  color: #1e293b;
+  color: #9fa9c6;
 }
 
 .availability.band-light .gatekeeper-steps {
-  color: #162033;
+  color: #bcc4dc;
 }
 
 .availability.band-light .gatekeeper-steps summary {
-  color: #0b101d;
+  color: #eef1ff;
 }
 
 .availability.band-light .purchase-unavailable {
-  border-color: rgba(20, 31, 51, 0.24);
-  background: rgba(248, 250, 253, 0.5);
-  color: #162033;
+  border-color: rgba(168, 182, 255, 0.22);
+  background: color-mix(in srgb, var(--night) 50%, transparent);
+  color: #b8c1db;
 }
 
 .availability.band-light .purchase-checkout-error {
-  border-color: rgba(216, 55, 55, 0.32);
-  background: rgba(216, 55, 55, 0.08);
-  color: #a62222;
+  border-color: rgba(255, 110, 110, 0.42);
+  background: rgba(255, 90, 90, 0.14);
+  color: #ffd0d0;
 }
 
 /* Dark Band: Elevated Midnight Slate FAQ separating Light Availability from Obsidian Footer */
