@@ -263,8 +263,13 @@ final class AppModel {
     /// directory while preserving the normal application default.
     init(server: ServerController = ServerController(), useSystemKeychain: Bool? = nil) {
         self.server = server
+        let noKeychainEnv = ["1", "true", "yes", "on"].contains(
+            ProcessInfo.processInfo.environment["HOLLOW_NO_KEYCHAIN"]?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
+        )
         self.useSystemKeychain = useSystemKeychain
-            ?? (server.dataRoot.standardizedFileURL == ServerController.defaultDataRoot().standardizedFileURL)
+            ?? (!noKeychainEnv && server.dataRoot.standardizedFileURL == ServerController.defaultDataRoot().standardizedFileURL)
         recentArchives = Self.loadRecentArchives(from: server.dataRoot)
         agentPromptHistory = Self.loadAgentPromptHistory(from: server.dataRoot)
 
