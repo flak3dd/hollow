@@ -456,6 +456,10 @@ impl AgentRunner {
         AgentConfig::load_sealed(&self.data_root, self.service.secret_box()).view()
     }
 
+    pub fn raw_config(&self) -> AgentConfig {
+        AgentConfig::load_sealed(&self.data_root, self.service.secret_box())
+    }
+
     /// Probes the active OpenAI-compatible endpoint with a short-lived minimal
     /// `/chat/completions` POST so operators can confirm reachability and JSON
     /// compliance before starting a task.
@@ -837,6 +841,11 @@ impl AgentRunner {
                 .map(TaskWorkspaceView::from);
             let mut view = stored_to_view(row, steps);
             view.workspace = ws;
+            if let Ok(Some(cp)) = self.service.get_task_checkpoint(&id.to_string()).await {
+                view.plan_dag = cp.plan_dag;
+                view.ledger = Some(cp.ledger);
+                view.matched_skills = cp.matched_skill_ids;
+            }
             return Ok(view);
         }
         Err(AgentError::NoSuchTask)
@@ -874,6 +883,13 @@ impl AgentRunner {
                         .map(TaskWorkspaceView::from);
                     let mut view = stored_to_view(row, steps);
                     view.workspace = ws;
+                    if let Ok(Some(cp)) =
+                        self.service.get_task_checkpoint(&view.id.to_string()).await
+                    {
+                        view.plan_dag = cp.plan_dag;
+                        view.ledger = Some(cp.ledger);
+                        view.matched_skills = cp.matched_skill_ids;
+                    }
                     views.push(view);
                 }
             }
@@ -1110,7 +1126,9 @@ impl AgentRunner {
         self.control(id, "skip", None).await
     }
 
-    /// Starts a follow-on task on the same profile with a summary of the work so far.
+    /// Starts a follow-on task on the same profile, restoring the persisted DAG checkpoint
+    /// and Task Ledger (`done`, `blocked`, `next`, `open_questions`) across crashes,
+    /// interruptions, or model handoffs (`Pillar 7`).
     pub async fn continue_task(
         &self,
         id: &TaskId,
@@ -1135,13 +1153,35 @@ impl AgentRunner {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let saved_cp = self
+            .service
+            .get_task_checkpoint(&id.to_string())
+            .await
+            .ok()
+            .flatten();
+        let ledger_context = saved_cp
+            .as_ref()
+            .map(|cp| {
+                crate::cognitive::format_dag_and_ledger_banner(
+                    &cp.plan_dag,
+                    &cp.ledger,
+                    cp.plan_deltas.last(),
+                )
+            })
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\n{s}"))
+            .unwrap_or_default();
+        let original_goal = saved_cp
+            .as_ref()
+            .map(|cp| cp.goal.clone())
+            .unwrap_or_else(|| view.task.clone());
         let mut spec = TaskSpec {
             task: format!(
-                "Continue the previous task from the current page.\nOriginal task: {}\nSteps so far:\n{summary}",
-                view.task
+                "Resume long-horizon task from checkpoint on the current page.\nOriginal goal: {original_goal}{ledger_context}\nRecent steps:\n{summary}"
             ),
             url: None,
             max_steps: Some(extra),
+            resume_checkpoint_task_id: Some(id.to_string()),
             ..Default::default()
         };
         if let Ok(Some(row)) = self.service.get_task_journal(&id.to_string()).await {
@@ -1151,6 +1191,7 @@ impl AgentRunner {
                 spec.input_realism = prev.input_realism;
                 spec.navigation_policy = prev.navigation_policy;
                 spec.claim_schema = prev.claim_schema;
+                spec.confidence_threshold = prev.confidence_threshold;
             }
         }
         self.start(view.profile_id, spec).await
@@ -1299,6 +1340,9 @@ fn stored_to_view(
         structured_result: None,
         workspace: None,
         recalled_memories: Vec::new(),
+        matched_skills: Vec::new(),
+        plan_dag: Vec::new(),
+        ledger: None,
         created_at,
         updated_at,
     }
@@ -1804,13 +1848,25 @@ async fn run_task<D: Decider + Send>(
             .await;
     }
     if let Some(ref mc) = shared.memory_coord {
-        let (last_origin, steps_snap, recalled_ids, term_state, err_msg, fail_kind, ws_snap) = {
+        let (
+            last_origin,
+            steps_snap,
+            recalled_ids,
+            matched_skills,
+            term_state,
+            res_msg,
+            err_msg,
+            fail_kind,
+            ws_snap,
+        ) = {
             let inner = shared.inner.lock().await;
             (
                 inner.last_origin.clone(),
                 inner.steps.clone(),
                 inner.recalled_memory_ids.clone(),
+                inner.matched_skills.clone(),
                 inner.state,
+                inner.result.clone(),
                 inner.error.clone(),
                 inner.failure_kind.clone(),
                 inner.workspace.clone(),
@@ -1830,6 +1886,23 @@ async fn run_task<D: Decider + Send>(
             ws_snap.as_ref(),
         )
         .await;
+        if let Some(ref svc) = shared.service {
+            let acct = mc.active_account_id();
+            crate::cognitive::post_run_cognitive_learning(
+                svc,
+                &acct,
+                shared.profile_id,
+                &shared.id.to_string(),
+                &shared.task,
+                last_origin.as_deref(),
+                &steps_snap,
+                &matched_skills,
+                term_state,
+                res_msg.as_deref(),
+                err_msg.as_deref(),
+            )
+            .await;
+        }
     }
     driver.close().await;
     if matches!(outcome, Terminal::DetachedStopBrowser)
@@ -2307,9 +2380,71 @@ async fn drive_to_completion_with_usage<D: Decider>(
     let mut verify_on_resume_from_url: Option<String> = None;
     let mut cached_memory_origin: Option<Option<String>> = None;
     let mut cached_memory_banner: Option<String> = None;
+    let mut cached_skills_origin: Option<Option<String>> = None;
+    let mut cached_skills_banner: Option<String> = None;
     let mut stall_tracker = StallTracker::default();
     let mut failed_done_attempts: u32 = 0;
+    let mut self_critique_retries: u32 = 0;
     let mut repeats = RepeatGuard::default();
+
+    // Initialize or restore long-horizon DAG + Task Ledger checkpoint (Pillars 2 & 7).
+    let mut task_checkpoint = if let Some(ref svc) = shared.service {
+        let lookup_id = spec.resume_checkpoint_task_id.as_deref().unwrap_or("");
+        let mut cp = if !lookup_id.is_empty() {
+            if let Ok(Some(mut restored)) = svc.get_task_checkpoint(lookup_id).await {
+                restored.task_id = shared.id.to_string();
+                restored.resumable = true;
+                let _ = svc.upsert_task_checkpoint(&restored).await;
+                restored
+            } else {
+                crate::cognitive::load_or_init_checkpoint(
+                    svc,
+                    &shared.id.to_string(),
+                    shared.profile_id,
+                    &spec.task,
+                    spec.url.as_deref(),
+                    None,
+                    Vec::new(),
+                )
+                .await
+            }
+        } else {
+            crate::cognitive::load_or_init_checkpoint(
+                svc,
+                &shared.id.to_string(),
+                shared.profile_id,
+                &spec.task,
+                spec.url.as_deref(),
+                None,
+                Vec::new(),
+            )
+            .await
+        };
+        cp.task_id = shared.id.to_string();
+        cp
+    } else {
+        let plan_dag = hollow_store::build_initial_plan_dag(&spec.task);
+        let ledger = hollow_store::sync_ledger_from_dag(&plan_dag, &[], None);
+        hollow_store::StoredTaskCheckpoint {
+            task_id: shared.id.to_string(),
+            profile_id: shared.profile_id,
+            goal: spec.task.clone(),
+            current_url: spec.url.clone(),
+            step_cursor: 0,
+            model_id: None,
+            plan_dag,
+            plan_deltas: Vec::new(),
+            ledger,
+            matched_skill_ids: Vec::new(),
+            resumable: true,
+            updated_at: hollow_store::now_rfc3339(),
+        }
+    };
+    {
+        let mut inner = shared.inner.lock().await;
+        inner.plan_dag = task_checkpoint.plan_dag.clone();
+        inner.ledger = Some(task_checkpoint.ledger.clone());
+    }
     loop {
         if shared.is_cancelled() {
             driver
@@ -2492,6 +2627,49 @@ async fn drive_to_completion_with_usage<D: Decider>(
             }
         }
 
+        // Pillar 4: Check Procedural Skill Library before reasoning from scratch.
+        if let Some(ref svc) = shared.service {
+            if cached_skills_origin.as_ref() != Some(&current_origin) {
+                cached_skills_origin = Some(current_origin.clone());
+                cached_skills_banner = None;
+                if let Ok(matched) = svc
+                    .match_agent_skills(current_origin.as_deref(), &spec.task, 3)
+                    .await
+                {
+                    if !matched.is_empty() {
+                        {
+                            let mut inner = shared.inner.lock().await;
+                            for s in &matched {
+                                if !inner.matched_skills.contains(&s.id) {
+                                    inner.matched_skills.push(s.id.clone());
+                                }
+                                if !task_checkpoint.matched_skill_ids.contains(&s.id) {
+                                    task_checkpoint.matched_skill_ids.push(s.id.clone());
+                                }
+                            }
+                        }
+                        let banner = crate::cognitive::format_matched_skills_banner(&matched);
+                        if !banner.is_empty() {
+                            cached_skills_banner = Some(banner);
+                        }
+                    }
+                }
+            }
+            if let Some(ref sb) = cached_skills_banner {
+                step_banners.push(sb.clone());
+            }
+        }
+
+        // Pillars 2 & 7: Inject live Subtask DAG, Task Ledger, and active PlanDelta banner.
+        let dag_banner = crate::cognitive::format_dag_and_ledger_banner(
+            &task_checkpoint.plan_dag,
+            &task_checkpoint.ledger,
+            task_checkpoint.plan_deltas.last(),
+        );
+        if !dag_banner.is_empty() && shared.service.is_some() {
+            step_banners.push(dag_banner);
+        }
+
         if let Some(prev_gate_url) = verify_on_resume_from_url.take() {
             let mut resume_banner = format!(
                 "VERIFY-ON-RESUME: re-observed fresh DOM at {:?} (prior={:?}). Earlier RefTable discarded.",
@@ -2635,6 +2813,7 @@ async fn drive_to_completion_with_usage<D: Decider>(
             }
         };
 
+        let decision_meta = decider.take_last_decision_meta();
         let step_usage = decider.take_last_usage();
         if let Some(u) = step_usage {
             let cost =
@@ -2976,13 +3155,22 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 .unwrap_or(hollow_store::OriginAutonomyTier::Stage),
             _ => hollow_store::OriginAutonomyTier::Stage,
         };
+        let confidence_escalation = crate::cognitive::evaluate_confidence_escalation(
+            &decision,
+            sink_risk,
+            decision_meta.as_ref(),
+            origin_trust_tier,
+            taint_active,
+            spec.require_action_approval,
+        );
         let needs_high_stakes_gate = sink_risk == SinkRiskTier::HighStakesCommit
             && (spec.require_action_approval
                 || taint_active
                 || (shared.service.is_some()
                     && origin_trust_tier == hollow_store::OriginAutonomyTier::Confirm));
-        let needs_action_approval =
-            (spec.require_action_approval && decision.is_mutating()) || needs_high_stakes_gate;
+        let needs_action_approval = (spec.require_action_approval && decision.is_mutating())
+            || needs_high_stakes_gate
+            || confidence_escalation.is_some();
         driver
             .preview_decision(
                 &refs,
@@ -2995,28 +3183,25 @@ async fn drive_to_completion_with_usage<D: Decider>(
             .await;
 
         if needs_action_approval {
-            let gate_kind = if needs_high_stakes_gate {
-                "high_stakes_commit"
-            } else {
-                "action_approval"
-            };
-            let approval_reason = if needs_high_stakes_gate {
-                format!(
-                    "Confirm high-stakes action on {}: {}",
-                    current_origin.as_deref().unwrap_or("this site"),
-                    recorded_action.brief_label()
+            let (gate_kind, approval_reason) = if let Some((ck, cr)) = confidence_escalation {
+                (ck, driver.scrub(&cr))
+            } else if needs_high_stakes_gate {
+                (
+                    "high_stakes_commit".to_string(),
+                    format!(
+                        "Confirm high-stakes action on {}: {}",
+                        current_origin.as_deref().unwrap_or("this site"),
+                        recorded_action.brief_label()
+                    ),
                 )
             } else {
-                format!("Approve browser action: {}", recorded_action.brief_label())
+                (
+                    "action_approval".to_string(),
+                    format!("Approve browser action: {}", recorded_action.brief_label()),
+                )
             };
-            if let Some(term) = wait_at_human_gate(
-                shared,
-                spec,
-                gate_kind.into(),
-                approval_reason,
-                page.url.clone(),
-            )
-            .await
+            if let Some(term) =
+                wait_at_human_gate(shared, spec, gate_kind, approval_reason, page.url.clone()).await
             {
                 return term;
             }
@@ -3128,6 +3313,66 @@ async fn drive_to_completion_with_usage<D: Decider>(
                     }
                 }
 
+                // Pillar 3: Stakes-gated Self-Critique & Verification Loop before finalizing Done!
+                let expect_json = spec.output_format == crate::workflow::OutputFormat::Json;
+                if self_critique_retries == 0 && index < last_index {
+                    let mut critique_rejection =
+                        crate::cognitive::lightweight_done_self_check(&result, expect_json);
+                    if critique_rejection.is_none() {
+                        let high_stakes_done = taint_active
+                            || expect_json
+                            || spec.closure_tier != crate::proofs::ClosureTier::Auto
+                            || index >= 3;
+                        if let Some(verdict) = decider
+                            .run_self_critique(
+                                &spec.task,
+                                &result,
+                                &page.url,
+                                &page.text,
+                                high_stakes_done,
+                            )
+                            .await
+                        {
+                            if let Some(u) = decider.take_last_usage() {
+                                let cost = decider.estimate_cost_usd(
+                                    u.prompt_tokens as u64,
+                                    u.completion_tokens as u64,
+                                );
+                                shared.add_usage(u, cost).await;
+                                if let Some(ru) = runner_usage {
+                                    ru.record_step(u, cost);
+                                }
+                            }
+                            if !verdict.verified || !verdict.satisfies_goal {
+                                let fix_hint = verdict
+                                    .suggested_fix
+                                    .as_deref()
+                                    .map(|f| format!(" Suggested fix: {f}"))
+                                    .unwrap_or_default();
+                                critique_rejection = Some(format!(
+                                    "self-critique verification rejected premature done: {}{fix_hint}",
+                                    driver.scrub(&verdict.critique)
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(reject_msg) = critique_rejection {
+                        self_critique_retries += 1;
+                        shared
+                            .record(
+                                StepRecord::new(index, recorded_action, reject_msg)
+                                    .with_page(Some(&page))
+                                    .with_shot(step_shot.clone())
+                                    .with_elapsed(elapsed_ms)
+                                    .with_usage(step_usage)
+                                    .with_screenshot_data_url(step_screenshot),
+                            )
+                            .await;
+                        index += 1;
+                        continue;
+                    }
+                }
+
                 if spec.closure_tier == crate::proofs::ClosureTier::HumanGate
                     && !shared.inner.lock().await.human_approved_closure
                 {
@@ -3163,7 +3408,7 @@ async fn drive_to_completion_with_usage<D: Decider>(
 
                 shared
                     .record(
-                        StepRecord::new(index, recorded_action, outcome)
+                        StepRecord::new(index, recorded_action, outcome.clone())
                             .with_page(Some(&page))
                             .with_shot(step_shot.clone())
                             .with_elapsed(elapsed_ms)
@@ -3177,6 +3422,32 @@ async fn drive_to_completion_with_usage<D: Decider>(
                         let _ = svc.record_origin_clean_run(&shared.profile_id, orig).await;
                     }
                 }
+                crate::cognitive::update_plan_dag_for_step(
+                    &mut task_checkpoint.plan_dag,
+                    index,
+                    &Decision::Done {
+                        result: result.clone(),
+                    },
+                    &outcome,
+                    false,
+                    None,
+                );
+                task_checkpoint.step_cursor = index;
+                task_checkpoint.current_url = Some(page.url.clone());
+                task_checkpoint.resumable = false;
+                task_checkpoint.ledger = hollow_store::sync_ledger_from_dag(
+                    &task_checkpoint.plan_dag,
+                    std::slice::from_ref(&result),
+                    None,
+                );
+                {
+                    let mut inner = shared.inner.lock().await;
+                    inner.plan_dag = task_checkpoint.plan_dag.clone();
+                    inner.ledger = Some(task_checkpoint.ledger.clone());
+                }
+                if let Some(ref svc) = shared.service {
+                    let _ = svc.upsert_task_checkpoint(&task_checkpoint).await;
+                }
                 driver
                     .notify_task_status(&shared.id, TaskState::Done, index, max_steps, "Done", None)
                     .await;
@@ -3186,7 +3457,7 @@ async fn drive_to_completion_with_usage<D: Decider>(
             Decision::Fail { reason } => {
                 shared
                     .record(
-                        StepRecord::new(index, recorded_action, outcome)
+                        StepRecord::new(index, recorded_action, outcome.clone())
                             .with_page(Some(&page))
                             .with_shot(step_shot.clone())
                             .with_elapsed(elapsed_ms)
@@ -3230,7 +3501,7 @@ async fn drive_to_completion_with_usage<D: Decider>(
                          ends the task.]"
                     )
                 } else {
-                    outcome
+                    outcome.clone()
                 };
                 shared
                     .record(
@@ -3242,6 +3513,55 @@ async fn drive_to_completion_with_usage<D: Decider>(
                             .with_screenshot_data_url(step_screenshot),
                     )
                     .await;
+                let had_surprise = unproductive_outcome(&outcome) || stall_banner.is_some();
+                if had_surprise {
+                    let surprise_desc = stall_banner.as_deref().unwrap_or(&outcome);
+                    let _ = crate::cognitive::apply_surprise_plan_delta(
+                        &mut task_checkpoint,
+                        index,
+                        surprise_desc,
+                        last_index.saturating_sub(index),
+                        sink_risk == SinkRiskTier::HighStakesCommit,
+                        &decision,
+                        &outcome,
+                    );
+                } else {
+                    crate::cognitive::update_plan_dag_for_step(
+                        &mut task_checkpoint.plan_dag,
+                        index,
+                        &decision,
+                        &outcome,
+                        false,
+                        None,
+                    );
+                }
+                task_checkpoint.step_cursor = index;
+                task_checkpoint.current_url = Some(page.url.clone());
+                let recent_findings: Vec<String> = {
+                    let inner = shared.inner.lock().await;
+                    inner
+                        .steps
+                        .iter()
+                        .rev()
+                        .take(3)
+                        .rev()
+                        .map(|s| format!("{}: {}", s.action.brief_label(), s.outcome))
+                        .collect()
+                };
+                task_checkpoint.ledger = hollow_store::sync_ledger_from_dag(
+                    &task_checkpoint.plan_dag,
+                    &recent_findings,
+                    None,
+                );
+                {
+                    let mut inner = shared.inner.lock().await;
+                    inner.plan_dag = task_checkpoint.plan_dag.clone();
+                    inner.ledger = Some(task_checkpoint.ledger.clone());
+                }
+                if let Some(ref svc) = shared.service {
+                    let _ = svc.upsert_task_checkpoint(&task_checkpoint).await;
+                }
+
                 if streak >= REPEAT_FAIL_AFTER {
                     let fail_reason = format!(
                         "stopped by the repeat guard: the same {kind} returned the same result \

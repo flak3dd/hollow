@@ -100,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // appear dead. StatusBand uses an explicit drag handle instead.
             window.isMovableByWindowBackground = false
             window.titlebarAppearsTransparent = true
-            window.backgroundColor = .black
+            window.backgroundColor = NSColor(srgbRed: 0.078, green: 0.098, blue: 0.161, alpha: 1.0)
         }
     }
 

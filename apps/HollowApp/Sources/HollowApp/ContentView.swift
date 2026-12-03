@@ -21,6 +21,8 @@ enum NavItem: Hashable {
     case proxies
     case identities
     case archives
+    case vaultLogins
+    case vaultCards
     case cloudVault
     case agents
     case appearance
@@ -39,7 +41,7 @@ enum NavItem: Hashable {
 
     var isInfrastructureItem: Bool {
         switch self {
-        case .proxies, .identities, .archives, .cloudVault:
+        case .proxies, .identities, .archives, .vaultLogins, .vaultCards, .cloudVault:
             true
         default:
             false
@@ -49,6 +51,15 @@ enum NavItem: Hashable {
     var isNetworkHubItem: Bool {
         switch self {
         case .proxies, .identities, .archives:
+            true
+        default:
+            false
+        }
+    }
+
+    var isVaultHubItem: Bool {
+        switch self {
+        case .vaultLogins, .vaultCards, .cloudVault:
             true
         default:
             false
@@ -176,6 +187,21 @@ struct ContentView: View {
                     detail
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Palette.base.allowsHitTesting(false))
+                        .overlay(alignment: .top) {
+                            if !lightColorScheme {
+                                LinearGradient(
+                                    colors: [
+                                        Palette.accent.opacity(0.065),
+                                        Palette.accent.opacity(0.018),
+                                        Color.clear,
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .frame(height: 220)
+                                .allowsHitTesting(false)
+                            }
+                        }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -270,6 +296,12 @@ struct ContentView: View {
             model.pendingOpenPreferences = false
             userChoseNonProfileNav = true
             requestNav(.preferences)
+        }
+        .onChange(of: model.pendingOpenVaultTab) { _, pending in
+            guard let pending else { return }
+            model.pendingOpenVaultTab = nil
+            userChoseNonProfileNav = true
+            requestNav(pending)
         }
         .onChange(of: model.pendingOpenFleetGrid) { _, pending in
             guard pending else { return }
@@ -497,8 +529,45 @@ struct ContentView: View {
                     ProxiesView(model: model)
                 }
             }
-        case .cloudVault:
-            CloudVaultView(model: model)
+        case .vaultLogins, .vaultCards, .cloudVault:
+            CalmHubContainer(
+                title: "Vault",
+                tabs: [
+                    (.vaultLogins, "Logins"),
+                    (.vaultCards, "Cards & Autofill"),
+                    (.cloudVault, "Cloud Backup"),
+                ],
+                selection: nav ?? .vaultLogins,
+                onSelect: { dest in
+                    userChoseNonProfileNav = true
+                    requestNav(dest)
+                }
+            ) {
+                switch nav {
+                case .vaultCards:
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Cards & Autofill")
+                                    .font(.system(.title2, weight: .semibold))
+                                    .foregroundStyle(Palette.text)
+                                Text("Save payment cards with spend caps, personal address details, and document presets. Hollow always asks before filling checkout forms and never submits orders automatically.")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            AutofillVaultSection(model: model)
+                        }
+                        .frame(maxWidth: 920, alignment: .leading)
+                        .padding(24)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                case .cloudVault:
+                    CloudVaultView(model: model)
+                default:
+                    VaultLoginsView(model: model)
+                }
+            }
         case .agents:
             AgentsView(model: model)
         case .preferences, .appearance, .server, .log, .help:
@@ -768,18 +837,31 @@ struct CalmProfileSidebar: View {
                     action: { onSelectNav(.proxies) }
                 )
 
+                let waitingCount = model.awaitingHumanTasks.count + model.pendingFillApprovals.filter { fill in
+                    guard let tid = fill.taskId else { return true }
+                    return !model.awaitingHumanTasks.contains(where: { $0.id == tid })
+                }.count
+                let liveCount = model.agentTasks.filter { $0.isLive && !$0.isAwaitingHuman }.count
+                    + model.fleetBatches.filter(\.isLive).count
+
                 CalmSidebarFooterItem(
                     title: "Agents",
                     icon: "sparkles",
                     isSelected: nav == .agents,
+                    badge: waitingCount > 0 ? "\(waitingCount)" : (liveCount > 0 ? "\(liveCount)" : nil),
+                    badgeTint: waitingCount > 0 ? Palette.starting : Palette.live,
                     action: { onSelectNav(.agents) }
                 )
 
                 CalmSidebarFooterItem(
                     title: "Vault",
-                    icon: "icloud",
-                    isSelected: nav == .cloudVault,
-                    action: { onSelectNav(.cloudVault) }
+                    icon: "lock.shield",
+                    isSelected: nav?.isVaultHubItem == true,
+                    badge: model.pendingFillApprovals.isEmpty ? nil : "\(model.pendingFillApprovals.count)",
+                    badgeTint: Palette.starting,
+                    action: {
+                        onSelectNav(model.pendingFillApprovals.isEmpty ? .vaultLogins : .vaultCards)
+                    }
                 )
 
                 HStack(spacing: 4) {
@@ -950,7 +1032,7 @@ private struct CalmSidebarProfileRow: View {
             Button("Route Settings (⌘1)") { onOpenLens(.route) }
             Button("Device Settings (⌘2)") { onOpenLens(.hardware) }
             Button("Health & Cookies (⌘3)") { onOpenLens(.coherence) }
-            Button("Agent Settings (⌘5)") { onOpenLens(.agentMemory) }
+            Button("Custom AI Rules (⌘5)") { onOpenLens(.agentMemory) }
             Divider()
             Menu("Move to Folder") {
                 Button("Unfiled") { onMoveToFolder(nil) }
@@ -986,9 +1068,12 @@ private struct CalmSidebarFooterItem: View {
     let title: String
     let icon: String
     let isSelected: Bool
+    var badge: String? = nil
+    var badgeTint: Color = Palette.starting
     let action: () -> Void
 
     @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button(action: action) {
@@ -1002,6 +1087,17 @@ private struct CalmSidebarFooterItem: View {
                     .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                if let badge {
+                    Text(badge)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Palette.readableInk(for: badgeTint, scheme: colorScheme))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(badgeTint.opacity(0.18))
+                        )
+                }
             }
             .padding(.horizontal, 8)
             .frame(height: 30)

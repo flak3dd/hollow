@@ -86,7 +86,7 @@ export const homepageJsonLd = {
 
 const HOME_FALLBACK = `<main class="fallback">
         <a href="#inside">Hollow</a>
-        <h1>Your browser. Your identity.</h1>
+        <h1>Undetectable Autonomous AI Browser</h1>
         <p>
           Hollow gives your Mac separate browser profiles—each with its own
           Chrome 146 device preset, optional Hollow Engine build, proxy, and
@@ -273,7 +273,7 @@ const HOME_SEO: RouteSeo = {
   kind: "home",
   title: HOME_TITLE,
   description: HOME_DESCRIPTION,
-  h1: "Your browser. Your identity.",
+  h1: "Undetectable Autonomous AI Browser",
   canonical: `${SITE_ORIGIN}/`,
   indexable: true,
   jsonLd: homepageJsonLd,

@@ -639,6 +639,10 @@ struct APIClient: Sendable {
         try await send(path: "/agent/recipes", method: "POST", body: try encoder.encode(input))
     }
 
+    func deleteRecipe(id: String) async throws {
+        _ = try await raw(path: "/agent/recipes/\(id)", method: "DELETE", body: nil)
+    }
+
     /// Streams workspace-wide live agent SSE events (`GET /agent/events`).
     /// Parses raw UTF-8 newline boundaries directly so blank `\n\n` frame delimiters
     /// flush events immediately without `AsyncLineSequence` empty-line elision.
@@ -1007,6 +1011,85 @@ struct APIClient: Sendable {
             method: "POST",
             body: Optional<Data>.none,
             longRunning: true
+        )
+    }
+
+    // MARK: - Cognitive, Skills, Proactive Watchers & Multi-Agent Orchestration (v17)
+
+    func getCognitiveOverview() async throws -> CognitiveOverviewModel {
+        try await send(path: "/agent/cognitive/overview", method: "GET", body: Optional<Data>.none)
+    }
+
+    func consolidateAgentMemory() async throws -> SleepConsolidateResponseModel {
+        try await send(
+            path: "/agent/memory/consolidate",
+            method: "POST",
+            body: Optional<Data>.none,
+            longRunning: true
+        )
+    }
+
+    func listAgentSkills() async throws -> [AgentSkillModel] {
+        try await send(path: "/agent/skills", method: "GET", body: Optional<Data>.none)
+    }
+
+    func deleteAgentSkill(id: String) async throws {
+        _ = try await raw(path: "/agent/skills/\(id)", method: "DELETE", body: nil)
+    }
+
+    func pruneAgentSkills() async throws -> Int {
+        struct PruneReply: Decodable { let pruned: Int }
+        let reply: PruneReply = try await send(
+            path: "/agent/skills/prune",
+            method: "POST",
+            body: Optional<Data>.none
+        )
+        return reply.pruned
+    }
+
+    func listProactiveTriggers() async throws -> [ProactiveTriggerModel] {
+        try await send(path: "/agent/proactive/triggers", method: "GET", body: Optional<Data>.none)
+    }
+
+    func upsertProactiveTrigger(_ input: ProactiveTriggerInputModel) async throws -> ProactiveTriggerModel {
+        try await send(
+            path: "/agent/proactive/triggers",
+            method: "POST",
+            body: try encoder.encode(input)
+        )
+    }
+
+    func deleteProactiveTrigger(id: String) async throws {
+        _ = try await raw(path: "/agent/proactive/triggers/\(id)", method: "DELETE", body: nil)
+    }
+
+    func setDailyInitiativeCap(_ dailyCap: Int) async throws -> InitiativeBudgetSnapshotModel {
+        struct BudgetBody: Encodable { let dailyCap: Int }
+        return try await send(
+            path: "/agent/proactive/budget",
+            method: "PUT",
+            body: try encoder.encode(BudgetBody(dailyCap: dailyCap))
+        )
+    }
+
+    func listOrchestrationRuns() async throws -> [OrchestrationRunModel] {
+        try await send(path: "/agent/orchestrate", method: "GET", body: Optional<Data>.none)
+    }
+
+    func startOrchestration(_ req: OrchestrateRequestModel) async throws -> OrchestrationDetailModel {
+        try await send(
+            path: "/agent/orchestrate",
+            method: "POST",
+            body: try encoder.encode(req),
+            longRunning: true
+        )
+    }
+
+    func cancelOrchestration(id: String) async throws -> OrchestrationDetailModel {
+        try await send(
+            path: "/agent/orchestrate/\(id)/cancel",
+            method: "POST",
+            body: Optional<Data>.none
         )
     }
 

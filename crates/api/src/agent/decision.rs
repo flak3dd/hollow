@@ -834,6 +834,50 @@ pub fn repair_json_candidate(raw: &str) -> String {
     out
 }
 
+/// Self-reported confidence and uncertainty metadata extracted alongside a [`Decision`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DecisionMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertainty: Option<String>,
+}
+
+/// Extracts optional `confidence` (`0.0..=1.0`) and `uncertainty` fields from a model JSON reply.
+pub fn extract_decision_meta(reply: &str) -> DecisionMeta {
+    let mut body = reply.trim();
+    if let Some((_, after_think)) = body.rsplit_once("</think>") {
+        let trimmed = after_think.trim();
+        if trimmed.contains('{') {
+            body = trimmed;
+        }
+    }
+    for (idx, _) in body.match_indices('{') {
+        let tail = &body[idx..];
+        let mut stream = serde_json::Deserializer::from_str(tail).into_iter::<serde_json::Value>();
+        if let Some(Ok(v)) = stream.next() {
+            if v.get("action").and_then(|a| a.as_str()).is_some() {
+                let confidence = v
+                    .get("confidence")
+                    .and_then(|c| c.as_f64())
+                    .filter(|c| c.is_finite())
+                    .map(|c| c.clamp(0.0, 1.0));
+                let uncertainty = v
+                    .get("uncertainty")
+                    .and_then(|u| u.as_str())
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+                    .map(str::to_string);
+                return DecisionMeta {
+                    confidence,
+                    uncertainty,
+                };
+            }
+        }
+    }
+    DecisionMeta::default()
+}
+
 /// Parses a model reply into a [`Decision`].
 ///
 /// Models are told to answer with JSON and mostly do; the rest answer with
@@ -848,7 +892,7 @@ pub fn parse_decision(reply: &str) -> Result<Decision, String> {
     }
     if let Some((_, after_think)) = body.rsplit_once("</think>") {
         let trimmed = after_think.trim();
-        if trimmed.contains('{') {
+        if trimmed.contains('{') || !body.contains('{') {
             body = trimmed;
         }
     }
@@ -860,8 +904,23 @@ pub fn parse_decision(reply: &str) -> Result<Decision, String> {
             body = body.trim_start_matches("json");
         }
         body = body.trim_end_matches('`').trim();
+    } else if let Some(fence_idx) = body.find("```json") {
+        let after = &body[fence_idx + 7..];
+        if let Some(end_idx) = after.find("```") {
+            let fenced = after[..end_idx].trim();
+            if fenced.contains('{') {
+                body = fenced;
+            }
+        }
     }
-    let first_open = body.find('{').ok_or("the reply contained no JSON object")?;
+    let Some(first_open) = body.find('{') else {
+        let snippet = preview_body_snippet(body, 220);
+        return Err(if snippet.is_empty() {
+            "the reply contained no JSON object".into()
+        } else {
+            format!("the reply contained no JSON object: {snippet}")
+        });
+    };
     let last_close = body.rfind('}').ok_or("the reply's JSON was not closed")?;
     if last_close < first_open {
         return Err("the reply's JSON was not closed".into());

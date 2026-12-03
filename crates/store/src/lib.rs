@@ -13,6 +13,7 @@ use time::OffsetDateTime;
 mod autofill;
 mod automation;
 mod cloud_crypto;
+mod cognitive;
 mod cookies;
 mod crypto;
 mod diagnostics;
@@ -25,6 +26,17 @@ mod workflow;
 pub use cloud_crypto::{
     derive_cloud_vault_keys, generate_vault_secret_key, hkdf_sha256, hmac_sha256, hmac_sha256_hex,
     normalize_vault_secret_key, pbkdf2_hmac_sha256, DEFAULT_KDF_ITERATIONS,
+};
+pub use cognitive::{
+    build_initial_plan_dag, compute_plan_delta, sync_ledger_from_dag, today_utc_date_key,
+    ArbiterResolution, BlackboardEntry, BlackboardWriteOutcome, CheckpointStore, EpisodicLogInput,
+    EpisodicMemoryStore, EventTriggerInput, InitiativeAcquireOutcome, InitiativeBudgetSnapshot,
+    MemoryTier, OrchestrationStore, PlanDeltaAction, PlanDeltaRecord, PlanSubtaskNode,
+    ProactiveStore, ProactiveTriggerKind, SkillInput, SkillParameterSpec, SkillStore,
+    SleepConsolidationReport, StoredEpisodicLog, StoredEventTrigger, StoredOrchestrationRun,
+    StoredSkill, StoredTaskCheckpoint, SubtaskStatus, TaskLedger, ThreeTierMemoryStats,
+    TypedWorkerArtifact, WorkerMessageRow, WorkerRole, DEFAULT_DAILY_INITIATIVE_CAP,
+    V17_COGNITIVE_AUTONOMY_COLLABORATION,
 };
 
 pub use autofill::{
@@ -763,6 +775,11 @@ const MIGRATIONS: &[Migration] = &[
         V16_AGENT_WORKFLOW_TABLES,
         ensure_v16_step_presentation_columns,
         "",
+    ),
+    Migration::sql_only(
+        17,
+        "cognitive_autonomy_collaboration",
+        V17_COGNITIVE_AUTONOMY_COLLABORATION,
     ),
 ];
 
@@ -2019,7 +2036,7 @@ mod tests {
                 .unwrap();
             }
             let conn = open(&db, &secrets).unwrap();
-            assert_eq!(schema_version(&conn).unwrap(), 16);
+            assert_eq!(schema_version(&conn).unwrap(), migrate::latest_version());
             let mut p = get_profile(&conn, &id).unwrap();
             assert_eq!(p.name, "Giftcard");
             assert!(p.tags.is_empty());
@@ -2071,7 +2088,7 @@ mod tests {
                 .unwrap();
             }
             let conn = open(&db, &secrets).unwrap();
-            assert_eq!(schema_version(&conn).unwrap(), 16);
+            assert_eq!(schema_version(&conn).unwrap(), migrate::latest_version());
             let p = get_profile(&conn, &id).unwrap();
             assert_eq!(p.tags, ["Work"]);
             assert_eq!(p.folder.as_deref(), Some("Clients"));

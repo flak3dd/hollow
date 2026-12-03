@@ -2775,6 +2775,9 @@ struct AgentTaskView: Codable, Identifiable, Sendable {
     var failureKind: String? = nil
     var usage: TaskUsageViewModel? = nil
     var recalledMemories: [String]? = nil
+    var matchedSkills: [String]? = nil
+    var planDag: [PlanSubtaskNodeModel]? = nil
+    var ledger: TaskLedgerModel? = nil
     let createdAt: String
     let updatedAt: String
     var errorClass: String? = nil
@@ -3636,4 +3639,179 @@ struct AgentMemorySyncResultModel: Codable, Equatable, Sendable {
     let totalMemories: Int
     let encryptedBytes: Int
     let syncedAt: String
+}
+
+// MARK: - Cognitive, Autonomy, Proactive & Multi-Agent Models (v17)
+
+struct PlanSubtaskNodeModel: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let title: String
+    var dependsOn: [String]? = nil
+    let status: String
+    var assignedRole: String? = nil
+    var attempts: Int? = nil
+    var evidence: String? = nil
+}
+
+struct TaskLedgerModel: Codable, Equatable, Sendable {
+    var done: [String] = []
+    var blocked: [String] = []
+    var next: [String] = []
+    var openQuestions: [String] = []
+    var intermediateFindings: [String] = []
+
+    var hasEntries: Bool {
+        !done.isEmpty || !blocked.isEmpty || !next.isEmpty
+    }
+}
+
+struct ThreeTierMemoryStatsModel: Codable, Equatable, Sendable {
+    let episodicRaw: UInt64
+    let episodicUnconsolidated: UInt64
+    let semanticFacts: UInt64
+    let proceduralRecipes: UInt64
+    let skillsActive: UInt64
+    let lastConsolidatedAt: String?
+}
+
+struct InitiativeBudgetSnapshotModel: Codable, Equatable, Sendable {
+    let dateUtc: String
+    let actionsUsed: Int
+    let dailyCap: Int
+    let remaining: Int
+    let blockedCount: Int
+    let updatedAt: String
+}
+
+struct CognitiveOverviewModel: Codable, Equatable, Sendable {
+    let memoryTiers: ThreeTierMemoryStatsModel
+    let initiativeBudget: InitiativeBudgetSnapshotModel
+    let activeTriggersCount: Int
+    let resumableCheckpointsCount: Int
+    let recentOrchestrationsCount: Int
+}
+
+struct SleepConsolidationReportModel: Codable, Equatable, Sendable {
+    let episodesScanned: Int
+    let semanticDistilled: Int
+    let proceduralDistilled: Int
+    let noiseDiscarded: Int
+    let oldEpisodesPruned: Int
+    let consolidatedAt: String
+}
+
+struct SleepConsolidateResponseModel: Codable, Equatable, Sendable {
+    let consolidation: SleepConsolidationReportModel
+    let decayedSkillsPruned: Int
+    let memoryTiers: ThreeTierMemoryStatsModel
+}
+
+struct SkillParameterSpecModel: Codable, Equatable, Hashable, Sendable {
+    let name: String
+    let description: String
+    var defaultValue: String? = nil
+}
+
+struct AgentSkillModel: Codable, Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let version: Int
+    let description: String
+    let useWhen: String
+    let dontUseWhen: String
+    let originPattern: String
+    var parameters: [SkillParameterSpecModel] = []
+    var recipeSteps: [String] = []
+    let guidancePrompt: String
+    var sourceTaskId: String? = nil
+    let successCount: Int
+    let failCount: Int
+    let decayScore: Double
+    var lastUsedAt: String? = nil
+    let createdAt: String
+    let updatedAt: String
+}
+
+struct ProactiveTriggerModel: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let profileId: String
+    let kind: String
+    let goalTemplate: String
+    let enabled: Bool
+    let cooldownSecs: Int
+    let lastFiredAt: String?
+    let fireCount: Int
+
+    var kindLabel: String {
+        switch kind {
+        case "file_changed": "Watched File"
+        case "url_threshold": "Page Monitor"
+        case "webhook_event": "Event / Webhook"
+        case "schedule_wakeup": "Scheduled Check"
+        default: "Standing Goal"
+        }
+    }
+}
+
+struct ProactiveTriggerInputModel: Codable, Sendable {
+    var id: String? = nil
+    var name: String
+    var profileId: String
+    var kind: String = "standing_goal"
+    var condition: [String: String] = [:]
+    var goalTemplate: String
+    var enabled: Bool = true
+    var cooldownSecs: Int = 900
+}
+
+struct OrchestrationWorkerArtifactModel: Codable, Equatable, Sendable {
+    let role: String
+    let subtaskId: String
+    let status: String
+    let summary: String
+    let confidence: Double
+}
+
+struct OrchestrationArbiterNoteModel: Codable, Equatable, Sendable {
+    let key: String
+    let contendingRoles: [String]
+    let rationale: String
+    let resolvedAt: String
+}
+
+struct OrchestrationRunModel: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    let profileId: String?
+    let goal: String
+    let doneCriteria: String
+    let state: String
+    let maxIterations: Int
+    let iterationsUsed: Int
+    let maxTokens: Int
+    let tokensUsed: Int
+    var planDag: [PlanSubtaskNodeModel] = []
+    var artifacts: [OrchestrationWorkerArtifactModel] = []
+    var arbiterNotes: [OrchestrationArbiterNoteModel] = []
+    let finalResult: String?
+    let error: String?
+    let createdAt: String
+    let updatedAt: String
+
+    var isLive: Bool { state == "running" }
+}
+
+struct OrchestrateRequestModel: Codable, Sendable {
+    var profileId: String? = nil
+    var goal: String
+    var url: String? = nil
+    var doneCriteria: String? = nil
+    var maxIterations: Int = 3
+    var maxTokens: Int = 24000
+    var executeBrowser: Bool = false
+    var background: Bool = true
+}
+
+struct OrchestrationDetailModel: Codable, Equatable, Sendable {
+    let run: OrchestrationRunModel
 }

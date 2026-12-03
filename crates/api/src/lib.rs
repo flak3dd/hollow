@@ -12,6 +12,7 @@ pub mod auth;
 pub mod autofill;
 pub mod batches;
 pub mod cloud_sync;
+pub mod cognitive;
 pub mod cookies;
 pub mod fingerprint;
 pub mod http;
@@ -19,6 +20,7 @@ pub mod launch;
 pub mod mcp;
 pub mod mcp_clients;
 pub mod mcp_forward;
+pub mod orchestrator;
 pub mod panel;
 pub mod playbooks;
 pub mod practice;
@@ -57,8 +59,13 @@ pub use cloud_sync::{
     CloudLeaseView, CloudSyncConfigInput, CloudSyncCoordinator, CloudSyncCounts, CloudSyncProvider,
     CloudSyncRunResult, CloudSyncScopes, CloudSyncStatusView, GeneratedVaultKeyView,
 };
+pub use cognitive::{
+    CognitiveOverviewView, ProactiveCoordinator, ProactiveEventFireResult, ProactiveEventPayload,
+    SleepConsolidateRequest, SleepConsolidateResponse, UpdateInitiativeBudgetInput,
+};
 pub use cookies::{CookieImportResult, CookieOpError};
 pub use fingerprint::{FingerprintError, FingerprintReport};
+pub use orchestrator::{MultiAgentCoordinator, OrchestrateRequest, OrchestrationDetailView};
 pub use playbooks::{
     LocatorMissPolicy, PendingHealView, PlaybookInput, PlaybookParameter, PlaybookRunResult,
     PlaybookStep, PlaybookStepTrace, PlaybookView, PromoteHealsRequest, RunPlaybookRequest,

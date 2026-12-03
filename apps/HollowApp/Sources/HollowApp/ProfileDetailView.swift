@@ -40,7 +40,6 @@ private enum SettingsDrawerTab: String, CaseIterable, Identifiable {
     case route = "Route"
     case device = "Device"
     case health = "Health"
-    case agent = "Agent"
 
     var id: String { rawValue }
 
@@ -49,16 +48,14 @@ private enum SettingsDrawerTab: String, CaseIterable, Identifiable {
         case .route: .route
         case .device: .hardware
         case .health: .coherence
-        case .agent: .agentMemory
         }
     }
 
     init(lens: InspectorLens) {
         switch lens {
-        case .route: self = .route
+        case .route, .agentMemory: self = .route
         case .hardware: self = .device
         case .coherence, .cookies: self = .health
-        case .agentMemory: self = .agent
         }
     }
 }
@@ -77,11 +74,8 @@ struct ProfileDetailView: View {
     @State private var showAdvancedDevice = false
     @State private var showTechnicalHealth = false
     @State private var showLiveCookies = false
-    @State private var showAdvancedAgent = false
     @State private var showQuickConnectModelSheet = false
     @State private var copiedUA = false
-    @State private var selectedPlaybookForParams: PlaybookSummaryView? = nil
-    @State private var playbookParamValues: [String: String] = [:]
 
     // Standalone drawer state used when ProfileDetailView is instantiated directly
     // outside ContentView (e.g. unit/UI snapshot tests with an explicit `initialTab`).
@@ -145,6 +139,11 @@ struct ProfileDetailView: View {
     }
 
     private func selectLens(_ lens: InspectorLens, openDrawer: Bool = true) {
+        if lens == .agentMemory {
+            model.pendingPresentProfileRules = true
+            Task { await model.loadAgentMemoryBank(profileId: profileId) }
+            return
+        }
         if followModelInspector {
             model.activeInspectorLens = lens
             if openDrawer { model.inspectorOpen = true }
@@ -158,8 +157,6 @@ struct ProfileDetailView: View {
             if CookiesBackend.ready {
                 Task { await model.loadCookies(profileId: profileId, silent: true) }
             }
-        } else if lens == .agentMemory {
-            Task { await model.loadAgentMemoryBank(profileId: profileId) }
         }
     }
 
@@ -429,8 +426,6 @@ struct ProfileDetailView: View {
                             deviceSettingsTab(draft: draft, profile: profile)
                         case .health:
                             healthSettingsTab(draft: draft)
-                        case .agent:
-                            agentSettingsTab(profile: profile)
                         }
                     }
                     .padding(18)
@@ -458,12 +453,6 @@ struct ProfileDetailView: View {
                     guard expanded else { return }
                     withAnimation(.easeOut(duration: 0.2)) {
                         scrollProxy.scrollTo("live-cookies-section", anchor: .top)
-                    }
-                }
-                .onChange(of: showAdvancedAgent) { _, expanded in
-                    guard expanded else { return }
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        scrollProxy.scrollTo("advanced-agent-section", anchor: .top)
                     }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -1377,203 +1366,6 @@ struct ProfileDetailView: View {
                     .padding(.top, 8)
             }
             .id("live-cookies-section")
-        }
-    }
-
-    // MARK: - Tab 4: Agent
-
-    private func agentSettingsTab(profile: Profile) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            agentAutonomyAndPresenceSection(profile: profile)
-            agentModelAndCadenceSection
-            HairlineDivider()
-            agentPlaybooksSection
-            HairlineDivider()
-
-            CalmDisclosure(
-                title: "Memory Cloud, proofs & site trust",
-                detail: showAdvancedAgent ? "Hide" : "Show",
-                isExpanded: $showAdvancedAgent
-            ) {
-                ProfileAgentInspectorView(
-                    model: model,
-                    profileId: profileId,
-                    options: missionOptions
-                )
-                .padding(.top, 10)
-            }
-            .id("advanced-agent-section")
-        }
-    }
-
-    private func agentAutonomyAndPresenceSection(profile: Profile) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            calmField("Autonomy") {
-                Picker("Autonomy", selection: $missionOptions.closureTierSelection) {
-                    Text("Hands-free").tag("auto")
-                    Text("Quick skim").tag("skim")
-                    Text("Ask first").tag("human_gate")
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-            }
-
-            calmField("Browser overlay") {
-                Picker(
-                    "Presence",
-                    selection: Binding(
-                        get: { profile.settings.agentPresence },
-                        set: { mode in
-                            Task { await model.setProfileAgentPresence(profileId: profileId, mode: mode) }
-                        }
-                    )
-                ) {
-                    ForEach(AgentPresenceMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-            }
-        }
-    }
-
-    private var agentModelAndCadenceSection: some View {
-        let endpoints = model.agentConfig?.endpoints ?? []
-        let accentInk = Palette.readableInk(for: Palette.accent, scheme: colorScheme)
-
-        return VStack(alignment: .leading, spacing: 16) {
-            calmField("Model") {
-                if endpoints.isEmpty {
-                    Button("Connect AI model…") {
-                        showQuickConnectModelSheet = true
-                    }
-                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
-                } else {
-                    HStack(spacing: 8) {
-                        Picker(
-                            "Model endpoint",
-                            selection: Binding(
-                                get: { model.agentConfig?.activeEndpointId ?? endpoints.first?.id ?? "" },
-                                set: { nextId in
-                                    Task { await model.setActiveAgentEndpoint(id: nextId) }
-                                }
-                            )
-                        ) {
-                            ForEach(endpoints) { ep in
-                                Text("\(ep.name) · \(ep.model)").tag(ep.id)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                        Button("Edit") {
-                            showQuickConnectModelSheet = true
-                        }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(accentInk)
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            HStack(spacing: 10) {
-                calmField("Max steps") {
-                    MonoField(placeholder: "24", text: $missionOptions.maxStepsInput)
-                }
-                calmField("Typing speed") {
-                    Picker("Typing", selection: $missionOptions.inputRealismSelection) {
-                        Text("Default").tag("profile_default")
-                        Text("Natural").tag("natural_seeded")
-                        Text("Instant").tag("instant")
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-    }
-
-    private var agentPlaybooksSection: some View {
-        let playbooks = model.savedPlaybooks
-        let isTaskLive = model.agentTasks.contains { $0.profileId == profileId && $0.isLive }
-        let accentInk = Palette.readableInk(for: Palette.accent, scheme: colorScheme)
-
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("Saved playbooks")
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(Palette.textDim)
-
-            if playbooks.isEmpty {
-                Text("No saved playbooks yet.")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Palette.textFaint)
-            } else {
-                VStack(spacing: 6) {
-                    ForEach(playbooks.prefix(6)) { pb in
-                        Button {
-                            let params = pb.parameters ?? []
-                            if params.isEmpty {
-                                Task { await model.runSavedPlaybook(profileId: profileId, playbook: pb) }
-                            } else {
-                                var defaults: [String: String] = [:]
-                                for p in params { defaults[p.name] = p.defaultValue ?? "" }
-                                playbookParamValues = defaults
-                                selectedPlaybookForParams = pb
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "play.circle.fill")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(accentInk)
-                                Text(pb.name)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(Palette.text)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text("Run")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(Palette.textDim)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isTaskLive)
-                    }
-                }
-            }
-
-            if let selected = selectedPlaybookForParams {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Run “\(selected.name)”")
-                        .font(.system(size: 12.5, weight: .semibold))
-                    ForEach(selected.parameters ?? [], id: \.name) { param in
-                        MonoField(
-                            placeholder: "\(param.name): \(param.description)",
-                            text: Binding(
-                                get: { playbookParamValues[param.name] ?? "" },
-                                set: { playbookParamValues[param.name] = $0 }
-                            )
-                        )
-                    }
-                    HStack {
-                        Button("Run") {
-                            let pb = selected
-                            let vals = playbookParamValues
-                            selectedPlaybookForParams = nil
-                            Task { await model.runSavedPlaybook(profileId: profileId, playbook: pb, params: vals) }
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
-                        Button("Cancel") { selectedPlaybookForParams = nil }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
-                    }
-                }
-                .padding(10)
-                .background(Palette.inset)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
         }
     }
 

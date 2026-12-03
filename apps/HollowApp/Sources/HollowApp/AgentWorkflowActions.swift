@@ -61,7 +61,22 @@ extension AppModel {
         }
         do {
             let saved = try await api.upsertRecipe(AgentRecipeInput(name: name, prompt: prompt))
-            banner = Banner(level: .success, text: "Saved recipe “\(saved.name)”.")
+            await refreshAgentRecipes()
+            banner = Banner(level: .success, text: "Saved routine “\(saved.name)”.")
+        } catch {
+            banner = Banner(level: .failure, text: error.localizedDescription)
+        }
+    }
+
+    func deleteAgentRecipe(id: String) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
+            return
+        }
+        do {
+            try await api.deleteRecipe(id: id)
+            await refreshAgentRecipes()
+            banner = Banner(level: .info, text: "Removed routine.")
         } catch {
             banner = Banner(level: .failure, text: error.localizedDescription)
         }
@@ -76,6 +91,148 @@ extension AppModel {
     func loadTaskArtifact(id: String, name: String) async -> Data? {
         guard let api = server.api else { return nil }
         return try? await api.taskArtifact(id: id, name: name)
+    }
+
+    // MARK: - Cognitive Memory, Learned Skills, Watchers & Multi-Agent Team Runs
+
+    func consolidateAgentMemoryNow() async {
+        guard let api = server.api else { return }
+        consolidatingMemory = true
+        defer { consolidatingMemory = false }
+        do {
+            let res = try await api.consolidateAgentMemory()
+            cognitiveOverview = try? await api.getCognitiveOverview()
+            learnedSkills = (try? await api.listAgentSkills()) ?? learnedSkills
+            banner = Banner(
+                level: .success,
+                text: "Consolidated \(res.consolidation.episodesScanned) episode(s) into \(res.consolidation.semanticDistilled) fact(s) and \(res.consolidation.proceduralDistilled) recipe(s)."
+            )
+        } catch {
+            banner = Banner(level: .failure, text: error.localizedDescription)
+        }
+    }
+
+    func pruneStaleSkills() async {
+        guard let api = server.api else { return }
+        do {
+            let pruned = try await api.pruneAgentSkills()
+            learnedSkills = (try? await api.listAgentSkills()) ?? []
+            cognitiveOverview = try? await api.getCognitiveOverview()
+            banner = Banner(level: .info, text: pruned == 0 ? "All learned skills are healthy." : "Pruned \(pruned) stale skill(s).")
+        } catch {
+            banner = Banner(level: .failure, text: error.localizedDescription)
+        }
+    }
+
+    func deleteLearnedSkill(id: String) async {
+        guard let api = server.api else { return }
+        do {
+            try await api.deleteAgentSkill(id: id)
+            learnedSkills.removeAll { $0.id == id }
+            cognitiveOverview = try? await api.getCognitiveOverview()
+            banner = Banner(level: .info, text: "Removed learned skill.")
+        } catch {
+            banner = Banner(level: .failure, text: error.localizedDescription)
+        }
+    }
+
+    func createStandingWatcher(
+        name: String,
+        profileId: String,
+        kind: String,
+        targetOrPath: String,
+        goalTemplate: String
+    ) async {
+        guard let api = server.api else { return }
+        var cond: [String: String] = [:]
+        let trimmedTarget = targetOrPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTarget.isEmpty {
+            switch kind {
+            case "file_changed": cond["path"] = trimmedTarget
+            case "webhook_event": cond["event"] = trimmedTarget
+            default: cond["url"] = trimmedTarget
+            }
+        }
+        do {
+            let created = try await api.upsertProactiveTrigger(
+                ProactiveTriggerInputModel(
+                    name: name,
+                    profileId: profileId,
+                    kind: kind,
+                    condition: cond,
+                    goalTemplate: goalTemplate,
+                    enabled: true,
+                    cooldownSecs: 600
+                )
+            )
+            proactiveTriggers = (try? await api.listProactiveTriggers()) ?? [created]
+            cognitiveOverview = try? await api.getCognitiveOverview()
+            banner = Banner(level: .success, text: "Added watcher “\(created.name)”.")
+        } catch {
+            banner = Banner(level: .failure, text: error.localizedDescription)
+        }
+    }
+
+    func deleteStandingWatcher(id: String) async {
+        guard let api = server.api else { return }
+        do {
+            try await api.deleteProactiveTrigger(id: id)
+            proactiveTriggers.removeAll { $0.id == id }
+            cognitiveOverview = try? await api.getCognitiveOverview()
+            banner = Banner(level: .info, text: "Removed watcher.")
+        } catch {
+            banner = Banner(level: .failure, text: error.localizedDescription)
+        }
+    }
+
+    func updateDailyAutoRunCap(_ cap: Int) async {
+        guard let api = server.api else { return }
+        do {
+            _ = try await api.setDailyInitiativeCap(max(0, min(500, cap)))
+            cognitiveOverview = try? await api.getCognitiveOverview()
+        } catch {
+            banner = Banner(level: .failure, text: error.localizedDescription)
+        }
+    }
+
+    func startMultiAgentTeamRun(
+        profileId: String?,
+        goal: String,
+        url: String?,
+        doneCriteria: String?,
+        executeBrowser: Bool
+    ) async {
+        guard let api = server.api else { return }
+        do {
+            let detail = try await api.startOrchestration(
+                OrchestrateRequestModel(
+                    profileId: profileId,
+                    goal: goal,
+                    url: url?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true ? nil : url,
+                    doneCriteria: doneCriteria?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true ? nil : doneCriteria,
+                    maxIterations: 3,
+                    maxTokens: 24000,
+                    executeBrowser: executeBrowser,
+                    background: true
+                )
+            )
+            orchestrationRuns = (try? await api.listOrchestrationRuns()) ?? [detail.run]
+            banner = Banner(level: .success, text: "Started Multi-Agent Team Run.")
+            try? await Task.sleep(for: .seconds(2))
+            orchestrationRuns = (try? await api.listOrchestrationRuns()) ?? orchestrationRuns
+        } catch {
+            banner = Banner(level: .failure, text: error.localizedDescription)
+        }
+    }
+
+    func cancelMultiAgentRun(id: String) async {
+        guard let api = server.api else { return }
+        do {
+            _ = try await api.cancelOrchestration(id: id)
+            orchestrationRuns = (try? await api.listOrchestrationRuns()) ?? orchestrationRuns
+        } catch {
+            banner = Banner(level: .failure, text: error.localizedDescription)
+        }
     }
 
     private func performTaskControl(

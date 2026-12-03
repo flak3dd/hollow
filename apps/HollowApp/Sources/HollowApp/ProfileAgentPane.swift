@@ -22,7 +22,8 @@ import UniformTypeIdentifiers
 @Observable
 final class AgentMissionOptions {
     var maxStepsInput: String = ""
-    var closureTierSelection: String = "auto"
+    /// Safe mode ("Ask before submitting") by default so the agent pauses before logins, payments, posts, or deletes.
+    var closureTierSelection: String = "human_gate"
     var inputRealismSelection: String = "profile_default"
     var proofEntries: [ProofSpecInputModel] = []
     var credentialEntries: [SiteCredentialModel] = []
@@ -30,14 +31,14 @@ final class AgentMissionOptions {
     var hasConfiguredOptions: Bool {
         !maxStepsInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !credentialEntries.isEmpty
-            || closureTierSelection != "auto"
+            || closureTierSelection != "human_gate"
             || inputRealismSelection != "profile_default"
             || !proofEntries.isEmpty
     }
 
     func reset() {
         maxStepsInput = ""
-        closureTierSelection = "auto"
+        closureTierSelection = "human_gate"
         inputRealismSelection = "profile_default"
         proofEntries = []
         credentialEntries = []
@@ -66,6 +67,7 @@ struct ProfileAgentPane: View {
     @State private var operatorNudgeInput: String = ""
     @State private var showQuickConnectModelSheet: Bool = false
     @State private var showRecipesPopover: Bool = false
+    @State private var showProfileRulesSheet: Bool = false
     @State private var placeholderDrafts: [String: String] = [:]
     @State private var lastAutoExpandedTaskId: String? = nil
     @State private var replayTaskTarget: AgentTaskView? = nil
@@ -73,7 +75,8 @@ struct ProfileAgentPane: View {
     @State private var recipeName = ""
     @State private var showingSchedule = false
     @State private var scheduleName = ""
-    @State private var scheduleCron = "0 9 * * *"
+    @State private var schedulePreset = "daily_9am"
+    @State private var scheduleCustomCron = "0 9 * * *"
     @State private var workflowSheetTaskPrompt = ""
 
     @FocusState private var promptFocused: Bool
@@ -244,10 +247,24 @@ struct ProfileAgentPane: View {
                 }
             }
         }
+        .onChange(of: model.pendingPresentProfileRules) { _, pending in
+            guard pending else { return }
+            model.pendingPresentProfileRules = false
+            showProfileRulesSheet = true
+        }
         .sheet(isPresented: $showQuickConnectModelSheet) {
             QuickConnectModelSheet(model: model) {
                 showQuickConnectModelSheet = false
             }
+        }
+        .sheet(isPresented: $showProfileRulesSheet) {
+            ProfileRulesSheet(
+                model: model,
+                profileId: profileId,
+                profileName: profile?.name ?? "Profile",
+                options: options,
+                onDismiss: { showProfileRulesSheet = false }
+            )
         }
         .sheet(item: $replayTaskTarget) { target in
             TaskReplaySheet(
@@ -257,62 +274,113 @@ struct ProfileAgentPane: View {
             )
         }
         .sheet(isPresented: $showingSaveRecipe) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Save as recipe").font(Typo.small.weight(.semibold))
-                TextField("Name", text: $recipeName)
-                    .textFieldStyle(.roundedBorder)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Save as Routine")
+                    .font(Typo.title)
+                    .foregroundStyle(Palette.text)
+                Text("Reuse this task anytime on this profile or across multiple profiles.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                FieldRow(label: "Routine name") {
+                    MonoField(placeholder: "e.g. Download monthly invoices", text: $recipeName)
+                }
+                FieldRow(label: "Instructions") {
+                    TextField("What Hollow should do…", text: $workflowSheetTaskPrompt, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(2...5)
+                        .padding(9)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Palette.strokeStrong, lineWidth: 1))
+                }
                 HStack {
                     Spacer()
                     Button("Cancel") { showingSaveRecipe = false }
-                    Button("Save") {
+                        .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
+                    Button("Save Routine") {
                         let name = recipeName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !name.isEmpty else { return }
-                        let promptToSave = workflowSheetTaskPrompt
+                        let promptToSave = workflowSheetTaskPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !name.isEmpty, !promptToSave.isEmpty else { return }
                         Task {
                             await model.saveAgentRecipe(name: name, prompt: promptToSave)
                             showingSaveRecipe = false
                         }
                     }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
                     .keyboardShortcut(.defaultAction)
                 }
             }
-            .padding(16)
-            .frame(width: 360)
+            .padding(20)
+            .frame(width: 440)
+            .background(Palette.panel)
         }
         .sheet(isPresented: $showingSchedule) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Schedule this task").font(Typo.small.weight(.semibold))
-                TextField("Name", text: $scheduleName)
-                    .textFieldStyle(.roundedBorder)
-                TextField("Cron (five fields, or hourly / daily)", text: $scheduleCron)
-                    .textFieldStyle(.roundedBorder)
-                Text("Uses the same prompt on this profile. Nothing is auto-submitted, purchased or posted.")
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Repeat on a Schedule")
+                    .font(Typo.title)
+                    .foregroundStyle(Palette.text)
+                Text("Runs automatically on \(profile?.name ?? "this profile") with natural timing variation. Safe mode still pauses before payments, posts, or deletes.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
+                FieldRow(label: "Routine name") {
+                    MonoField(placeholder: "e.g. Morning inbox check", text: $scheduleName)
+                }
+                FieldRow(label: "Repeat") {
+                    Picker("Repeat", selection: $schedulePreset) {
+                        Text("Every hour").tag("hourly")
+                        Text("Every day at 9:00 AM").tag("daily_9am")
+                        Text("Weekdays at 9:00 AM").tag("weekdays_9am")
+                        Text("Every evening at 6:00 PM").tag("daily_6pm")
+                        Text("Custom schedule…").tag("custom")
+                    }
+                    .labelsHidden()
+                    .tint(Palette.accent)
+                }
+                if schedulePreset == "custom" {
+                    FieldRow(label: "Custom schedule") {
+                        MonoField(placeholder: "e.g. */30 * * * *", text: $scheduleCustomCron)
+                    }
+                }
                 HStack {
                     Spacer()
                     Button("Cancel") { showingSchedule = false }
-                    Button("Schedule") {
+                        .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
+                    Button("Save Schedule") {
                         let name = scheduleName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let cron = scheduleCron.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cron: String = {
+                            switch schedulePreset {
+                            case "hourly": return "hourly"
+                            case "daily_9am": return "0 9 * * *"
+                            case "weekdays_9am": return "0 9 * * 1-5"
+                            case "daily_6pm": return "0 18 * * *"
+                            default: return scheduleCustomCron.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                        }()
                         guard !name.isEmpty, !cron.isEmpty else { return }
                         let promptToSchedule = workflowSheetTaskPrompt
                         Task {
-                            await model.scheduleAgentTask(
-                                name: name,
-                                profileId: profileId,
-                                task: promptToSchedule,
-                                cronish: cron
+                            _ = await model.createAgentSchedule(
+                                ScheduleSpecModel(
+                                    name: name,
+                                    profileId: profileId,
+                                    task: promptToSchedule,
+                                    cronish: cron,
+                                    repeatWindowSecs: nil,
+                                    jitterSecs: 45
+                                )
                             )
                             showingSchedule = false
                         }
                     }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
                     .keyboardShortcut(.defaultAction)
                 }
             }
-            .padding(16)
-            .frame(width: 400)
+            .padding(20)
+            .frame(width: 440)
+            .background(Palette.panel)
         }
     }
 
@@ -821,8 +889,8 @@ struct ProfileAgentPane: View {
                         .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
                     }
 
-                    Button("Autofill Vault…") {
-                        model.pendingOpenPreferences = true
+                    Button("Open Vault…") {
+                        model.openVaultHub(tab: .vaultCards)
                     }
                     .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: matchingFill == nil, compact: true))
 
@@ -953,11 +1021,6 @@ struct ProfileAgentPane: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 6)
-                    if let tok = live.usage?.totalTokens, tok > 0 {
-                        Text(compactTokenString(tok))
-                            .font(Typo.monoMicro)
-                            .foregroundStyle(Palette.textFaint)
-                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -967,7 +1030,7 @@ struct ProfileAgentPane: View {
 
                 HStack(spacing: 10) {
                     if !live.isAwaitingHuman {
-                        TextField("Steer next step (press Return to send)…", text: $operatorNudgeInput)
+                        TextField("Guide next step (press Return)…", text: $operatorNudgeInput)
                             .textFieldStyle(.plain)
                             .font(.system(size: 13))
                             .foregroundStyle(Palette.text)
@@ -979,7 +1042,7 @@ struct ProfileAgentPane: View {
                             )
                             .onSubmit(sendNudge)
 
-                        Button("Steer", action: sendNudge)
+                        Button("Send", action: sendNudge)
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(
                                 operatorNudgeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -990,7 +1053,7 @@ struct ProfileAgentPane: View {
                             .disabled(operatorNudgeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                         if live.isTakeover {
-                            Button("Hand back") {
+                            Button("Let AI continue") {
                                 Task { await model.handbackAgentTask(id: live.id) }
                             }
                             .font(.system(size: 12.5, weight: .semibold))
@@ -1004,37 +1067,23 @@ struct ProfileAgentPane: View {
                             .foregroundStyle(liveInk)
                             .buttonStyle(.plain)
                         } else {
-                            Button("Pause") {
-                                Task { await model.pauseAgentTask(id: live.id) }
-                            }
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(Palette.textDim)
-                            .buttonStyle(.plain)
-
                             Button("Take over") {
                                 Task { await model.takeoverAgentTask(id: live.id) }
                             }
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(Palette.textDim)
                             .buttonStyle(.plain)
+                            .help("Pause AI so you can click or type in the browser yourself")
                         }
 
-                        Button("Tell agent") {
-                            AgentAskPanel.present(taskId: live.id, model: model)
-                        }
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(Palette.textDim)
-                        .buttonStyle(.plain)
-                        .help("Open floating Tell the agent panel")
-
-                        Button("Open window") {
+                        Button("Open browser") {
                             Task { await model.openAgentProfileWindow(profileId: profileId) }
                         }
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(Palette.textDim)
                         .buttonStyle(.plain)
                     } else {
-                        Text("Confirm or stop the paused step above to continue.")
+                        Text("Approve or stop the paused step above to continue.")
                             .font(.system(size: 12.5))
                             .foregroundStyle(Palette.textDim)
                         Spacer(minLength: 4)
@@ -1065,10 +1114,10 @@ struct ProfileAgentPane: View {
                 // Optional inline Start URL bar (1-click toggled)
                 if showStartUrlField || !targetUrl.isEmpty {
                     HStack(spacing: 8) {
-                        Image(systemName: "link")
+                        Image(systemName: "globe")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(accentInk)
-                        TextField("Start URL (e.g. https://amiunique.org/fingerprint)", text: $targetUrl)
+                        TextField("Starting website (e.g. https://github.com/settings/billing)", text: $targetUrl)
                             .textFieldStyle(.plain)
                             .font(Typo.monoSmall)
                             .foregroundStyle(Palette.text)
@@ -1081,7 +1130,7 @@ struct ProfileAgentPane: View {
                                 .foregroundStyle(Palette.textFaint)
                         }
                         .buttonStyle(.plain)
-                        .help("Clear Start URL")
+                        .help("Clear starting website")
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
@@ -1093,7 +1142,7 @@ struct ProfileAgentPane: View {
                 // Multi-line calm prompt editor
                 ZStack(alignment: .topLeading) {
                     if prompt.isEmpty {
-                        Text("Ask Hollow to do something on this profile… (or pick a Recipe below)")
+                        Text("Ask Hollow to do something on this profile…")
                             .font(.system(size: 13.5))
                             .foregroundStyle(Palette.textFaint)
                             .padding(.horizontal, 15)
@@ -1114,7 +1163,7 @@ struct ProfileAgentPane: View {
                 if !placeholders.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            Image(systemName: "curlybraces")
+                            Image(systemName: "pencil.and.outline")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(accentInk)
 
@@ -1142,7 +1191,7 @@ struct ProfileAgentPane: View {
                                         .frame(width: 110)
                                         .onSubmit(applyOne)
                                     if !(placeholderDrafts[name] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                        Button("Apply", action: applyOne)
+                                        Button("Done", action: applyOne)
                                             .font(.system(size: 11, weight: .semibold))
                                             .foregroundStyle(accentInk)
                                             .buttonStyle(.plain)
@@ -1165,10 +1214,38 @@ struct ProfileAgentPane: View {
                     }
                 }
 
-                // Quiet dismissible attachment micro-chips (files, proofs, inline creds)
-                if !model.stagedUploadFiles.isEmpty || !options.proofEntries.isEmpty || !options.credentialEntries.isEmpty {
+                // Quiet dismissible attachment micro-chips (saved logins, cards, files, checks)
+                let attachedVaultLogins = model.vaultSecretChips.filter { prompt.contains("@vault:\($0.alias)") }
+                let attachedVaultCards = model.autofillPresets.filter { prompt.contains($0.handle) }
+                if !attachedVaultLogins.isEmpty || !attachedVaultCards.isEmpty || !model.stagedUploadFiles.isEmpty || !options.proofEntries.isEmpty || !options.credentialEntries.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
+                            ForEach(attachedVaultLogins) { secret in
+                                composerAttachmentChip(
+                                    icon: "key.fill",
+                                    label: "Login: \(secret.alias)",
+                                    tint: Palette.live,
+                                    onRemove: {
+                                        prompt = prompt
+                                            .replacingOccurrences(of: " @vault:\(secret.alias)", with: "")
+                                            .replacingOccurrences(of: "@vault:\(secret.alias)", with: "")
+                                            .trimmingCharacters(in: .whitespaces)
+                                    }
+                                )
+                            }
+                            ForEach(attachedVaultCards) { preset in
+                                composerAttachmentChip(
+                                    icon: preset.kind == "card" ? "creditcard.fill" : "person.text.rectangle",
+                                    label: preset.label,
+                                    tint: Palette.accent,
+                                    onRemove: {
+                                        prompt = prompt
+                                            .replacingOccurrences(of: " \(preset.handle)", with: "")
+                                            .replacingOccurrences(of: preset.handle, with: "")
+                                            .trimmingCharacters(in: .whitespaces)
+                                    }
+                                )
+                            }
                             ForEach(model.stagedUploadFiles, id: \.self) { fileName in
                                 composerAttachmentChip(
                                     icon: "paperclip",
@@ -1180,7 +1257,7 @@ struct ProfileAgentPane: View {
                             if !options.proofEntries.isEmpty {
                                 composerAttachmentChip(
                                     icon: "checkmark.seal",
-                                    label: "\(options.proofEntries.count) proof\(options.proofEntries.count == 1 ? "" : "s")",
+                                    label: "\(options.proofEntries.count) check\(options.proofEntries.count == 1 ? "" : "s")",
                                     tint: Palette.live,
                                     onRemove: { options.proofEntries.removeAll() }
                                 )
@@ -1188,7 +1265,7 @@ struct ProfileAgentPane: View {
                             if !options.credentialEntries.isEmpty {
                                 composerAttachmentChip(
                                     icon: "key",
-                                    label: "\(options.credentialEntries.count) cred\(options.credentialEntries.count == 1 ? "" : "s")",
+                                    label: "\(options.credentialEntries.count) login\(options.credentialEntries.count == 1 ? "" : "s")",
                                     tint: Palette.starting,
                                     onRemove: { options.credentialEntries.removeAll() }
                                 )
@@ -1199,173 +1276,181 @@ struct ProfileAgentPane: View {
                     }
                 }
 
-                // Clean bottom row: zero-duplication 1-click ghost controls on left, Model + Run on right
+                // Clean bottom row: ONE '+' Add menu + Routines shortcut on left; Safety Mode + Model + Run on right
                 HStack(spacing: 10) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 12) {
-                            Button {
-                                showRecipesPopover.toggle()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "sparkles.rectangle.stack")
-                                        .font(.system(size: 11.5, weight: .medium))
-                                    Text("Recipes")
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(showRecipesPopover ? accentInk : Palette.textDim)
-                            }
-                            .buttonStyle(.plain)
-                            .fixedSize()
-                            .help("Browse 40 verb-first Task Recipes")
-                            .popover(isPresented: $showRecipesPopover, arrowEdge: .top) {
-                                TaskRecipePopover(
-                                    onApply: { recipe in
-                                        prompt = recipe.prompt
-                                        placeholderDrafts = [:]
-                                        recipe.applySettings(to: options)
-                                        promptFocused = true
-                                    },
-                                    onDismiss: {
-                                        showRecipesPopover = false
-                                    }
-                                )
-                            }
-
-                            if model.vaultSecretChips.count > 1 {
-                                Menu {
-                                    ForEach(model.vaultSecretChips) { secret in
-                                        Button("@vault:\(secret.alias)\(secret.primaryOrigin.isEmpty ? "" : " — \(secret.primaryOrigin)")") {
-                                            insertVaultAlias(secret.alias)
-                                        }
-                                    }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "key")
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(Palette.textDim)
-                                        Text("@vault")
-                                            .font(.system(size: 12.5, weight: .medium))
-                                            .foregroundStyle(Palette.textDim)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                .menuStyle(.borderlessButton)
-                                .menuIndicator(.hidden)
-                                .tint(Palette.textDim)
-                                .fixedSize()
-                                .help("Choose a saved secret handle")
-                            } else {
-                                Button {
-                                    insertVaultToken()
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "key")
-                                            .font(.system(size: 11, weight: .medium))
-                                        Text("@vault")
-                                            .font(.system(size: 12.5, weight: .medium))
-                                            .lineLimit(1)
-                                    }
-                                    .foregroundStyle(Palette.textDim)
-                                }
-                                .buttonStyle(.plain)
-                                .fixedSize()
-                                .help("Insert saved secret handle")
-                            }
-
-                            Button {
-                                stageUploadFile()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "paperclip")
-                                        .font(.system(size: 11, weight: .medium))
-                                    Text(model.stagedUploadFiles.isEmpty ? "Attach" : "Files (\(model.stagedUploadFiles.count))")
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(model.stagedUploadFiles.isEmpty ? Palette.textDim : accentInk)
-                            }
-                            .buttonStyle(.plain)
-                            .fixedSize()
-                            .help("Stage file in task-uploads/ sandbox")
-
-                            Button {
-                                showStartUrlField.toggle()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "link")
-                                        .font(.system(size: 11, weight: .medium))
-                                    Text(targetUrl.isEmpty ? "URL" : "URL set")
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(targetUrl.isEmpty ? Palette.textDim : accentInk)
-                            }
-                            .buttonStyle(.plain)
-                            .fixedSize()
-                            .help("Set starting URL")
-
-                            // 3-state Autonomy picker synced directly with Settings → Agent → Autonomy
-                            let isAskFirst = options.closureTierSelection == "human_gate"
-                            let isSkim = options.closureTierSelection == "skim"
-                            Menu {
-                                Button {
-                                    options.closureTierSelection = "auto"
-                                } label: {
-                                    Label("Hands-free — run without pauses", systemImage: "bolt")
-                                }
-                                Button {
-                                    options.closureTierSelection = "skim"
-                                } label: {
-                                    Label("Quick skim — cautious low-risk writes", systemImage: "eye")
-                                }
-                                Button {
-                                    options.closureTierSelection = "human_gate"
-                                } label: {
-                                    Label("Ask first — confirm before writes & submit", systemImage: "hand.raised")
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: isAskFirst ? "hand.raised" : (isSkim ? "eye" : "bolt"))
-                                        .font(.system(size: 11, weight: .medium))
-                                    Text(isAskFirst ? "Ask first" : (isSkim ? "Quick skim" : "Hands-free"))
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(isAskFirst ? warnInk : (isSkim ? accentInk : Palette.textDim))
-                            }
-                            .menuStyle(.borderlessButton)
-                            .menuIndicator(.hidden)
-                            .tint(isAskFirst ? warnInk : (isSkim ? accentInk : Palette.textDim))
-                            .fixedSize()
-                            .help("Autonomy level (synced with Agent settings)")
-
-                            if !model.savedPlaybooks.isEmpty {
-                                Menu {
-                                    ForEach(model.savedPlaybooks.prefix(10)) { pb in
-                                        Button(pb.name) {
-                                            Task { await model.runSavedPlaybook(profileId: profileId, playbook: pb) }
-                                        }
-                                    }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "play.circle")
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(Palette.textDim)
-                                        Text("Playbooks")
-                                            .font(.system(size: 12.5, weight: .medium))
-                                            .foregroundStyle(Palette.textDim)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                .menuStyle(.borderlessButton)
-                                .menuIndicator(.hidden)
-                                .tint(Palette.textDim)
-                                .fixedSize()
-                                .help("Run a saved playbook")
-                            }
+                    Menu {
+                        Button {
+                            showRecipesPopover = true
+                        } label: {
+                            Label("Use a Routine or Starter…", systemImage: "sparkles.rectangle.stack")
                         }
+
+                        Menu {
+                            if model.vaultSecretChips.isEmpty && model.autofillPresets.isEmpty {
+                                Button("Add Saved Logins or Cards…") {
+                                    model.openVaultHub(tab: .vaultLogins)
+                                }
+                            } else {
+                                if !model.vaultSecretChips.isEmpty {
+                                    Section("Saved Logins") {
+                                        ForEach(model.vaultSecretChips) { secret in
+                                            let site = secret.primaryOrigin.replacingOccurrences(of: "https://", with: "")
+                                            Button("\(secret.alias)\(site.isEmpty ? "" : " (\(site))")") {
+                                                insertVaultAlias(secret.alias)
+                                            }
+                                        }
+                                    }
+                                }
+                                if !model.autofillPresets.isEmpty {
+                                    Section("Saved Cards & Details") {
+                                        ForEach(model.autofillPresets) { preset in
+                                            let detail = preset.metadata.maskedSummary
+                                                ?? preset.metadata.cardLast4.map { "•••• \($0)" }
+                                                ?? preset.kind.capitalized
+                                            Button("\(preset.label) — \(detail)") {
+                                                insertAutofillHandle(preset.handle, label: preset.label)
+                                            }
+                                        }
+                                    }
+                                }
+                                Divider()
+                                Button("Manage Logins & Cards in Vault…") {
+                                    model.openVaultHub(tab: .vaultLogins)
+                                }
+                            }
+                        } label: {
+                            Label("Fill Saved Login or Card", systemImage: "key.fill")
+                        }
+
+                        Button {
+                            stageUploadFile()
+                        } label: {
+                            Label("Attach File…", systemImage: "paperclip")
+                        }
+
+                        Button {
+                            showStartUrlField = true
+                        } label: {
+                            Label("Set Starting Website…", systemImage: "globe")
+                        }
+
+                        Divider()
+
+                        Button {
+                            let current = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                            workflowSheetTaskPrompt = current
+                            recipeName = String(current.prefix(48))
+                            showingSaveRecipe = true
+                        } label: {
+                            Label("Save Prompt as Routine…", systemImage: "bookmark")
+                        }
+                        .disabled(promptIsBlank)
+
+                        Button {
+                            startClickRecordingGuide()
+                        } label: {
+                            Label("Record My Clicks as a Routine…", systemImage: "record.circle")
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(accentInk)
+                            Text("Add")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Palette.text)
+                        }
+                        .padding(.horizontal, 9)
+                        .frame(height: 28)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
                     }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Add a saved login, card, file, starting website, or routine")
+                    .popover(isPresented: $showRecipesPopover, arrowEdge: .top) {
+                        RoutinePickerPopover(
+                            model: model,
+                            profileId: profileId,
+                            onSelectPrompt: { selectedPrompt in
+                                prompt = selectedPrompt
+                                placeholderDrafts = [:]
+                                promptFocused = true
+                                showRecipesPopover = false
+                            },
+                            onSelectStarter: { starter in
+                                prompt = starter.prompt
+                                placeholderDrafts = [:]
+                                starter.applySettings(to: options)
+                                promptFocused = true
+                                showRecipesPopover = false
+                            },
+                            onDismiss: { showRecipesPopover = false }
+                        )
+                    }
+
+                    Button {
+                        showRecipesPopover.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles.rectangle.stack")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Text("Routines")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(showRecipesPopover ? accentInk : Palette.textDim)
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("Pick a saved Routine or Starter Idea")
+
+                    Spacer(minLength: 4)
+
+                    // Plain-English Safety Mode Pill
+                    let isHandsFree = options.closureTierSelection == "auto"
+                    Menu {
+                        Button {
+                            options.closureTierSelection = "human_gate"
+                        } label: {
+                            Label(
+                                "\(isHandsFree ? "" : "✓ ")Ask before submitting — pause before logins, payments, posts & deletes",
+                                systemImage: "hand.raised"
+                            )
+                        }
+                        Button {
+                            options.closureTierSelection = "auto"
+                        } label: {
+                            Label(
+                                "\(isHandsFree ? "✓ " : "")Hands-free — complete routine steps automatically",
+                                systemImage: "bolt"
+                            )
+                        }
+                        Divider()
+                        Button {
+                            showProfileRulesSheet = true
+                        } label: {
+                            Label("Custom rules for this profile…", systemImage: "slider.horizontal.3")
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isHandsFree ? "bolt" : "hand.raised")
+                                .font(.system(size: 10.5, weight: .medium))
+                            Text(isHandsFree ? "Hands-free" : "Ask before submitting")
+                                .font(.system(size: 12, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(isHandsFree ? Palette.textDim : warnInk)
+                        .padding(.horizontal, 8)
+                        .frame(height: 28)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.inset))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Choose whether Hollow asks for your OK before submitting forms")
 
                     // 1-click inline Model switcher right beside Run
                     if let ep = activeEndpoint {
@@ -1379,11 +1464,11 @@ struct ProfileAgentPane: View {
                                 }
                             }
                             Divider()
-                            Button("Connect or edit model…") {
+                            Button("Connect or change AI model…") {
                                 showQuickConnectModelSheet = true
                             }
-                            Button("Agent settings…") {
-                                onOpenInspectorLens?(.agentMemory)
+                            Button("Open AI Setup…") {
+                                model.openAgentsHub(tab: .setup)
                             }
                         } label: {
                             HStack(spacing: 4) {
@@ -1404,7 +1489,7 @@ struct ProfileAgentPane: View {
                         .fixedSize()
                         .help("Active AI model: \(ep.name) (\(ep.model))")
                     } else {
-                        Button("Connect model") {
+                        Button("Connect AI…") {
                             showQuickConnectModelSheet = true
                         }
                         .font(.system(size: 12.5, weight: .semibold))
@@ -1448,8 +1533,8 @@ struct ProfileAgentPane: View {
                     .disabled(runDisabled)
                     .help(
                         placeholders.isEmpty
-                            ? "Run agent task (⌘↩)"
-                            : "Run agent task (⌘↩) — \(placeholders.count) placeholder\(placeholders.count == 1 ? "" : "s") remaining"
+                            ? "Run task (⌘↩)"
+                            : "Run task (⌘↩) — \(placeholders.count) blank\(placeholders.count == 1 ? "" : "s") remaining"
                     )
                 }
                 .padding(.horizontal, 14)
@@ -1467,7 +1552,7 @@ struct ProfileAgentPane: View {
         )
     }
 
-    // MARK: - Quiet Collapsible Activity Line (Full-row click, full result/error, 1-click Edit & Re-run)
+    // MARK: - Quiet Collapsible Activity Line (Full-row click, full result/error, 1-click Save as Routine & Re-run)
 
     private func quietActivityRow(task: AgentTaskView) -> some View {
         let liveInk = Palette.readableInk(for: Palette.live, scheme: colorScheme)
@@ -1525,16 +1610,6 @@ struct ProfileAgentPane: View {
                 }
                 .buttonStyle(.plain)
 
-                if let usage = task.usage, usage.totalTokens > 0 {
-                    let costPart = usage.estimatedCostUsd > 0
-                        ? String(format: " · $%.4f", usage.estimatedCostUsd)
-                        : ""
-                    Text("\(compactTokenString(usage.totalTokens))\(costPart)")
-                        .font(Typo.monoMicro)
-                        .foregroundStyle(Palette.textFaint)
-                        .fixedSize()
-                }
-
                 if !task.isLive {
                     if let copyText = task.result ?? task.error, !copyText.isEmpty {
                         Button(copiedResult ? "Copied" : "Copy") {
@@ -1551,17 +1626,7 @@ struct ProfileAgentPane: View {
                         .buttonStyle(.plain)
                     }
 
-                    Button("Edit") {
-                        prompt = task.task
-                        placeholderDrafts = [:]
-                        promptFocused = true
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Palette.textDim)
-                    .buttonStyle(.plain)
-                    .help("Load task prompt back into composer")
-
-                    Button("Re-run") {
+                    Button("Run again") {
                         runTask(overridePrompt: task.task)
                     }
                     .font(.system(size: 12, weight: .medium))
@@ -1570,27 +1635,44 @@ struct ProfileAgentPane: View {
                     .disabled(!model.serverState.isRunning || isAgentRunning || activeEndpoint == nil)
                     .help("Run this task again")
 
+                    if task.isDone || task.isFailed {
+                        Button("Save as Routine") {
+                            workflowSheetTaskPrompt = task.task
+                            recipeName = String(task.task.prefix(48))
+                            showingSaveRecipe = true
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Palette.textDim)
+                        .buttonStyle(.plain)
+                    }
+
                     Menu {
+                        Button("Edit in prompt box") {
+                            prompt = task.task
+                            placeholderDrafts = [:]
+                            promptFocused = true
+                        }
                         if task.isDone || task.isFailed {
-                            Button("Continue run") {
-                                Task { await model.continueAgentTask(id: task.id) }
-                            }
-                            Button("Save as recipe…") {
-                                workflowSheetTaskPrompt = task.task
-                                recipeName = String(task.task.prefix(48))
-                                showingSaveRecipe = true
-                            }
-                            Button("Schedule…") {
+                            Button("Repeat on a schedule…") {
                                 workflowSheetTaskPrompt = task.task
                                 scheduleName = String(task.task.prefix(48))
                                 showingSchedule = true
+                            }
+                            Button("Continue from here") {
+                                Task { await model.continueAgentTask(id: task.id) }
+                            }
+                            Divider()
+                        }
+                        if !task.steps.isEmpty {
+                            Button("View step-by-step replay…") {
+                                replayTaskTarget = task
                             }
                             Divider()
                         }
                         Button("Export JSON…") {
                             AgentRunView.export(task: task, json: true)
                         }
-                        Button("Export table…") {
+                        Button("Export summary table…") {
                             AgentRunView.export(task: task, json: false)
                         }
                     } label: {
@@ -1601,7 +1683,7 @@ struct ProfileAgentPane: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("Continue, save as recipe, schedule, or export")
+                    .help("More actions")
                 }
 
                 Button {
@@ -1887,11 +1969,24 @@ struct ProfileAgentPane: View {
         promptFocused = true
     }
 
-    private func insertVaultToken() {
-        if let firstSecret = model.vaultSecretChips.first {
-            insertVaultAlias(firstSecret.alias)
-        } else {
-            insertVaultAlias("login")
+    private func insertAutofillHandle(_ handle: String, label: String) {
+        if !prompt.contains(handle) {
+            prompt = prompt.isEmpty ? "Fill the form using \(handle) " : "\(prompt) \(handle)"
+        }
+        promptFocused = true
+    }
+
+    private func startClickRecordingGuide() {
+        Task {
+            if !isBrowserRunning {
+                await model.launch(profileId: profileId, themed: defaultLaunchThemed)
+            } else {
+                await model.openAgentProfileWindow(profileId: profileId)
+            }
+            model.banner = Banner(
+                level: .info,
+                text: "Browser open — press ⌘K inside the browser window and choose “Record workflow” to capture your clicks as a Routine."
+            )
         }
     }
 
@@ -2438,6 +2533,317 @@ struct ProfileAgentInspectorView: View {
                     }
                 } catch { /* silent */ }
             }
+        }
+    }
+}
+
+// MARK: - Unified Routine & Starter Picker Popover
+
+private struct RoutinePickerPopover: View {
+    @Bindable var model: AppModel
+    let profileId: String
+    let onSelectPrompt: (String) -> Void
+    let onSelectStarter: (TaskRecipe) -> Void
+    let onDismiss: () -> Void
+
+    @State private var mode: PickerMode = .saved
+    @Environment(\.colorScheme) private var colorScheme
+
+    enum PickerMode: String, CaseIterable, Identifiable {
+        case saved = "My Routines"
+        case starters = "Starter Ideas"
+        var id: String { rawValue }
+    }
+
+    private var hasSavedItems: Bool {
+        !model.agentRecipes.isEmpty || !model.savedPlaybooks.isEmpty || !model.agentPromptHistory.isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Picker("Routine source", selection: $mode) {
+                    ForEach(PickerMode.allCases) { item in
+                        Text(item.rawValue).tag(item)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 240)
+
+                Spacer()
+
+                Button("Manage…") {
+                    onDismiss()
+                    model.openAgentsHub(tab: .routines)
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Palette.readableInk(for: Palette.accent, scheme: colorScheme))
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            HairlineDivider()
+
+            if mode == .starters || !hasSavedItems {
+                TaskRecipePopover(
+                    onApply: onSelectStarter,
+                    onDismiss: onDismiss
+                )
+            } else {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !model.agentRecipes.isEmpty {
+                            Text("SAVED ROUTINES")
+                                .font(Typo.monoMicro.weight(.semibold))
+                                .foregroundStyle(Palette.textFaint)
+
+                            ForEach(model.agentRecipes) { recipe in
+                                Button {
+                                    onSelectPrompt(recipe.prompt)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "bookmark.fill")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(Palette.accent)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(recipe.name)
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundStyle(Palette.text)
+                                                .lineLimit(1)
+                                            Text(recipe.prompt)
+                                                .font(Typo.small)
+                                                .foregroundStyle(Palette.textDim)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                        Text("Use")
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(Palette.textDim)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        if !model.savedPlaybooks.isEmpty {
+                            Text("RECORDED ROUTINES")
+                                .font(Typo.monoMicro.weight(.semibold))
+                                .foregroundStyle(Palette.textFaint)
+
+                            ForEach(model.savedPlaybooks) { pb in
+                                Button {
+                                    onDismiss()
+                                    Task { await model.runSavedPlaybook(profileId: profileId, playbook: pb) }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "play.circle.fill")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Palette.live)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(pb.name)
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundStyle(Palette.text)
+                                                .lineLimit(1)
+                                            Text("\((pb.steps ?? []).count) recorded steps")
+                                                .font(Typo.small)
+                                                .foregroundStyle(Palette.textDim)
+                                        }
+                                        Spacer()
+                                        Text("Run")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(Palette.readableInk(for: Palette.live, scheme: colorScheme))
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        if !model.agentPromptHistory.isEmpty {
+                            Text("RECENT REQUESTS")
+                                .font(Typo.monoMicro.weight(.semibold))
+                                .foregroundStyle(Palette.textFaint)
+
+                            ForEach(Array(model.agentPromptHistory.prefix(6).enumerated()), id: \.offset) { _, item in
+                                Button {
+                                    onSelectPrompt(item)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(Palette.textFaint)
+                                        Text(item)
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(Palette.text)
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(14)
+                }
+                .frame(width: 396, height: 370)
+            }
+        }
+        .background(Palette.panel)
+        .onAppear {
+            if !hasSavedItems {
+                mode = .starters
+            }
+        }
+    }
+}
+
+// MARK: - Compact Per-Profile Instructions & Rules Sheet
+
+private struct ProfileRulesSheet: View {
+    @Bindable var model: AppModel
+    let profileId: String
+    let profileName: String
+    @Bindable var options: AgentMissionOptions
+    let onDismiss: () -> Void
+
+    @State private var newRuleTitle = ""
+    @State private var newRuleContent = ""
+    @State private var showAdvancedSync = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Custom AI Rules · \(profileName)")
+                        .font(Typo.title)
+                        .foregroundStyle(Palette.text)
+                    Text("Give Hollow standing instructions for this profile (for example, “Always decline cookie banners” or “Reply in British English”).")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button("Done", action: onDismiss)
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+                    .keyboardShortcut(.defaultAction)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Card {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Add an instruction")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Palette.text)
+                            MonoField(placeholder: "Short title (e.g. Cookie banners)", text: $newRuleTitle)
+                            MonoField(placeholder: "Instruction (e.g. Always reject optional cookies)", text: $newRuleContent)
+                            HStack {
+                                Spacer()
+                                Button("Add Instruction") {
+                                    let input = CreateAgentMemoryInputModel(
+                                        profileId: profileId,
+                                        origin: "*",
+                                        kind: .operatorRule,
+                                        title: newRuleTitle.trimmingCharacters(in: .whitespacesAndNewlines),
+                                        content: newRuleContent.trimmingCharacters(in: .whitespacesAndNewlines),
+                                        triggerKeywords: nil
+                                    )
+                                    Task {
+                                        if await model.createAgentMemory(input, profileId: profileId) {
+                                            newRuleTitle = ""
+                                            newRuleContent = ""
+                                        }
+                                    }
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+                                .disabled(
+                                    newRuleTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                        || newRuleContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                )
+                            }
+                        }
+                    }
+
+                    let memories = model.agentMemoryBank?.memories ?? []
+                    if !memories.isEmpty {
+                        Card {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Saved instructions (\(memories.count))")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Palette.text)
+                                ForEach(memories) { item in
+                                    HStack(alignment: .top, spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item.title)
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(Palette.text)
+                                            Text(item.content)
+                                                .font(Typo.small)
+                                                .foregroundStyle(Palette.textDim)
+                                        }
+                                        Spacer()
+                                        Button {
+                                            Task { await model.deleteAgentMemory(id: item.id, profileId: profileId) }
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(Palette.textFaint)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(8)
+                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.inset))
+                                }
+                            }
+                        }
+                    }
+
+                    CalmDisclosure(
+                        title: "Advanced checks, step limits & memory sync",
+                        detail: showAdvancedSync ? "Hide" : "Show",
+                        isExpanded: $showAdvancedSync
+                    ) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 12) {
+                                FieldRow(label: "Max steps per run") {
+                                    MonoField(placeholder: "24", text: $options.maxStepsInput)
+                                }
+                                FieldRow(label: "Typing style") {
+                                    Picker("Typing", selection: $options.inputRealismSelection) {
+                                        Text("Default").tag("profile_default")
+                                        Text("Natural human pace").tag("natural_seeded")
+                                        Text("Instant").tag("instant")
+                                    }
+                                    .labelsHidden()
+                                }
+                            }
+
+                            ProfileAgentInspectorView(
+                                model: model,
+                                profileId: profileId,
+                                options: options
+                            )
+                        }
+                        .padding(.top, 10)
+                    }
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 520, height: 520)
+        .background(Palette.panel)
+        .task {
+            await model.loadAgentMemoryBank(profileId: profileId)
         }
     }
 }

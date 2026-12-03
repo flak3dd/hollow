@@ -2,26 +2,21 @@
 //  AgentsView.swift
 //  Hollow
 //
-//  Agents hub shell (#10 IA Consolidation): persistent Studio Summary Strip,
-//  connection & token/spend telemetry, Tasks & Workspaces (with deterministic
-//  Step Replay Viewer), Saved Prompts, shared helpers, and the 70-tool MCP catalog.
-//  Studio panes live in:
-//  - `AgentsStudios+Providers.swift`
-//  - `AgentsStudios+PlaybooksVault.swift`
-//  - `AgentsStudios+FleetIntegrations.swift`
+//  Simplified Agents Hub — 3 Plain-English Tabs:
+//  1. Activity (Needs You approvals, Running Now, Recent Runs)
+//  2. Routines (Unified saved instructions, recorded steps, multi-profile runs & schedules)
+//  3. Setup (1-click AI model picker, 1-click Claude Desktop & Cursor connect, collapsed Developer API)
 //
 
 import SwiftUI
 import AppKit
 
-// MARK: - Agent preset model
+// MARK: - Legacy Preset Model (Read-Only Migration Compatibility)
 
-/// A named agent configuration. Stored locally in the app, not on the server.
 struct AgentPreset: Identifiable, Codable, Hashable, Sendable {
     var id = UUID()
     var name: String = ""
     var provider: AgentProvider = .browserUse
-    /// Profile ids this agent is allowed to operate on. Empty means "all".
     var allowedProfiles: [String] = []
     var capabilities: AgentCapabilities = AgentCapabilities()
     var notes: String = ""
@@ -45,7 +40,6 @@ enum AgentProvider: String, Codable, Hashable, Sendable, CaseIterable {
     }
 }
 
-/// What an agent is allowed to do through the API.
 struct AgentCapabilities: Codable, Hashable, Sendable {
     var canLaunch: Bool = true
     var canStop: Bool = true
@@ -57,48 +51,53 @@ struct AgentCapabilities: Codable, Hashable, Sendable {
     var canSetAppearance: Bool = false
 }
 
+// MARK: - 3-Tab Simplified Agents Hub
+
 enum AgentsStudioTab: String, CaseIterable, Hashable, Sendable {
-    case providers
-    case tasks
-    case playbooks
-    case vault
-    case fleet
+    case activity
+    case routines
+    case setup
 
     var title: String {
         switch self {
-        case .providers: "Providers & Cloud"
-        case .tasks: "Tasks & Workspaces"
-        case .playbooks: "Playbooks & Heals"
-        case .vault: "Vault & Tokens"
-        case .fleet: "Batches, Schedules & MCP"
+        case .activity: "Activity"
+        case .routines: "Routines"
+        case .setup: "Setup"
         }
     }
 
     var icon: String {
         switch self {
-        case .providers: "brain.head.profile"
-        case .tasks: "bolt.horizontal.circle"
-        case .playbooks: "play.square.stack"
-        case .vault: "lock.shield"
-        case .fleet: "square.stack.3d.up"
+        case .activity: "bolt.horizontal.circle"
+        case .routines: "sparkles.rectangle.stack"
+        case .setup: "slider.horizontal.3"
         }
     }
 }
 
-// MARK: - View
+/// Target Routine passed into the unified Run Routine sheet.
+struct RoutineRunTarget: Identifiable, Hashable {
+    enum Source: Hashable {
+        case prompt(name: String, prompt: String)
+        case playbook(PlaybookSummaryView)
+    }
+
+    let id: String
+    let name: String
+    let source: Source
+}
 
 struct AgentsView: View {
     @Bindable var model: AppModel
     @State var studioTab: AgentsStudioTab
-    /// Home folder whose Claude Desktop / Cursor configs the install buttons
-    /// read and write. nil means the user's home; tests pass a temp folder.
+    /// Home folder whose Claude Desktop / Cursor configs the install buttons read and write.
     var installerHome: URL? = nil
     /// Shown until the server answers; render tests use it for demo rows.
     var seededClients: [MCPClientSeen] = []
 
     init(
         model: AppModel,
-        initialStudioTab: AgentsStudioTab = .providers,
+        initialStudioTab: AgentsStudioTab = .activity,
         installerHome: URL? = nil,
         seededClients: [MCPClientSeen] = []
     ) {
@@ -108,60 +107,62 @@ struct AgentsView: View {
         self.seededClients = seededClients
     }
 
-    @State var presets: [AgentPreset] = []
-    /// AI apps hollow-mcp has recorded; refreshed while this screen is open.
+    // MARK: - Shared View State
     @State var mcpSeen: [MCPClientSeen] = []
     @State var installPlan: MCPClientInstaller.Plan?
     @State var installMessage: String?
     @State var installRefresh = 0
-    @State var selectedPresetId: UUID?
-    @State var showingDeleteConfirm = false
     @State var copiedField: String?
-    @State var showQuickConnectSheet = false
     @State var replayTaskTarget: AgentTaskView? = nil
+    @State var quickAskProfileId: String? = nil
 
-    // MARK: - Playbooks & Heals Studio State
-    @State var playbookRunProfileId: String? = nil
+    // MARK: - Routines Tab State
     @State var expandedPlaybookIds: Set<String> = []
-    @State var studioPlaybookParams: [String: [String: String]] = [:]
+    @State var runRoutineTarget: RoutineRunTarget? = nil
+    @State var showNewRoutineSheet = false
+    @State var newRoutineName = ""
+    @State var newRoutinePrompt = ""
+    @State var showStarterIdeas = true
+    @State var showRecentPrompts = false
+    @State var showTeamRunSheet = false
+    @State var teamGoalInput = ""
+    @State var teamUrlInput = ""
+    @State var teamDoneCriteriaInput = ""
+    @State var teamProfileId: String? = nil
+    @State var teamExecuteBrowser = false
+    @State var showNewWatcherSheet = false
+    @State var watcherNameInput = ""
+    @State var watcherKindInput = "standing_goal"
+    @State var watcherTargetInput = ""
+    @State var watcherGoalInput = ""
+    @State var watcherProfileId: String? = nil
 
-    // MARK: - Vault Studio State
-    @State var vaultEditingId: String? = nil
-    @State var vaultAliasInput: String = ""
-    @State var vaultPrimaryOriginInput: String = "https://"
-    @State var vaultAllowedOriginsCsv: String = ""
-    @State var vaultAllowNonPassword: Bool = false
-    @State var vaultUsernameInput: String = ""
-    @State var vaultPasswordInput: String = ""
-    @State var vaultTotpInput: String = ""
-    @State var vaultTokenInput: String = ""
+    // MARK: - Setup Tab State
+    @State var selectedSetupProviderId: String = "ollama"
+    @State var agentModelInput: String = "qwen2.5-vl:7b"
+    @State var agentBaseUrlInput: String = "http://127.0.0.1:11434/v1"
+    @State var agentApiKeyInput: String = ""
+    @State var agentEndpointNameInput: String = "Local Ollama"
+    @State var agentTimeoutSecsInput: String = "120"
+    @State var agentContextWindowInput: String = "32768"
+    @State var agentStructuredOutputs: Bool = true
+    @State var agentVisionEnabled: Bool = true
+    @State var agentCostInputPer1m: String = ""
+    @State var agentCostOutputPer1m: String = ""
+    @State var editingEndpointId: String? = nil
+    @State var showAgentKey: Bool = false
+    @State var showAdvancedModelSettings: Bool = false
+    @State var showDeveloperApiSection: Bool = false
+    @State var showMcpToolCatalog: Bool = false
+    @FocusState var agentKeyFocused: Bool
 
-    // MARK: - Scoped Tokens Studio State
+    // MARK: - Developer API & Browser Use Cloud State (Tucked in Developer Disclosure)
     @State var tokenNameInput: String = ""
     @State var tokenRateLimitInput: String = "120"
     @State var tokenTtlDaysInput: String = "30"
     @State var tokenCapabilities = ScopedTokenCapabilitiesModel()
     @State var tokenAllowedProfiles: Set<String> = []
 
-    // MARK: - Fleet Batches & Schedules Studio State
-    @State var batchNameInput: String = "Fleet Run"
-    @State var batchSelectedProfiles: Set<String> = []
-    @State var batchWorkloadKind: String = "task"
-    @State var batchTaskPrompt: String = ""
-    @State var batchPlaybookId: String? = nil
-    @State var batchConcurrency: Int = 2
-    @State var batchEnforceUniqueIp: Bool = true
-    @State var batchStopOnComplete: Bool = true
-
-    @State var scheduleNameInput: String = ""
-    @State var scheduleProfileId: String? = nil
-    @State var scheduleTaskInput: String = ""
-    @State var scheduleMode: String = "cron"
-    @State var scheduleCronInput: String = "hourly"
-    @State var scheduleIntervalMinsInput: String = "60"
-    @State var scheduleJitterSecsInput: String = "45"
-
-    // MARK: - Browser Use Cloud (bu-ultra) State
     @State var buConfig = BrowserUseConfig()
     @State var buApiKeyInput: String = ""
     @State var showApiKey: Bool = false
@@ -172,67 +173,81 @@ struct AgentsView: View {
     @State var buPollingTask: Task<Void, Never>?
     @State var selectedRecipeTab: Int = 0
     @State var copiedBuResult: Bool = false
-
-    // MARK: - Local agent state
-    @State var agentModelInput: String = ""
-    @State var agentBaseUrlInput: String = ""
-    @State var agentApiKeyInput: String = ""
-    @State var agentEndpointNameInput: String = ""
-    @State var agentTimeoutSecsInput: String = "120"
-    @State var agentContextWindowInput: String = "32768"
-    @State var agentStructuredOutputs: Bool = true
-    @State var agentVisionEnabled: Bool = false
-    @State var agentCostInputPer1m: String = ""
-    @State var agentCostOutputPer1m: String = ""
-    @State var editingEndpointId: String? = nil
-    @State var showAgentKey: Bool = false
-    @State var recipeApplyProfileId: String?
-    @State var recipeCopiedHint = false
-    @FocusState var agentKeyFocused: Bool
     @FocusState var buKeyFocused: Bool
     @FocusState var buTaskFocused: Bool
 
-    var selectedPreset: Binding<AgentPreset>? {
-        guard let id = selectedPresetId,
-              let index = presets.firstIndex(where: { $0.id == id }) else { return nil }
-        return $presets[index]
+    @Environment(\.colorScheme) var colorScheme
+
+    var hasConnectedModel: Bool {
+        guard let cfg = model.agentConfig else { return false }
+        return cfg.endpoints.contains {
+            !$0.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !$0.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    private var waitingApprovalCount: Int {
+        let gatedTaskIds = Set(model.awaitingHumanTasks.map(\.id))
+        let extraFillApprovals = model.pendingFillApprovals.filter { fill in
+            guard let tid = fill.taskId else { return true }
+            return !gatedTaskIds.contains(tid)
+        }.count
+        return gatedTaskIds.count + extraFillApprovals
+    }
+
+    private var liveRunCount: Int {
+        let liveTasks = model.agentTasks.filter { $0.isLive && !$0.isAwaitingHuman }.count
+        let liveBatches = model.fleetBatches.filter(\.isLive).count
+        let liveSwarms = model.orchestrationRuns.filter(\.isLive).count
+        return liveTasks + liveBatches + liveSwarms
+    }
+
+    var routineCount: Int {
+        model.agentRecipes.count + model.savedPlaybooks.count + model.learnedSkills.count
+    }
+
+    private var pendingLayoutUpdateCount: Int {
+        model.savedPlaybooks.reduce(0) { $0 + ($1.pendingHeals?.count ?? 0) }
     }
 
     private var studioTabItems: [SubnavTabItem<AgentsStudioTab>] {
-        let liveTasks = model.agentTasks.filter(\.isLive).count
-        let gatedTasks = model.awaitingHumanTasks.count
-        let healCount = model.savedPlaybooks.reduce(0) { $0 + ($1.pendingHeals?.count ?? 0) }
+        let activityBadge: String? = {
+            if waitingApprovalCount > 0 { return "\(waitingApprovalCount) Needs You" }
+            if liveRunCount > 0 { return "\(liveRunCount) Live" }
+            return nil
+        }()
+        let activityTint: Color = waitingApprovalCount > 0 ? Palette.starting : Palette.live
+
+        let routinesBadge: String? = {
+            if pendingLayoutUpdateCount > 0 { return "\(pendingLayoutUpdateCount) Update" }
+            if routineCount > 0 { return "\(routineCount)" }
+            return nil
+        }()
+        let routinesTint: Color = pendingLayoutUpdateCount > 0 ? Palette.starting : Palette.accent
+
+        let anyDesktopConnected = (mcpSeen.isEmpty ? seededClients : mcpSeen).contains(where: \.connected)
+        let setupReady = hasConnectedModel || anyDesktopConnected
         return [
-            SubnavTabItem(tab: .providers, title: AgentsStudioTab.providers.title, icon: AgentsStudioTab.providers.icon),
             SubnavTabItem(
-                tab: .tasks,
-                title: AgentsStudioTab.tasks.title,
-                icon: AgentsStudioTab.tasks.icon,
-                badge: gatedTasks > 0
-                    ? "\(gatedTasks) REVIEW"
-                    : (liveTasks > 0 ? "\(liveTasks) LIVE" : (model.agentTasks.isEmpty ? nil : "\(model.agentTasks.count)")),
-                badgeTint: gatedTasks > 0 ? Palette.starting : (liveTasks > 0 ? Palette.live : Palette.textDim)
+                tab: .activity,
+                title: AgentsStudioTab.activity.title,
+                icon: AgentsStudioTab.activity.icon,
+                badge: activityBadge,
+                badgeTint: activityTint
             ),
             SubnavTabItem(
-                tab: .playbooks,
-                title: AgentsStudioTab.playbooks.title,
-                icon: AgentsStudioTab.playbooks.icon,
-                badge: healCount > 0 ? "\(healCount) HEAL" : (model.savedPlaybooks.isEmpty ? nil : "\(model.savedPlaybooks.count)"),
-                badgeTint: healCount > 0 ? Palette.starting : Palette.accent
+                tab: .routines,
+                title: AgentsStudioTab.routines.title,
+                icon: AgentsStudioTab.routines.icon,
+                badge: routinesBadge,
+                badgeTint: routinesTint
             ),
             SubnavTabItem(
-                tab: .vault,
-                title: AgentsStudioTab.vault.title,
-                icon: AgentsStudioTab.vault.icon,
-                badge: model.vaultSecretChips.isEmpty ? nil : "\(model.vaultSecretChips.count)",
-                badgeTint: Palette.accent
-            ),
-            SubnavTabItem(
-                tab: .fleet,
-                title: AgentsStudioTab.fleet.title,
-                icon: AgentsStudioTab.fleet.icon,
-                badge: model.fleetBatches.contains(where: \.isLive) ? "RUNNING" : nil,
-                badgeTint: Palette.live
+                tab: .setup,
+                title: AgentsStudioTab.setup.title,
+                icon: AgentsStudioTab.setup.icon,
+                badge: setupReady ? "Ready" : "Set up",
+                badgeTint: setupReady ? Palette.live : Palette.starting
             ),
         ]
     }
@@ -242,75 +257,51 @@ struct AgentsView: View {
             SubnavTabBar(items: studioTabItems, selection: $studioTab)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    headline
-
-                    studioStatusStrip
+                VStack(alignment: .leading, spacing: 18) {
+                    agentsHeader
 
                     switch studioTab {
-                    case .providers:
-                        localAgentCard
-                        browserUseUltraCard
-                        presetsSection
-                    case .tasks:
-                        taskHistorySection
-                        promptHistorySection
-                    case .playbooks:
-                        playbooksStudioSection
-                    case .vault:
-                        vaultStudioSection
-                        scopedTokensSection
-                    case .fleet:
-                        fleetBatchesSection
-                        schedulesSection
-                        mcpConfigCard
-                        httpConfigCard
+                    case .activity:
+                        activityTabContent
+                    case .routines:
+                        routinesTabContent
+                    case .setup:
+                        setupTabContent
                     }
                 }
-                .frame(maxWidth: 1040, alignment: .leading)
+                .frame(maxWidth: 960, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .padding(18)
+                .padding(24)
             }
         }
+        .background(Palette.base)
         .onAppear {
-            loadPresets()
+            if let requested = model.pendingAgentsStudioTab {
+                studioTab = requested
+                model.pendingAgentsStudioTab = nil
+            }
             loadBuConfig()
             loadAgentConfig()
-            if recipeApplyProfileId == nil {
-                recipeApplyProfileId = model.selectedProfileId ?? model.profiles.first?.id
-            }
-            if playbookRunProfileId == nil {
-                playbookRunProfileId = model.selectedProfileId ?? model.profiles.first?.id
-            }
-            if scheduleProfileId == nil {
-                scheduleProfileId = model.selectedProfileId ?? model.profiles.first?.id
+            if quickAskProfileId == nil {
+                quickAskProfileId = model.selectedProfileId ?? model.profiles.first?.id
             }
             Task {
                 await model.syncAgentTasksFromServer()
                 await model.loadAgentsStudioData()
             }
         }
-        .onChange(of: presets) { _, _ in savePresets() }
-        .onChange(of: model.selectedProfileId) { _, id in
-            if recipeApplyProfileId == nil { recipeApplyProfileId = id }
+        .onChange(of: model.pendingAgentsStudioTab) { _, requested in
+            guard let requested else { return }
+            studioTab = requested
+            model.pendingAgentsStudioTab = nil
         }
         .onDisappear {
             if isBuExecuting {
-                buStatusText = "Monitoring stopped after leaving this view. Check Browser Use Cloud for the run status."
+                buStatusText = "Monitoring paused while away from this screen."
                 isBuExecuting = false
             }
             buPollingTask?.cancel()
             buPollingTask = nil
-        }
-        .sheet(isPresented: $showQuickConnectSheet) {
-            QuickConnectModelSheet(
-                model: model,
-                onConnected: { applyAgentConfigToForm() },
-                onDismiss: {
-                    showQuickConnectSheet = false
-                    applyAgentConfigToForm()
-                }
-            )
         }
         .sheet(item: $replayTaskTarget) { target in
             let pName = model.profiles.first(where: { $0.id == target.profileId })?.name ?? "Profile"
@@ -320,14 +311,25 @@ struct AgentsView: View {
                 onDismiss: { replayTaskTarget = nil }
             )
         }
-        .task {
-            // Poll gently so "Connected" follows the AI app opening and closing.
-            while !Task.isCancelled {
-                if let list = try? await model.server.api?.mcpClients() {
-                    mcpSeen = list.clients
-                }
-                try? await Task.sleep(for: .seconds(30))
-            }
+        .sheet(item: $runRoutineTarget) { target in
+            RunRoutineSheet(
+                model: model,
+                target: target,
+                defaultProfileId: model.selectedProfileId ?? model.profiles.first?.id,
+                onStartedLiveRun: {
+                    studioTab = .activity
+                },
+                onDismiss: { runRoutineTarget = nil }
+            )
+        }
+        .sheet(isPresented: $showNewRoutineSheet) {
+            newRoutineSheetContent
+        }
+        .sheet(isPresented: $showTeamRunSheet) {
+            teamRunSheetContent
+        }
+        .sheet(isPresented: $showNewWatcherSheet) {
+            newWatcherSheetContent
         }
         .sheet(item: Binding(
             get: { installPlan.map { IdentifiedPlan(plan: $0) } },
@@ -335,285 +337,550 @@ struct AgentsView: View {
         )) { item in
             installConfirmSheet(item.plan)
         }
+        .task {
+            while !Task.isCancelled {
+                if let list = try? await model.server.api?.mcpClients() {
+                    mcpSeen = list.clients
+                }
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
     }
 
-    // MARK: - Headline & Compact Studio Status Strip
+    // MARK: - Clean Plain-English Header
 
-    private var headline: some View {
-        HStack(spacing: 12) {
+    private var agentsHeader: some View {
+        HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text("Agents Studio")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(Palette.text)
-                    if model.isAgentSSEConnected {
-                        PillBadge(text: "SSE LIVE", tint: Palette.live)
-                    }
-                }
-                Text("Models, live tasks, playbooks, vault secrets, and fleet runs.")
+                Text("Agents")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+                Text(headerSubtitle)
                     .font(.system(size: 13))
                     .foregroundStyle(Palette.textDim)
             }
             Spacer()
-            if model.serverState.isRunning {
-                Button {
-                    showQuickConnectSheet = true
-                } label: {
-                    Label("Connect Model…", systemImage: "bolt.horizontal.circle.fill")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
-            }
-        }
-    }
 
-    private var studioStatusStrip: some View {
-        let activeModel = (model.agentConfig?.model.isEmpty == false)
-            ? (model.agentConfig?.model ?? "Unset")
-            : "No model"
-        let totalTok = model.agentBudget?.totalTokens ?? 0
-        let estUsd = model.agentBudget?.estimatedCostUsd ?? 0.0
-        let usageText: String = {
-            let tokStr = totalTok >= 1_000
-                ? String(format: "%.1fk tok", Double(totalTok) / 1_000.0)
-                : "\(totalTok) tok"
-            return estUsd > 0 ? "\(tokStr) · \(String(format: "$%.4f", estUsd))" : tokStr
-        }()
-
-        return HStack(spacing: 10) {
-            if case let .running(port) = model.serverState {
-                ScrollView(.horizontal, showsIndicators: false) {
+            switch studioTab {
+            case .activity:
+                if model.serverState.isRunning {
                     HStack(spacing: 8) {
-                        HStack(spacing: 6) {
-                            StatusDot(color: Palette.live, size: 6.5, glow: model.isAgentSSEConnected)
-                            Text("127.0.0.1:\(port)")
-                                .font(Typo.monoSmall)
-                                .foregroundStyle(Palette.text)
+                        Button {
+                            teamProfileId = model.selectedProfileId ?? model.profiles.first?.id
+                            showTeamRunSheet = true
+                        } label: {
+                            Label("Team Run…", systemImage: "person.3.sequence")
                         }
-
-                        Text("·").foregroundStyle(Palette.textFaint)
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
 
                         Button {
-                            studioTab = .providers
+                            Task {
+                                await model.syncAgentTasksFromServer()
+                                await model.loadAgentsStudioData()
+                            }
                         } label: {
-                            Text(activeModel)
-                                .font(Typo.monoSmall.weight(.medium))
-                                .foregroundStyle(activeModel == "No model" ? Palette.starting : Palette.textDim)
+                            Label("Refresh", systemImage: "arrow.clockwise")
                         }
-                        .buttonStyle(.plain)
-
-                        Text("·").foregroundStyle(Palette.textFaint)
-
-                        Text("\(Self.mcpTools.count) MCP tools")
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textDim)
-
-                        Text("·").foregroundStyle(Palette.textFaint)
-
-                        Text(usageText)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textDim)
-
-                        if let b = model.agentBudget {
-                            Text("·").foregroundStyle(Palette.textFaint)
-                            Text("\(b.activeTasks)/\(b.maxConcurrentTasks) tasks · \(b.openSessions)/\(b.maxConcurrentSessions) sessions")
-                                .font(Typo.monoSmall)
-                                .foregroundStyle(b.activeTasks > 0 ? Palette.live : Palette.textFaint)
-                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
                     }
                 }
-
+            case .routines:
                 Button {
-                    Task { await model.loadAgentsStudioData() }
+                    newRoutineName = ""
+                    newRoutinePrompt = ""
+                    showNewRoutineSheet = true
                 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Palette.textDim)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
+                    Label("New Routine", systemImage: "plus")
                 }
-                .buttonStyle(.plain)
-                .help("Refresh studio data")
-                .accessibilityLabel("Refresh studio")
-            } else {
-                Image(systemName: "exclamationmark.circle")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Palette.textFaint)
-                Text("Server offline — start the local server to run agents and manage studio settings.")
-                    .font(Typo.small)
-                    .foregroundStyle(Palette.textFaint)
-                Spacer(minLength: 0)
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+                .disabled(!model.serverState.isRunning)
+            case .setup:
+                if hasConnectedModel {
+                    Button {
+                        Task { await model.checkAgentConfigHealth() }
+                    } label: {
+                        Label(model.checkingAgentHealth ? "Testing…" : "Test Connection", systemImage: "checkmark.circle")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.live, compact: true))
+                    .disabled(!model.serverState.isRunning || model.checkingAgentHealth)
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Palette.stroke, lineWidth: 1)
-        )
     }
 
-    // MARK: - Task history & Workspaces (all profiles)
+    private var headerSubtitle: String {
+        switch studioTab {
+        case .activity:
+            "Approve paused steps, watch live browser tasks, and review recent runs across all profiles."
+        case .routines:
+            "Save instructions or recorded browser steps once, then run them on one profile, many profiles, or a schedule."
+        case .setup:
+            "Connect an AI model in one click, or let Claude Desktop and Cursor drive your Hollow profiles."
+        }
+    }
 
-    var taskHistorySection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    // MARK: - Tab 1: Activity (Needs You + Running Now + Recent Runs)
+
+    @ViewBuilder
+    var activityTabContent: some View {
+        if !model.serverState.isRunning {
+            Card {
+                HStack(spacing: 10) {
+                    Image(systemName: "power.circle")
+                        .font(.system(size: 16))
+                        .foregroundStyle(Palette.textDim)
+                    Text("Hollow's local background engine is stopped. Start it from Settings → Server to run AI tasks.")
+                        .font(Typo.body)
+                        .foregroundStyle(Palette.textDim)
+                    Spacer()
+                }
+            }
+        } else if !hasConnectedModel && (mcpSeen.isEmpty && seededClients.isEmpty) {
+            Card {
+                HStack(spacing: 12) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Palette.accent)
+                        .frame(width: 34, height: 34)
+                        .background(Palette.accent.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Connect an AI model to get started")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Palette.text)
+                        Text("Choose Claude, OpenAI, OpenRouter, or a free local model on your Mac in Setup.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                    }
+                    Spacer()
+                    Button {
+                        studioTab = .setup
+                    } label: {
+                        Label("Set up AI →", systemImage: "arrow.right")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                }
+            }
+        }
+
+        if !model.awaitingHumanTasks.isEmpty || !standaloneFillApprovals.isEmpty {
+            needsYourApprovalSection
+        }
+
+        if !runningTasks.isEmpty || !liveBatches.isEmpty {
+            runningNowSection
+        }
+
+        if !model.orchestrationRuns.isEmpty {
+            multiAgentRunsSection
+        }
+
+        recentRunsSection
+    }
+
+    private var standaloneFillApprovals: [PendingFillApprovalViewModel] {
+        let gatedTaskIds = Set(model.awaitingHumanTasks.map(\.id))
+        return model.pendingFillApprovals.filter { fill in
+            guard let tid = fill.taskId else { return true }
+            return !gatedTaskIds.contains(tid)
+        }
+    }
+
+    private var runningTasks: [AgentTaskView] {
+        model.agentTasks
+            .filter { $0.isLive && !$0.isAwaitingHuman }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    private var liveBatches: [BatchViewModel] {
+        model.fleetBatches.filter(\.isLive)
+    }
+
+    private var finishedTasks: [AgentTaskView] {
+        model.agentTasks
+            .filter { !$0.isLive }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    private var needsYourApprovalSection: some View {
+        let warnInk = Palette.readableInk(for: Palette.starting, scheme: colorScheme)
+        return VStack(alignment: .leading, spacing: 10) {
             SectionLabel(
-                text: "Local task history & step replay",
-                trailing: model.agentTasks.isEmpty ? nil : "\(model.agentTasks.count)"
+                text: "Needs Your Approval",
+                trailing: "\(waitingApprovalCount)"
+            )
+
+            VStack(spacing: 10) {
+                ForEach(model.awaitingHumanTasks) { task in
+                    let pName = profileName(for: task.profileId)
+                    let matchingFill = model.pendingFillApprovals.first(where: { $0.taskId == task.id })
+                    let reason = task.pendingApproval?.label
+                        ?? task.humanGate?.reason
+                        ?? "Paused and waiting for your confirmation before continuing."
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "hand.raised.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(warnInk)
+                                .padding(.top, 2)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 8) {
+                                    Text(pName)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(Palette.text)
+                                    PillBadge(text: "Waiting for you", tint: Palette.starting)
+                                }
+                                Text(reason)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Palette.text)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(task.task)
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                        }
+
+                        HStack(spacing: 8) {
+                            if let fill = matchingFill, !fill.hardBlocked {
+                                Button("Approve Fill") {
+                                    let keys = fill.fields.filter(\.selectedByDefault).map(\.fieldKey)
+                                    Task { _ = await model.approvePendingFill(fill, selectedFields: keys) }
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+                            } else if task.pendingApproval != nil {
+                                Button("Approve & Continue") {
+                                    Task { await model.approveAgentTask(id: task.id) }
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+                            } else {
+                                Button("Continue") {
+                                    Task { await model.resumeAgentTask(id: task.id) }
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+                            }
+
+                            Button("Open Profile") {
+                                model.openProfileAgent(profileId: task.profileId)
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+
+                            Spacer()
+
+                            Button("Stop") {
+                                Task { await model.cancelAgentTask(id: task.id) }
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                        }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Palette.starting.opacity(0.10)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Palette.starting.opacity(0.35), lineWidth: 1)
+                    )
+                }
+
+                ForEach(standaloneFillApprovals) { fill in
+                    let pName = fill.profileId.map { profileName(for: $0) } ?? "Profile"
+                    HStack(spacing: 12) {
+                        Image(systemName: "creditcard.and.123")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(warnInk)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(pName) · Fill \(fill.presetLabel)")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(Palette.text)
+                            Text("\(fill.presetSummary) on \(fill.origin)")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                        }
+                        Spacer()
+                        if !fill.hardBlocked {
+                            Button("Approve Fill") {
+                                let keys = fill.fields.filter(\.selectedByDefault).map(\.fieldKey)
+                                Task { _ = await model.approvePendingFill(fill, selectedFields: keys) }
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+                        }
+                        Button("Decline") {
+                            Task { await model.rejectPendingFill(fill) }
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Palette.starting.opacity(0.10)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Palette.starting.opacity(0.35), lineWidth: 1)
+                    )
+                }
+            }
+        }
+    }
+
+    private var runningNowSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Running Now", trailing: "\(liveRunCount)")
+            Card {
+                VStack(spacing: 10) {
+                    ForEach(runningTasks) { task in
+                        let pName = profileName(for: task.profileId)
+                        let latestNote = task.steps.last?.action.thought
+                            ?? task.steps.last?.outcome
+                            ?? "Working on task…"
+                        HStack(spacing: 10) {
+                            StatusDot(color: Palette.live, size: 7, glow: true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(pName)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(Palette.text)
+                                    Text("· Step \(max(1, task.steps.count))")
+                                        .font(Typo.small)
+                                        .foregroundStyle(Palette.readableInk(for: Palette.live, scheme: colorScheme))
+                                    if let skills = task.matchedSkills, !skills.isEmpty {
+                                        PillBadge(text: "Skill", tint: Palette.accent)
+                                    }
+                                }
+                                Text(latestNote)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(Palette.textDim)
+                                    .lineLimit(1)
+                                if let ledger = task.ledger, ledger.hasEntries {
+                                    Text(ledgerSummaryLine(ledger))
+                                        .font(Typo.small)
+                                        .foregroundStyle(Palette.textFaint)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer()
+                            Button("Open Profile") {
+                                model.openProfileAgent(profileId: task.profileId)
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+
+                            Button("Take Over") {
+                                Task {
+                                    await model.takeoverAgentTask(id: task.id)
+                                    model.openProfileAgent(profileId: task.profileId)
+                                }
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.starting, compact: true))
+
+                            Button("Stop") {
+                                Task { await model.cancelAgentTask(id: task.id) }
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                    }
+
+                    ForEach(liveBatches) { batch in
+                        HStack(spacing: 10) {
+                            StatusDot(color: Palette.live, size: 7, glow: true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(batch.name)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(Palette.text)
+                                Text("Running across \(batch.partitions.count) profiles · \(batch.succeededCount) completed")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                            }
+                            Spacer()
+                            Button("Stop All") {
+                                Task { await model.cancelFleetBatch(id: batch.id) }
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                    }
+                }
+            }
+        }
+    }
+
+    private var recentRunsSection: some View {
+        let completedBatches = model.fleetBatches.filter { !$0.isLive }
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(
+                text: "Recent Runs",
+                trailing: finishedTasks.isEmpty ? nil : "\(finishedTasks.count)"
             )
             Card {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Tasks across profiles stream live over SSE. Click Replay on any task to scrub step-by-step decisions, timings, ghost-diffs, and captured viewport frames.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if model.agentTasks.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "tray")
-                                .font(.system(size: 12))
+                if finishedTasks.isEmpty && completedBatches.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sparkles.rectangle.stack")
+                                .font(.system(size: 15))
                                 .foregroundStyle(Palette.textFaint)
-                            Text(model.serverState.isRunning ? "No tasks yet. Run one from Profile → Agent." : "Start the server to refresh local task history.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-                        }
-                    } else {
-                        let tasks = sortedAgentTasks
-                        VStack(spacing: 0) {
-                            ForEach(Array(tasks.enumerated()), id: \.element.id) { offset, task in
-                                taskHistoryRow(task, isLast: offset == tasks.count - 1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("No runs yet")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(Palette.text)
+                                Text("Open any profile from the sidebar and type what you want Hollow to do in plain English.")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
                             }
                         }
-                        .background(Palette.inset)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(Palette.stroke, lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                        if !model.profiles.isEmpty {
+                            HStack(spacing: 8) {
+                                Picker("Profile", selection: $quickAskProfileId) {
+                                    ForEach(model.profiles) { p in
+                                        Text(p.name).tag(String?.some(p.id))
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(maxWidth: 220)
+
+                                Button {
+                                    if let pid = quickAskProfileId ?? model.profiles.first?.id {
+                                        model.openProfileAgent(profileId: pid)
+                                    }
+                                } label: {
+                                    Label("Ask in Profile →", systemImage: "arrow.right")
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+
+                                Button {
+                                    studioTab = .routines
+                                } label: {
+                                    Text("Browse Starter Ideas")
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                            }
+                        }
                     }
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(finishedTasks.prefix(25).enumerated()), id: \.element.id) { idx, task in
+                            recentTaskRow(task, isLast: idx == min(finishedTasks.count, 25) - 1 && completedBatches.isEmpty)
+                        }
+                        ForEach(Array(completedBatches.prefix(10).enumerated()), id: \.element.id) { idx, batch in
+                            HStack(spacing: 10) {
+                                Image(systemName: batch.failedCount == 0 ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(batch.failedCount == 0 ? Palette.live : Palette.failed)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(batch.name) · Multi-profile run")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(Palette.text)
+                                    Text("\(batch.succeededCount) of \(batch.partitions.count) profiles succeeded")
+                                        .font(Typo.small)
+                                        .foregroundStyle(Palette.textDim)
+                                }
+                                Spacer()
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .overlay(alignment: .bottom) {
+                                if idx < min(completedBatches.count, 10) - 1 {
+                                    Rectangle().fill(Palette.stroke).frame(height: 0.5)
+                                }
+                            }
+                        }
+                    }
+                    .background(Palette.inset)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Palette.stroke, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             }
         }
     }
 
-    private var sortedAgentTasks: [AgentTaskView] {
-        model.agentTasks.sorted { $0.updatedAt > $1.updatedAt }
-    }
+    private func recentTaskRow(_ task: AgentTaskView, isLast: Bool) -> some View {
+        let pName = profileName(for: task.profileId)
+        let isErr = task.isFailed || (task.error != nil && !(task.error ?? "").isEmpty)
+        let outcome = task.errorMessage ?? task.error ?? task.result ?? task.task
+        let stepCount = task.steps.count
 
-    private func taskHistoryRow(_ task: AgentTaskView, isLast: Bool) -> some View {
-        let profileName = model.profiles.first(where: { $0.id == task.profileId })?.name
-            ?? (String(task.profileId.prefix(8)) + "…")
-        let statusColor: Color = task.isDone ? Palette.live
-            : task.isFailed ? Palette.failed
-            : Palette.starting
-        return HStack(spacing: 8) {
+        return HStack(spacing: 10) {
             Button {
-                if task.isLive {
-                    model.openProfileAgent(profileId: task.profileId)
-                } else {
-                    model.openProfileAgent(profileId: task.profileId, prompt: task.task)
-                }
+                model.openProfileAgent(profileId: task.profileId, prompt: task.task)
             } label: {
                 HStack(spacing: 10) {
-                    StatusDot(color: statusColor, size: 6, glow: task.isLive)
+                    Image(systemName: isErr ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(isErr ? Palette.failed : Palette.live)
+
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Text(profileName)
-                                .font(Typo.body)
+                            Text(pName)
+                                .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(Palette.text)
                                 .lineLimit(1)
-                            PillBadge(text: task.state.uppercased(), tint: statusColor)
-                            if let fk = task.failureKindLabel {
-                                PillBadge(text: fk, tint: Palette.failed)
-                            }
-                            if let u = task.usage, u.totalTokens > 0 {
-                                PillBadge(text: "\(u.totalTokens) TOK", tint: Palette.accent)
-                            }
-                            if let ws = task.workspace, !ws.milestones.isEmpty {
-                                PillBadge(
-                                    text: "\(ws.doneCount)/\(ws.milestones.count) MILESTONES",
-                                    tint: Palette.accent
-                                )
-                            }
-                            if let ws = task.workspace, !ws.entities.isEmpty {
-                                PillBadge(
-                                    text: "\(ws.entities.count) FACTS",
-                                    tint: Palette.live
-                                )
+                            if stepCount > 0 {
+                                Text("· \(stepCount) step\(stepCount == 1 ? "" : "s")")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textFaint)
                             }
                         }
                         Text(task.task)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textDim)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Palette.text)
                             .lineLimit(1)
-                            .truncationMode(.tail)
+                        if outcome != task.task {
+                            Text(outcome)
+                                .font(Typo.small)
+                                .foregroundStyle(isErr ? Palette.failed : Palette.textDim)
+                                .lineLimit(1)
+                        }
+                        if let ledger = task.ledger, ledger.hasEntries {
+                            Text(ledgerSummaryLine(ledger))
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textFaint)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 8)
-                    if !task.steps.isEmpty {
-                        Text("\(task.steps.count) step\(task.steps.count == 1 ? "" : "s")")
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textFaint)
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Palette.textFaint)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(task.isLive
-                  ? "Reattach to this running task on Profile → Agent"
-                  : "Open profile Agent and fill this task description")
 
             if !task.steps.isEmpty {
-                Button {
+                Button("Steps") {
                     replayTaskTarget = task
-                } label: {
-                    Label("Replay", systemImage: "play.rectangle.on.rectangle")
                 }
-                .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
-                .help("Scrub recorded steps and screenshots in Replay Viewer")
+                .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
             }
 
-            if task.isLive && !task.isAwaitingHuman {
-                Button {
-                    Task {
-                        await model.yieldAgentTask(
-                            id: task.id,
-                            reason: "Operator took over from Agents Studio"
-                        )
-                    }
-                } label: {
-                    Label("Take Over", systemImage: "hand.raised.fill")
+            if isErr && !task.steps.isEmpty {
+                Button("Resume") {
+                    Task { await model.continueAgentTask(id: task.id) }
                 }
-                .buttonStyle(SlabButtonStyle(tint: Palette.starting, compact: true))
-                .help("Yield browser control to you without cancelling the task")
+                .buttonStyle(SlabButtonStyle(tint: Palette.live, compact: true))
+                .help("Resume from durable task ledger & DAG checkpoint")
             }
 
-            if task.isAwaitingHuman {
-                Button {
-                    Task {
-                        await model.resumeAgentTask(id: task.id)
-                    }
-                } label: {
-                    Label("Resume", systemImage: "play.fill")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+            Button("Save as Routine") {
+                newRoutineName = String(task.task.prefix(48))
+                newRoutinePrompt = task.task
+                showNewRoutineSheet = true
             }
+            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
 
-            if task.isLive {
-                Button {
-                    cancelLocalTask(id: task.id)
-                } label: {
-                    Label("Cancel", systemImage: "stop.fill")
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
-                .padding(.trailing, 8)
-                .help("Request cancellation of this task on the local API")
+            Button("Run Again") {
+                runRoutineTarget = RoutineRunTarget(
+                    id: "rerun-\(task.id)",
+                    name: String(task.task.prefix(44)),
+                    source: .prompt(name: String(task.task.prefix(44)), prompt: task.task)
+                )
             }
+            .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .overlay(alignment: .bottom) {
             if !isLast {
                 Rectangle().fill(Palette.stroke).frame(height: 0.5)
@@ -621,118 +888,269 @@ struct AgentsView: View {
         }
     }
 
-    private func cancelLocalTask(id: String) {
-        Task {
-            await model.cancelAgentTask(id: id)
-            let state = model.agentTasks.first(where: { $0.id == id })?.state
-            if state != "cancelled", model.banner?.text == "Task cancelled." {
-                model.banner = Banner(
-                    level: .info,
-                    text: state.map { "Cancellation requested. Latest task status: \($0)." }
-                        ?? "Cancellation requested; the final task status is unavailable."
-                )
-            }
-        }
+    func profileName(for profileId: String) -> String {
+        model.profiles.first(where: { $0.id == profileId })?.name
+            ?? (String(profileId.prefix(8)) + "…")
     }
 
-    // MARK: - Saved prompt history (local)
+    private func ledgerSummaryLine(_ ledger: TaskLedgerModel) -> String {
+        var parts: [String] = []
+        if !ledger.done.isEmpty {
+            parts.append("Done: \(ledger.done.count)")
+        }
+        if let nextItem = ledger.next.first {
+            parts.append("Next: \(nextItem)")
+        }
+        if !ledger.blocked.isEmpty {
+            parts.append("Blocked: \(ledger.blocked.count)")
+        }
+        return parts.joined(separator: " · ")
+    }
 
-    var promptHistorySection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private var multiAgentRunsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
             SectionLabel(
-                text: "Saved Prompts",
-                trailing: model.agentPromptHistory.isEmpty ? nil : "\(model.agentPromptHistory.count)"
+                text: "Multi-Agent Team Runs",
+                trailing: "\(model.orchestrationRuns.count)"
             )
             Card {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Task descriptions you have started. Pick one to open Profile → Agent with the composer filled. Survives relaunch.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if model.agentPromptHistory.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "text.badge.plus")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Palette.textFaint)
-                            Text("No saved prompts yet. Run a task from Profile → Agent.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-                        }
-                    } else {
-                        let history = model.agentPromptHistory
-                        VStack(spacing: 0) {
-                            ForEach(Array(history.enumerated()), id: \.offset) { offset, item in
-                                promptHistoryRow(item, isLast: offset == history.count - 1)
+                VStack(spacing: 8) {
+                    ForEach(model.orchestrationRuns.prefix(8)) { run in
+                        HStack(alignment: .top, spacing: 10) {
+                            StatusDot(
+                                color: run.isLive ? Palette.live : (run.state == "done" ? Palette.live : Palette.starting),
+                                size: 7,
+                                glow: run.isLive
+                            )
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(run.goal)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(Palette.text)
+                                        .lineLimit(1)
+                                    PillBadge(
+                                        text: run.isLive ? "Running" : (run.state == "done" ? "Converged" : run.state.replacingOccurrences(of: "_", with: " ")),
+                                        tint: run.isLive || run.state == "done" ? Palette.live : Palette.starting
+                                    )
+                                    PillBadge(
+                                        text: "Iter \(run.iterationsUsed)/\(run.maxIterations)",
+                                        tint: Palette.accent
+                                    )
+                                    if !run.arbiterNotes.isEmpty {
+                                        PillBadge(
+                                            text: "\(run.arbiterNotes.count) Arbiter fix\(run.arbiterNotes.count == 1 ? "" : "es")",
+                                            tint: Palette.starting
+                                        )
+                                    }
+                                }
+                                if let summary = run.finalResult ?? run.artifacts.last?.summary {
+                                    Text(summary.components(separatedBy: "\n").first ?? summary)
+                                        .font(Typo.small)
+                                        .foregroundStyle(Palette.textDim)
+                                        .lineLimit(2)
+                                }
+                            }
+                            Spacer()
+                            if run.isLive {
+                                Button("Stop") {
+                                    Task { await model.cancelMultiAgentRun(id: run.id) }
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
                             }
                         }
-                        .background(Palette.inset)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(Palette.stroke, lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-                        HStack {
-                            Spacer(minLength: 0)
-                            Button {
-                                model.clearAgentPromptHistory()
-                            } label: {
-                                Label("Clear history", systemImage: "trash")
-                            }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
-                            .help("Remove all saved task descriptions")
-                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
                     }
                 }
             }
         }
     }
 
-    private func promptHistoryRow(_ item: String, isLast: Bool) -> some View {
-        let profileId = recipeApplyProfileId ?? model.selectedProfileId ?? model.profiles.first?.id
-        return Button {
-            if let profileId {
-                model.openProfileAgent(profileId: profileId, prompt: item)
-            } else {
-                model.pendingAgentPrompt = item
-                model.banner = Banner(
-                    level: .info,
-                    text: "Create or select a profile, then open its Agent tab — the prompt is ready."
-                )
+    private var teamRunSheetContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Start Multi-Agent Team Run")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Palette.text)
+            Text("A Coordinator delegates typed contracts across Researcher, Builder, Operator, and Critic specialists over a shared blackboard, with an Arbiter resolving any conflicting claims.")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Goal")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                TextField("e.g. Compare Pro vs Enterprise pricing and verify refund terms", text: $teamGoalInput)
+                    .textFieldStyle(.roundedBorder)
             }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Palette.textFaint)
-                Text(item)
-                    .font(Typo.monoSmall)
-                    .foregroundStyle(Palette.text)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text("Reuse")
-                    .font(Typo.monoSmall)
-                    .foregroundStyle(Palette.accent)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(Palette.textFaint)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Starting URL (optional)")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                    TextField("https://example.com", text: $teamUrlInput)
+                        .textFieldStyle(.roundedBorder)
+                }
+                if !model.profiles.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Profile")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                        Picker("Profile", selection: $teamProfileId) {
+                            ForEach(model.profiles) { p in
+                                Text(p.name).tag(String?.some(p.id))
+                            }
+                        }
+                        .labelsHidden()
+                    }
+                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Done Criteria (optional)")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                TextField("e.g. Both monthly and annual totals verified with no blockers", text: $teamDoneCriteriaInput)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            Toggle("Also launch live browser Operator on selected profile", isOn: $teamExecuteBrowser)
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+
+            HStack {
+                Button("Cancel") {
+                    showTeamRunSheet = false
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
+                Spacer()
+                Button("Start Team Run") {
+                    let goal = teamGoalInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let url = teamUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let criteria = teamDoneCriteriaInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let pid = teamProfileId
+                    let execBrowser = teamExecuteBrowser
+                    showTeamRunSheet = false
+                    teamGoalInput = ""
+                    Task {
+                        await model.startMultiAgentTeamRun(
+                            profileId: pid,
+                            goal: goal,
+                            url: url.isEmpty ? nil : url,
+                            doneCriteria: criteria.isEmpty ? nil : criteria,
+                            executeBrowser: execBrowser
+                        )
+                    }
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                .disabled(teamGoalInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
-        .buttonStyle(.plain)
-        .overlay(alignment: .bottom) {
-            if !isLast {
-                Rectangle().fill(Palette.stroke).frame(height: 0.5)
-            }
-        }
-        .help("Open Profile → Agent with this prompt")
+        .padding(20)
+        .frame(width: 500)
+        .background(Palette.surface)
     }
 
-    // MARK: - Shared Helpers
+    var newWatcherSheetContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("New Standing Watcher")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Palette.text)
+            Text("Run a goal automatically when a watched file changes, a page crosses a condition, an event arrives, or on a standing check — capped by your daily auto-run limit.")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Name")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                    TextField("e.g. Restock Monitor", text: $watcherNameInput)
+                        .textFieldStyle(.roundedBorder)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Trigger Type")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                    Picker("Trigger", selection: $watcherKindInput) {
+                        Text("Standing Goal").tag("standing_goal")
+                        Text("Page Monitor").tag("url_threshold")
+                        Text("Watched File").tag("file_changed")
+                        Text("Event / Webhook").tag("webhook_event")
+                    }
+                    .labelsHidden()
+                }
+            }
+
+            if !model.profiles.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Browser Profile")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                    Picker("Profile", selection: $watcherProfileId) {
+                        ForEach(model.profiles) { p in
+                            Text(p.name).tag(String?.some(p.id))
+                        }
+                    }
+                    .labelsHidden()
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(watcherKindInput == "file_changed" ? "File Path to Watch" : (watcherKindInput == "webhook_event" ? "Event Name" : "Target URL (optional)"))
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                TextField(watcherKindInput == "file_changed" ? "/Users/you/Downloads/leads.csv" : "https://example.com", text: $watcherTargetInput)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("What Hollow Should Do")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                TextField("e.g. Check whether stock returned and summarize availability", text: $watcherGoalInput)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            HStack {
+                Button("Cancel") {
+                    showNewWatcherSheet = false
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
+                Spacer()
+                Button("Save Watcher") {
+                    guard let pid = watcherProfileId ?? model.profiles.first?.id else { return }
+                    let name = watcherNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let kind = watcherKindInput
+                    let target = watcherTargetInput
+                    let goal = watcherGoalInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    showNewWatcherSheet = false
+                    watcherNameInput = ""
+                    watcherGoalInput = ""
+                    Task {
+                        await model.createStandingWatcher(
+                            name: name,
+                            profileId: pid,
+                            kind: kind,
+                            targetOrPath: target,
+                            goalTemplate: goal
+                        )
+                    }
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                .disabled(
+                    watcherNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || watcherGoalInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || model.profiles.isEmpty
+                )
+            }
+        }
+        .padding(20)
+        .frame(width: 500)
+        .background(Palette.surface)
+    }
+
+    // MARK: - Shared Formatting & Persistence Helpers
 
     func capToggle(_ label: String, isOn: Binding<Bool>) -> some View {
         Toggle(label, isOn: isOn)
@@ -811,41 +1229,8 @@ struct AgentsView: View {
         "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
-    // MARK: - Persistence
-
-    private var presetsURL: URL {
-        model.server.dataRoot.appending(path: "agent-presets.json")
-    }
-
     var buConfigURL: URL {
         model.server.dataRoot.appending(path: "browser-use-config.json")
-    }
-
-    func loadPresets() {
-        if let data = try? Data(contentsOf: presetsURL),
-           let decoded = try? JSONDecoder().decode([AgentPreset].self, from: data) {
-            presets = decoded
-        } else {
-            presets = [
-                AgentPreset(
-                    name: "Browser Use bu-ultra Agent",
-                    provider: .browserUse,
-                    allowedProfiles: [],
-                    capabilities: AgentCapabilities(
-                        canLaunch: true,
-                        canStop: true,
-                        canCreateProfiles: true,
-                        canDeleteProfiles: false,
-                        canManageProxies: true,
-                        canFingerprint: true,
-                        canManageCookies: true,
-                        canSetAppearance: false
-                    ),
-                    notes: "Flagship autonomous vision-reasoning web agent (bu-ultra) on Browser Use Cloud."
-                )
-            ]
-            savePresets()
-        }
     }
 
     func ensureDataRoot() {
@@ -853,12 +1238,6 @@ struct AgentsView: View {
             at: model.server.dataRoot,
             withIntermediateDirectories: true
         )
-    }
-
-    func savePresets() {
-        ensureDataRoot()
-        guard let data = try? JSONEncoder().encode(presets) else { return }
-        try? data.write(to: presetsURL, options: .atomic)
     }
 
     func loadBuConfig() {
@@ -903,6 +1282,8 @@ struct AgentsView: View {
             ofItemAtPath: buConfigURL.path
         )
     }
+
+    // MARK: - 70-Tool MCP Catalog (Verified by WireContractTests)
 
     static let mcpTools: [(String, String)] = [
         ("list_profiles", "List all browser profiles"),

@@ -33,7 +33,7 @@ const SHELL = `<!doctype html>
     <link rel="canonical" href="https://hollowbrowser.com/" />
   </head>
   <body>
-    <div id="root"><main class="fallback"><h1>Your browser. Your identity.</h1></main></div>
+    <div id="root"><main class="fallback"><h1>Undetectable Autonomous AI Browser</h1></main></div>
     <script type="module" src="/assets/index-test.js"></script>
   </body>
 </html>
@@ -47,19 +47,19 @@ describe("prerendered route HTML", () => {
   const missing = renderRouteMarkup("/404");
 
   it("gives each real route unique body copy without executing JavaScript", () => {
-    expect(home).toContain("Your browser.");
-    expect(home).toContain("Your identity.");
+    expect(home).toContain("Undetectable Autonomous");
+    expect(home).toContain("AI Browser");
     expect(terms).toContain("Terms of Service");
     expect(terms).toContain("Acceptable Use");
-    expect(terms).not.toContain("Your identity.");
+    expect(terms).not.toContain("Undetectable Autonomous");
     expect(privacy).toContain("Privacy Policy");
     expect(privacy).toContain("Zero cloud profile harvesting");
-    expect(privacy).not.toContain("Your identity.");
+    expect(privacy).not.toContain("Undetectable Autonomous");
     expect(orders).toContain("Purchase history");
     expect(orders).toContain("not enabled");
-    expect(orders).not.toContain("Your identity.");
+    expect(orders).not.toContain("Undetectable Autonomous");
     expect(missing).toContain("Page not found.");
-    expect(missing).not.toContain("Your identity.");
+    expect(missing).not.toContain("Undetectable Autonomous");
   });
 
   it("writes a unique title, description, and self-referencing canonical into the shell", () => {
@@ -70,7 +70,7 @@ describe("prerendered route HTML", () => {
       `rel="canonical" href="${canonicalUrl("/terms")}"`
     );
     expect(termsDoc).toContain("Acceptable Use");
-    expect(termsDoc).not.toContain("Your identity.");
+    expect(termsDoc).not.toContain("Undetectable Autonomous");
     expect(termsDoc).toContain("/assets/index-test.js");
     expect(termsDoc).not.toContain('name="robots"');
 
@@ -93,7 +93,7 @@ describe("prerendered route HTML", () => {
     expect(homeDoc).toContain(
       'rel="canonical" href="https://hollowbrowser.com/"'
     );
-    expect(homeDoc).toContain("Your identity.");
+    expect(homeDoc).toContain("Undetectable Autonomous");
     expect(homeDoc).toContain('type="application/ld+json"');
     expect(JSON.parse(jsonLd(homeDoc))["@graph"]).toEqual(
       expect.arrayContaining([

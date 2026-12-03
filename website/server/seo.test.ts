@@ -133,8 +133,8 @@ describe("route SEO helpers", () => {
     const terms = applyRouteHtml(homepageShell, routeSeo("/terms"));
     const home = applyRouteHtml(homepageShell, routeSeo("/"));
     expect(terms).not.toBe(home);
-    expect(terms).not.toContain("Your browser. Your identity.");
-    expect(home).toContain("Your browser. Your identity.");
+    expect(terms).not.toContain("Undetectable Autonomous AI Browser");
+    expect(home).toContain("Undetectable Autonomous AI Browser");
     expect(JSON.stringify(homepageJsonLd)).toContain("macOS");
     expect(JSON.stringify(homepageJsonLd)).not.toContain("offers");
   });
@@ -173,7 +173,7 @@ describe("worker crawl and document responses", () => {
       const body = await res.text();
       expect(body).toContain("<title>Page not found — Hollow</title>");
       expect(body).toContain("<h1>Page not found.</h1>");
-      expect(body).not.toContain("Your browser. Your identity.");
+      expect(body).not.toContain("Undetectable Autonomous AI Browser");
       expect(body).toContain('name="robots"');
     }
   });
@@ -183,7 +183,7 @@ describe("worker crawl and document responses", () => {
       {
         path: "/",
         title: "Hollow — Isolated Browser Profiles for macOS",
-        h1: "Your browser. Your identity.",
+        h1: "Undetectable Autonomous AI Browser",
         canonical: `${SITE_ORIGIN}/`,
       },
       {
@@ -222,7 +222,7 @@ describe("worker crawl and document responses", () => {
         expect(body).toContain("SoftwareApplication");
         expect(body).toContain("Organization");
       } else {
-        expect(body).not.toContain("Your browser. Your identity.");
+        expect(body).not.toContain("Undetectable Autonomous AI Browser");
         if (item.path === "/antidetect-browser-for-mac") {
           expect(body).toContain("application/ld+json");
           expect(body).toContain("FAQPage");
@@ -243,7 +243,7 @@ describe("worker crawl and document responses", () => {
     const body = await res.text();
     expect(body).toContain("<title>Purchase history — Hollow</title>");
     expect(body).toContain("<h1>Purchase history.</h1>");
-    expect(body).not.toContain("Your browser. Your identity.");
+    expect(body).not.toContain("Undetectable Autonomous AI Browser");
     expect(body).toContain("noindex, nofollow");
     expect(body).not.toContain("application/ld+json");
   });

@@ -2644,6 +2644,322 @@ impl Service {
             .merge_remote(account_id, rows)
             .map_err(ApiError::from)
     }
+
+    // ---- v17 cognitive, autonomy, proactive, checkpoint & orchestration stores ----
+
+    pub async fn record_episodic_log(
+        &self,
+        input: &hollow_store::EpisodicLogInput,
+    ) -> Result<hollow_store::StoredEpisodicLog, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::EpisodicMemoryStore::new(&conn)
+            .record(input)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_episodic_logs(
+        &self,
+        account_id: &str,
+        unconsolidated_only: bool,
+        limit: usize,
+    ) -> Result<Vec<hollow_store::StoredEpisodicLog>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::EpisodicMemoryStore::new(&conn)
+            .list(account_id, unconsolidated_only, limit)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn three_tier_memory_stats(
+        &self,
+        account_id: &str,
+    ) -> Result<hollow_store::ThreeTierMemoryStats, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::EpisodicMemoryStore::new(&conn)
+            .tier_stats(account_id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn consolidate_memory_sleep(
+        &self,
+        account_id: &str,
+        retention_limit: usize,
+    ) -> Result<hollow_store::SleepConsolidationReport, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::EpisodicMemoryStore::new(&conn)
+            .consolidate_sleep(account_id, retention_limit)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn upsert_agent_skill(
+        &self,
+        input: &hollow_store::SkillInput,
+    ) -> Result<hollow_store::StoredSkill, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::SkillStore::new(&conn)
+            .upsert(input)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn get_agent_skill(
+        &self,
+        id: &str,
+    ) -> Result<Option<hollow_store::StoredSkill>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::SkillStore::new(&conn)
+            .get(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_agent_skills(&self) -> Result<Vec<hollow_store::StoredSkill>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::SkillStore::new(&conn)
+            .list()
+            .map_err(ApiError::from)
+    }
+
+    pub async fn delete_agent_skill(&self, id: &str) -> Result<bool, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::SkillStore::new(&conn)
+            .delete(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn match_agent_skills(
+        &self,
+        origin: Option<&str>,
+        goal: &str,
+        limit: usize,
+    ) -> Result<Vec<hollow_store::StoredSkill>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::SkillStore::new(&conn)
+            .match_for_task(origin, goal, limit)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn record_agent_skill_outcome(
+        &self,
+        id: &str,
+        succeeded: bool,
+    ) -> Result<Option<hollow_store::StoredSkill>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::SkillStore::new(&conn)
+            .record_outcome(id, succeeded)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn prune_decayed_agent_skills(&self, threshold: f64) -> Result<usize, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::SkillStore::new(&conn)
+            .prune_decayed(threshold)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn upsert_task_checkpoint(
+        &self,
+        cp: &hollow_store::StoredTaskCheckpoint,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::CheckpointStore::new(&conn)
+            .upsert(cp)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn get_task_checkpoint(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<hollow_store::StoredTaskCheckpoint>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::CheckpointStore::new(&conn)
+            .get(task_id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_resumable_task_checkpoints(
+        &self,
+        profile_id: Option<&ProfileId>,
+        limit: usize,
+    ) -> Result<Vec<hollow_store::StoredTaskCheckpoint>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::CheckpointStore::new(&conn)
+            .list_resumable(profile_id, limit)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn upsert_proactive_trigger(
+        &self,
+        input: &hollow_store::EventTriggerInput,
+    ) -> Result<hollow_store::StoredEventTrigger, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ProactiveStore::new(&conn)
+            .upsert_trigger(input)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn get_proactive_trigger(
+        &self,
+        id: &str,
+    ) -> Result<Option<hollow_store::StoredEventTrigger>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ProactiveStore::new(&conn)
+            .get_trigger(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_proactive_triggers(
+        &self,
+        enabled_only: bool,
+    ) -> Result<Vec<hollow_store::StoredEventTrigger>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ProactiveStore::new(&conn)
+            .list_triggers(enabled_only)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn delete_proactive_trigger(&self, id: &str) -> Result<bool, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ProactiveStore::new(&conn)
+            .delete_trigger(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn record_proactive_trigger_observation(
+        &self,
+        id: &str,
+        observed_hash: &str,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ProactiveStore::new(&conn)
+            .record_trigger_observation(id, observed_hash)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn record_proactive_trigger_fired(
+        &self,
+        id: &str,
+        observed_hash: Option<&str>,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ProactiveStore::new(&conn)
+            .record_trigger_fired(id, observed_hash)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn get_initiative_budget(
+        &self,
+        date_utc: &str,
+    ) -> Result<hollow_store::InitiativeBudgetSnapshot, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ProactiveStore::new(&conn)
+            .get_daily_budget(date_utc)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn set_daily_initiative_cap(
+        &self,
+        date_utc: &str,
+        cap: u32,
+    ) -> Result<hollow_store::InitiativeBudgetSnapshot, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ProactiveStore::new(&conn)
+            .set_daily_cap(date_utc, cap)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn try_acquire_initiative(
+        &self,
+        date_utc: &str,
+    ) -> Result<hollow_store::InitiativeAcquireOutcome, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ProactiveStore::new(&conn)
+            .try_acquire_initiative(date_utc)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn upsert_orchestration_run(
+        &self,
+        run: &hollow_store::StoredOrchestrationRun,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::OrchestrationStore::new(&conn)
+            .upsert_run(run)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn get_orchestration_run(
+        &self,
+        id: &str,
+    ) -> Result<Option<hollow_store::StoredOrchestrationRun>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::OrchestrationStore::new(&conn)
+            .get_run(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_orchestration_runs(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<hollow_store::StoredOrchestrationRun>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::OrchestrationStore::new(&conn)
+            .list_runs(limit)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn put_orchestration_blackboard(
+        &self,
+        run_id: &str,
+        key: &str,
+        value: serde_json::Value,
+        author_role: hollow_store::WorkerRole,
+        confidence: f64,
+        expected_fencing_token: Option<u64>,
+    ) -> Result<hollow_store::BlackboardWriteOutcome, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::OrchestrationStore::new(&conn)
+            .put_blackboard(
+                run_id,
+                key,
+                value,
+                author_role,
+                confidence,
+                expected_fencing_token,
+            )
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_orchestration_blackboard(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<hollow_store::BlackboardEntry>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::OrchestrationStore::new(&conn)
+            .list_blackboard(run_id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn append_orchestration_message(
+        &self,
+        run_id: &str,
+        from_role: hollow_store::WorkerRole,
+        to_role: hollow_store::WorkerRole,
+        subtask_id: Option<&str>,
+        artifact: &hollow_store::TypedWorkerArtifact,
+    ) -> Result<hollow_store::WorkerMessageRow, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::OrchestrationStore::new(&conn)
+            .append_message(run_id, from_role, to_role, subtask_id, artifact)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_orchestration_messages(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<hollow_store::WorkerMessageRow>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::OrchestrationStore::new(&conn)
+            .list_messages(run_id)
+            .map_err(ApiError::from)
+    }
 }
 
 #[cfg(test)]

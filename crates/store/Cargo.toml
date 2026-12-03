@@ -10,6 +10,7 @@ description = "SQLite persistence and migrations for Hollow"
 hollow-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+schemars.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 time.workspace = true

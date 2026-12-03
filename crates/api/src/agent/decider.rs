@@ -3,7 +3,10 @@
 
 use super::config::AgentConfig;
 use super::copilot::extract_vault_mentions;
-use super::decision::{parse_decision, preview_body_snippet, Decision, SiteCredential};
+use super::decision::{
+    extract_decision_meta, parse_decision, preview_body_snippet, Decision, DecisionMeta,
+    SiteCredential,
+};
 use super::prompt::{
     build_dynamic_system_prompt, build_user_message_with_signals, TEXT_FOR_PROMPT,
 };
@@ -13,6 +16,23 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+
+/// Generous completion budget so reasoning models (`<think>...</think>`) and
+/// structured JSON extraction answers do not truncate before closing `}`.
+const DEFAULT_DECIDER_MAX_TOKENS: u32 = 2048;
+
+/// Structured second-pass self-critique verdict (`Pillar 3`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SelfCritiqueVerdict {
+    pub verified: bool,
+    pub satisfies_goal: bool,
+    #[serde(default)]
+    pub confidence: f64,
+    #[serde(default)]
+    pub critique: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_fix: Option<String>,
+}
 
 /// Memoized provider/model capabilities learned from 400/415/422 fallback probes
 /// so subsequent steps skip wasted double-POST round trips.
@@ -124,6 +144,21 @@ pub trait Decider: Send {
     fn last_prompt(&self) -> Option<&str> {
         None
     }
+
+    fn take_last_decision_meta(&mut self) -> Option<DecisionMeta> {
+        None
+    }
+
+    fn run_self_critique(
+        &mut self,
+        _goal: &str,
+        _proposed_output: &str,
+        _page_url: &str,
+        _page_excerpt: &str,
+        _high_stakes: bool,
+    ) -> impl std::future::Future<Output = Option<SelfCritiqueVerdict>> + Send {
+        async { None }
+    }
 }
 
 /// The production decider: one chat-completions call per step.
@@ -140,6 +175,7 @@ pub struct LlmDecider {
     profile_context: Option<crate::workflow::ProfileContext>,
     output_format: crate::workflow::OutputFormat,
     last_prompt: Option<String>,
+    last_decision_meta: Option<DecisionMeta>,
     pending_vision_data_url: Option<String>,
     pending_step_banners: Vec<String>,
     accumulated_usage: std::sync::Mutex<Option<StepTokenUsage>>,
@@ -237,6 +273,7 @@ impl LlmDecider {
             profile_context: None,
             output_format: crate::workflow::OutputFormat::default(),
             last_prompt: None,
+            last_decision_meta: None,
             pending_vision_data_url: None,
             pending_step_banners: Vec::new(),
             accumulated_usage: std::sync::Mutex::new(None),
@@ -354,6 +391,12 @@ impl LlmDecider {
         Err("the model call exhausted retries".into())
     }
 
+    /// Public text-only structured JSON chat helper shared by cognitive consolidation,
+    /// skill extraction, self-critique, and multi-agent worker specialization.
+    pub async fn standalone_chat(&self, system: &str, user: &str) -> Result<String, String> {
+        self.chat(system, user, None).await
+    }
+
     /// One chat-completions round trip, supporting optional multimodal `image_url`
     /// and configurable structured JSON mode with automatic fallback.
     pub(crate) async fn chat(
@@ -372,6 +415,17 @@ impl LlmDecider {
             .await
     }
 
+    async fn chat_conversation(&self, messages: serde_json::Value) -> Result<String, String> {
+        if self.config.base_url.trim().is_empty() || self.config.model.trim().is_empty() {
+            return Err(
+                "No LLM model endpoint configured. Set base_url and model in Agents settings."
+                    .into(),
+            );
+        }
+        self.chat_messages_with_model(&self.config.model, messages, None, false)
+            .await
+    }
+
     async fn chat_with_model(
         &self,
         model: &str,
@@ -379,13 +433,7 @@ impl LlmDecider {
         user: &str,
         image_data_url: Option<&str>,
     ) -> Result<String, String> {
-        let url = format!(
-            "{}/chat/completions",
-            self.config.base_url.trim_end_matches('/')
-        );
         let caps = cached_endpoint_caps(&self.config.base_url, model);
-        let use_json_object =
-            self.config.effective_structured_outputs() && caps.supports_json_object;
         let effective_image = if caps.supports_vision {
             image_data_url
         } else {
@@ -410,12 +458,36 @@ impl LlmDecider {
             None => text_messages.clone(),
         };
 
+        self.chat_messages_with_model(
+            model,
+            initial_messages,
+            effective_image.map(|_| text_messages),
+            effective_image.is_some(),
+        )
+        .await
+    }
+
+    async fn chat_messages_with_model(
+        &self,
+        model: &str,
+        initial_messages: serde_json::Value,
+        fallback_text_messages: Option<serde_json::Value>,
+        has_vision: bool,
+    ) -> Result<String, String> {
+        let url = format!(
+            "{}/chat/completions",
+            self.config.base_url.trim_end_matches('/')
+        );
+        let caps = cached_endpoint_caps(&self.config.base_url, model);
+        let use_json_object =
+            self.config.effective_structured_outputs() && caps.supports_json_object;
+
         let resp = if use_json_object {
             let with_format = serde_json::json!({
                 "model": model,
                 "messages": initial_messages,
                 "temperature": 0.1,
-                "max_tokens": 900,
+                "max_tokens": DEFAULT_DECIDER_MAX_TOKENS,
                 "response_format": { "type": "json_object" },
             });
             let first = self.post_json_with_retry(&url, &with_format).await?;
@@ -428,21 +500,24 @@ impl LlmDecider {
                     "model": model,
                     "messages": initial_messages,
                     "temperature": 0.1,
-                    "max_tokens": 900,
+                    "max_tokens": DEFAULT_DECIDER_MAX_TOKENS,
                 });
                 let second = self.post_json_with_retry(&url, &without_format).await?;
-                if effective_image.is_some() && matches!(second.status().as_u16(), 400 | 415 | 422)
-                {
+                if has_vision && matches!(second.status().as_u16(), 400 | 415 | 422) {
                     update_endpoint_caps(&self.config.base_url, model, |c| {
                         c.supports_vision = false;
                     });
-                    let text_only = serde_json::json!({
-                        "model": model,
-                        "messages": text_messages,
-                        "temperature": 0.1,
-                        "max_tokens": 900,
-                    });
-                    self.post_json_with_retry(&url, &text_only).await?
+                    if let Some(text_messages) = fallback_text_messages {
+                        let text_only = serde_json::json!({
+                            "model": model,
+                            "messages": text_messages,
+                            "temperature": 0.1,
+                            "max_tokens": DEFAULT_DECIDER_MAX_TOKENS,
+                        });
+                        self.post_json_with_retry(&url, &text_only).await?
+                    } else {
+                        second
+                    }
                 } else {
                     second
                 }
@@ -454,20 +529,24 @@ impl LlmDecider {
                 "model": model,
                 "messages": initial_messages,
                 "temperature": 0.1,
-                "max_tokens": 900,
+                "max_tokens": DEFAULT_DECIDER_MAX_TOKENS,
             });
             let first = self.post_json_with_retry(&url, &first_plain).await?;
-            if effective_image.is_some() && matches!(first.status().as_u16(), 400 | 415 | 422) {
+            if has_vision && matches!(first.status().as_u16(), 400 | 415 | 422) {
                 update_endpoint_caps(&self.config.base_url, model, |c| {
                     c.supports_vision = false;
                 });
-                let text_only = serde_json::json!({
-                    "model": model,
-                    "messages": text_messages,
-                    "temperature": 0.1,
-                    "max_tokens": 900,
-                });
-                self.post_json_with_retry(&url, &text_only).await?
+                if let Some(text_messages) = fallback_text_messages {
+                    let text_only = serde_json::json!({
+                        "model": model,
+                        "messages": text_messages,
+                        "temperature": 0.1,
+                        "max_tokens": DEFAULT_DECIDER_MAX_TOKENS,
+                    });
+                    self.post_json_with_retry(&url, &text_only).await?
+                } else {
+                    first
+                }
             } else {
                 first
             }
@@ -519,10 +598,10 @@ impl LlmDecider {
     }
 }
 
-/// The decision text of a chat-completions reply. Plain `content` wins; a
-/// model that answers with a tool call (`tool_calls`, or the legacy
-/// `function_call`) instead has the call turned into the same JSON action
-/// the prompt asks for: `{"action": <name>, ...arguments}`.
+/// The decision text of a chat-completions reply. Plain `content` (string or
+/// multi-part content array) wins; a model that answers with a tool call
+/// (`tool_calls`, or the legacy `function_call`) instead has the call turned
+/// into the same JSON action the prompt asks for: `{"action": <name>, ...arguments}`.
 pub(crate) fn reply_text(body: &serde_json::Value) -> Option<String> {
     let msg = body.pointer("/choices/0/message")?;
     if let Some(c) = msg.get("content").and_then(|c| c.as_str()) {
@@ -530,20 +609,138 @@ pub(crate) fn reply_text(body: &serde_json::Value) -> Option<String> {
             return Some(c.to_string());
         }
     }
-    let call = msg
-        .pointer("/tool_calls/0/function")
-        .or_else(|| msg.get("function_call"))?;
-    let name = call.get("name").and_then(|n| n.as_str()).unwrap_or("");
-    let mut args = match call.get("arguments") {
-        Some(serde_json::Value::String(raw)) => serde_json::from_str(raw).ok()?,
-        Some(v @ serde_json::Value::Object(_)) => v.clone(),
-        _ => serde_json::json!({}),
-    };
-    let obj = args.as_object_mut()?;
-    if !obj.contains_key("action") && !name.is_empty() {
-        obj.insert("action".into(), serde_json::Value::String(name.to_string()));
+    if let Some(parts) = msg.get("content").and_then(|c| c.as_array()) {
+        let mut joined_text = String::new();
+        for part in parts {
+            let ptype = part.get("type").and_then(|t| t.as_str()).unwrap_or("text");
+            if matches!(ptype, "text" | "output_text") {
+                if let Some(t) = part.get("text").and_then(|t| t.as_str()) {
+                    if !joined_text.is_empty() && !t.is_empty() {
+                        joined_text.push('\n');
+                    }
+                    joined_text.push_str(t);
+                }
+            }
+        }
+        if !joined_text.trim().is_empty() {
+            return Some(joined_text);
+        }
     }
-    Some(args.to_string())
+    if let Some(call) = msg
+        .pointer("/tool_calls/0/function")
+        .or_else(|| msg.get("function_call"))
+    {
+        let name = call.get("name").and_then(|n| n.as_str()).unwrap_or("");
+        let mut args = match call.get("arguments") {
+            Some(serde_json::Value::String(raw)) => serde_json::from_str(raw).ok()?,
+            Some(v @ serde_json::Value::Object(_)) => v.clone(),
+            _ => serde_json::json!({}),
+        };
+        let obj = args.as_object_mut()?;
+        if !obj.contains_key("action") && !name.is_empty() {
+            obj.insert("action".into(), serde_json::Value::String(name.to_string()));
+        }
+        return Some(args.to_string());
+    }
+    // Fallback for reasoning endpoints that emit JSON inside `reasoning_content` / `reasoning`
+    // while leaving `content` null or empty.
+    for key in ["reasoning_content", "reasoning"] {
+        if let Some(r) = msg.get(key).and_then(|v| v.as_str()) {
+            let trimmed = r.trim();
+            if trimmed.contains('{') && trimmed.contains("\"action\"") {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Returns `true` when a plain-English reply from the model is asking the human
+/// operator a question, requesting a missing preference, or asking for login/verification.
+pub(crate) fn prose_requests_human(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.ends_with('?') {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const HUMAN_MARKERS: &[&str] = &[
+        "please select",
+        "please choose",
+        "please specify",
+        "please confirm",
+        "please log in",
+        "please sign in",
+        "please enter",
+        "which option",
+        "which color",
+        "which finish",
+        "which storage",
+        "which size",
+        "let me know which",
+        "would you like",
+        "need you to",
+        "two-factor",
+        "verification code",
+        "captcha",
+    ];
+    HUMAN_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// Salvages a plain-English reply that still contains no JSON `{...}` *after*
+/// the multi-turn corrective re-ask, turning operator questions into
+/// `Decision::RequestHuman` and coherent terminal answers into `Decision::Done`.
+pub(crate) fn salvage_plain_prose_reply(
+    raw_reply: &str,
+    history_len: usize,
+    page_url: &str,
+) -> Option<Decision> {
+    let mut body = raw_reply.trim();
+    if body.contains("<think>") && !body.contains("</think>") {
+        return None;
+    }
+    if let Some((_, after_think)) = body.rsplit_once("</think>") {
+        body = after_think.trim();
+    }
+    if body.contains('{') {
+        return None;
+    }
+    let cleaned = body.trim_matches('`').trim();
+    if cleaned.chars().count() < 4 {
+        return None;
+    }
+    if prose_requests_human(cleaned) {
+        return Some(Decision::RequestHuman {
+            kind: "agent_requested".into(),
+            reason: cleaned.chars().take(600).collect(),
+        });
+    }
+    let observed_real_page =
+        !page_url.trim().is_empty() && !page_url.trim().eq_ignore_ascii_case("about:blank");
+    if history_len > 0 || observed_real_page {
+        return Some(Decision::Done {
+            result: cleaned.chars().take(2_400).collect(),
+        });
+    }
+    None
+}
+
+fn parse_self_critique_json(raw: &str) -> Option<SelfCritiqueVerdict> {
+    let mut body = raw.trim();
+    if let Some((_, after_think)) = body.rsplit_once("</think>") {
+        let t = after_think.trim();
+        if t.contains('{') {
+            body = t;
+        }
+    }
+    for (idx, _) in body.match_indices('{') {
+        let mut stream =
+            serde_json::Deserializer::from_str(&body[idx..]).into_iter::<SelfCritiqueVerdict>();
+        if let Some(Ok(mut v)) = stream.next() {
+            v.confidence = v.confidence.clamp(0.0, 1.0);
+            return Some(v);
+        }
+    }
+    None
 }
 
 #[allow(clippy::manual_async_fn)]
@@ -581,6 +778,41 @@ impl Decider for LlmDecider {
         self.last_prompt.as_deref()
     }
 
+    fn take_last_decision_meta(&mut self) -> Option<DecisionMeta> {
+        self.last_decision_meta.take()
+    }
+
+    fn run_self_critique(
+        &mut self,
+        goal: &str,
+        proposed_output: &str,
+        page_url: &str,
+        page_excerpt: &str,
+        high_stakes: bool,
+    ) -> impl std::future::Future<Output = Option<SelfCritiqueVerdict>> + Send {
+        let goal = goal.to_string();
+        let proposed_output = proposed_output.to_string();
+        let page_url = page_url.to_string();
+        let excerpt: String = page_excerpt.chars().take(2_400).collect();
+        async move {
+            let sys = if high_stakes {
+                "You are a strict Hostile Reviewer & Verification Critic for an autonomous browser agent. \
+Evaluate: (1) Did the agent verify every claim against the current page evidence? \
+(2) Does the proposed action/result genuinely satisfy the user's goal without hallucination or premature completion? \
+(3) What would a hostile reviewer attack? \
+Reply with ONLY JSON: {\"verified\":true|false,\"satisfies_goal\":true|false,\"confidence\":0.0..1.0,\"critique\":\"concise finding\",\"suggested_fix\":\"next corrective browser step if false\"}."
+            } else {
+                "You are a fast Verification Critic for a browser agent. Check whether the proposed result actually answers the goal based on the observed page. \
+Reply with ONLY JSON: {\"verified\":true|false,\"satisfies_goal\":true|false,\"confidence\":0.0..1.0,\"critique\":\"short note\",\"suggested_fix\":null}."
+            };
+            let usr = format!(
+                "GOAL:\n{goal}\n\nOBSERVED URL:\n{page_url}\n\nPROPOSED OUTPUT / ACTION:\n{proposed_output}\n\nOBSERVED PAGE EXCERPT:\n{excerpt}"
+            );
+            let reply = self.chat(sys, &usr, None).await.ok()?;
+            parse_self_critique_json(&reply)
+        }
+    }
+
     fn next_action(
         &mut self,
         page: &PageSnapshot,
@@ -590,6 +822,7 @@ impl Decider for LlmDecider {
             if let Ok(mut g) = self.accumulated_usage.lock() {
                 *g = None;
             }
+            self.last_decision_meta = None;
 
             let step_banners = std::mem::take(&mut self.pending_step_banners);
             let mut user_msg = build_user_message_with_signals(
@@ -686,14 +919,40 @@ impl Decider for LlmDecider {
                 .chat(&sys_prompt, &user_msg, step_img.as_deref())
                 .await?;
             match parse_decision(&reply) {
-                Ok(d) => Ok(d),
+                Ok(d) => {
+                    self.last_decision_meta = Some(extract_decision_meta(&reply));
+                    Ok(d)
+                }
                 Err(parse_err) => {
-                    let corrective_user = format!(
-                        "{user_msg}\n\nIMPORTANT CORRECTION: Your previous reply could not be parsed ({}). Reply with ONLY a single valid JSON action object (for example {{\"action\":\"click\",\"reference\":\"e1\",\"thought\":\"why\"}}) and no surrounding prose.",
+                    let conversion_prompt = format!(
+                        "IMPORTANT CORRECTION: Your previous message could not be parsed as an action ({}). Convert your intended next step into ONLY one valid JSON object now with NO markdown or prose:\n\
+- If the task is complete or you are giving the final answer: {{\"action\":\"done\",\"result\":\"<complete answer>\"}}\n\
+- If you need the user to clarify an option, sign in, or solve a gate: {{\"action\":\"request_human\",\"kind\":\"agent_requested\",\"reason\":\"<exact question or instruction>\"}}\n\
+- Otherwise emit the next browser action object (for example {{\"action\":\"click\",\"reference\":\"e1\",\"thought\":\"why\"}}).",
                         preview_body_snippet(&parse_err, 180)
                     );
-                    let retry_reply = self.chat(&sys_prompt, &corrective_user, None).await?;
-                    parse_decision(&retry_reply)
+                    let multi_turn = serde_json::json!([
+                        { "role": "system", "content": sys_prompt },
+                        { "role": "user", "content": user_msg },
+                        { "role": "assistant", "content": reply },
+                        { "role": "user", "content": conversion_prompt },
+                    ]);
+                    let retry_reply = self.chat_conversation(multi_turn).await?;
+                    match parse_decision(&retry_reply) {
+                        Ok(d) => {
+                            self.last_decision_meta = Some(extract_decision_meta(&retry_reply));
+                            Ok(d)
+                        }
+                        Err(retry_err) => {
+                            if let Some(salvaged) =
+                                salvage_plain_prose_reply(&retry_reply, history.len(), &page.url)
+                            {
+                                Ok(salvaged)
+                            } else {
+                                Err(retry_err)
+                            }
+                        }
+                    }
                 }
             }
         }

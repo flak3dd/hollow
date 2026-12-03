@@ -2,319 +2,23 @@
 //  AgentsStudios+FleetIntegrations.swift
 //  Hollow
 //
-//  Batches, Schedules & MCP / HTTP API studio tab (#10).
+//  Agents → Setup Tab Integrations:
+//  - Clean 1-click Desktop AI Apps card (Claude Desktop & Cursor)
+//  - Collapsed Developer API cards (API Access Keys, Local HTTP API, Manual MCP Config)
 //
 
 import SwiftUI
 import AppKit
 
 extension AgentsView {
-    // MARK: - Multi-Profile Fleet Batches
+    // MARK: - Section 2: 1-Click Desktop AI Apps (Claude Desktop & Cursor)
 
-    var fleetBatchesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(
-                text: "Multi-Profile Fleet Batches",
-                trailing: model.fleetBatches.isEmpty ? nil : "\(model.fleetBatches.count)"
-            )
+    var desktopAppsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Connect Desktop AI Apps")
             Card {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Dispatch an agent task or saved playbook across multiple isolated profiles in parallel, optionally enforcing unique verified proxy egress IPs across every partition.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    HStack(spacing: 10) {
-                        MonoField(placeholder: "Batch name", text: $batchNameInput)
-                        Picker("Workload", selection: $batchWorkloadKind) {
-                            Text("Agent Task Prompt").tag("task")
-                            Text("Saved Playbook").tag("playbook")
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 240)
-                        Stepper("Concurrency: \(batchConcurrency)", value: $batchConcurrency, in: 1...8)
-                            .font(Typo.monoSmall)
-                            .foregroundStyle(Palette.textDim)
-                    }
-
-                    if !model.profiles.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                Button(batchSelectedProfiles.count == model.profiles.count ? "Clear All" : "Select All") {
-                                    if batchSelectedProfiles.count == model.profiles.count {
-                                        batchSelectedProfiles.removeAll()
-                                    } else {
-                                        batchSelectedProfiles = Set(model.profiles.map(\.id))
-                                    }
-                                }
-                                .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
-
-                                ForEach(model.profiles) { p in
-                                    let on = batchSelectedProfiles.contains(p.id)
-                                    Button {
-                                        if on { batchSelectedProfiles.remove(p.id) }
-                                        else { batchSelectedProfiles.insert(p.id) }
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            profileLamp(p.color, running: model.running[p.id] != nil, size: 6)
-                                            Text(p.name).font(Typo.monoSmall)
-                                            if on { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)) }
-                                        }
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 5)
-                                        .background(on ? Palette.accent.opacity(0.2) : Palette.inset)
-                                        .foregroundStyle(on ? Palette.accent : Palette.textDim)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-
-                    if batchWorkloadKind == "playbook" {
-                        Picker("Playbook", selection: $batchPlaybookId) {
-                            Text("Select saved playbook").tag(String?.none)
-                            ForEach(model.savedPlaybooks) { pb in
-                                Text(pb.name).tag(String?.some(pb.id))
-                            }
-                        }
-                        .tint(Palette.accent)
-                    } else {
-                        MonoField(placeholder: "Task prompt for every selected profile…", text: $batchTaskPrompt)
-                    }
-
-                    HStack(spacing: 14) {
-                        Toggle("Enforce unique egress IP across batch", isOn: $batchEnforceUniqueIp)
-                            .toggleStyle(.switch)
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textDim)
-                            .controlSize(.small)
-                        Toggle("Stop launched browsers on completion", isOn: $batchStopOnComplete)
-                            .toggleStyle(.switch)
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textDim)
-                            .controlSize(.small)
-                        Spacer()
-                        Button {
-                            let workload: BatchWorkloadInputModel = batchWorkloadKind == "playbook"
-                                ? BatchWorkloadInputModel(kind: "playbook", playbookId: batchPlaybookId, params: [:])
-                                : BatchWorkloadInputModel(
-                                    kind: "task",
-                                    spec: AgentTaskSpec(
-                                        task: batchTaskPrompt.trimmingCharacters(in: .whitespacesAndNewlines),
-                                        url: nil,
-                                        maxSteps: 24,
-                                        credentials: []
-                                    )
-                                )
-                            let spec = BatchSpecInputModel(
-                                name: batchNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Fleet Run" : batchNameInput,
-                                profileIds: Array(batchSelectedProfiles),
-                                workload: workload,
-                                concurrency: batchConcurrency,
-                                enforceUniqueEgressIp: batchEnforceUniqueIp,
-                                stopBrowserOnComplete: batchStopOnComplete
-                            )
-                            Task { await model.startFleetBatch(spec) }
-                        } label: {
-                            Label("Start Fleet Batch", systemImage: "bolt.horizontal.fill")
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-                        .disabled(
-                            !model.serverState.isRunning
-                                || batchSelectedProfiles.isEmpty
-                                || (batchWorkloadKind == "task" && batchTaskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                                || (batchWorkloadKind == "playbook" && batchPlaybookId == nil)
-                        )
-                    }
-
-                    if !model.fleetBatches.isEmpty {
-                        Rectangle().fill(Palette.stroke).frame(height: 1)
-                        VStack(spacing: 8) {
-                            ForEach(model.fleetBatches) { b in
-                                HStack(spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Text(b.name)
-                                                .font(Typo.small.weight(.semibold))
-                                                .foregroundStyle(Palette.text)
-                                            PillBadge(
-                                                text: b.state.uppercased(),
-                                                tint: b.isLive ? Palette.starting : (b.failedCount == 0 ? Palette.live : Palette.failed)
-                                            )
-                                            PillBadge(
-                                                text: "\(b.succeededCount)/\(b.partitions.count) OK · \(b.failedCount) FAIL",
-                                                tint: Palette.textDim
-                                            )
-                                        }
-                                        Text(
-                                            b.partitions.map { p in
-                                                let pName = model.profiles.first(where: { $0.id == p.profileId })?.name ?? String(p.profileId.prefix(6))
-                                                return "\(pName):\(p.state)"
-                                            }.joined(separator: " · ")
-                                        )
-                                        .font(Typo.monoSmall)
-                                        .foregroundStyle(Palette.textFaint)
-                                        .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    if b.isLive {
-                                        Button("Cancel") {
-                                            Task { await model.cancelFleetBatch(id: b.id) }
-                                        }
-                                        .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
-                                    }
-                                }
-                                .padding(9)
-                                .background(Palette.inset)
-                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - Recurring Schedules
-
-    var schedulesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(
-                text: "Recurring Schedules & Jitter",
-                trailing: model.agentSchedules.isEmpty ? nil : "\(model.agentSchedules.count)"
-            )
-            Card {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Run recurring profile tasks on a cron expression or fixed interval with configurable human timing jitter.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    TwoColumnRow(spacing: 12) {
-                        FieldRow(label: "Name") {
-                            MonoField(placeholder: "Morning inbox triage", text: $scheduleNameInput)
-                        }
-                    } trailing: {
-                        FieldRow(label: "Profile") {
-                            Picker("Schedule profile", selection: $scheduleProfileId) {
-                                Text("Select profile").tag(String?.none)
-                                ForEach(model.profiles) { p in
-                                    Text(p.name).tag(String?.some(p.id))
-                                }
-                            }
-                            .labelsHidden()
-                            .tint(Palette.accent)
-                        }
-                    }
-
-                    MonoField(placeholder: "Task prompt to run on schedule…", text: $scheduleTaskInput)
-
-                    HStack(spacing: 10) {
-                        Picker("Cadence", selection: $scheduleMode) {
-                            Text("Cron / Preset").tag("cron")
-                            Text("Interval (min)").tag("interval")
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 210)
-
-                        if scheduleMode == "cron" {
-                            MonoField(placeholder: "hourly, daily, or */30 * * * *", text: $scheduleCronInput)
-                        } else {
-                            MonoField(placeholder: "Minutes (e.g. 60)", text: $scheduleIntervalMinsInput)
-                                .frame(width: 150)
-                        }
-
-                        MonoField(placeholder: "Jitter s (45)", text: $scheduleJitterSecsInput)
-                            .frame(width: 120)
-
-                        Button {
-                            guard let pid = scheduleProfileId else { return }
-                            let jitter = Int(scheduleJitterSecsInput)
-                            let mins = max(1, Int(scheduleIntervalMinsInput) ?? 60)
-                            let spec = ScheduleSpecModel(
-                                name: scheduleNameInput.trimmingCharacters(in: .whitespacesAndNewlines),
-                                profileId: pid,
-                                task: scheduleTaskInput.trimmingCharacters(in: .whitespacesAndNewlines),
-                                cronish: scheduleMode == "cron" ? scheduleCronInput.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
-                                repeatWindowSecs: scheduleMode == "interval" ? mins * 60 : nil,
-                                jitterSecs: jitter
-                            )
-                            Task {
-                                if await model.createAgentSchedule(spec) {
-                                    scheduleNameInput = ""
-                                    scheduleTaskInput = ""
-                                }
-                            }
-                        } label: {
-                            Label("Add Schedule", systemImage: "calendar.badge.plus")
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-                        .disabled(
-                            !model.serverState.isRunning
-                                || scheduleProfileId == nil
-                                || scheduleNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                || scheduleTaskInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        )
-                    }
-
-                    if !model.agentSchedules.isEmpty {
-                        Rectangle().fill(Palette.stroke).frame(height: 1)
-                        VStack(spacing: 6) {
-                            ForEach(model.agentSchedules) { sc in
-                                let pName = model.profiles.first(where: { $0.id == sc.profileId })?.name ?? String(sc.profileId.prefix(8))
-                                HStack(spacing: 8) {
-                                    StatusDot(color: sc.active ? Palette.live : Palette.textFaint, size: 6, glow: sc.active)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(sc.name)
-                                                .font(Typo.small.weight(.semibold))
-                                                .foregroundStyle(Palette.text)
-                                            PillBadge(text: pName, tint: Palette.accent)
-                                            PillBadge(text: sc.cadenceLabel, tint: Palette.textDim)
-                                            if let j = sc.spec.jitterSecs, j > 0 {
-                                                PillBadge(text: "±\(j)s JITTER", tint: Palette.textDim)
-                                            }
-                                        }
-                                        Text(sc.spec.task)
-                                            .font(Typo.monoSmall)
-                                            .foregroundStyle(Palette.textFaint)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Button(sc.active ? "Pause" : "Resume") {
-                                        Task { await model.toggleAgentSchedule(id: sc.id, active: !sc.active) }
-                                    }
-                                    .buttonStyle(SlabButtonStyle(tint: sc.active ? Palette.starting : Palette.live, compact: true))
-                                    Button {
-                                        Task { await model.deleteAgentSchedule(id: sc.id) }
-                                    } label: {
-                                        Image(systemName: "trash")
-                                    }
-                                    .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
-                                }
-                                .padding(8)
-                                .background(Palette.inset)
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - MCP & HTTP Integrations
-
-    var mcpConfigCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "MCP Server")
-            Card {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Let Claude Desktop or Cursor drive your profiles. Hollow adds itself to the app's MCP settings after you confirm, and keeps a backup of the old file. The MCP server speaks stdio — no token is needed.")
+                    Text("Let Claude Desktop or Cursor control your Hollow profiles directly. Hollow backs up your app settings before adding itself — no API token required.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
@@ -328,47 +32,6 @@ extension AgentsView {
                             .foregroundStyle(Palette.textDim)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    configSnippet(
-                        title: "Claude Desktop",
-                        subtitle: "Add to ~/Library/Application Support/Claude/claude_desktop_config.json",
-                        content: claudeDesktopConfig,
-                        id: "claude-desktop"
-                    )
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    configSnippet(
-                        title: "Cursor / Generic MCP",
-                        subtitle: "Add to your MCP client's server list",
-                        content: cursorConfig,
-                        id: "cursor"
-                    )
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Available MCP Tools (\(Self.mcpTools.count))")
-                            .font(Typo.heading)
-                            .foregroundStyle(Palette.text)
-
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 4) {
-                            ForEach(Self.mcpTools, id: \.0) { tool, desc in
-                                HStack(spacing: 6) {
-                                    Text(tool)
-                                        .font(Typo.monoSmall)
-                                        .foregroundStyle(Palette.accent)
-                                        .lineLimit(1)
-                                    Text(desc)
-                                        .font(Typo.monoSmall)
-                                        .foregroundStyle(Palette.textFaint)
-                                        .lineLimit(1)
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -386,7 +49,7 @@ extension AgentsView {
 
     private var installButtons: some View {
         let _ = installRefresh
-        return HStack(spacing: 8) {
+        return HStack(spacing: 10) {
             ForEach(MCPClientInstaller.Client.allCases) { client in
                 let installed = installer?.isInstalled(client) ?? false
                 Button {
@@ -397,19 +60,20 @@ extension AgentsView {
                         installMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                     }
                 } label: {
-                    Label(installed ? "In \(client.rawValue) · update" : "Add to \(client.rawValue)",
-                          systemImage: installed ? "checkmark.circle.fill" : "plus.circle")
+                    Label(
+                        installed ? "Connected to \(client.rawValue) · Update" : "Add to \(client.rawValue)",
+                        systemImage: installed ? "checkmark.circle.fill" : "plus.circle.fill"
+                    )
                 }
                 .buttonStyle(SlabButtonStyle(tint: installed ? Palette.live : Palette.accent, filled: !installed))
                 .disabled(installer == nil)
                 .help(installer == nil
-                      ? "hollow-mcp wasn't found next to the app, so there's nothing to point \(client.rawValue) at."
-                      : "Shows the exact change before anything is written")
+                      ? "Build or install Hollow.app so hollow-mcp is available next to the app."
+                      : "Preview the exact config change before saving")
             }
         }
     }
 
-    /// One line per AI app that has used hollow-mcp: "Connected · last seen …".
     @ViewBuilder
     var connectionRows: some View {
         let now = MCPConnectionStatus.nowSeconds()
@@ -434,7 +98,6 @@ extension AgentsView {
                             .foregroundStyle(seen.connected ? Palette.live : Palette.textDim)
                     }
                     .accessibilityElement(children: .combine)
-                    .help(seen.version.map { "\(seen.name) \($0)" } ?? seen.name)
                 }
             }
         }
@@ -446,8 +109,8 @@ extension AgentsView {
                 .font(Typo.title)
                 .foregroundStyle(Palette.text)
             Text(plan.existed
-                 ? "This rewrites \(plan.url.path). The current file is copied next to it as a .hollow-backup first. Other servers in it are kept."
-                 : "This creates \(plan.url.path).")
+                 ? "Hollow will back up your current \(plan.client.rawValue) settings file first and keep any other servers you have configured."
+                 : "This creates \(plan.url.path) for \(plan.client.rawValue).")
                 .font(Typo.small)
                 .foregroundStyle(Palette.textDim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -459,9 +122,9 @@ extension AgentsView {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
             }
-            .frame(height: 220)
+            .frame(height: 200)
             .background(Palette.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            Text("Restart \(plan.client.rawValue) afterwards so it picks up the change.")
+            Text("Restart \(plan.client.rawValue) afterwards so it picks up Hollow.")
                 .font(Typo.small)
                 .foregroundStyle(Palette.textDim)
             HStack {
@@ -471,10 +134,10 @@ extension AgentsView {
                     .keyboardShortcut(.cancelAction)
                 Button(plan.alreadyInstalled ? "Update" : "Add") {
                     do {
-                        let backup = try installer?.apply(plan)
-                        installMessage = "Added Hollow to \(plan.client.rawValue)." + (backup.map { " Backup: \($0.path)" } ?? "") + " Restart \(plan.client.rawValue) to use it."
+                        _ = try installer?.apply(plan)
+                        installMessage = "Added Hollow to \(plan.client.rawValue). Restart \(plan.client.rawValue) to start using it."
                     } catch {
-                        installMessage = "Couldn't write \(plan.url.path): \(error.localizedDescription)"
+                        installMessage = "Could not update \(plan.client.rawValue): \(error.localizedDescription)"
                     }
                     installPlan = nil
                     installRefresh += 1
@@ -484,8 +147,183 @@ extension AgentsView {
             }
         }
         .padding(20)
-        .frame(width: 560)
+        .frame(width: 540)
         .background(Palette.panel)
+    }
+
+    // MARK: - Developer API Section (Collapsed by Default)
+
+    var apiAccessKeysCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(
+                text: "API Access Keys for External Scripts",
+                trailing: model.scopedTokens.isEmpty ? nil : "\(model.scopedTokens.count)"
+            )
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Create limited access keys for custom scripts or CI pipelines instead of sharing Hollow's main local token.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+
+                    if let minted = model.lastMintedScopedToken {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Label("Copy your new access key now — it is shown only once", systemImage: "key.horizontal.fill")
+                                    .font(Typo.small.weight(.semibold))
+                                    .foregroundStyle(Palette.live)
+                                Spacer()
+                                Button("Copy Key") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(minted, forType: .string)
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+                                Button("Dismiss") {
+                                    model.lastMintedScopedToken = nil
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                            }
+                            Text(minted)
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(Palette.text)
+                                .textSelection(.enabled)
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.live.opacity(0.10)))
+                    }
+
+                    HStack(spacing: 10) {
+                        MonoField(placeholder: "Key label (e.g. my-python-script)", text: $tokenNameInput)
+                        MonoField(placeholder: "Expires in days (30)", text: $tokenTtlDaysInput)
+                            .frame(width: 140)
+                        Button {
+                            let rpm = Int(tokenRateLimitInput) ?? 120
+                            let days = max(1, Int(tokenTtlDaysInput) ?? 30)
+                            let input = ScopedTokenInputModel(
+                                name: tokenNameInput.trimmingCharacters(in: .whitespacesAndNewlines),
+                                allowedProfiles: Array(tokenAllowedProfiles).sorted(),
+                                capabilities: tokenCapabilities,
+                                rateLimitPerMin: rpm,
+                                ttlSeconds: days * 86400
+                            )
+                            Task {
+                                await model.mintScopedAutomationToken(input)
+                                tokenNameInput = ""
+                            }
+                        } label: {
+                            Label("Create Key", systemImage: "plus.circle.fill")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                        .disabled(!model.serverState.isRunning || tokenNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 6) {
+                        capToggle("Read pages & tabs", isOn: $tokenCapabilities.observe)
+                        capToggle("Run AI tasks", isOn: $tokenCapabilities.runTasks)
+                        capToggle("Run routines", isOn: $tokenCapabilities.runPlaybooks)
+                        capToggle("Click & type actions", isOn: $tokenCapabilities.sessionAct)
+                        capToggle("Multi-profile runs", isOn: $tokenCapabilities.runBatches)
+                        capToggle("Manage cookies", isOn: $tokenCapabilities.manageCookies)
+                        capToggle("Profile health checks", isOn: $tokenCapabilities.fingerprint)
+                        capToggle("Create/edit profiles", isOn: $tokenCapabilities.manageProfiles)
+                        capToggle("Manage saved logins", isOn: $tokenCapabilities.manageVault)
+                    }
+
+                    if !model.scopedTokens.isEmpty {
+                        Rectangle().fill(Palette.stroke).frame(height: 1)
+                        VStack(spacing: 6) {
+                            ForEach(model.scopedTokens) { tok in
+                                HStack(spacing: 8) {
+                                    Text(tok.name)
+                                        .font(Typo.small.weight(.semibold))
+                                        .foregroundStyle(Palette.text)
+                                    PillBadge(text: "\(tok.tokenPrefix)…", tint: Palette.accent)
+                                    if let exp = tok.expiresAt {
+                                        Text("Expires \(exp.prefix(10))")
+                                            .font(Typo.monoSmall)
+                                            .foregroundStyle(Palette.textFaint)
+                                    }
+                                    Spacer()
+                                    Button("Revoke") {
+                                        Task { await model.revokeScopedAutomationToken(id: tok.id) }
+                                    }
+                                    .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                                }
+                                .padding(8)
+                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.inset))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    var httpConfigCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Local HTTP API")
+            Card {
+                VStack(alignment: .leading, spacing: 10) {
+                    if case let .running(port) = model.serverState {
+                        row("URL", "http://127.0.0.1:\(port)")
+                        row("TOKEN", model.server.dataRoot.appending(path: "api.token").path)
+                        configSnippet(
+                            title: "Example cURL Request",
+                            subtitle: "List profiles over local loopback",
+                            content: curlExample(port: port),
+                            id: "curl"
+                        )
+                    } else {
+                        Text("Start the local server to view HTTP connection details.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textFaint)
+                    }
+                }
+            }
+        }
+    }
+
+    var manualMcpSnippetsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Manual MCP Configuration & Tool List")
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    configSnippet(
+                        title: "Claude Desktop JSON",
+                        subtitle: "~/Library/Application Support/Claude/claude_desktop_config.json",
+                        content: claudeDesktopConfig,
+                        id: "claude-desktop"
+                    )
+                    configSnippet(
+                        title: "Cursor / Other MCP Clients",
+                        subtitle: "Standard stdio MCP server entry",
+                        content: cursorConfig,
+                        id: "cursor"
+                    )
+
+                    CalmDisclosure(
+                        title: "View all \(Self.mcpTools.count) MCP tools",
+                        detail: showMcpToolCatalog ? "Hide" : "Show",
+                        isExpanded: $showMcpToolCatalog
+                    ) {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 4) {
+                            ForEach(Self.mcpTools, id: \.0) { tool, desc in
+                                HStack(spacing: 6) {
+                                    Text(tool)
+                                        .font(Typo.monoSmall)
+                                        .foregroundStyle(Palette.accent)
+                                        .lineLimit(1)
+                                    Text(desc)
+                                        .font(Typo.monoSmall)
+                                        .foregroundStyle(Palette.textFaint)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .padding(.top, 8)
+                    }
+                }
+            }
+        }
     }
 
     private var claudeDesktopConfig: String {
@@ -519,45 +357,6 @@ extension AgentsView {
           }
         }
         """
-    }
-
-    var httpConfigCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "HTTP API")
-            Card {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("For agents that call the REST API directly. Prefer scoped tokens (`hlw_tok_…`) from Vault & Tokens for external scripts.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                    if case let .running(port) = model.serverState {
-                        row("BASE URL", "http://127.0.0.1:\(port)")
-                        row("TOKEN", model.server.dataRoot.appending(path: "api.token").path)
-
-                        Rectangle().fill(Palette.stroke).frame(height: 1)
-
-                        configSnippet(
-                            title: "Example: curl",
-                            subtitle: "Read the token, then call any endpoint",
-                            content: curlExample(port: port),
-                            id: "curl"
-                        )
-                    } else {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.circle")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Palette.textFaint)
-                            Text("Start the server to see connection details.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private func curlExample(port: Int) -> String {

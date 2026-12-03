@@ -72,6 +72,10 @@ struct AppState {
     autofill: Arc<crate::autofill::AutofillCoordinator>,
     /// Runtime HTTPS tunnel coordinator for remote iOS/iPadOS companion access.
     tunnel: Arc<crate::tunnel::TunnelCoordinator>,
+    /// Proactive event subscriptions, sleep consolidation, and daily initiative cap coordinator.
+    proactive: Arc<crate::cognitive::ProactiveCoordinator>,
+    /// Multi-agent role-specialized orchestrator with lease-fenced blackboard & arbiter.
+    orchestrator: Arc<crate::orchestrator::MultiAgentCoordinator>,
 }
 
 pub fn router(
@@ -107,6 +111,9 @@ fn router_with_schedules(
 ) -> Router {
     let cloud_sync = agents.cloud_sync().clone();
     let autofill = agents.autofill().clone();
+    let proactive = crate::cognitive::ProactiveCoordinator::new(service.clone(), agents.clone());
+    let orchestrator =
+        crate::orchestrator::MultiAgentCoordinator::new(service.clone(), agents.clone());
     let state = AppState {
         rate_windows: Arc::new(std::sync::Mutex::new(HashMap::new())),
         service,
@@ -117,6 +124,8 @@ fn router_with_schedules(
         cloud_sync,
         autofill,
         tunnel,
+        proactive,
+        orchestrator,
     };
     // Annotated so the middleware layer can see which state it will extract
     // from; inference cannot work backwards through `with_state`.
@@ -293,6 +302,7 @@ fn router_with_schedules(
         .route("/tasks/{id}/approve", post(approve_task))
         .route("/tasks/{id}/skip", post(skip_task))
         .route("/tasks/{id}/continue", post(continue_task_run))
+        .route("/tasks/{id}/checkpoint", get(get_task_checkpoint_http))
         .route("/tasks/{id}/prompt", get(task_prompt))
         .route("/tasks/{id}/artifacts/{name}", get(task_artifact))
         .route(
@@ -313,7 +323,48 @@ fn router_with_schedules(
         )
         .route("/agent/memory/sync", post(sync_agent_memory_cloud))
         .route("/agent/memory/clear", post(clear_agent_memories_http))
+        .route("/agent/memory/tiers", get(get_memory_tiers_http))
+        .route(
+            "/agent/memory/consolidate",
+            post(consolidate_memory_sleep_http),
+        )
         .route("/agent/memory/{id}", delete(delete_agent_memory_http))
+        .route(
+            "/agent/cognitive/overview",
+            get(get_cognitive_overview_http),
+        )
+        .route(
+            "/agent/skills",
+            get(list_skills_http).post(upsert_skill_http),
+        )
+        .route("/agent/skills/prune", post(prune_skills_http))
+        .route(
+            "/agent/skills/{id}",
+            get(get_skill_http).delete(delete_skill_http),
+        )
+        .route("/agent/checkpoints", get(list_resumable_checkpoints_http))
+        .route(
+            "/agent/proactive/triggers",
+            get(list_proactive_triggers_http).post(upsert_proactive_trigger_http),
+        )
+        .route(
+            "/agent/proactive/triggers/{id}",
+            delete(delete_proactive_trigger_http),
+        )
+        .route("/agent/proactive/events", post(fire_proactive_event_http))
+        .route(
+            "/agent/proactive/budget",
+            get(get_proactive_budget_http).put(put_proactive_budget_http),
+        )
+        .route(
+            "/agent/orchestrate",
+            get(list_orchestrations_http).post(start_orchestration_http),
+        )
+        .route("/agent/orchestrate/{id}", get(get_orchestration_http))
+        .route(
+            "/agent/orchestrate/{id}/cancel",
+            post(cancel_orchestration_http),
+        )
         .route("/agent/recipes", get(list_recipes).post(upsert_recipe))
         .route("/agent/recipes/{id}", get(get_recipe).delete(delete_recipe))
         .route("/agent/activity", get(list_activity))
@@ -673,6 +724,16 @@ async fn authorize_scoped_request(
                 caps.observe
             } else {
                 caps.run_tasks && !restricted
+            }
+        }
+        ["agent", "cognitive", ..] | ["agent", "checkpoints"] => {
+            !restricted && is_read && caps.observe
+        }
+        ["agent", "skills", ..] | ["agent", "proactive", ..] | ["agent", "orchestrate", ..] => {
+            if is_read {
+                !restricted && (caps.observe || caps.run_tasks)
+            } else {
+                !restricted && caps.run_tasks
             }
         }
         ["agent", "overlay-run"] => {
@@ -3765,6 +3826,185 @@ async fn delete_agent_memory_http(State(s): State<AppState>, Path(id): Path<Stri
     }
 }
 
+async fn get_cognitive_overview_http(State(s): State<AppState>) -> Response {
+    let acct = s.agents.memory().active_account_id();
+    match s.proactive.overview(&acct).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_memory_tiers_http(State(s): State<AppState>) -> Response {
+    let acct = s.agents.memory().active_account_id();
+    match s.service.three_tier_memory_stats(&acct).await {
+        Ok(stats) => Json(stats).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn consolidate_memory_sleep_http(
+    State(s): State<AppState>,
+    body: Option<Json<crate::cognitive::SleepConsolidateRequest>>,
+) -> Response {
+    let mut req = body.map(|Json(b)| b).unwrap_or_default();
+    if req.account_id.is_none() {
+        req.account_id = Some(s.agents.memory().active_account_id());
+    }
+    match s.proactive.consolidate_now(req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn list_skills_http(State(s): State<AppState>) -> Response {
+    match s.service.list_agent_skills().await {
+        Ok(skills) => Json(skills).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_skill_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.get_agent_skill(&id).await {
+        Ok(Some(skill)) => Json(skill).into_response(),
+        Ok(None) => ApiError::NotFound(format!("skill {id}")).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn upsert_skill_http(
+    State(s): State<AppState>,
+    Json(input): Json<hollow_store::SkillInput>,
+) -> Response {
+    match s.service.upsert_agent_skill(&input).await {
+        Ok(skill) => Json(skill).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn delete_skill_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.delete_agent_skill(&id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => ApiError::NotFound(format!("skill {id}")).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn prune_skills_http(State(s): State<AppState>) -> Response {
+    match s.service.prune_decayed_agent_skills(0.75).await {
+        Ok(pruned) => Json(serde_json::json!({ "pruned": pruned })).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_task_checkpoint_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.service.get_task_checkpoint(&id).await {
+        Ok(Some(cp)) => Json(cp).into_response(),
+        Ok(None) => ApiError::NotFound(format!("checkpoint for task {id}")).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn list_resumable_checkpoints_http(State(s): State<AppState>) -> Response {
+    match s.service.list_resumable_task_checkpoints(None, 50).await {
+        Ok(cps) => Json(cps).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn list_proactive_triggers_http(State(s): State<AppState>) -> Response {
+    match s.service.list_proactive_triggers(false).await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn upsert_proactive_trigger_http(
+    State(s): State<AppState>,
+    Json(input): Json<hollow_store::EventTriggerInput>,
+) -> Response {
+    match s.service.upsert_proactive_trigger(&input).await {
+        Ok(t) => Json(t).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn delete_proactive_trigger_http(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    match s.service.delete_proactive_trigger(&id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => ApiError::NotFound(format!("proactive trigger {id}")).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn fire_proactive_event_http(
+    State(s): State<AppState>,
+    Json(payload): Json<crate::cognitive::ProactiveEventPayload>,
+) -> Response {
+    match s.proactive.fire_event(payload).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_proactive_budget_http(State(s): State<AppState>) -> Response {
+    match s
+        .service
+        .get_initiative_budget(&hollow_store::today_utc_date_key())
+        .await
+    {
+        Ok(b) => Json(b).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn put_proactive_budget_http(
+    State(s): State<AppState>,
+    Json(input): Json<crate::cognitive::UpdateInitiativeBudgetInput>,
+) -> Response {
+    match s
+        .service
+        .set_daily_initiative_cap(&hollow_store::today_utc_date_key(), input.daily_cap)
+        .await
+    {
+        Ok(b) => Json(b).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn list_orchestrations_http(State(s): State<AppState>) -> Response {
+    match s.service.list_orchestration_runs(50).await {
+        Ok(runs) => Json(runs).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn start_orchestration_http(
+    State(s): State<AppState>,
+    Json(req): Json<crate::orchestrator::OrchestrateRequest>,
+) -> Response {
+    match s.orchestrator.start(req).await {
+        Ok(detail) => Json(detail).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_orchestration_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.orchestrator.get_detail(&id).await {
+        Ok(detail) => Json(detail).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn cancel_orchestration_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.orchestrator.cancel(&id).await {
+        Ok(detail) => Json(detail).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
 /// Path to the live loopback socket discovery file (`<data_root>/api.addr`)
 /// read by `hollow-mcp` to share one unified session & task bus when `hollow-api` is running.
 pub fn api_addr_path(data_root: &std::path::Path) -> std::path::PathBuf {
@@ -3960,6 +4200,8 @@ mod agent_route_tests;
 mod archive_route_tests;
 #[cfg(test)]
 mod autofill_route_tests;
+#[cfg(test)]
+mod cognitive_route_tests;
 #[cfg(test)]
 mod companion_route_tests;
 #[cfg(test)]

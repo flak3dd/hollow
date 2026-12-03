@@ -74,13 +74,13 @@ struct CloudVaultView: View {
                 .foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text("Cloud Vault")
+                    Text("Cloud Backup")
                         .font(Typo.title)
                         .foregroundStyle(Palette.text)
-                    PillBadge(text: "ZERO-KNOWLEDGE E2EE", tint: Palette.live)
-                    PillBadge(text: "OPTIONAL · ZERO LOCK-IN", tint: Palette.accent)
+                    PillBadge(text: "END-TO-END ENCRYPTED", tint: Palette.live)
+                    PillBadge(text: "OPTIONAL", tint: Palette.accent)
                 }
-                Text("Dedicated client-side encrypted storage for your AI agent playbooks, workspaces, learned site trust, profiles, and @vault handles. Plaintext keys never leave this Mac.")
+                Text("Optional encrypted backup for your profiles, routines, and saved logins across Macs. Your encryption key never leaves this Mac.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)

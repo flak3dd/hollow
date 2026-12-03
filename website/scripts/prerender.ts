@@ -37,13 +37,13 @@ try {
     const markup = mod.renderRouteMarkup(route.path);
     if (!markup.trim())
       throw new Error(`Prerender produced empty markup for ${route.path}`);
-    if (route.path !== "/" && markup.includes("Your identity.")) {
+    if (route.path !== "/" && markup.includes("Undetectable Autonomous")) {
       throw new Error(
         `Prerendered ${route.path} unexpectedly rendered the homepage`
       );
     }
     const html = mod.applyDocumentShell(shell, route.path, markup);
-    if (route.path !== "/" && html.includes("Your identity.")) {
+    if (route.path !== "/" && html.includes("Undetectable Autonomous")) {
       throw new Error(
         `applyDocumentShell left the homepage hero in ${route.path}`
       );

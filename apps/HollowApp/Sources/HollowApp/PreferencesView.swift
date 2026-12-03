@@ -136,7 +136,7 @@ struct PreferencesView: View {
 
                 if let model {
                     accountSection(model: model)
-                    AutofillVaultSection(model: model)
+                    vaultShortcutSection(model: model)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -506,6 +506,42 @@ struct PreferencesView: View {
                         }
                         .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
                     }
+                }
+            }
+        }
+    }
+
+    private func vaultShortcutSection(model: AppModel) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Logins, Cards & Autofill")
+            Card {
+                HStack(spacing: 12) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(Palette.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Encrypted Vault")
+                            .font(Typo.body)
+                            .foregroundStyle(Palette.text)
+                        Text("Manage your saved website logins, payment cards, personal autofill details, and encrypted backup in Vault.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
+                    Button {
+                        model.openVaultHub(tab: .vaultLogins)
+                    } label: {
+                        Label("Logins", systemImage: "key.fill")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
+                    Button {
+                        model.openVaultHub(tab: .vaultCards)
+                    } label: {
+                        Label("Cards & Autofill", systemImage: "creditcard")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
                 }
             }
         }

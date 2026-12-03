@@ -35,35 +35,36 @@ enum Palette {
     }
 
     // Window backdrop, sidebar/header panel, raised card, elevated tile, and input well.
-    // Dark mode uses lighter slate-steel tones (#171C28 -> #262F42 -> #303B52) instead of pitch black;
+    // Dark mode uses lifted dusk slate-indigo surfaces (#1F2638 -> #262F45 -> #2E3952 -> #384563)
+    // anchored by the signature OG dark Hollow navy rail (#141929);
     // Light mode uses crisp pearl/alabaster tones (#F1F4F9 -> #E6ECF5 -> #FFFFFF).
     static let void = adaptive(
-        dark: (0.090, 0.110, 0.157, 1.0),
+        dark: (0.122, 0.149, 0.220, 1.0),
         light: (0.945, 0.961, 0.976, 1.0)
     )
     static let panel = adaptive(
-        dark: (0.118, 0.145, 0.204, 1.0),
+        dark: (0.149, 0.184, 0.271, 1.0),
         light: (0.906, 0.925, 0.957, 1.0)
     )
     static let raised = adaptive(
-        dark: (0.153, 0.188, 0.259, 1.0),
+        dark: (0.180, 0.224, 0.322, 1.0),
         light: (1.000, 1.000, 1.000, 1.0)
     )
     static let elevated = adaptive(
-        dark: (0.192, 0.235, 0.322, 1.0),
+        dark: (0.220, 0.271, 0.388, 1.0),
         light: (0.933, 0.949, 0.976, 1.0)
     )
     static let inset = adaptive(
-        dark: (0.102, 0.125, 0.176, 1.0),
+        dark: (0.106, 0.133, 0.200, 1.0),
         light: (0.957, 0.969, 0.984, 1.0)
     )
-    /// Deep structural rail tokens from `design/tokens.json` (`bg.deep` & `bg.deep.raised`).
+    /// Signature OG dark Hollow structural rail & viewport stage (`#141929` & `#192033`).
     static let deep = adaptive(
-        dark: (0.043, 0.055, 0.098, 1.0),
+        dark: (0.078, 0.098, 0.161, 1.0),
         light: (0.886, 0.910, 0.941, 1.0)
     )
     static let deepRaised = adaptive(
-        dark: (0.055, 0.075, 0.125, 1.0),
+        dark: (0.098, 0.125, 0.200, 1.0),
         light: (0.918, 0.937, 0.961, 1.0)
     )
 
@@ -73,24 +74,24 @@ enum Palette {
     static var well: Color { deepRaised }
 
     static let stroke = adaptive(
-        dark: (1.0, 1.0, 1.0, 0.11),
+        dark: (1.0, 1.0, 1.0, 0.13),
         light: (0.08, 0.12, 0.20, 0.11)
     )
     static let strokeStrong = adaptive(
-        dark: (1.0, 1.0, 1.0, 0.20),
+        dark: (1.0, 1.0, 1.0, 0.22),
         light: (0.08, 0.12, 0.20, 0.20)
     )
 
     static let text = adaptive(
-        dark: (0.965, 0.973, 0.988, 1.0),
+        dark: (0.973, 0.980, 1.000, 1.0),
         light: (0.078, 0.102, 0.153, 1.0)
     )
     static let textDim = adaptive(
-        dark: (0.765, 0.812, 0.882, 1.0),
+        dark: (0.824, 0.863, 0.941, 1.0),
         light: (0.275, 0.333, 0.424, 1.0)
     )
     static let textFaint = adaptive(
-        dark: (0.667, 0.714, 0.790, 1.0),
+        dark: (0.682, 0.733, 0.827, 1.0),
         light: (0.333, 0.392, 0.482, 1.0)
     )
 
@@ -108,7 +109,7 @@ enum Palette {
         light: (0.847, 0.216, 0.216, 1.0)
     )
     static let accent = adaptive(
-        dark: (0.455, 0.588, 1.000, 1.0),
+        dark: (0.482, 0.608, 1.000, 1.0),
         light: (0.200, 0.365, 0.800, 1.0)
     )
 

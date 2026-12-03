@@ -2611,3 +2611,129 @@ fn model_keys_are_sealed_at_rest_and_plaintext_files_migrate() {
     assert!(!wrong.view().has_api_key);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn reply_text_handles_content_part_arrays_and_reasoning_fallback() {
+    let multipart = serde_json::json!({
+        "choices": [{
+            "message": {
+                "content": [
+                    { "type": "thinking", "text": "internal scratchpad" },
+                    { "type": "text", "text": "{\"action\":\"done\",\"result\":\"from array\"}" }
+                ]
+            }
+        }]
+    });
+    let parsed = parse_decision(&reply_text(&multipart).unwrap()).unwrap();
+    assert_eq!(
+        parsed,
+        Decision::Done {
+            result: "from array".into()
+        }
+    );
+
+    let reasoning_only = serde_json::json!({
+        "choices": [{
+            "message": {
+                "content": null,
+                "reasoning_content": "Let us click e2.\n{\"action\":\"click\",\"reference\":\"e2\"}"
+            }
+        }]
+    });
+    let parsed2 = parse_decision(&reply_text(&reasoning_only).unwrap()).unwrap();
+    assert_eq!(parsed2.kind(), "click");
+}
+
+#[test]
+fn extract_decision_meta_parses_confidence_and_uncertainty() {
+    let raw = r#"<think>checking risk</think>{"action":"click","reference":"e5","confidence":0.42,"uncertainty":"button might submit order"}"#;
+    let d = parse_decision(raw).unwrap();
+    assert_eq!(d.kind(), "click");
+    let meta = super::decision::extract_decision_meta(raw);
+    assert_eq!(meta.confidence, Some(0.42));
+    assert_eq!(
+        meta.uncertainty.as_deref(),
+        Some("button might submit order")
+    );
+}
+
+#[tokio::test]
+async fn multi_turn_reask_and_plain_prose_salvage_eliminate_no_json_failures() {
+    use axum::{routing::post, Json, Router};
+    use std::sync::atomic::AtomicUsize;
+
+    let call_idx = Arc::new(AtomicUsize::new(0));
+    let observed_roles: Arc<std::sync::Mutex<Vec<Vec<String>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    let idx_clone = call_idx.clone();
+    let roles_clone = observed_roles.clone();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(req): Json<serde_json::Value>| {
+            let n = idx_clone.fetch_add(1, Ordering::SeqCst);
+            if let Some(msgs) = req.get("messages").and_then(|m| m.as_array()) {
+                let r: Vec<String> = msgs
+                    .iter()
+                    .filter_map(|m| m.get("role").and_then(|v| v.as_str()).map(str::to_string))
+                    .collect();
+                roles_clone.lock().unwrap().push(r);
+            }
+            let content = match n {
+                // Case 1 (calls 0 & 1): model emits plain-English clarification question twice
+                0 => "I selected the 6.3-inch iPhone 17 Pro, which finish and storage capacity would you like?",
+                1 => "Which finish and storage capacity would you like me to choose?",
+                // Case 2 (calls 2 & 3): model emits plain-English terminal summary twice
+                2 => "The Stark Varg EX starts at $12,900 USD with 80hp peak power.",
+                _ => "The Stark Varg EX starts at $12,900 USD with 80hp peak power.",
+            };
+            async move {
+                Json(serde_json::json!({
+                    "choices": [{ "message": { "role": "assistant", "content": content } }],
+                    "usage": { "prompt_tokens": 20, "completion_tokens": 15, "total_tokens": 35 }
+                }))
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let cfg = AgentConfig {
+        base_url: format!("http://{addr}/v1"),
+        model: "qwen2.5vl:32b".into(),
+        structured_outputs: Some(false),
+        ..Default::default()
+    };
+    let mut decider = LlmDecider::new("buy iphone 17 pro".into(), cfg, vec![]);
+    let page = snap();
+
+    // Case 1: stubborn plain-English question becomes RequestHuman instead of failing!
+    let d1 = decider.next_action(&page, &[]).await.unwrap();
+    match d1 {
+        Decision::RequestHuman { kind, reason } => {
+            assert_eq!(kind, "agent_requested");
+            assert!(reason.contains("storage capacity"), "{reason}");
+        }
+        other => panic!("expected RequestHuman, got {other:?}"),
+    }
+
+    // Verify true 4-message multi-turn re-ask ([system, user, assistant, user])
+    {
+        let recorded = observed_roles.lock().unwrap();
+        assert_eq!(recorded[0], vec!["system", "user"]);
+        assert_eq!(recorded[1], vec!["system", "user", "assistant", "user"]);
+    }
+
+    // Case 2: stubborn plain-English summary on observed page becomes Done!
+    let d2 = decider.next_action(&page, &[]).await.unwrap();
+    match d2 {
+        Decision::Done { result } => {
+            assert!(result.contains("Stark Varg EX"), "{result}");
+        }
+        other => panic!("expected Done, got {other:?}"),
+    }
+}

@@ -176,8 +176,14 @@ final class AppModel {
     var presentFirstRunTour = false
     /// ContentView observes this and selects the Agents sidebar item, then clears it.
     var pendingOpenAgentsHub = false
-    /// ContentView observes this and selects Preferences (including Autofill Vault), then clears it.
+    /// Optional target sub-tab inside `AgentsView` when opening the Agents hub.
+    var pendingAgentsStudioTab: AgentsStudioTab? = nil
+    /// ContentView observes this and selects Preferences, then clears it.
     var pendingOpenPreferences = false
+    /// ContentView observes this and opens the unified sidebar Vault hub at the requested tab.
+    var pendingOpenVaultTab: NavItem? = nil
+    /// Presents the compact per-profile AI Instructions & Rules sheet in `ProfileAgentPane`.
+    var pendingPresentProfileRules = false
     /// Prefill for Profile → Agent composer; ProfileAgentPane consumes and clears.
     var pendingAgentPrompt: String?
     /// Profile id whose Agent subnav should open; ProfileDetailView consumes and clears.
@@ -751,11 +757,24 @@ final class AppModel {
         }
     }
 
-    /// Open a specific Inspector Drawer lens (`⌘1`–`⌘5`), optionally expanding dense lenses to full canvas.
+    /// Open a specific Inspector Drawer lens (`⌘1`–`⌘4`), or present Profile Rules for `.agentMemory`.
     func openInspector(lens: InspectorLens, expanded: Bool = false) {
+        if lens == .agentMemory {
+            pendingPresentProfileRules = true
+            return
+        }
         activeInspectorLens = lens
         inspectorOpen = true
         inspectorExpandedCanvas = expanded
+    }
+
+    func openAgentsHub(tab: AgentsStudioTab = .activity) {
+        pendingAgentsStudioTab = tab
+        pendingOpenAgentsHub = true
+    }
+
+    func openVaultHub(tab: NavItem = .vaultLogins) {
+        pendingOpenVaultTab = tab
     }
 
     /// Toggle the universal ⌘K Command Palette overlay.
@@ -1752,10 +1771,17 @@ final class AppModel {
     private(set) var pendingFillApprovals: [PendingFillApprovalViewModel] = []
     private(set) var autofillReceipts: [AutofillReceiptViewModel] = []
     private(set) var savedPlaybooks: [PlaybookSummaryView] = []
+    private(set) var agentRecipes: [AgentRecipe] = []
     private(set) var fleetBatches: [BatchViewModel] = []
     private(set) var agentSchedules: [ScheduleViewModel] = []
     private(set) var agentBudget: AgentBudgetModel?
     private(set) var scopedTokens: [ScopedTokenViewModel] = []
+    var cognitiveOverview: CognitiveOverviewModel?
+    var learnedSkills: [AgentSkillModel] = []
+    var proactiveTriggers: [ProactiveTriggerModel] = []
+    var orchestrationRuns: [OrchestrationRunModel] = []
+    var consolidatingMemory = false
+    var runningOrchestration = false
     var lastMintedScopedToken: String?
     private(set) var stagedUploadFiles: [String] = []
     private(set) var isAgentSSEConnected: Bool = false
@@ -1795,8 +1821,14 @@ final class AppModel {
         if let secrets = try? await api.listVaultSecretChips() {
             vaultSecretChips = secrets
         }
+        if let presets = try? await api.listAutofillPresets() {
+            autofillPresets = presets
+        }
         if let playbooks = try? await api.listPlaybooks() {
             savedPlaybooks = playbooks
+        }
+        if let recipes = try? await api.listRecipes() {
+            agentRecipes = recipes
         }
         if let bank = try? await api.getAgentMemoryBank(profileId: profileId) {
             agentMemoryBank = bank
@@ -1806,7 +1838,7 @@ final class AppModel {
         }
     }
 
-    /// Refreshes global Agents hub collections (Vault, Playbooks, Batches, Schedules, Budget, Scoped Tokens).
+    /// Refreshes global Agents hub collections (Vault, Routines, Playbooks, Batches, Schedules, Budget, API Keys).
     func loadAgentsStudioData() async {
         refreshStagedUploadFiles()
         guard let api = server.api else { return }
@@ -1819,6 +1851,9 @@ final class AppModel {
         if let playbooks = try? await api.listPlaybooks() {
             savedPlaybooks = playbooks
         }
+        if let recipes = try? await api.listRecipes() {
+            agentRecipes = recipes
+        }
         if let batches = try? await api.listBatches() {
             fleetBatches = batches
         }
@@ -1828,7 +1863,26 @@ final class AppModel {
         if let tokens = try? await api.listScopedTokens() {
             scopedTokens = tokens
         }
+        if let overview = try? await api.getCognitiveOverview() {
+            cognitiveOverview = overview
+        }
+        if let skills = try? await api.listAgentSkills() {
+            learnedSkills = skills
+        }
+        if let triggers = try? await api.listProactiveTriggers() {
+            proactiveTriggers = triggers
+        }
+        if let runs = try? await api.listOrchestrationRuns() {
+            orchestrationRuns = runs
+        }
         await refreshAutofillVault()
+    }
+
+    func refreshAgentRecipes() async {
+        guard let api = server.api else { return }
+        if let recipes = try? await api.listRecipes() {
+            agentRecipes = recipes
+        }
     }
 
     func refreshAutofillVault() async {

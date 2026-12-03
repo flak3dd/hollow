@@ -154,7 +154,7 @@ impl<'a> AgentMemoryStore<'a> {
         }
     }
 
-    fn normalize_origin(origin: &str) -> String {
+    pub fn normalize_origin(origin: &str) -> String {
         let t = origin.trim();
         if t.is_empty() || t == "*" {
             return "*".to_string();

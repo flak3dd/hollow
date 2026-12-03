@@ -2112,9 +2112,8 @@ function Home() {
                 MAC
               </span>
               <h1>
-                Your browser.
-                <br />
-                <span>Your identity.</span>
+                Undetectable Autonomous <br />
+                <span>AI Browser</span>
               </h1>
               <p>
                 Run separate browser profiles on your Mac—each with its own

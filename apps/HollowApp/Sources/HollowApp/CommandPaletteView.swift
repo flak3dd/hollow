@@ -125,7 +125,7 @@ struct CommandPaletteView: View {
                     scope: .stages,
                     groupTitle: "Current Profile",
                     title: model.inspectorOpen ? "Hide Profile Settings" : "Open Profile Settings",
-                    subtitle: "Route, device, health, and agent options",
+                    subtitle: "Route, device, and profile health",
                     keywords: "settings drawer sidebar inspector \(profile.name)",
                     icon: "slider.horizontal.3",
                     iconTint: Palette.accent,
@@ -180,15 +180,15 @@ struct CommandPaletteView: View {
                     id: "settings-agent-\(profile.id)",
                     scope: .stages,
                     groupTitle: "Current Profile",
-                    title: "Agent & Memory Settings",
-                    subtitle: "Model, autonomy, playbooks, and memory cloud",
-                    keywords: "agent model memory cloud playbooks proofs \(profile.name)",
+                    title: "Custom AI Rules for \(profile.name)",
+                    subtitle: "Standing instructions and safety checks for this profile",
+                    keywords: "agent rules instructions memory \(profile.name)",
                     icon: "sparkles",
                     iconTint: Palette.accent,
                     shortcut: "⌘5",
                     action: {
-                        model.openInspector(lens: .agentMemory)
                         onSelectNav(.profile(profile.id))
+                        model.pendingPresentProfileRules = true
                     }
                 )
             )
@@ -293,8 +293,8 @@ struct CommandPaletteView: View {
             ("go-overview", "All Profiles", "View and manage all profiles", .overview, "⌘0"),
             ("go-proxies", "Proxies", "Manage proxy servers and tests", .proxies, nil),
             ("go-identities", "Geo Identities", "Timezones, languages, and locations", .identities, nil),
-            ("go-agents", "Agents & MCP", "Models, playbooks, and 70 MCP tools", .agents, nil),
-            ("go-vault", "Cloud Vault", "Encrypted cross-device sync", .cloudVault, nil),
+            ("go-agents", "Agents", "Live activity, saved routines, and AI setup", .agents, nil),
+            ("go-vault", "Vault", "Saved logins, payment cards, and encrypted backup", .vaultLogins, nil),
             ("go-archives", "Archives", "Import and export profile backups", .archives, nil),
             ("go-preferences", "Preferences", "App behavior and shortcuts", .preferences, nil),
             ("go-appearance", "Appearance & Engine", "Browser engine and visual style", .appearance, nil),
@@ -556,6 +556,8 @@ struct CommandPaletteView: View {
         case .proxies: "network"
         case .identities: "globe"
         case .archives: "archivebox"
+        case .vaultLogins: "lock.shield"
+        case .vaultCards: "creditcard"
         case .cloudVault: "icloud"
         case .server: "server.rack"
         case .appearance: "paintpalette"

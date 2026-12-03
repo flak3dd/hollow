@@ -129,6 +129,12 @@ pub struct TaskSpec {
     /// Optional explicit CDP page `target_id` to attach to instead of auto-detecting the focused tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_tab_id: Option<String>,
+    /// Minimum self-reported confidence (`0.0..=1.0`) required on high-impact actions before human escalation (`Pillar 5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence_threshold: Option<f64>,
+    /// Optional prior `task_id` checkpoint to restore live DAG & Task Ledger state from (`Pillar 7`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_checkpoint_task_id: Option<String>,
 }
 
 impl TaskSpec {
@@ -221,6 +227,11 @@ impl TaskSpec {
             vision_clip: self.vision_clip,
             require_action_approval: self.require_action_approval,
             target_tab_id: clean_opt(&self.target_tab_id, 128),
+            confidence_threshold: self
+                .confidence_threshold
+                .filter(|c| c.is_finite())
+                .map(|c| c.clamp(0.1, 0.99)),
+            resume_checkpoint_task_id: clean_opt(&self.resume_checkpoint_task_id, 128),
         })
     }
 
@@ -481,6 +492,17 @@ pub struct TaskView {
     /// Titles of learned per-account memories recalled during this task run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recalled_memories: Vec<String>,
+    /// Names of procedural skills matched from the Skill Library (`Pillar 4`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_skills: Vec<String>,
+    /// Live subtask dependency graph (`Pillar 2`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(with = "Vec<serde_json::Value>")]
+    pub plan_dag: Vec<hollow_store::PlanSubtaskNode>,
+    /// First-class resumable Task Ledger (`done`, `blocked`, `next`, `open_questions` — `Pillar 7`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<serde_json::Value>")]
+    pub ledger: Option<hollow_store::TaskLedger>,
     #[serde(with = "time::serde::rfc3339")]
     #[schemars(with = "String")]
     pub created_at: OffsetDateTime,
@@ -527,6 +549,9 @@ pub(crate) struct TaskInner {
     pub(crate) workspace: Option<TaskWorkspaceView>,
     pub(crate) recalled_memory_ids: Vec<String>,
     pub(crate) recalled_memories: Vec<String>,
+    pub(crate) matched_skills: Vec<String>,
+    pub(crate) plan_dag: Vec<hollow_store::PlanSubtaskNode>,
+    pub(crate) ledger: Option<hollow_store::TaskLedger>,
     pub(crate) last_origin: Option<String>,
     pub(crate) had_friction: bool,
     pub(crate) event_seq: u64,
@@ -605,6 +630,9 @@ impl TaskShared {
                 workspace: None,
                 recalled_memory_ids: Vec::new(),
                 recalled_memories: Vec::new(),
+                matched_skills: Vec::new(),
+                plan_dag: Vec::new(),
+                ledger: None,
                 last_origin: None,
                 had_friction: false,
                 event_seq: 0,
@@ -748,6 +776,9 @@ impl TaskShared {
             structured_result: inner.structured_result.clone(),
             workspace: inner.workspace.clone(),
             recalled_memories: inner.recalled_memories.clone(),
+            matched_skills: inner.matched_skills.clone(),
+            plan_dag: inner.plan_dag.clone(),
+            ledger: inner.ledger.clone(),
             created_at: inner.created_at,
             updated_at: inner.updated_at,
         }

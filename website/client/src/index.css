@@ -318,7 +318,7 @@ summary:focus-visible {
 }
 
 .hero h1 {
-  font-size: clamp(54px, 6.2vw, 88px);
+  font-size: clamp(42px, 5.4vw, 74px);
   letter-spacing: -0.07em;
   line-height: 1.04;
   margin: 20px 0 18px;
@@ -2230,7 +2230,7 @@ details[open] .faq-plus:after {
   }
 
   .hero h1 {
-    font-size: clamp(58px, 8vw, 84px);
+    font-size: clamp(44px, 6.8vw, 68px);
   }
 
   .gallery-layout {
@@ -2322,7 +2322,7 @@ details[open] .faq-plus:after {
   }
 
   .hero h1 {
-    font-size: clamp(52px, 11vw, 74px);
+    font-size: clamp(38px, 9.2vw, 56px);
     margin-top: 25px;
   }
 
@@ -2554,7 +2554,7 @@ details[open] .faq-plus:after {
 
 @media (max-width: 390px) {
   .hero h1 {
-    font-size: 49px;
+    font-size: 38px;
   }
 
   .hero-actions {

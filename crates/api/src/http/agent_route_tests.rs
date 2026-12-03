@@ -435,3 +435,154 @@ async fn agent_mirror_and_per_account_memory_cloud_env_round_trip() {
 
     handle.shutdown().await;
 }
+
+/// Verifies the v17 8-pillar HTTP surface end-to-end:
+/// - 3-Tier Memory stats & Sleep Consolidation (`GET /agent/memory/tiers`, `POST /agent/memory/consolidate`, `GET /agent/cognitive/overview`)
+/// - Versioned Procedural Skill Library (`POST /agent/skills`, `GET /agent/skills`, `POST /agent/skills/prune`)
+/// - Proactive Event Subscriptions + Daily Initiative Budget (`POST /agent/proactive/triggers`, `PUT /agent/proactive/budget`, `POST /agent/proactive/events`)
+/// - Multi-Agent Role-Specialized Orchestration with Shared Blackboard (`POST /agent/orchestrate`, `GET /agent/orchestrate/{id}`)
+#[tokio::test]
+async fn v17_cognitive_skills_proactive_budget_and_multi_agent_orchestration_routes_work_end_to_end(
+) {
+    let (handle, token, _dir) = boot().await;
+    let addr = handle.local_addr();
+    let auth = format!("Bearer {token}");
+
+    let profile = handle
+        .service()
+        .create_profile("CognitivePilot".into())
+        .await
+        .unwrap();
+
+    // 1. Seed episodic logs and run Sleep Consolidation -> distills semantic + procedural memory
+    handle
+        .service()
+        .record_episodic_log(&hollow_store::EpisodicLogInput {
+            account_id: "local-default".into(),
+            profile_id: Some(profile.id),
+            task_id: "ep-task-1".into(),
+            origin: "https://starkfuture.com".into(),
+            goal: "extract Stark Varg EX pricing".into(),
+            outcome_state: "done".into(),
+            step_count: 4,
+            summary: "Stark Varg EX starts at $12,900 USD with 80hp option.".into(),
+            raw_trace_json: r#"["navigate","click configurator","read price","done"]"#.into(),
+            noise_score: 0.1,
+        })
+        .await
+        .unwrap();
+
+    let (status, body) = send(addr, "POST", "/agent/memory/consolidate", &auth, None).await;
+    assert_eq!(status, 200, "{body}");
+    let cons: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(cons["consolidation"]["episodes_scanned"], 1);
+    assert_eq!(cons["consolidation"]["semantic_distilled"], 1);
+    assert_eq!(cons["consolidation"]["procedural_distilled"], 1);
+
+    // 2. Procedural Skill Library: create v1 -> update to v2 -> list
+    let skill_req = serde_json::json!({
+        "name": "extract_configurator_price",
+        "description": "Extract vehicle configurator pricing cleanly",
+        "use_when": "configurator price vehicle trim",
+        "dont_use_when": "password reset",
+        "origin_pattern": "https://starkfuture.com",
+        "parameters": [{ "name": "trim", "description": "Trim level", "default_value": "80hp" }],
+        "recipe_steps": ["open configurator", "read summary card"],
+        "guidance_prompt": "Read the summary card before finishing."
+    });
+    let (status, body) = send(addr, "POST", "/agent/skills", &auth, Some(&skill_req)).await;
+    assert!(matches!(status, 200 | 201), "{status}: {body}");
+    let s1: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(s1["version"], 1);
+
+    let mut skill_req_v2 = skill_req.clone();
+    skill_req_v2["guidance_prompt"] =
+        serde_json::json!("Select trim option first, then read summary card.");
+    let (status, body) = send(addr, "POST", "/agent/skills", &auth, Some(&skill_req_v2)).await;
+    assert!(matches!(status, 200 | 201), "{status}: {body}");
+    let s2: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(s2["version"], 2);
+
+    // 3. Proactive Event Subscription + Daily Initiative Budget enforcement
+    let (status, body) = send(
+        addr,
+        "PUT",
+        "/agent/proactive/budget",
+        &auth,
+        Some(&serde_json::json!({ "daily_cap": 0 })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = send(
+        addr,
+        "POST",
+        "/agent/proactive/triggers",
+        &auth,
+        Some(&serde_json::json!({
+            "name": "PR Opened Audit",
+            "profile_id": profile.id,
+            "kind": "webhook_event",
+            "condition": { "event": "pr_opened" },
+            "goal_template": "Review opened PR diff summary",
+            "enabled": true,
+            "cooldown_secs": 60
+        })),
+    )
+    .await;
+    assert!(matches!(status, 200 | 201), "{status}: {body}");
+
+    // With daily_cap = 0, firing the webhook event is cleanly blocked by the Initiative Budget!
+    let (status, body) = send(
+        addr,
+        "POST",
+        "/agent/proactive/events",
+        &auth,
+        Some(&serde_json::json!({
+            "event_name": "pr_opened",
+            "context": "PR #42 opened"
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let fired: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(fired["blocked_by_budget"], true);
+    assert_eq!(fired["budget"]["blocked_count"], 1);
+
+    // 4. Multi-Agent Orchestration with Role Specialization & Shared Blackboard
+    let (status, body) = send(
+        addr,
+        "POST",
+        "/agent/orchestrate",
+        &auth,
+        Some(&serde_json::json!({
+            "profile_id": profile.id,
+            "goal": "Compare Stark Varg EX trims and verify warranty coverage",
+            "url": "https://starkfuture.com/products/stark-varg-ex",
+            "done_criteria": "Verified pricing and warranty claims on shared blackboard",
+            "max_iterations": 2,
+            "max_tokens": 8000
+        })),
+    )
+    .await;
+    assert!(matches!(status, 200 | 201), "{status}: {body}");
+    let orch: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(orch["run"]["state"], "done");
+    assert_eq!(orch["messages"].as_array().unwrap().len(), 4);
+    assert!(!orch["blackboard"].as_array().unwrap().is_empty());
+
+    // 5. Cognitive Overview summarizes all tiers, skills, triggers, and orchestrations
+    let (status, body) = get(
+        addr,
+        &[("authorization", &auth)],
+        "/agent/cognitive/overview",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let overview: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(overview["memory_tiers"]["skills_active"], 1);
+    assert_eq!(overview["active_triggers_count"], 1);
+    assert_eq!(overview["recent_orchestrations_count"], 1);
+
+    handle.shutdown().await;
+}

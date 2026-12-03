@@ -428,11 +428,11 @@ struct UIRenderTests {
             ("screen-profile-overview.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .overview)), 1080, 760),
             ("screen-profile-fingerprint.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .fingerprint)), 1080, 760),
             ("screen-profile-agent.png", AnyView(ProfileDetailView(model: model, profileId: profileId, initialTab: .agent)), 1080, 760),
-            ("screen-agents-hub.png", AnyView(AgentsView(model: model, initialStudioTab: .providers)), 1180, 828),
+            ("screen-agents-hub.png", AnyView(AgentsView(model: model, initialStudioTab: .setup)), 1180, 828),
             ("screen-autofill-vault.png", AnyView(
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Settings · Autofill Vault & Wallet")
+                        Text("Vault · Cards & Autofill")
                             .font(.system(.title, weight: .semibold))
                             .foregroundStyle(Palette.text)
                         Text("Encrypted Saved Cards, Personal Detail Presets, Per-Fill Approvals, and Practice Sandbox.")
@@ -444,12 +444,12 @@ struct UIRenderTests {
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             ), 1140, 880),
-            ("screen-agents-tasks.png", AnyView(AgentsView(model: model, initialStudioTab: .tasks)), 1080, 760),
-            ("screen-agents-playbooks.png", AnyView(AgentsView(model: model, initialStudioTab: .playbooks)), 1080, 760),
-            ("screen-agents-vault.png", AnyView(AgentsView(model: model, initialStudioTab: .vault, installerHome: root)), 1080, 760),
+            ("screen-agents-tasks.png", AnyView(AgentsView(model: model, initialStudioTab: .activity)), 1080, 760),
+            ("screen-agents-playbooks.png", AnyView(AgentsView(model: model, initialStudioTab: .routines)), 1080, 760),
+            ("screen-agents-vault.png", AnyView(VaultLoginsView(model: model)), 1080, 760),
             ("screen-agents-fleet.png", AnyView(AgentsView(
                 model: model,
-                initialStudioTab: .fleet,
+                initialStudioTab: .setup,
                 installerHome: root,
                 seededClients: [
                     MCPClientSeen(name: "claude-ai", version: "0.14.0", firstSeen: 1_700_000_000, lastSeen: MCPConnectionStatus.nowSeconds() - 20, connected: true),
@@ -3205,7 +3205,11 @@ struct UIRenderTests {
             createdAt: "2026-11-30T00:00:00Z",
             updatedAt: "2026-11-30T00:00:00Z"
         )
-        let model = AppModel()
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "hollow-adv-hw-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(server: ServerController(dataRoot: root), useSystemKeychain: false)
         model.seedPreviewState(profiles: [profile])
 
         let view = ProfileDetailView(
@@ -3376,6 +3380,116 @@ struct UIRenderTests {
             width: 560, height: 700
         )
         #expect(try sampledColorCount(sheetImg) > 25)
+
+        let vaultHubImg = try capture(
+            ContentView(model: model, initialNav: .vaultLogins)
+                .background(Palette.base)
+                .environment(\.colorScheme, .dark),
+            width: 1180, height: 760
+        )
+        #expect(try sampledColorCount(vaultHubImg) > 30)
+
+        let agentsHubImg = try capture(
+            ContentView(model: model, initialNav: .agents)
+                .background(Palette.base)
+                .environment(\.colorScheme, .dark),
+            width: 1180, height: 760
+        )
+        #expect(try sampledColorCount(agentsHubImg) > 30)
+
+        // Verify v17 Cognitive, Skill Library, Proactive Watchers & Multi-Agent Team Runs render cleanly across all 3 Agents tabs
+        model.cognitiveOverview = CognitiveOverviewModel(
+            memoryTiers: ThreeTierMemoryStatsModel(
+                episodicRaw: 14,
+                episodicUnconsolidated: 2,
+                semanticFacts: 9,
+                proceduralRecipes: 6,
+                skillsActive: 3,
+                lastConsolidatedAt: "2026-12-03T01:30:00Z"
+            ),
+            initiativeBudget: InitiativeBudgetSnapshotModel(
+                dateUtc: "2026-12-03",
+                actionsUsed: 3,
+                dailyCap: 15,
+                remaining: 12,
+                blockedCount: 0,
+                updatedAt: "2026-12-03T01:30:00Z"
+            ),
+            activeTriggersCount: 1,
+            resumableCheckpointsCount: 1,
+            recentOrchestrationsCount: 1
+        )
+        model.learnedSkills = [
+            AgentSkillModel(
+                id: "sk-1",
+                name: "stark_price_lookup",
+                version: 2,
+                description: "Extract configurator pricing cleanly",
+                useWhen: "configurator pricing",
+                dontUseWhen: "checkout payment",
+                originPattern: "https://starkfuture.com",
+                parameters: [],
+                recipeSteps: ["open configurator", "read summary"],
+                guidancePrompt: "Read summary card before done.",
+                sourceTaskId: nil,
+                successCount: 5,
+                failCount: 0,
+                decayScore: 0.0,
+                lastUsedAt: nil,
+                createdAt: "2026-12-03T01:00:00Z",
+                updatedAt: "2026-12-03T01:00:00Z"
+            ),
+        ]
+        model.proactiveTriggers = [
+            ProactiveTriggerModel(
+                id: "tr-1",
+                name: "Price Drop Monitor",
+                profileId: "p-1",
+                kind: "standing_goal",
+                goalTemplate: "Check if Stark Varg EX drops below $12,500",
+                enabled: true,
+                cooldownSecs: 900,
+                lastFiredAt: nil,
+                fireCount: 2
+            ),
+        ]
+        model.orchestrationRuns = [
+            OrchestrationRunModel(
+                id: "orch-1",
+                profileId: "p-1",
+                goal: "Compare Pro vs Enterprise tiers and verify refund policy",
+                doneCriteria: "Verified pricing and refund window",
+                state: "done",
+                maxIterations: 3,
+                iterationsUsed: 1,
+                maxTokens: 24000,
+                tokensUsed: 640,
+                planDag: [],
+                artifacts: [],
+                arbiterNotes: [
+                    OrchestrationArbiterNoteModel(
+                        key: "shipping_fee",
+                        contendingRoles: ["researcher", "operator"],
+                        rationale: "Operator verified active promo",
+                        resolvedAt: "2026-12-03T01:20:00Z"
+                    ),
+                ],
+                finalResult: "Converged in 1 wave.",
+                error: nil,
+                createdAt: "2026-12-03T01:19:00Z",
+                updatedAt: "2026-12-03T01:20:00Z"
+            ),
+        ]
+
+        for tab in AgentsStudioTab.allCases {
+            let tabImg = try capture(
+                AgentsView(model: model, initialStudioTab: tab)
+                    .background(Palette.base)
+                    .environment(\.colorScheme, .dark),
+                width: 1080, height: 860
+            )
+            #expect(try sampledColorCount(tabImg) > 25)
+        }
         await Task.yield()
     }
 
