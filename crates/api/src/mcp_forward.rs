@@ -42,6 +42,7 @@ impl ApiForward {
             return None;
         }
         let http = reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(10))
             .build()
             .ok()?;
@@ -94,6 +95,7 @@ impl ApiForward {
         body: Option<&B>,
     ) -> Result<T, ForwardError> {
         let http = reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(60 * 31))
             .build()
             .map_err(|e| ForwardError::Transport(e.to_string()))?;

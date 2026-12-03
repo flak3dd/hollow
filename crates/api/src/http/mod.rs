@@ -2333,10 +2333,11 @@ async fn list_provider_models(
         return ApiError::BadRequest("no model endpoint configured".into()).into_response();
     }
     let url = format!("{base}/models");
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .build()
-    {
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(8));
+    if crate::agent::decider::is_local_or_tailscale_endpoint(base) {
+        builder = builder.no_proxy();
+    }
+    let client = match builder.build() {
         Ok(c) => c,
         Err(e) => return ApiError::Internal(e.to_string()).into_response(),
     };
@@ -2375,6 +2376,7 @@ async fn list_provider_models(
 
 async fn detect_providers() -> Response {
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(1))
         .build();
     let Ok(client) = client else {

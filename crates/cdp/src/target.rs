@@ -51,12 +51,19 @@ pub async fn attach_first_page(port: u16, startup_grace: Duration) -> Result<Pag
     // rather than a generic timeout. Assigned before first read on every path.
     #[allow(unused_assignments)]
     let mut last;
+    let mut tried_creating_window = false;
 
     loop {
         match crate::client::list_targets(port).await {
             Ok(targets) => match PageTarget::first_page(&targets) {
                 Ok(t) => return Ok(t),
-                Err(e) => last = e,
+                Err(e) => {
+                    if !tried_creating_window {
+                        tried_creating_window = true;
+                        let _ = open_blank_page_on_port(port).await;
+                    }
+                    last = e;
+                }
             },
             Err(e) => last = e,
         }
@@ -104,6 +111,7 @@ pub async fn attach_active_page(port: u16, startup_grace: Duration) -> Result<Pa
     let deadline = std::time::Instant::now() + startup_grace;
     #[allow(unused_assignments)]
     let mut last;
+    let mut tried_creating_window = false;
 
     let targets = loop {
         match crate::client::list_targets(port).await {
@@ -114,7 +122,13 @@ pub async fn attach_active_page(port: u16, startup_grace: Duration) -> Result<Pa
             {
                 break ts;
             }
-            Ok(_) => last = CdpError::NoPageTarget,
+            Ok(_) => {
+                if !tried_creating_window {
+                    tried_creating_window = true;
+                    let _ = open_blank_page_on_port(port).await;
+                }
+                last = CdpError::NoPageTarget;
+            }
             Err(e) => last = e,
         }
         if std::time::Instant::now() >= deadline {
@@ -205,9 +219,43 @@ pub struct BrowserInfo {
 /// target's socket returns `Invalid parameters (code -32602)` with no hint
 /// that the destination was the problem. Callers that need a browser-wide
 /// setting have to ask for this.
+/// Opens a fresh `about:blank` window/tab when a running macOS Chrome instance
+/// had its last window closed (`GET /json/list` answered `200 OK` with 0 page targets).
+async fn open_blank_page_on_port(port: u16) -> Result<()> {
+    if let Ok(info) = browser_endpoint(port).await {
+        if let Ok(browser_client) = crate::client::CdpClient::connect_with_timeout(
+            &info.websocket_url,
+            Duration::from_secs(3),
+        )
+        .await
+        {
+            let res = browser_client
+                .send(
+                    "Target.createTarget",
+                    serde_json::json!({ "url": "about:blank" }),
+                )
+                .await;
+            browser_client.close().await;
+            if res.is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    let url = format!("http://127.0.0.1:{port}/json/new?about:blank");
+    if let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+    {
+        let _ = client.put(&url).send().await;
+    }
+    Ok(())
+}
+
 pub async fn browser_endpoint(port: u16) -> Result<BrowserInfo> {
     let url = format!("http://127.0.0.1:{port}/json/version");
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|source| CdpError::Unreachable {

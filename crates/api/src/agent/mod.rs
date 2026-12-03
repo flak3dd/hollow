@@ -1620,6 +1620,136 @@ struct RunCtx {
     data_root: PathBuf,
 }
 
+async fn launch_browser_for_task(ctx: &RunCtx, shared: &TaskShared) -> Option<u16> {
+    let profile = match ctx.service.get_profile(&shared.profile_id).await {
+        Ok(p) => p,
+        Err(_) => {
+            ctx.usage_atomics
+                .failed_tasks
+                .fetch_add(1, Ordering::Relaxed);
+            shared
+                .finish_with_kind(
+                    TaskState::Failed,
+                    Some("the profile disappeared before the task started".into()),
+                    Some("browser_error"),
+                )
+                .await;
+            return None;
+        }
+    };
+    if let Err(e) = ctx.service.enforce_launch_lifecycle_gate(&profile) {
+        ctx.usage_atomics
+            .failed_tasks
+            .fetch_add(1, Ordering::Relaxed);
+        shared
+            .finish_with_kind(
+                TaskState::Failed,
+                Some(e.to_string()),
+                Some("browser_error"),
+            )
+            .await;
+        return None;
+    }
+    if let Err(e) =
+        crate::fingerprint::enforce_prelaunch_coherence_gate(&ctx.service, &ctx.launcher, &profile)
+            .await
+    {
+        ctx.usage_atomics
+            .failed_tasks
+            .fetch_add(1, Ordering::Relaxed);
+        shared
+            .finish_with_kind(
+                TaskState::Failed,
+                Some(e.to_string()),
+                Some("browser_error"),
+            )
+            .await;
+        return None;
+    }
+    let upstream = match ctx.service.profile_proxy(&shared.profile_id).await {
+        Ok(u) => u,
+        Err(e) => {
+            ctx.usage_atomics
+                .failed_tasks
+                .fetch_add(1, Ordering::Relaxed);
+            shared
+                .finish_with_kind(
+                    TaskState::Failed,
+                    Some(format!("the profile's proxy could not be resolved: {e}")),
+                    Some("browser_error"),
+                )
+                .await;
+            return None;
+        }
+    };
+    let identity = match profile.identity_id {
+        Some(iid) => match ctx.service.get_identity(&iid).await {
+            Ok(i) => Some(i),
+            Err(e) => {
+                ctx.usage_atomics
+                    .failed_tasks
+                    .fetch_add(1, Ordering::Relaxed);
+                shared
+                    .finish_with_kind(
+                        TaskState::Failed,
+                        Some(format!("the profile's identity could not be resolved: {e}")),
+                        Some("browser_error"),
+                    )
+                    .await;
+                return None;
+            }
+        },
+        None => None,
+    };
+    if let Err(e) = ctx
+        .cloud_sync
+        .acquire_launch_lease(&shared.profile_id, &profile.name)
+        .await
+    {
+        ctx.usage_atomics
+            .failed_tasks
+            .fetch_add(1, Ordering::Relaxed);
+        shared
+            .finish_with_kind(
+                TaskState::Failed,
+                Some(e.to_string()),
+                Some("browser_error"),
+            )
+            .await;
+        return None;
+    }
+    match ctx
+        .launcher
+        .launch(&profile, upstream.as_ref(), identity.as_ref(), false)
+        .await
+    {
+        Ok(l) => {
+            ctx.launcher
+                .finalize_post_launch(&ctx.service, &profile, &l)
+                .await;
+            Some(l.debug_port)
+        }
+        Err(e) => {
+            let _ = ctx.cloud_sync.force_release_lease(&shared.profile_id).await;
+            let _ = ctx
+                .service
+                .record_velocity_event(&shared.profile_id, "launch", "failed")
+                .await;
+            ctx.usage_atomics
+                .failed_tasks
+                .fetch_add(1, Ordering::Relaxed);
+            shared
+                .finish_with_kind(
+                    TaskState::Failed,
+                    Some(format!("could not start the profile's browser: {e}")),
+                    Some("browser_error"),
+                )
+                .await;
+            None
+        }
+    }
+}
+
 async fn run_task<D: Decider + Send>(
     ctx: RunCtx,
     shared: Arc<TaskShared>,
@@ -1638,140 +1768,12 @@ async fn run_task<D: Decider + Send>(
         .map(|p| p.settings.humanize_input)
         .unwrap_or(false);
 
-    let port = match ctx.launcher.debug_port(&shared.profile_id).await {
-        Some(p) => p,
-        None => {
-            let profile = match ctx.service.get_profile(&shared.profile_id).await {
-                Ok(p) => p,
-                Err(_) => {
-                    ctx.usage_atomics
-                        .failed_tasks
-                        .fetch_add(1, Ordering::Relaxed);
-                    shared
-                        .finish_with_kind(
-                            TaskState::Failed,
-                            Some("the profile disappeared before the task started".into()),
-                            Some("browser_error"),
-                        )
-                        .await;
-                    return;
-                }
-            };
-            if let Err(e) = ctx.service.enforce_launch_lifecycle_gate(&profile) {
-                ctx.usage_atomics
-                    .failed_tasks
-                    .fetch_add(1, Ordering::Relaxed);
-                shared
-                    .finish_with_kind(
-                        TaskState::Failed,
-                        Some(e.to_string()),
-                        Some("browser_error"),
-                    )
-                    .await;
-                return;
-            }
-            if let Err(e) = crate::fingerprint::enforce_prelaunch_coherence_gate(
-                &ctx.service,
-                &ctx.launcher,
-                &profile,
-            )
-            .await
-            {
-                ctx.usage_atomics
-                    .failed_tasks
-                    .fetch_add(1, Ordering::Relaxed);
-                shared
-                    .finish_with_kind(
-                        TaskState::Failed,
-                        Some(e.to_string()),
-                        Some("browser_error"),
-                    )
-                    .await;
-                return;
-            }
-            let upstream = match ctx.service.profile_proxy(&shared.profile_id).await {
-                Ok(u) => u,
-                Err(e) => {
-                    ctx.usage_atomics
-                        .failed_tasks
-                        .fetch_add(1, Ordering::Relaxed);
-                    shared
-                        .finish_with_kind(
-                            TaskState::Failed,
-                            Some(format!("the profile's proxy could not be resolved: {e}")),
-                            Some("browser_error"),
-                        )
-                        .await;
-                    return;
-                }
-            };
-            let identity = match profile.identity_id {
-                Some(iid) => match ctx.service.get_identity(&iid).await {
-                    Ok(i) => Some(i),
-                    Err(e) => {
-                        ctx.usage_atomics
-                            .failed_tasks
-                            .fetch_add(1, Ordering::Relaxed);
-                        shared
-                            .finish_with_kind(
-                                TaskState::Failed,
-                                Some(format!("the profile's identity could not be resolved: {e}")),
-                                Some("browser_error"),
-                            )
-                            .await;
-                        return;
-                    }
-                },
-                None => None,
-            };
-            if let Err(e) = ctx
-                .cloud_sync
-                .acquire_launch_lease(&shared.profile_id, &profile.name)
-                .await
-            {
-                ctx.usage_atomics
-                    .failed_tasks
-                    .fetch_add(1, Ordering::Relaxed);
-                shared
-                    .finish_with_kind(
-                        TaskState::Failed,
-                        Some(e.to_string()),
-                        Some("browser_error"),
-                    )
-                    .await;
-                return;
-            }
-            match ctx
-                .launcher
-                .launch(&profile, upstream.as_ref(), identity.as_ref(), false)
-                .await
-            {
-                Ok(l) => {
-                    ctx.launcher
-                        .finalize_post_launch(&ctx.service, &profile, &l)
-                        .await;
-                    l.debug_port
-                }
-                Err(e) => {
-                    let _ = ctx.cloud_sync.force_release_lease(&shared.profile_id).await;
-                    let _ = ctx
-                        .service
-                        .record_velocity_event(&shared.profile_id, "launch", "failed")
-                        .await;
-                    ctx.usage_atomics
-                        .failed_tasks
-                        .fetch_add(1, Ordering::Relaxed);
-                    shared
-                        .finish_with_kind(
-                            TaskState::Failed,
-                            Some(format!("could not start the profile's browser: {e}")),
-                            Some("browser_error"),
-                        )
-                        .await;
-                    return;
-                }
-            }
-        }
+    let (port, reused_running_browser) = match ctx.launcher.debug_port(&shared.profile_id).await {
+        Some(p) => (p, true),
+        None => match launch_browser_for_task(&ctx, &shared).await {
+            Some(p) => (p, false),
+            None => return,
+        },
     };
 
     let effective_mode = match spec.input_realism {
@@ -1780,7 +1782,7 @@ async fn run_task<D: Decider + Send>(
         None => spec.resolved_input_realism(),
     };
     let realism = effective_mode.to_cdp(shared.profile_id);
-    let driver = match CdpTaskDriver::connect(
+    let first_connect = CdpTaskDriver::connect(
         port,
         shared.profile_id,
         ctx.service.clone(),
@@ -1790,9 +1792,53 @@ async fn run_task<D: Decider + Send>(
         spec.target_tab_id.as_deref(),
         spec.scope_selector.clone(),
     )
-    .await
-    {
+    .await;
+
+    let driver = match first_connect {
         Ok(d) => d.with_site_credentials(&spec.credentials),
+        Err(_first_err) if reused_running_browser => {
+            tracing::warn!(
+                profile = %shared.profile_id,
+                stale_port = port,
+                "existing browser debug port did not respond; stopping stale handle and relaunching profile"
+            );
+            let _ = ctx.launcher.stop(&shared.profile_id).await;
+            let _ = std::fs::remove_file(
+                ctx.data_root
+                    .join("locks")
+                    .join(format!("{}.lease", shared.profile_id)),
+            );
+            let Some(fresh_port) = launch_browser_for_task(&ctx, &shared).await else {
+                return;
+            };
+            match CdpTaskDriver::connect(
+                fresh_port,
+                shared.profile_id,
+                ctx.service.clone(),
+                ctx.launcher.clone(),
+                realism,
+                spec.navigation_policy.clone(),
+                spec.target_tab_id.as_deref(),
+                spec.scope_selector.clone(),
+            )
+            .await
+            {
+                Ok(d) => d.with_site_credentials(&spec.credentials),
+                Err(e) => {
+                    ctx.usage_atomics
+                        .failed_tasks
+                        .fetch_add(1, Ordering::Relaxed);
+                    shared
+                        .finish_with_kind(
+                            TaskState::Failed,
+                            Some(format!("could not attach to the browser: {e}")),
+                            Some("browser_error"),
+                        )
+                        .await;
+                    return;
+                }
+            }
+        }
         Err(e) => {
             ctx.usage_atomics
                 .failed_tasks

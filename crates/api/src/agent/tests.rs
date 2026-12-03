@@ -2737,3 +2737,12 @@ async fn multi_turn_reask_and_plain_prose_salvage_eliminate_no_json_failures() {
         other => panic!("expected Done, got {other:?}"),
     }
 }
+
+#[test]
+fn browser_cdp_attachment_failure_classifies_as_browser_closed_not_model_offline() {
+    let raw = "could not attach to the browser: could not reach the browser at http://127.0.0.1:9222/json/list: error sending request for url (http://127.0.0.1:9222/json/list)";
+    assert_eq!(
+        crate::workflow::FailureClass::classify(raw),
+        crate::workflow::FailureClass::BrowserClosed
+    );
+}

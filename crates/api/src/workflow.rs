@@ -703,6 +703,18 @@ impl FailureClass {
         {
             return Self::StepLimit;
         }
+        if lower.contains("browser has been closed")
+            || lower.contains("browser closed")
+            || lower.contains("chrome has been closed")
+            || lower.contains("could not attach to the browser")
+            || lower.contains("could not reach the browser")
+            || lower.contains("could not start the profile's browser")
+            || lower.contains("target closed")
+            || lower.contains("session closed")
+            || lower.contains("websocket closed")
+        {
+            return Self::BrowserClosed;
+        }
         if lower.contains("could not reach")
             || lower.contains("no llm model")
             || lower.contains("model not configured")
@@ -718,15 +730,6 @@ impl FailureClass {
         }
         if lower.contains("timed out") || lower.contains("timeout") {
             return Self::Timeout;
-        }
-        if lower.contains("browser has been closed")
-            || lower.contains("browser closed")
-            || lower.contains("chrome has been closed")
-            || lower.contains("target closed")
-            || lower.contains("session closed")
-            || lower.contains("websocket closed")
-        {
-            return Self::BrowserClosed;
         }
         if lower.contains("captcha")
             || lower.contains("challenge")

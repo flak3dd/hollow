@@ -390,11 +390,12 @@ fn protocol_error(method: &str, err: &Value) -> CdpError {
 
 /// Discovers debugging targets on `port`.
 ///
-/// Reads `GET /json/list`, which needs no websocket. A browser that is still
-/// starting will not have the port open yet, hence the bounded retry.
+/// Reads `GET /json/list`, which needs no websocket. Uses `.no_proxy()` so
+/// macOS WPAD/PAC or system HTTP proxies never intercept `127.0.0.1`.
 pub async fn list_targets(port: u16) -> Result<Vec<crate::types::TargetInfo>> {
     let url = format!("http://127.0.0.1:{port}/json/list");
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|source| CdpError::Unreachable {
