@@ -28,6 +28,7 @@ struct AgentRunView: View {
     @State private var showingSchedule = false
     @State private var scheduleName = ""
     @State private var scheduleCron = "0 9 * * *"
+    @State private var scheduleMaxSteps: Int = 24
     @State private var copied = false
 
     private var matchingFillApproval: PendingFillApprovalViewModel? {
@@ -86,6 +87,9 @@ struct AgentRunView: View {
             Text(phaseLabel)
                 .font(Typo.small.weight(.semibold))
                 .foregroundStyle(task.isAwaitingHuman || task.isFailed ? Palette.starting : Palette.text)
+            Text("Step \(task.steps.count)/\(task.effectiveMaxSteps)")
+                .font(Typo.monoSmall)
+                .foregroundStyle(Palette.textDim)
             if let usage = task.usage, usage.totalTokens > 0 {
                 Text("\(usage.totalTokens) tokens")
                     .font(Typo.monoSmall)
@@ -292,6 +296,22 @@ struct AgentRunView: View {
                         )
                     }
                 }
+                Menu("Steps: \(task.effectiveMaxSteps)") {
+                    Button("+15 steps (to \(min(200, task.effectiveMaxSteps + 15)))") {
+                        Task {
+                            await model.setAgentTaskMaxSteps(
+                                id: task.id,
+                                maxSteps: min(200, task.effectiveMaxSteps + 15)
+                            )
+                        }
+                    }
+                    Divider()
+                    ForEach([24, 40, 75, 120, 200], id: \.self) { cap in
+                        Button("\(cap == task.effectiveMaxSteps ? "✓ " : "")Set to \(cap) steps") {
+                            Task { await model.setAgentTaskMaxSteps(id: task.id, maxSteps: cap) }
+                        }
+                    }
+                }
                 Button("Tell the agent") {
                     AgentAskPanel.present(taskId: task.id, model: model)
                 }
@@ -417,6 +437,11 @@ struct AgentRunView: View {
                     .textFieldStyle(.roundedBorder)
                 TextField("Cron (five fields, or hourly / daily)", text: $scheduleCron)
                     .textFieldStyle(.roundedBorder)
+                Picker("Step limit", selection: $scheduleMaxSteps) {
+                    ForEach([12, 24, 40, 75, 120, 200], id: \.self) { count in
+                        Text("\(count) steps").tag(count)
+                    }
+                }
                 Text("Uses the same prompt on this profile. Nothing is auto-submitted, purchased or posted.")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textDim)
@@ -433,7 +458,8 @@ struct AgentRunView: View {
                                 name: name,
                                 profileId: profileId,
                                 task: task.task,
-                                cronish: cron
+                                cronish: cron,
+                                maxSteps: scheduleMaxSteps
                             )
                             showingSchedule = false
                         }

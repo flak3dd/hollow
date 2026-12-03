@@ -294,6 +294,11 @@ pub struct BrowserSettings {
     #[serde(default)]
     pub require_coherence_ready: bool,
 
+    /// Optional per-browser default step limit (`1..=200`) for autonomous agent tasks
+    /// when a caller does not specify an explicit per-run `max_steps`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_max_steps: Option<u32>,
+
     /// Extra Chrome arguments, subject to [`RESERVED_ARGS`].
     pub extra_args: Vec<String>,
 
@@ -350,6 +355,7 @@ impl Default for BrowserSettings {
             humanize_input: false,
             agent_presence: AgentPresenceMode::Whisper,
             require_coherence_ready: false,
+            default_max_steps: None,
             extra_args: Vec::new(),
             extensions: Vec::new(),
         }
@@ -613,6 +619,15 @@ impl BrowserSettings {
 
         if let Some(home) = &self.homepage {
             validate_homepage(home)?;
+        }
+
+        if let Some(steps) = self.default_max_steps {
+            if steps == 0 || steps > 200 {
+                return Err(DomainError::InvalidDefaultMaxSteps {
+                    max: 200,
+                    got: steps,
+                });
+            }
         }
 
         if let Some(cores) = self.hardware_concurrency {
@@ -1178,6 +1193,7 @@ mod tests {
             humanize_input: true,
             agent_presence: AgentPresenceMode::CoPilot,
             require_coherence_ready: true,
+            default_max_steps: Some(40),
             hardware_concurrency: Some(8),
             device_memory: Some(16),
             webgl_vendor: Some("Google Inc. (NVIDIA)".into()),

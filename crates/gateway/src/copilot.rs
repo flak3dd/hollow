@@ -321,42 +321,39 @@ pub async fn evaluate_current_isolated(
 
 /// Pushes a live status/halo update into a tab's isolated Co-Pilot world (`CdpClient` direct connection).
 pub async fn push_to_page(client: &CdpClient, message: &Value) {
-    let Ok(tree) = client.send("Page.getFrameTree", json!({})).await else {
-        return;
-    };
-    let Some(frame_id) = tree.pointer("/frameTree/frame/id").and_then(Value::as_str) else {
-        return;
-    };
-    let Ok(world) = client
-        .send(
-            "Page.createIsolatedWorld",
-            json!({
-                "frameId": frame_id,
-                "worldName": COPILOT_WORLD,
-                "grantUniveralAccess": false,
-            }),
-        )
+    let Some(mut context_id) = client
+        .resolve_named_isolated_context_id(COPILOT_WORLD)
         .await
     else {
-        return;
-    };
-    let Some(context_id) = world.get("executionContextId").and_then(Value::as_i64) else {
         return;
     };
     let expr = format!(
         "window.{COPILOT_PUSH_FN} && window.{COPILOT_PUSH_FN}({})",
         message
     );
-    let _ = client
-        .send(
-            "Runtime.evaluate",
-            json!({
-                "expression": expr,
-                "contextId": context_id,
-                "returnByValue": false,
-            }),
-        )
-        .await;
+    let make_params = |cid: i64| {
+        json!({
+            "expression": &expr,
+            "contextId": cid,
+            "returnByValue": false,
+        })
+    };
+    if client
+        .send("Runtime.evaluate", make_params(context_id))
+        .await
+        .is_err()
+    {
+        client.set_cached_isolated_world(COPILOT_WORLD, None).await;
+        if let Some(fresh_id) = client
+            .resolve_named_isolated_context_id(COPILOT_WORLD)
+            .await
+        {
+            context_id = fresh_id;
+            let _ = client
+                .send("Runtime.evaluate", make_params(context_id))
+                .await;
+        }
+    }
 }
 
 #[cfg(test)]

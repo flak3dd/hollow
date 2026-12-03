@@ -301,6 +301,7 @@ fn router_with_schedules(
         .route("/tasks/{id}/extend", post(extend_task))
         .route("/tasks/{id}/approve", post(approve_task))
         .route("/tasks/{id}/auto-approve", post(auto_approve_task))
+        .route("/tasks/{id}/max-steps", post(set_task_max_steps))
         .route("/tasks/{id}/skip", post(skip_task))
         .route("/tasks/{id}/continue", post(continue_task_run))
         .route("/tasks/{id}/checkpoint", get(get_task_checkpoint_http))
@@ -2109,6 +2110,26 @@ async fn auto_approve_task(
     };
     let enabled = body.and_then(|Json(b)| b.enabled).unwrap_or(true);
     match s.agents.set_auto_approve(&tid, enabled).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => agent_error_response(&e),
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct SetMaxStepsBody {
+    max_steps: u32,
+}
+
+async fn set_task_max_steps(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SetMaxStepsBody>,
+) -> Response {
+    let tid = match parse_task_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    match s.agents.set_max_steps(&tid, body.max_steps).await {
         Ok(view) => Json(view).into_response(),
         Err(e) => agent_error_response(&e),
     }

@@ -293,7 +293,7 @@ struct ProxyEditorSheet: View {
             host: host.trimmingCharacters(in: .whitespaces), port: Int(port) ?? 0,
             username: changingCreds ? username.nilIfEmpty : nil,
             password: changingCreds ? password.nilIfEmpty : nil,
-            socksRemoteDns: remoteDns,
+            socksRemoteDns: kind == .socks5 ? remoteDns : false,
             expectedCountry: expectedCountry.trimmingCharacters(in: .whitespaces).uppercased().nilIfEmpty,
             expectedIp: expectedIp.trimmingCharacters(in: .whitespaces).nilIfEmpty,
             preserveCredentials: existing?.hasCredentials == true && keepCredentials)
@@ -309,6 +309,9 @@ struct ProxyEditorSheet: View {
                     TextField("Name", text: $name)
                     Picker("Type", selection: $kind) {
                         ForEach(ProxyKind.allCases) { Text($0.label).tag($0) }
+                    }
+                    .onChange(of: kind) { _, newKind in
+                        remoteDns = (newKind == .socks5)
                     }
                     TextField("Host", text: $host)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)

@@ -119,6 +119,9 @@ pub enum DomainError {
     #[error("screen dimension must be between {min} and {max} pixels (got {got})")]
     InvalidScreenDimension { min: u32, max: u32, got: u32 },
 
+    #[error("default max steps must be between 1 and {max} (got {got})")]
+    InvalidDefaultMaxSteps { max: u32, got: u32 },
+
     #[error("tag is invalid: {reason}")]
     InvalidTag { reason: String },
 

@@ -939,6 +939,19 @@ impl Launcher {
         identity: Option<&GeoIdentity>,
         themed: bool,
     ) -> Result<Launched, LaunchError> {
+        // Every proxy launch enforces remote DNS: Chrome connects to Hollow's
+        // local SOCKS5 listener with `--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1`,
+        // and any SOCKS5 upstream always forwards domain names (SOCKS5h / ATYP 0x03)
+        // rather than resolving on the host network.
+        let normalized_upstream = upstream.map(|u| {
+            let mut copy = u.clone();
+            if copy.kind == hollow_core::ProxyKind::Socks5 {
+                copy.socks_remote_dns = true;
+            }
+            copy
+        });
+        let upstream = normalized_upstream.as_ref();
+
         if profile.proxy_required && upstream.is_none() {
             return Err(LaunchError::ProxyRequired);
         }

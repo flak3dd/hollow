@@ -7,7 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, Mutex};
@@ -66,6 +66,10 @@ struct Inner {
     /// increases - never reset on reconnect of an individual request.
     next_id: AtomicI64,
     subscribers: Mutex<HashMap<String, Vec<mpsc::UnboundedSender<CdpEvent>>>>,
+    /// Cached `executionContextId` per `worldName` on the current main frame so
+    /// observation, extraction, and Co-Pilot halo updates avoid calling
+    /// `Page.getFrameTree` + `Page.createIsolatedWorld` on every step.
+    isolated_worlds: Mutex<HashMap<String, i64>>,
     default_timeout: Duration,
     /// Set once the connection is unusable, so later calls fail fast instead
     /// of each waiting out their own timeout.
@@ -88,6 +92,7 @@ impl CdpClient {
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(1),
             subscribers: Mutex::new(HashMap::new()),
+            isolated_worlds: Mutex::new(HashMap::new()),
             default_timeout: timeout,
             poisoned: AtomicBool::new(false),
         });
@@ -270,6 +275,29 @@ impl CdpClient {
         self.inner.poisoned.store(true, Ordering::SeqCst);
     }
 
+    /// Reads a cached isolated-world `executionContextId` by `world_name`.
+    pub async fn cached_isolated_world(&self, world_name: &str) -> Option<i64> {
+        self.inner
+            .isolated_worlds
+            .lock()
+            .await
+            .get(world_name)
+            .copied()
+    }
+
+    /// Stores or clears a cached isolated-world `executionContextId`.
+    pub async fn set_cached_isolated_world(&self, world_name: &str, ctx_id: Option<i64>) {
+        let mut map = self.inner.isolated_worlds.lock().await;
+        match ctx_id {
+            Some(id) => {
+                map.insert(world_name.to_string(), id);
+            }
+            None => {
+                map.remove(world_name);
+            }
+        }
+    }
+
     /// Fails every waiting request, then closes the socket.
     pub async fn close(&self) {
         self.poison();
@@ -344,6 +372,16 @@ fn spawn_reader(inner: Arc<Inner>, mut stream: WsStream) {
                     let Some(method) = value.get("method").and_then(|m| m.as_str()) else {
                         continue;
                     };
+                    if value.get("sessionId").is_none()
+                        && (method == "Runtime.executionContextsCleared"
+                            || (method == "Page.frameNavigated"
+                                && value
+                                    .pointer("/params/frame/parentId")
+                                    .and_then(|p| p.as_str())
+                                    .is_none()))
+                    {
+                        inner.isolated_worlds.lock().await.clear();
+                    }
                     let event = CdpEvent {
                         method: method.to_string(),
                         params: value.get("params").cloned().unwrap_or(Value::Null),
@@ -388,20 +426,32 @@ fn protocol_error(method: &str, err: &Value) -> CdpError {
     }
 }
 
+fn loopback_http_client() -> std::result::Result<&'static reqwest::Client, CdpError> {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    let opt = CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .tcp_nodelay(true)
+            .pool_idle_timeout(Duration::from_secs(60))
+            .timeout(Duration::from_secs(5))
+            .build()
+            .ok()
+    });
+    opt.as_ref().ok_or_else(|| CdpError::Protocol {
+        method: "list_targets".into(),
+        message: "could not initialize loopback HTTP client".into(),
+        code: crate::error::Code(None),
+        data: None,
+    })
+}
+
 /// Discovers debugging targets on `port`.
 ///
 /// Reads `GET /json/list`, which needs no websocket. Uses `.no_proxy()` so
 /// macOS WPAD/PAC or system HTTP proxies never intercept `127.0.0.1`.
 pub async fn list_targets(port: u16) -> Result<Vec<crate::types::TargetInfo>> {
     let url = format!("http://127.0.0.1:{port}/json/list");
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|source| CdpError::Unreachable {
-            endpoint: url.clone(),
-            source: Box::new(source),
-        })?;
+    let client = loopback_http_client()?;
 
     let resp = client
         .get(&url)

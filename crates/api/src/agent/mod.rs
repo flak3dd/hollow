@@ -82,7 +82,7 @@ pub const MAX_TASK_BYTES: usize = 4096;
 
 /// Default and hard cap on steps.
 pub const DEFAULT_MAX_STEPS: u32 = 24;
-pub const MAX_STEPS_CAP: u32 = 64;
+pub const MAX_STEPS_CAP: u32 = 200;
 
 /// Maximum live tasks the runner will admit at once.
 pub const MAX_CONCURRENT_TASKS: usize = 8;
@@ -711,7 +711,7 @@ impl AgentRunner {
     async fn register_and_spawn_with_batch<D>(
         &self,
         profile_id: ProfileId,
-        spec: TaskSpec,
+        mut spec: TaskSpec,
         batch_id: Option<String>,
         decider: D,
         slot: Option<ActiveTaskSlot>,
@@ -719,11 +719,17 @@ impl AgentRunner {
     where
         D: Decider + Send + 'static,
     {
-        let spec = spec.normalized()?;
-        self.service
+        let profile = self
+            .service
             .get_profile(&profile_id)
             .await
             .map_err(|_| AgentError::NoSuchProfile)?;
+        if matches!(spec.max_steps, None | Some(0)) {
+            if let Some(profile_default) = profile.settings.default_max_steps {
+                spec.max_steps = Some(profile_default.clamp(1, MAX_STEPS_CAP));
+            }
+        }
+        let spec = spec.normalized()?;
 
         if let Some(ref idem) = spec.idempotency_key {
             if let Ok(Some(existing)) = self.service.get_task_by_idempotency(idem).await {
@@ -1131,6 +1137,16 @@ impl AgentRunner {
         self.control(id, "auto_approve", Some(&payload)).await
     }
 
+    pub async fn set_max_steps(&self, id: &TaskId, max_steps: u32) -> Result<TaskView, AgentError> {
+        if max_steps == 0 || max_steps > MAX_STEPS_CAP {
+            return Err(AgentError::BadRequest(format!(
+                "max_steps must be between 1 and {MAX_STEPS_CAP} (got {max_steps})"
+            )));
+        }
+        let payload = serde_json::json!({ "max_steps": max_steps }).to_string();
+        self.control(id, "set_max_steps", Some(&payload)).await
+    }
+
     pub async fn skip_approval(&self, id: &TaskId) -> Result<TaskView, AgentError> {
         self.control(id, "skip", None).await
     }
@@ -1328,12 +1344,19 @@ fn stored_to_view(
         .and_then(|v| v.get("auto_approve"))
         .and_then(|b| b.as_bool())
         .unwrap_or(false);
+    let max_steps = parsed_spec
+        .as_ref()
+        .and_then(|v| v.get("max_steps"))
+        .and_then(|n| n.as_u64())
+        .map(|n| (n as u32).clamp(1, MAX_STEPS_CAP))
+        .unwrap_or(DEFAULT_MAX_STEPS);
 
     TaskView {
         id,
         profile_id: row.profile_id,
         state,
         task: row.task,
+        max_steps,
         steps,
         result: row.result,
         error: row.error,
@@ -1604,6 +1627,32 @@ async fn apply_task_command(
             }
             Ok(())
         }
+        "set_max_steps" => {
+            let requested = payload_json
+                .get("max_steps")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| AgentError::BadRequest("missing max_steps".into()))?;
+            let clamped = (requested as u32).clamp(1, MAX_STEPS_CAP);
+            let mut inner = task.inner.lock().await;
+            inner.max_steps = clamped;
+            inner.updated_at = OffsetDateTime::now_utc();
+            inner.event_seq += 1;
+            task.emit_event(TaskEvent {
+                seq: inner.event_seq,
+                task_id: task.id,
+                kind: "max_steps_updated".into(),
+                state: inner.state,
+                step_index: None,
+                detail: Some(format!("max_steps={clamped}")),
+                timestamp: hollow_store::now_rfc3339(),
+            });
+            let row = task.to_stored_row(&inner);
+            drop(inner);
+            if let Some(ref svc) = task.service {
+                let _ = svc.upsert_task_journal(&row).await;
+            }
+            Ok(())
+        }
         other => Err(AgentError::BadRequest(format!("unknown command {other}"))),
     }
 }
@@ -1659,23 +1708,6 @@ fn write_artifact(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Option<Str
     let path = dir.join(name);
     std::fs::write(&path, bytes).ok()?;
     Some(name.to_string())
-}
-
-async fn write_safe_thumbnail(
-    driver: &impl PageDriver,
-    root: &std::path::Path,
-    task_id: &TaskId,
-    stem: &str,
-) -> Option<String> {
-    if !driver.sensitive_field_values().await.is_empty() {
-        return None;
-    }
-    let (bytes, ext) = driver.capture_screenshot("jpeg", false).await.ok()?;
-    write_artifact(
-        &artifact_dir(root, task_id),
-        &format!("{stem}.{ext}"),
-        &bytes,
-    )
 }
 
 struct RunCtx {
@@ -2410,7 +2442,7 @@ impl RepeatGuard {
 }
 
 const OBSERVE_ATTEMPTS: u32 = 3;
-const OBSERVE_RETRY_DELAY: Duration = Duration::from_millis(400);
+const OBSERVE_RETRY_DELAY: Duration = Duration::from_millis(180);
 
 async fn observe_with_retry(
     driver: &impl PageDriver,
@@ -2450,14 +2482,18 @@ async fn drive_to_completion_with_usage<D: Decider>(
     runner_usage: Option<&RunnerUsageAtomics>,
     artifacts: Option<&std::path::Path>,
 ) -> Terminal {
-    let max_steps = spec.max_steps.unwrap_or(DEFAULT_MAX_STEPS);
+    if let Some(spec_max) = spec.max_steps {
+        shared.inner.lock().await.max_steps = spec_max;
+    }
     // The starting url is step 0 and counts against the budget, so a task
     // records at most `max_steps` steps in all. The model still always gets
     // at least one decision.
-    let last_index = if spec.url.is_some() {
-        max_steps.saturating_sub(1).max(1)
-    } else {
-        max_steps
+    let compute_last_index = |budget: u32| -> u32 {
+        if spec.url.is_some() {
+            budget.saturating_sub(1).max(1)
+        } else {
+            budget
+        }
     };
 
     if let Some(url) = &spec.url {
@@ -2498,6 +2534,51 @@ async fn drive_to_completion_with_usage<D: Decider>(
     let mut failed_done_attempts: u32 = 0;
     let mut self_critique_retries: u32 = 0;
     let mut repeats = RepeatGuard::default();
+    let cached_autofill_banner: Option<String> = if let Some(ref svc) = shared.service {
+        svc.list_autofill_presets(None)
+            .await
+            .ok()
+            .and_then(|presets| {
+                let applicable: Vec<_> = presets
+                    .into_iter()
+                    .filter(|p| p.profile_id.is_none() || p.profile_id == Some(shared.profile_id))
+                    .take(12)
+                    .collect();
+                if applicable.is_empty() {
+                    return None;
+                }
+                let mut banner = String::from(
+                    "AVAILABLE ENCRYPTED AUTOFILL PRESETS (use request_autofill with preset_alias; never invent raw secrets):\n",
+                );
+                for p in &applicable {
+                    let summary = p
+                        .metadata
+                        .masked_summary
+                        .as_deref()
+                        .unwrap_or(p.label.as_str());
+                    banner.push_str(&format!(
+                        "  - alias={:?} handle={} kind={} label={:?} summary={:?}\n",
+                        p.alias,
+                        p.handle,
+                        p.kind.as_str(),
+                        p.label,
+                        summary
+                    ));
+                }
+                Some(banner)
+            })
+    } else {
+        None
+    };
+    let task_mentions_autofill = {
+        let lower = spec.task.to_ascii_lowercase();
+        [
+            "card", "pay", "checkout", "deposit", "billing", "address", "autofill", "preset",
+            "fill",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
+    };
 
     // Initialize or restore long-horizon DAG + Task Ledger checkpoint (Pillars 2 & 7).
     let mut task_checkpoint = if let Some(ref svc) = shared.service {
@@ -2558,6 +2639,9 @@ async fn drive_to_completion_with_usage<D: Decider>(
         inner.ledger = Some(task_checkpoint.ledger.clone());
     }
     loop {
+        apply_pending_commands(shared).await;
+        let mut max_steps = shared.max_steps().await;
+        let mut last_index = compute_last_index(max_steps);
         if shared.is_cancelled() {
             driver
                 .notify_task_status(
@@ -2649,6 +2733,9 @@ async fn drive_to_completion_with_usage<D: Decider>(
         if let Some(term) = wait_if_paused(shared, spec).await {
             return term;
         }
+        max_steps = shared.max_steps().await;
+        let _ = compute_last_index(max_steps);
+        last_index = compute_last_index(max_steps);
 
         {
             let mut inner = shared.inner.lock().await;
@@ -2836,35 +2923,18 @@ async fn drive_to_completion_with_usage<D: Decider>(
             step_banners.push(stall_msg.clone());
         }
 
-        // Blind-handle discovery: show ONLY label, handle, and masked summary (never raw secrets).
-        if let Some(ref svc) = shared.service {
-            if let Ok(presets) = svc.list_autofill_presets(None).await {
-                let applicable: Vec<_> = presets
-                    .into_iter()
-                    .filter(|p| p.profile_id.is_none() || p.profile_id == Some(shared.profile_id))
-                    .take(12)
-                    .collect();
-                if !applicable.is_empty() {
-                    let mut banner = String::from(
-                        "AVAILABLE ENCRYPTED AUTOFILL PRESETS (use request_autofill with preset_alias; never invent raw secrets):\n",
-                    );
-                    for p in &applicable {
-                        let summary = p
-                            .metadata
-                            .masked_summary
-                            .as_deref()
-                            .unwrap_or(p.label.as_str());
-                        banner.push_str(&format!(
-                            "  - alias={:?} handle={} kind={} label={:?} summary={:?}\n",
-                            p.alias,
-                            p.handle,
-                            p.kind.as_str(),
-                            p.label,
-                            summary
-                        ));
-                    }
-                    step_banners.push(banner);
-                }
+        // Blind-handle discovery: cached once per task and injected when form fields exist
+        // or the task mentions checkout/payment/autofill, avoiding per-step SQLite reads and prompt bloat.
+        if let Some(ref af_banner) = cached_autofill_banner {
+            let page_has_inputs = page.elements.iter().any(|e| {
+                matches!(e.tag.as_str(), "input" | "textarea" | "select")
+                    || matches!(
+                        e.role.as_str(),
+                        "textbox" | "combobox" | "searchbox" | "spinbutton"
+                    )
+            });
+            if page_has_inputs || task_mentions_autofill {
+                step_banners.push(af_banner.clone());
             }
         }
 
@@ -2874,12 +2944,6 @@ async fn drive_to_completion_with_usage<D: Decider>(
             page.text = format!("{}\n{}", step_banners.join("\n"), page.text);
         }
 
-        if let Some(root) = artifacts {
-            if let Some(name) = write_safe_thumbnail(driver, root, &shared.id, "live").await {
-                shared.inner.lock().await.live_screenshot = Some(name);
-            }
-        }
-
         let mut step_screenshot: Option<String> = None;
         if let Some(clip) = vision_clip_pending.take() {
             if let Some(data_url) = driver.capture_vision_clip(clip).await {
@@ -2887,11 +2951,35 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 step_screenshot = Some(data_url);
             }
         } else if decider.is_vision_enabled() || stall_banner.is_some() {
-            if let Some(data_url) = driver.capture_step_thumbnail().await {
+            let captured_url = if let Some(jpeg_bytes) = driver.capture_safe_jpeg().await {
+                if let Some(root) = artifacts {
+                    if let Some(name) =
+                        write_artifact(&artifact_dir(root, &shared.id), "live.jpg", &jpeg_bytes)
+                    {
+                        shared.inner.lock().await.live_screenshot = Some(name);
+                    }
+                }
+                Some(format!("data:image/jpeg;base64,{}", encode_base64(&jpeg_bytes)))
+            } else if !driver.has_native_safe_jpeg() {
+                driver.capture_step_thumbnail().await
+            } else {
+                None
+            };
+            if let Some(data_url) = captured_url {
                 if decider.is_vision_enabled() {
                     decider.set_step_image(data_url.clone());
                 }
                 step_screenshot = Some(data_url);
+            }
+        } else if index == 1 {
+            if let Some(root) = artifacts {
+                if let Some(jpeg_bytes) = driver.capture_safe_jpeg().await {
+                    if let Some(name) =
+                        write_artifact(&artifact_dir(root, &shared.id), "live.jpg", &jpeg_bytes)
+                    {
+                        shared.inner.lock().await.live_screenshot = Some(name);
+                    }
+                }
             }
         }
 
@@ -2963,6 +3051,9 @@ async fn drive_to_completion_with_usage<D: Decider>(
         if let Some(term) = wait_if_paused(shared, spec).await {
             return term;
         }
+        max_steps = shared.max_steps().await;
+        let _ = compute_last_index(max_steps);
+        last_index = compute_last_index(max_steps);
         if let Some(yield_reason) = shared.take_yield_reason().await {
             let gate_url = page.url.clone();
             driver
@@ -3345,20 +3436,32 @@ async fn drive_to_completion_with_usage<D: Decider>(
         let outcome = driver.scrub(&execute(driver, &refs, &decision, spec.closure_tier).await);
         let elapsed_ms = step_started_at.elapsed().as_millis() as u64;
         let mut step_shot = None;
-        if let Some(root) = artifacts {
-            if let Some(name) =
-                write_safe_thumbnail(driver, root, &shared.id, &format!("step-{index}")).await
-            {
-                step_shot = Some(name);
-                if let Some(live) = write_safe_thumbnail(driver, root, &shared.id, "live").await {
-                    shared.inner.lock().await.live_screenshot = Some(live);
+        // Single post-action JPEG capture reused across `step-{index}.jpg`, `live.jpg`,
+        // and the inline `step_screenshot` data URL (replacing 3 separate CDP captures).
+        let is_non_visual_terminal =
+            matches!(decision, Decision::Done { .. } | Decision::Fail { .. });
+        if !is_non_visual_terminal || step_screenshot.is_none() || artifacts.is_some() {
+            if let Some(jpeg_bytes) = driver.capture_safe_jpeg().await {
+                if let Some(root) = artifacts {
+                    let dir = artifact_dir(root, &shared.id);
+                    if let Some(name) =
+                        write_artifact(&dir, &format!("step-{index}.jpg"), &jpeg_bytes)
+                    {
+                        step_shot = Some(name);
+                    }
+                    if let Some(live) = write_artifact(&dir, "live.jpg", &jpeg_bytes) {
+                        shared.inner.lock().await.live_screenshot = Some(live);
+                    }
                 }
+                if step_screenshot.is_none() {
+                    step_screenshot = Some(format!(
+                        "data:image/jpeg;base64,{}",
+                        encode_base64(&jpeg_bytes)
+                    ));
+                }
+            } else if step_screenshot.is_none() && !driver.has_native_safe_jpeg() {
+                step_screenshot = driver.capture_step_thumbnail().await;
             }
-        }
-        // Always capture a compact post-action viewport frame when none was captured yet so the
-        // Mirrored Focus Browser Filmstrip Scrubber and Replay Viewer have every step's visual state!
-        if step_screenshot.is_none() {
-            step_screenshot = driver.capture_step_thumbnail().await;
         }
 
         match decision {
@@ -3439,6 +3542,8 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 }
 
                 // Pillar 3: Stakes-gated Self-Critique & Verification Loop before finalizing Done!
+                // Fast zero-latency structural check runs on every task; second-pass LLM critic
+                // runs only on high-stakes, structured-JSON, proof-bound, or Skim completions.
                 let expect_json = spec.output_format == crate::workflow::OutputFormat::Json;
                 if self_critique_retries == 0 && index < last_index {
                     let mut critique_rejection =
@@ -3446,38 +3551,34 @@ async fn drive_to_completion_with_usage<D: Decider>(
                     if critique_rejection.is_none() {
                         let high_stakes_done = taint_active
                             || expect_json
-                            || spec.closure_tier != crate::proofs::ClosureTier::Auto
-                            || index >= 3;
-                        if let Some(verdict) = decider
-                            .run_self_critique(
-                                &spec.task,
-                                &result,
-                                &page.url,
-                                &page.text,
-                                high_stakes_done,
-                            )
-                            .await
-                        {
-                            if let Some(u) = decider.take_last_usage() {
-                                let cost = decider.estimate_cost_usd(
-                                    u.prompt_tokens as u64,
-                                    u.completion_tokens as u64,
-                                );
-                                shared.add_usage(u, cost).await;
-                                if let Some(ru) = runner_usage {
-                                    ru.record_step(u, cost);
+                            || spec.closure_tier == crate::proofs::ClosureTier::Skim
+                            || !spec.proofs.is_empty();
+                        if high_stakes_done {
+                            if let Some(verdict) = decider
+                                .run_self_critique(&spec.task, &result, &page.url, &page.text, true)
+                                .await
+                            {
+                                if let Some(u) = decider.take_last_usage() {
+                                    let cost = decider.estimate_cost_usd(
+                                        u.prompt_tokens as u64,
+                                        u.completion_tokens as u64,
+                                    );
+                                    shared.add_usage(u, cost).await;
+                                    if let Some(ru) = runner_usage {
+                                        ru.record_step(u, cost);
+                                    }
                                 }
-                            }
-                            if !verdict.verified || !verdict.satisfies_goal {
-                                let fix_hint = verdict
-                                    .suggested_fix
-                                    .as_deref()
-                                    .map(|f| format!(" Suggested fix: {f}"))
-                                    .unwrap_or_default();
-                                critique_rejection = Some(format!(
-                                    "self-critique verification rejected premature done: {}{fix_hint}",
-                                    driver.scrub(&verdict.critique)
-                                ));
+                                if !verdict.verified || !verdict.satisfies_goal {
+                                    let fix_hint = verdict
+                                        .suggested_fix
+                                        .as_deref()
+                                        .map(|f| format!(" Suggested fix: {f}"))
+                                        .unwrap_or_default();
+                                    critique_rejection = Some(format!(
+                                        "self-critique verification rejected premature done: {}{fix_hint}",
+                                        driver.scrub(&verdict.critique)
+                                    ));
+                                }
                             }
                         }
                     }
@@ -3994,6 +4095,50 @@ mod slice2_tests {
             .await
             .unwrap();
         assert!(shared.inner.lock().await.human_approved_closure);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn live_set_max_steps_updates_task_view_and_enforces_200_cap() {
+        let dir = std::env::temp_dir().join(format!("hollow-agent-steps-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = Arc::new(hollow_store::SecretBox::new(
+            &hollow_store::MasterKey::from_bytes([7u8; 32]),
+        ));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        let app = Arc::new(crate::appearance::Appearance::load(&dir));
+        let service = Arc::new(Service::new(conn, secrets, app));
+        let launcher = Arc::new(Launcher::new(&dir));
+        let runner = AgentRunner::new(launcher, service.clone(), &dir);
+
+        let prof = service.create_profile("steps-prof".into()).await.unwrap();
+        let spec = TaskSpec {
+            task: "long multi-page workflow".into(),
+            max_steps: Some(24),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+
+        let shared = Arc::new(TaskShared::with_metadata(
+            prof.id,
+            None,
+            &spec,
+            Some(service),
+            Some(runner.memory().clone()),
+            None,
+        ));
+        let tid = shared.id;
+        runner.tasks.lock().await.insert(tid, shared.clone());
+
+        assert_eq!(runner.get(&tid).await.unwrap().max_steps, 24);
+        let updated = runner.set_max_steps(&tid, 120).await.unwrap();
+        assert_eq!(updated.max_steps, 120);
+        assert_eq!(shared.max_steps().await, 120);
+
+        assert!(runner.set_max_steps(&tid, 0).await.is_err());
+        assert!(runner.set_max_steps(&tid, MAX_STEPS_CAP + 1).await.is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

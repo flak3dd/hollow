@@ -618,6 +618,17 @@ struct APIClient: Sendable {
         )
     }
 
+    func setTaskMaxSteps(id: String, maxSteps: Int) async throws -> AgentTaskView {
+        struct MaxStepsRequestBody: Encodable {
+            let maxSteps: Int
+        }
+        return try await send(
+            path: "/tasks/\(id)/max-steps",
+            method: "POST",
+            body: try encoder.encode(MaxStepsRequestBody(maxSteps: max(1, min(maxSteps, 200))))
+        )
+    }
+
     func skipTask(id: String) async throws -> AgentTaskView {
         try await send(path: "/tasks/\(id)/skip", method: "POST", body: Optional<Data>.none)
     }

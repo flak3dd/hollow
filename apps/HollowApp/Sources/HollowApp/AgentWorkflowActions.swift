@@ -37,6 +37,10 @@ extension AppModel {
         await performTaskControl(id: id) { try await $0.setTaskAutoApprove(id: id, enabled: enabled) }
     }
 
+    func setAgentTaskMaxSteps(id: String, maxSteps: Int) async {
+        await performTaskControl(id: id) { try await $0.setTaskMaxSteps(id: id, maxSteps: maxSteps) }
+    }
+
     func skipAgentTask(id: String) async {
         await performTaskControl(id: id) { try await $0.skipTask(id: id) }
     }
@@ -86,9 +90,21 @@ extension AppModel {
         }
     }
 
-    func scheduleAgentTask(name: String, profileId: String, task: String, cronish: String) async {
+    func scheduleAgentTask(
+        name: String,
+        profileId: String,
+        task: String,
+        cronish: String,
+        maxSteps: Int? = nil
+    ) async {
         _ = await createAgentSchedule(
-            ScheduleSpecModel(name: name, profileId: profileId, task: task, cronish: cronish)
+            ScheduleSpecModel(
+                name: name,
+                profileId: profileId,
+                task: task,
+                cronish: cronish,
+                maxSteps: maxSteps
+            )
         )
     }
 
@@ -204,7 +220,9 @@ extension AppModel {
         goal: String,
         url: String?,
         doneCriteria: String?,
-        executeBrowser: Bool
+        executeBrowser: Bool,
+        maxIterations: Int = 3,
+        maxSteps: Int? = nil
     ) async {
         guard let api = server.api else { return }
         do {
@@ -214,7 +232,8 @@ extension AppModel {
                     goal: goal,
                     url: url?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true ? nil : url,
                     doneCriteria: doneCriteria?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true ? nil : doneCriteria,
-                    maxIterations: 3,
+                    maxIterations: max(1, min(maxIterations, 12)),
+                    maxSteps: maxSteps.map { max(1, min($0, 200)) },
                     maxTokens: 24000,
                     executeBrowser: executeBrowser,
                     background: true

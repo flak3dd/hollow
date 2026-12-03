@@ -151,6 +151,9 @@ pub struct ScheduleSpec {
     /// Reconnect a dropped browser mid-run instead of failing the run.
     #[serde(default)]
     pub job_reconnect: bool,
+    /// Optional per-schedule step limit (`1..=200`); falls back to the profile's default step limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_steps: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
 }
@@ -241,6 +244,14 @@ impl ScheduleSpec {
             return Err(ScheduleError::BadRequest(
                 "jitter_secs must be at most 3600 seconds".into(),
             ));
+        }
+        if let Some(steps) = self.max_steps {
+            if steps == 0 || steps > crate::agent::MAX_STEPS_CAP {
+                return Err(ScheduleError::BadRequest(format!(
+                    "max_steps must be between 1 and {} (got {steps})",
+                    crate::agent::MAX_STEPS_CAP
+                )));
+            }
         }
         if let Some(k) = &self.idempotency_key {
             if k.trim().len() > 128 {
@@ -576,6 +587,7 @@ impl ScheduleCoordinator {
                     crate::agent::TaskSpec {
                         task: schedule.spec.task.clone(),
                         url: schedule.spec.positions.first().map(|p| p.url.clone()),
+                        max_steps: schedule.spec.max_steps,
                         idempotency_key: Some(format!("sched:{}:{}", schedule.id, now_unix)),
                         ..Default::default()
                     },

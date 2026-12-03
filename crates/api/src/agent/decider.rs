@@ -215,11 +215,27 @@ pub(crate) fn build_llm_http_client(
     base_url: &str,
     timeout: Duration,
 ) -> Result<reqwest::Client, reqwest::Error> {
-    let mut builder = reqwest::Client::builder().timeout(timeout);
-    if is_local_or_tailscale_endpoint(base_url) {
+    static POOL: OnceLock<Mutex<HashMap<(bool, u64), reqwest::Client>>> = OnceLock::new();
+    let is_local = is_local_or_tailscale_endpoint(base_url);
+    let key = (is_local, timeout.as_millis() as u64);
+    let map = POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock() {
+        if let Some(existing) = guard.get(&key) {
+            return Ok(existing.clone());
+        }
+    }
+    let mut builder = reqwest::Client::builder()
+        .tcp_nodelay(true)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .timeout(timeout);
+    if is_local {
         builder = builder.no_proxy();
     }
-    builder.build()
+    let client = builder.build()?;
+    if let Ok(mut guard) = map.lock() {
+        guard.insert(key, client.clone());
+    }
+    Ok(client)
 }
 
 pub(crate) fn format_reqwest_error(err: &reqwest::Error) -> String {

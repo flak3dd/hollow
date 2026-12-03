@@ -774,11 +774,11 @@ struct TaskCard: View {
                     Text(profile.name).font(Typo.caption).foregroundStyle(Palette.textSecondary)
                 }
                 Spacer()
-                Text("\(task.steps.count) step\(task.steps.count == 1 ? "" : "s")")
+                Text(task.isLive ? "Step \(task.steps.count)/\(task.maxSteps)" : "\(task.steps.count) step\(task.steps.count == 1 ? "" : "s")")
                     .font(Typo.monoSmall).foregroundStyle(Palette.textTertiary)
             }
             if task.isLive {
-                ProgressView(value: min(Double(task.steps.count) / 6.0, 0.95))
+                ProgressView(value: min(Double(task.steps.count) / Double(max(task.maxSteps, 1)), 0.96))
                     .tint(tint)
                     .animation(.smooth, value: task.steps.count)
             }
@@ -843,6 +843,7 @@ struct TaskDetailView: View {
                         .buttonStyle(.plain)
                     }
                     FactRow(label: "Started", value: WorkspaceStore.relative(task.createdAt))
+                    FactRow(label: "Step Limit", value: "\(task.steps.count) / \(task.maxSteps) steps")
                     if let usage = task.usage, usage.totalTokens > 0 {
                         FactRow(label: "Tokens", value: "\(usage.totalTokens)")
                     }
@@ -864,6 +865,22 @@ struct TaskDetailView: View {
                         HStack {
                             SectionLabel(text: "Live Controls")
                             Spacer()
+                            Menu {
+                                Button("+15 Steps (to \(min(200, task.maxSteps + 15)))") {
+                                    act { try await store.setTaskMaxSteps(id: task.id, maxSteps: min(200, task.maxSteps + 15)) }
+                                }
+                                Divider()
+                                ForEach([24, 40, 75, 120, 200], id: \.self) { cap in
+                                    Button("\(cap == task.maxSteps ? "✓ " : "")Set to \(cap) steps") {
+                                        act { try await store.setTaskMaxSteps(id: task.id, maxSteps: cap) }
+                                    }
+                                }
+                            } label: {
+                                Label("Steps: \(task.maxSteps)", systemImage: "number.circle")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.textSecondary, compact: true))
+                            .disabled(working)
+
                             Button {
                                 act { try await store.setTaskAutoApprove(id: task.id, enabled: !task.autoApprove) }
                             } label: {
@@ -1201,24 +1218,51 @@ struct ProfileAgentPane: View {
 
     var body: some View {
         let tasks = store.tasks(for: profileId)
+        let currentCap = store.profile(profileId)?.settings.defaultMaxSteps ?? 24
         VStack(alignment: .leading, spacing: 14) {
-            Button { showNew = true } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "sparkles")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Palette.accent)
-                        .frame(width: 40, height: 40)
-                        .background(Palette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.medium, style: .continuous))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Let an agent use this profile").font(Typo.body.weight(.semibold)).foregroundStyle(Palette.text)
-                        Text("Describe the job in plain words or toggle Auto-Approve.").font(Typo.caption).foregroundStyle(Palette.textTertiary)
+            HStack(spacing: 10) {
+                Button { showNew = true } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "sparkles")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Palette.accent)
+                            .frame(width: 40, height: 40)
+                            .background(Palette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.medium, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Let an agent use this profile").font(Typo.body.weight(.semibold)).foregroundStyle(Palette.text)
+                            Text("Default step limit: \(currentCap) steps · Tap to start a task.").font(Typo.caption).foregroundStyle(Palette.textTertiary)
+                        }
+                        Spacer()
+                        Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(Palette.accent)
                     }
-                    Spacer()
-                    Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(Palette.accent)
+                    .card(padding: 14)
                 }
-                .card(padding: 14)
+                .buttonStyle(PressableStyle())
             }
-            .buttonStyle(PressableStyle())
+
+            HStack {
+                Text("Browser step limit")
+                    .font(Typo.caption.weight(.medium))
+                    .foregroundStyle(Palette.textSecondary)
+                Spacer()
+                Menu {
+                    ForEach([12, 24, 40, 75, 120, 200], id: \.self) { count in
+                        Button("\(count == currentCap ? "✓ " : "")\(count) steps\(count == 24 ? " (Default)" : "")") {
+                            Task { try? await store.setProfileDefaultMaxSteps(id: profileId, maxSteps: count == 24 ? nil : count) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "number.circle")
+                        Text("\(currentCap) steps")
+                    }
+                    .font(Typo.monoSmall.weight(.semibold))
+                    .foregroundStyle(Palette.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Palette.accent.opacity(0.14)))
+                }
+            }
 
             SectionLabel(text: "Tasks", trailing: "\(tasks.count)")
             if tasks.isEmpty {
@@ -1266,6 +1310,9 @@ struct NewTaskSheet: View {
                     Picker("Profile", selection: $selectedProfile) {
                         ForEach(store.profiles) { p in Text(p.name).tag(p.id) }
                     }
+                    .onChange(of: selectedProfile) { _, nextId in
+                        maxSteps = store.profile(nextId)?.settings.defaultMaxSteps ?? 24
+                    }
                 }
                 Section {
                     TextField("What should the agent do?", text: $task, axis: .vertical)
@@ -1311,7 +1358,20 @@ struct NewTaskSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(Typo.mono)
-                    Stepper("Max steps: \(maxSteps)", value: $maxSteps, in: 5...100, step: 5)
+                    Stepper("Max steps: \(maxSteps)", value: $maxSteps, in: 5...200, step: 5)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach([12, 24, 40, 75, 120, 200], id: \.self) { preset in
+                                Button("\(preset) steps") { maxSteps = preset }
+                                    .font(Typo.monoSmall.weight(maxSteps == preset ? .semibold : .regular))
+                                    .foregroundStyle(maxSteps == preset ? Palette.accent : Palette.textSecondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(maxSteps == preset ? Palette.accent.opacity(0.18) : Palette.raised))
+                                    .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 } header: {
                     Text("Execution")
                 } footer: {
@@ -1338,7 +1398,9 @@ struct NewTaskSheet: View {
                 }
             }
             .onAppear {
-                selectedProfile = profileId ?? store.profiles.first?.id ?? ""
+                let pid = profileId ?? store.profiles.first?.id ?? ""
+                selectedProfile = pid
+                maxSteps = store.profile(pid)?.settings.defaultMaxSteps ?? 24
                 if let initialPrompt, task.isEmpty {
                     task = initialPrompt
                 }
@@ -1425,6 +1487,7 @@ private struct NewScheduleSheet: View {
     @State private var name = ""
     @State private var selectedProfile = ""
     @State private var cronish = "0 9 * * *"
+    @State private var maxSteps = 24
     @State private var task = ""
     @State private var error: String?
 
@@ -1437,6 +1500,7 @@ private struct NewScheduleSheet: View {
                         ForEach(store.profiles) { p in Text(p.name).tag(p.id) }
                     }
                     TextField("Cron / cadence (e.g. 0 9 * * *)", text: $cronish).font(Typo.mono)
+                    Stepper("Step limit: \(maxSteps) steps", value: $maxSteps, in: 5...200, step: 5)
                     TextField("Task instructions…", text: $task, axis: .vertical).lineLimit(3...6)
                 }
                 if let error { Section { ErrorBanner(message: error) } }
@@ -1455,7 +1519,8 @@ private struct NewScheduleSheet: View {
                                     name: name.trimmingCharacters(in: .whitespaces),
                                     profileId: selectedProfile,
                                     task: task.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    cronish: cronish.trimmingCharacters(in: .whitespaces)
+                                    cronish: cronish.trimmingCharacters(in: .whitespaces),
+                                    maxSteps: maxSteps
                                 )
                                 dismiss()
                             } catch { self.error = describe(error) }
@@ -1535,6 +1600,8 @@ private struct NewTeamRunSheet: View {
     @State private var url = ""
     @State private var doneCriteria = ""
     @State private var executeBrowser = true
+    @State private var maxIterations = 3
+    @State private var maxSteps = 24
     @State private var error: String?
 
     var body: some View {
@@ -1553,6 +1620,10 @@ private struct NewTeamRunSheet: View {
                     TextField("Done criteria (optional)", text: $doneCriteria)
                     Toggle("Execute live browser actions", isOn: $executeBrowser)
                         .tint(Palette.live)
+                    Stepper("Specialist rounds: \(maxIterations)", value: $maxIterations, in: 1...12)
+                    if executeBrowser {
+                        Stepper("Browser step limit: \(maxSteps)", value: $maxSteps, in: 5...200, step: 5)
+                    }
                 }
                 if let error { Section { ErrorBanner(message: error) } }
             }
@@ -1571,7 +1642,9 @@ private struct NewTeamRunSheet: View {
                                     goal: goal.trimmingCharacters(in: .whitespacesAndNewlines),
                                     url: url.trimmingCharacters(in: .whitespaces),
                                     doneCriteria: doneCriteria.trimmingCharacters(in: .whitespaces),
-                                    executeBrowser: executeBrowser
+                                    executeBrowser: executeBrowser,
+                                    maxIterations: maxIterations,
+                                    maxSteps: executeBrowser ? maxSteps : nil
                                 )
                                 dismiss()
                             } catch { self.error = describe(error) }

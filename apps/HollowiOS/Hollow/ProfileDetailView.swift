@@ -334,6 +334,8 @@ struct BrowserSettingsPane: View {
                 TextRow(label: "Languages", text: optional(\.settings.acceptLanguages), placeholder: "en-US,en;q=0.9")
                 rowDivider
                 TextRow(label: "User agent", text: optional(\.settings.userAgent), placeholder: "Engine default")
+                rowDivider
+                StepperRow(label: "Default AI step limit", value: $draft.settings.defaultMaxSteps, options: [12, 24, 40, 75, 120, 200])
             }
 
             group("Fingerprint") {

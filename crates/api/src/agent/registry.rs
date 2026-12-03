@@ -456,6 +456,10 @@ pub struct RunnerUsageTotals {
     pub failed_tasks: u64,
 }
 
+fn default_task_max_steps() -> u32 {
+    DEFAULT_MAX_STEPS
+}
+
 /// A task as the outside world sees it.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TaskView {
@@ -463,6 +467,9 @@ pub struct TaskView {
     pub profile_id: ProfileId,
     pub state: TaskState,
     pub task: String,
+    /// Active step limit for this task (`1..=MAX_STEPS_CAP`); updatable live via `POST /tasks/{id}/max-steps`.
+    #[serde(default = "default_task_max_steps")]
+    pub max_steps: u32,
     pub steps: Vec<StepRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
@@ -766,6 +773,10 @@ impl TaskShared {
         self.inner.lock().await.auto_approve
     }
 
+    pub(crate) async fn max_steps(&self) -> u32 {
+        self.inner.lock().await.max_steps
+    }
+
     pub(crate) async fn view(&self) -> TaskView {
         let inner = self.inner.lock().await;
         let (error_class, error_message) = match inner.error.as_deref() {
@@ -780,6 +791,7 @@ impl TaskShared {
             profile_id: self.profile_id,
             state: inner.state,
             task: self.task.clone(),
+            max_steps: inner.max_steps,
             steps: inner.steps.clone(),
             result: inner.result.clone(),
             error: inner.error.clone(),

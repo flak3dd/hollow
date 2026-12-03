@@ -415,6 +415,13 @@ final class WorkspaceStore {
         }
     }
 
+    func setProfileDefaultMaxSteps(id: String, maxSteps: Int?) async throws {
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+        var p = profiles[index]
+        p.settings.defaultMaxSteps = maxSteps.map { max(1, min($0, 200)) }
+        try await updateProfile(id: id, spec: ProfileSpec(profile: p))
+    }
+
     func deleteProfile(id: String) async throws {
         if mode == .sample {
             append(.ok, "Deleted profile (sample)")
@@ -715,6 +722,16 @@ final class WorkspaceStore {
         replaceTask(id) { $0 = t }
     }
 
+    func setTaskMaxSteps(id: String, maxSteps: Int) async throws {
+        let clamped = max(1, min(maxSteps, 200))
+        if mode == .sample {
+            replaceTask(id) { $0.maxSteps = clamped }
+            return
+        }
+        let t = try await run("POST /tasks/\(id)/max-steps") { try await $0.setTaskMaxSteps(id: id, maxSteps: clamped) }
+        replaceTask(id) { $0 = t }
+    }
+
     func skipTask(id: String) async throws {
         if mode == .sample {
             replaceTask(id) {
@@ -833,14 +850,14 @@ final class WorkspaceStore {
         }
     }
 
-    func createSchedule(name: String, profileId: String, task: String, cronish: String) async throws {
+    func createSchedule(name: String, profileId: String, task: String, cronish: String, maxSteps: Int? = nil) async throws {
         if mode == .sample {
             let entry = ScheduleEntry(id: Self.sampleId("sch"), name: name, profileId: profileId, task: task, cronish: cronish, active: true)
             withAnimation(.snappy) { schedules.insert(entry, at: 0) }
             return
         }
         let entry = try await run("POST /agent/schedules") {
-            try await $0.createSchedule(ScheduleInput(name: name, profileId: profileId, task: task, cronish: cronish))
+            try await $0.createSchedule(ScheduleInput(name: name, profileId: profileId, task: task, cronish: cronish, maxSteps: maxSteps))
         }
         withAnimation(.snappy) { schedules.insert(entry, at: 0) }
     }
@@ -931,9 +948,9 @@ final class WorkspaceStore {
         cognitiveOverview?.initiativeBudget = snap
     }
 
-    func startTeamRun(profileId: String?, goal: String, url: String?, doneCriteria: String?, executeBrowser: Bool) async throws {
+    func startTeamRun(profileId: String?, goal: String, url: String?, doneCriteria: String?, executeBrowser: Bool, maxIterations: Int = 3, maxSteps: Int? = nil) async throws {
         if mode == .sample {
-            let run = OrchestrationRun(id: Self.sampleId("orch"), profileId: profileId, goal: goal, state: "running", iterationsUsed: 1, maxIterations: 3)
+            let run = OrchestrationRun(id: Self.sampleId("orch"), profileId: profileId, goal: goal, state: "running", iterationsUsed: 1, maxIterations: maxIterations)
             withAnimation(.snappy) { orchestrations.insert(run, at: 0) }
             return
         }
@@ -943,6 +960,8 @@ final class WorkspaceStore {
                 goal: goal,
                 url: url?.isEmpty == true ? nil : url,
                 doneCriteria: doneCriteria?.isEmpty == true ? nil : doneCriteria,
+                maxIterations: max(1, min(maxIterations, 12)),
+                maxSteps: maxSteps.map { max(1, min($0, 200)) },
                 executeBrowser: executeBrowser,
                 background: true
             ))

@@ -204,6 +204,7 @@ impl RefTable {
             handles,
             url: "https://example.test".into(),
             built: Some(Instant::now()),
+            object_group: None,
         }
     }
 }
@@ -216,6 +217,8 @@ pub struct RefTable {
     built: Option<Instant>,
     /// URL the table describes. A different URL means the page moved on.
     url: String,
+    /// Shared V8 object group when allocated by `fetch_handles`, allowing single-RPC batch release.
+    object_group: Option<&'static str>,
 }
 
 /// Why a ref could not be used.
@@ -258,6 +261,21 @@ impl RefTable {
     /// renderer, and a long-lived session that observes repeatedly would
     /// otherwise accumulate them until the target is in trouble.
     pub async fn release(&self, client: &CdpClient) {
+        if self.handles.is_empty() {
+            return;
+        }
+        if let Some(group) = self.object_group {
+            if client
+                .send(
+                    "Runtime.releaseObjectGroup",
+                    json!({ "objectGroup": group }),
+                )
+                .await
+                .is_ok()
+            {
+                return;
+            }
+        }
         for handle in self.handles.values() {
             if let Err(e) = client
                 .send(
@@ -591,11 +609,12 @@ fn build_script(opts: &ObserveOptions) -> String {
 }
 
 impl CdpClient {
-    /// Creates (or reuses) a dedicated isolated execution context on the main
-    /// frame so DOM observation and extraction do not pollute `MainWorld`
-    /// globals or trigger page-world `window` traps. Returns `None` when the
-    /// target does not implement `Page.getFrameTree` (e.g. lightweight unit mocks).
-    pub async fn resolve_isolated_context_id(&self) -> Option<i64> {
+    /// Creates (or reuses) a dedicated isolated execution context by `world_name`
+    /// on the main frame, caching its `executionContextId` across steps on the same document.
+    pub async fn resolve_named_isolated_context_id(&self, world_name: &str) -> Option<i64> {
+        if let Some(cached) = self.cached_isolated_world(world_name).await {
+            return Some(cached);
+        }
         let tree = self.send("Page.getFrameTree", json!({})).await.ok()?;
         let frame_id = tree
             .get("frameTree")
@@ -607,27 +626,50 @@ impl CdpClient {
                 "Page.createIsolatedWorld",
                 json!({
                     "frameId": frame_id,
-                    "worldName": "hollow-observe",
+                    "worldName": world_name,
                     "grantUniveralAccess": false,
                 }),
             )
             .await
             .ok()?;
-        created.get("executionContextId").and_then(Value::as_i64)
+        let id = created.get("executionContextId").and_then(Value::as_i64)?;
+        self.set_cached_isolated_world(world_name, Some(id)).await;
+        Some(id)
+    }
+
+    /// Creates (or reuses) a dedicated isolated execution context on the main
+    /// frame so DOM observation and extraction do not pollute `MainWorld`
+    /// globals or trigger page-world `window` traps. Returns `None` when the
+    /// target does not implement `Page.getFrameTree` (e.g. lightweight unit mocks).
+    pub async fn resolve_isolated_context_id(&self) -> Option<i64> {
+        self.resolve_named_isolated_context_id("hollow-observe")
+            .await
     }
 
     /// Evaluates a JavaScript expression inside the isolated observation world
     /// (falling back to `Runtime.evaluate` only when isolated worlds are unsupported).
     pub async fn evaluate_isolated(&self, expression: &str) -> CdpResult<crate::types::EvalResult> {
-        let mut params = json!({
-            "expression": expression,
-            "returnByValue": true,
-            "awaitPromise": true,
-        });
-        if let Some(ctx_id) = self.resolve_isolated_context_id().await {
-            params["contextId"] = json!(ctx_id);
-        }
-        let out = self.send("Runtime.evaluate", params).await?;
+        let mut ctx_id = self.resolve_isolated_context_id().await;
+        let make_params = |cid: Option<i64>| {
+            let mut p = json!({
+                "expression": expression,
+                "returnByValue": true,
+                "awaitPromise": true,
+            });
+            if let Some(id) = cid {
+                p["contextId"] = json!(id);
+            }
+            p
+        };
+        let out = match self.send("Runtime.evaluate", make_params(ctx_id)).await {
+            Ok(v) => v,
+            Err(CdpError::Protocol { .. }) if ctx_id.is_some() => {
+                self.set_cached_isolated_world("hollow-observe", None).await;
+                ctx_id = self.resolve_isolated_context_id().await;
+                self.send("Runtime.evaluate", make_params(ctx_id)).await?
+            }
+            Err(e) => return Err(e),
+        };
         if let Some(details) = out.get("exceptionDetails") {
             let text = details
                 .get("exception")
@@ -673,16 +715,28 @@ impl CdpClient {
     /// Executes in an isolated world when supported by the target so
     /// `window.__hollowRefs` never touches the page's `MainWorld` global object.
     pub async fn observe(&self, opts: &ObserveOptions) -> CdpResult<(PageSnapshot, RefTable)> {
-        let ctx_id = self.resolve_isolated_context_id().await;
-        let mut eval_params = json!({
-            "expression": build_script(opts),
-            "returnByValue": true,
-            "awaitPromise": true,
-        });
-        if let Some(id) = ctx_id {
-            eval_params["contextId"] = json!(id);
-        }
-        let out = self.send("Runtime.evaluate", eval_params).await?;
+        let script = build_script(opts);
+        let mut ctx_id = self.resolve_isolated_context_id().await;
+        let make_params = |cid: Option<i64>| {
+            let mut p = json!({
+                "expression": &script,
+                "returnByValue": true,
+                "awaitPromise": true,
+            });
+            if let Some(id) = cid {
+                p["contextId"] = json!(id);
+            }
+            p
+        };
+        let out = match self.send("Runtime.evaluate", make_params(ctx_id)).await {
+            Ok(v) => v,
+            Err(CdpError::Protocol { .. }) if ctx_id.is_some() => {
+                self.set_cached_isolated_world("hollow-observe", None).await;
+                ctx_id = self.resolve_isolated_context_id().await;
+                self.send("Runtime.evaluate", make_params(ctx_id)).await?
+            }
+            Err(e) => return Err(e),
+        };
 
         if let Some(details) = out.get("exceptionDetails") {
             return Err(CdpError::Protocol {
@@ -722,6 +776,7 @@ impl CdpClient {
         let mut table = RefTable {
             url: parsed["url"].as_str().unwrap_or_default().to_string(),
             built: Some(Instant::now()),
+            object_group: if count > 0 { Some("hollow-refs") } else { None },
             ..Default::default()
         };
 
@@ -809,7 +864,8 @@ impl CdpClient {
             .send(
                 "Runtime.evaluate",
                 with_ctx(json!({
-                    "expression": "window.__hollowRefs",
+                    "expression": "(() => { const r = window.__hollowRefs; delete window.__hollowRefs; return r; })()",
+                    "objectGroup": "hollow-refs",
                     "returnByValue": false,
                 })),
             )
@@ -853,15 +909,6 @@ impl CdpClient {
 
         let _ = self
             .send("Runtime.releaseObject", json!({ "objectId": array_id }))
-            .await;
-        let _ = self
-            .send(
-                "Runtime.evaluate",
-                with_ctx(json!({
-                    "expression": "delete window.__hollowRefs;",
-                    "returnByValue": true
-                })),
-            )
             .await;
 
         Ok(out)
@@ -1265,9 +1312,20 @@ impl CdpClient {
                 } else {
                     let mut rng = seed ^ 0x517c_c1b7_2722_0a95;
                     let mut prev_ch: Option<char> = None;
-                    for ch in value.chars() {
-                        let s = ch.to_string();
-                        self.send("Input.insertText", json!({ "text": s }))
+                    let chars: Vec<char> = value.chars().collect();
+                    let mut idx = 0;
+                    while idx < chars.len() {
+                        // Type the opening characters 1-by-1 at natural digraph cadence,
+                        // then stream long tails in small 4-char bursts so 100+ char URLs
+                        // or paragraphs don't stall for several seconds.
+                        let chunk_len = if idx < 18 {
+                            1
+                        } else {
+                            4.min(chars.len() - idx)
+                        };
+                        let chunk: String = chars[idx..idx + chunk_len].iter().collect();
+                        let last_ch = chars[idx + chunk_len - 1];
+                        self.send("Input.insertText", json!({ "text": chunk }))
                             .await
                             .map_err(|_| RefError::Failed {
                                 ref_id: ref_id.to_string(),
@@ -1275,9 +1333,12 @@ impl CdpClient {
                         rng = rng
                             .wrapping_mul(6364136223846793005)
                             .wrapping_add(1442695040888963407);
-                        let delay_ms = crate::input::keystroke_cadence_ms(rng, ch, prev_ch);
-                        prev_ch = Some(ch);
-                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        let delay_ms = crate::input::keystroke_cadence_ms(rng, last_ch, prev_ch);
+                        prev_ch = Some(last_ch);
+                        idx += chunk_len;
+                        if idx < chars.len() {
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        }
                     }
                 }
                 let handle = table.handles.get(ref_id).expect("checked by call_on_ref");
@@ -1825,6 +1886,7 @@ mod tests {
                 .collect(),
             url: "u".into(),
             built: Some(Instant::now()),
+            ..Default::default()
         };
         assert_eq!(t.ids(), vec!["e2", "e9", "e10"]);
     }

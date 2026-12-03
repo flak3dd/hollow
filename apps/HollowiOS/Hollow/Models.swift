@@ -33,6 +33,7 @@ nonisolated struct BrowserSettings: Codable, Hashable, Sendable {
     var noiseSeed: UInt64?
     var screenWidth: Int?
     var screenHeight: Int?
+    var defaultMaxSteps: Int?
     var extraArgs: [String] = []
     var extensions: [String] = []
 
@@ -58,6 +59,7 @@ nonisolated struct BrowserSettings: Codable, Hashable, Sendable {
         noiseSeed = try c.decodeIfPresent(UInt64.self, forKey: .noiseSeed)
         screenWidth = try c.decodeIfPresent(Int.self, forKey: .screenWidth)
         screenHeight = try c.decodeIfPresent(Int.self, forKey: .screenHeight)
+        defaultMaxSteps = try c.decodeIfPresent(Int.self, forKey: .defaultMaxSteps)
         extraArgs = try c.decodeIfPresent([String].self, forKey: .extraArgs) ?? []
         extensions = try c.decodeIfPresent([String].self, forKey: .extensions) ?? []
     }
@@ -469,6 +471,7 @@ nonisolated struct AgentTaskView: Codable, Identifiable, Hashable, Sendable {
     var profileId: String
     var state: String
     var task: String
+    var maxSteps: Int = 24
     var steps: [AgentStep]
     var result: String?
     var error: String?
@@ -492,6 +495,7 @@ nonisolated struct AgentTaskView: Codable, Identifiable, Hashable, Sendable {
         profileId: String,
         state: String,
         task: String,
+        maxSteps: Int = 24,
         steps: [AgentStep] = [],
         result: String? = nil,
         error: String? = nil,
@@ -506,6 +510,7 @@ nonisolated struct AgentTaskView: Codable, Identifiable, Hashable, Sendable {
         self.profileId = profileId
         self.state = state
         self.task = task
+        self.maxSteps = maxSteps
         self.steps = steps
         self.result = result
         self.error = error
@@ -523,6 +528,7 @@ nonisolated struct AgentTaskView: Codable, Identifiable, Hashable, Sendable {
         profileId = try c.decodeIfPresent(String.self, forKey: .profileId) ?? ""
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "queued"
         task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
+        maxSteps = try c.decodeIfPresent(Int.self, forKey: .maxSteps) ?? 24
         steps = (try? c.decodeIfPresent([AgentStep].self, forKey: .steps)) ?? []
         result = try c.decodeIfPresent(String.self, forKey: .result)
         error = try c.decodeIfPresent(String.self, forKey: .error)
@@ -964,6 +970,7 @@ nonisolated struct ScheduleInput: Codable, Sendable {
     var profileId: String
     var task: String
     var cronish: String
+    var maxSteps: Int? = nil
 }
 
 nonisolated struct BatchPartition: Codable, Hashable, Sendable {
@@ -1196,6 +1203,7 @@ nonisolated struct OrchestrateRequest: Codable, Sendable {
     var url: String? = nil
     var doneCriteria: String? = nil
     var maxIterations: Int = 3
+    var maxSteps: Int? = nil
     var maxTokens: Int = 24000
     var executeBrowser: Bool = false
     var background: Bool = true

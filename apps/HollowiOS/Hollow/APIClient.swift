@@ -135,6 +135,10 @@ nonisolated struct APIClient: Sendable {
     func setTaskAutoApprove(id: String, enabled: Bool = true) async throws -> AgentTaskView {
         try await send("/tasks/\(id)/auto-approve", "POST", body: encoder.encode(AutoApproveBody(enabled: enabled)))
     }
+    private struct MaxStepsBody: Encodable { let maxSteps: Int }
+    func setTaskMaxSteps(id: String, maxSteps: Int) async throws -> AgentTaskView {
+        try await send("/tasks/\(id)/max-steps", "POST", body: encoder.encode(MaxStepsBody(maxSteps: max(1, min(maxSteps, 200)))))
+    }
     func skipTask(id: String) async throws -> AgentTaskView {
         try await send("/tasks/\(id)/skip", "POST")
     }

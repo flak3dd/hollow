@@ -1148,6 +1148,28 @@ struct ProfileDetailView: View {
                         calmToggleRow("Hide automation flags", isOn: draft.settings.hideAutomation, mini: true)
                         calmToggleRow("Humanize typing & clicks", isOn: draft.settings.humanizeInput, mini: true)
                         calmToggleRow("Headless mode", isOn: draft.settings.headless, mini: true)
+
+                        FieldRow(label: "Default AI step limit") {
+                            Picker(
+                                "Default AI step limit",
+                                selection: Binding<Int>(
+                                    get: { draft.wrappedValue.settings.defaultMaxSteps ?? 24 },
+                                    set: { next in
+                                        draft.wrappedValue.settings.defaultMaxSteps = (next == 24) ? nil : next
+                                    }
+                                )
+                            ) {
+                                Text("12 steps").tag(12)
+                                Text("24 steps (Default)").tag(24)
+                                Text("40 steps").tag(40)
+                                Text("75 steps").tag(75)
+                                Text("120 steps").tag(120)
+                                Text("200 steps").tag(200)
+                            }
+                            .labelsHidden()
+                            .tint(Palette.accent)
+                            .frame(maxWidth: 200, alignment: .leading)
+                        }
                     }
                 }
                 .padding(.top, 12)

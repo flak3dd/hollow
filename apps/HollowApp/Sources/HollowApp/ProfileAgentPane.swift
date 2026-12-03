@@ -84,6 +84,7 @@ struct ProfileAgentPane: View {
     @State private var scheduleName = ""
     @State private var schedulePreset = "daily_9am"
     @State private var scheduleCustomCron = "0 9 * * *"
+    @State private var scheduleMaxStepsChoice: Int = 0
     @State private var workflowSheetTaskPrompt = ""
 
     @FocusState private var promptFocused: Bool
@@ -151,6 +152,13 @@ struct ProfileAgentPane: View {
 
     private var promptIsBlank: Bool {
         prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var effectiveProfileStepLimit: Int {
+        if let typed = Int(options.maxStepsInput.trimmingCharacters(in: .whitespacesAndNewlines)), typed > 0 {
+            return min(typed, 200)
+        }
+        return profile?.settings.defaultMaxSteps ?? 24
     }
 
     private var activeEndpoint: LocalEndpointView? {
@@ -350,6 +358,16 @@ struct ProfileAgentPane: View {
                         MonoField(placeholder: "e.g. */30 * * * *", text: $scheduleCustomCron)
                     }
                 }
+                FieldRow(label: "Step limit") {
+                    Picker("Step limit", selection: $scheduleMaxStepsChoice) {
+                        Text("Browser default (\(effectiveProfileStepLimit) steps)").tag(0)
+                        ForEach([12, 24, 40, 75, 120, 200], id: \.self) { count in
+                            Text("\(count) steps").tag(count)
+                        }
+                    }
+                    .labelsHidden()
+                    .tint(Palette.accent)
+                }
                 HStack {
                     Spacer()
                     Button("Cancel") { showingSchedule = false }
@@ -375,7 +393,8 @@ struct ProfileAgentPane: View {
                                     task: promptToSchedule,
                                     cronish: cron,
                                     repeatWindowSecs: nil,
-                                    jitterSecs: 45
+                                    jitterSecs: 45,
+                                    maxSteps: scheduleMaxStepsChoice > 0 ? scheduleMaxStepsChoice : nil
                                 )
                             )
                             showingSchedule = false
@@ -1020,6 +1039,7 @@ struct ProfileAgentPane: View {
             if let live = liveTask {
                 // Focused Live Run Bar — replaces the dead disabled prompt box while executing
                 let stepNum = max(1, mirrorFrame?.stepIndex ?? live.steps.count)
+                let liveStepCap = mirrorFrame?.maxSteps ?? live.effectiveMaxSteps
                 let liveNote = mirrorFrame?.activeThought
                     ?? live.steps.last?.action.thought
                     ?? live.steps.last?.outcome
@@ -1040,9 +1060,32 @@ struct ProfileAgentPane: View {
                         size: 7,
                         glow: !live.isAwaitingHuman
                     )
-                    Text("Step \(stepNum)")
-                        .font(Typo.monoSmall.weight(.semibold))
+                    Menu {
+                        Button("+15 steps (to \(min(200, liveStepCap + 15)))") {
+                            Task { await model.setAgentTaskMaxSteps(id: live.id, maxSteps: min(200, liveStepCap + 15)) }
+                        }
+                        Divider()
+                        ForEach([24, 40, 75, 120, 200], id: \.self) { cap in
+                            Button("\(cap == liveStepCap ? "✓ " : "")Set limit to \(cap) steps") {
+                                Task { await model.setAgentTaskMaxSteps(id: live.id, maxSteps: cap) }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("Step \(stepNum)/\(liveStepCap)")
+                                .font(Typo.monoSmall.weight(.semibold))
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 8.5, weight: .bold))
+                        }
                         .foregroundStyle(live.isAwaitingHuman ? warnInk : liveInk)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Palette.inset))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Click to adjust step limit live for this run")
                     Text("·")
                         .foregroundStyle(Palette.textFaint)
                     Text(liveNote)
@@ -1474,6 +1517,46 @@ struct ProfileAgentPane: View {
                     .help("Pick a saved Routine or Starter Idea")
 
                     Spacer(minLength: 4)
+
+                    // 1-Click Per-Browser Step Limit Selector
+                    Menu {
+                        Section("Step limit for \(profile?.name ?? "this browser")") {
+                            ForEach([12, 24, 40, 75, 120, 200], id: \.self) { count in
+                                Button {
+                                    options.maxStepsInput = count == 24 ? "" : "\(count)"
+                                    Task {
+                                        await model.setProfileDefaultMaxSteps(
+                                            profileId: profileId,
+                                            maxSteps: count == 24 ? nil : count
+                                        )
+                                    }
+                                } label: {
+                                    Text("\(effectiveProfileStepLimit == count ? "✓ " : "")\(count) steps\(count == 24 ? " (Default)" : "")")
+                                }
+                            }
+                        }
+                        Divider()
+                        Button("Custom step limit…") {
+                            showProfileRulesSheet = true
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "number.circle")
+                                .font(.system(size: 10.5, weight: .medium))
+                            Text("\(effectiveProfileStepLimit) steps")
+                                .font(Typo.monoMicro.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(effectiveProfileStepLimit == 24 ? Palette.textDim : accentInk)
+                        .padding(.horizontal, 8)
+                        .frame(height: 28)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.inset))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Step limit for \(profile?.name ?? "this browser") — click to change")
 
                     // 1-Click Auto-Approve Toggle Button
                     Button {
@@ -2089,7 +2172,7 @@ struct ProfileAgentPane: View {
         }
         let url = targetUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsedSteps = Int(options.maxStepsInput.trimmingCharacters(in: .whitespacesAndNewlines))
-        let maxSteps = parsedSteps.flatMap { $0 > 0 ? min($0, 64) : nil }
+        let maxSteps = parsedSteps.flatMap { $0 > 0 ? min($0, 200) : nil } ?? profile?.settings.defaultMaxSteps
         let creds = options.credentialEntries.filter { !$0.site.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let realism = options.inputRealismSelection == "profile_default" ? nil : options.inputRealismSelection
         let isAuto = options.autoApprove
@@ -2872,7 +2955,7 @@ private struct ProfileRulesSheet: View {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 12) {
                                 FieldRow(label: "Max steps per run") {
-                                    MonoField(placeholder: "24", text: $options.maxStepsInput)
+                                    MonoField(placeholder: "24 (up to 200)", text: $options.maxStepsInput)
                                 }
                                 FieldRow(label: "Typing style") {
                                     Picker("Typing", selection: $options.inputRealismSelection) {

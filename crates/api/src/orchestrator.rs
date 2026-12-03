@@ -41,6 +41,8 @@ pub struct OrchestrateRequest {
     #[serde(default)]
     pub max_iterations: Option<u32>,
     #[serde(default)]
+    pub max_steps: Option<u32>,
+    #[serde(default)]
     pub max_tokens: Option<u32>,
     /// When `true` and `profile_id` is provided, the `operator` specialist can dispatch
     /// a bounded live browser run via `AgentRunner`.
@@ -306,6 +308,7 @@ impl MultiAgentCoordinator {
                         req.url.as_deref(),
                         run.profile_id,
                         req.execute_browser,
+                        req.max_steps,
                         &bb_snapshot,
                     )
                     .await;
@@ -447,6 +450,7 @@ impl MultiAgentCoordinator {
         url: Option<&str>,
         profile_id: Option<ProfileId>,
         execute_browser: bool,
+        browser_max_steps: Option<u32>,
         blackboard: &[BlackboardEntry],
     ) -> (TypedWorkerArtifact, u32) {
         // Optional live browser delegation for Operator when explicitly enabled
@@ -455,7 +459,7 @@ impl MultiAgentCoordinator {
                 let spec = TaskSpec {
                     task: format!("{goal}\nDone criteria: {done_criteria}"),
                     url: url.map(str::to_string),
-                    max_steps: Some(12),
+                    max_steps: browser_max_steps,
                     ..Default::default()
                 };
                 if let Ok(started) = self.agents.start(pid, spec).await {

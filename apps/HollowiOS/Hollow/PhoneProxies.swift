@@ -176,6 +176,7 @@ struct PhoneProxyEditorSheet: View {
         let n = name.trimmingCharacters(in: .whitespaces)
         return ProxyView(id: existing?.id ?? UUID().uuidString, name: n.isEmpty ? "\(trimmedHost):\(port)" : n, kind: kind,
                          host: trimmedHost, port: portValue ?? 0,
+                         socksRemoteDns: kind == .socks5,
                          expectedCountry: expectedCountry.trimmingCharacters(in: .whitespaces).uppercased().nilIfEmpty,
                          hasCredentials: !username.isEmpty)
     }

@@ -700,11 +700,7 @@ struct ProxiesView: View {
                         .tint(Palette.accent)
                         .frame(maxWidth: 220)
                         .onChange(of: draft.wrappedValue.kind) { _, newKind in
-                            if newKind != .socks5 {
-                                draft.wrappedValue.socksRemoteDns = false
-                            } else if draft.wrappedValue.isNew {
-                                draft.wrappedValue.socksRemoteDns = true
-                            }
+                            draft.wrappedValue.socksRemoteDns = (newKind == .socks5)
                         }
                     }
 

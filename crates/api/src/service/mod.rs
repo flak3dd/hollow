@@ -191,9 +191,11 @@ impl ProxyInput {
         }
 
         let mut p = ProxyConfig::new(self.name.clone(), self.kind, self.host.clone(), self.port);
-        p.socks_remote_dns = self
-            .socks_remote_dns
-            .unwrap_or(self.kind == ProxyKind::Socks5);
+        p.socks_remote_dns = if self.kind == ProxyKind::Socks5 {
+            self.socks_remote_dns.unwrap_or(true)
+        } else {
+            false
+        };
         p.expected_country = self.expected_country.clone();
         p.expected_ip = self.expected_ip.clone();
         if let (Some(u), Some(pw)) = (&self.username, &self.password) {

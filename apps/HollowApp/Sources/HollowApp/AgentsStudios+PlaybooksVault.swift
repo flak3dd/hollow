@@ -640,6 +640,7 @@ struct RunRoutineSheet: View {
     @State private var paramValues: [String: String] = [:]
     @State private var repeatChoice: String = "once"
     @State private var customMinutes: String = "60"
+    @State private var stepLimitChoice: Int = 0
     @State private var requireUniqueProxyIp: Bool = true
     @State private var closeBrowsersWhenDone: Bool = true
 
@@ -802,6 +803,21 @@ struct RunRoutineSheet: View {
                         }
                     }
                 }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Step limit per browser")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Palette.text)
+                    Picker("Step limit", selection: $stepLimitChoice) {
+                        Text("Browser default (24 steps)").tag(0)
+                        ForEach([12, 24, 40, 75, 120, 200], id: \.self) { count in
+                            Text("\(count) steps").tag(count)
+                        }
+                    }
+                    .labelsHidden()
+                    .tint(Palette.accent)
+                    .frame(maxWidth: 240, alignment: .leading)
+                }
             }
 
             HStack {
@@ -858,6 +874,7 @@ struct RunRoutineSheet: View {
         switch target.source {
         case let .prompt(name, rawPrompt):
             let finalPrompt = resolvedPrompt(from: rawPrompt)
+            let chosenMaxSteps: Int? = stepLimitChoice > 0 ? stepLimitChoice : nil
             if repeatChoice != "once" {
                 let cronish: String? = {
                     switch repeatChoice {
@@ -879,7 +896,8 @@ struct RunRoutineSheet: View {
                                 task: finalPrompt,
                                 cronish: cronish,
                                 repeatWindowSecs: windowSecs,
-                                jitterSecs: 45
+                                jitterSecs: 45,
+                                maxSteps: chosenMaxSteps
                             )
                         )
                     }
@@ -892,7 +910,7 @@ struct RunRoutineSheet: View {
                         profileId: pid,
                         task: finalPrompt,
                         url: nil,
-                        maxSteps: nil,
+                        maxSteps: chosenMaxSteps,
                         credentials: [],
                         requireActionApproval: true
                     )
@@ -907,7 +925,7 @@ struct RunRoutineSheet: View {
                         spec: AgentTaskSpec(
                             task: finalPrompt,
                             url: nil,
-                            maxSteps: 24,
+                            maxSteps: chosenMaxSteps ?? 24,
                             credentials: []
                         )
                     ),

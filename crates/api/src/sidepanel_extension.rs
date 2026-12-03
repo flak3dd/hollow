@@ -294,13 +294,21 @@ const SIDEPANEL_HTML: &str = r#"<!doctype html>
   <textarea id="taskInput" placeholder="Ask Hollow to act on this tab… Use @Tab1 or @vault:alias"></textarea>
 
   <div class="row">
-    <div style="display:flex;align-items:center;gap:10px;">
-      <label class="muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <label class="muted" style="display:flex;align-items:center;gap:4px;cursor:pointer;">
         <input type="checkbox" id="autoApproveToggle" /> Auto-Approve
       </label>
-      <label class="muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+      <label class="muted" style="display:flex;align-items:center;gap:4px;cursor:pointer;">
         <input type="checkbox" id="approveToggle" /> Step-by-step
       </label>
+      <select id="maxStepsSelect" title="Step limit for this browser" style="width:auto;padding:4px 7px;font-size:11px;">
+        <option value="12">12 steps</option>
+        <option value="24" selected>24 steps</option>
+        <option value="40">40 steps</option>
+        <option value="75">75 steps</option>
+        <option value="120">120 steps</option>
+        <option value="200">200 steps</option>
+      </select>
     </div>
     <button id="runBtn" class="primary">Run ↵</button>
   </div>
@@ -309,6 +317,7 @@ const SIDEPANEL_HTML: &str = r#"<!doctype html>
     <div class="row">
       <strong id="liveStateLabel">Running</strong>
       <div style="display:flex;gap:5px;flex-wrap:wrap;">
+        <button id="liveMoreStepsBtn" type="button" title="Add 15 steps to this live run">+15 Steps</button>
         <button id="liveAutoApproveBtn" type="button">⚡ Auto-Approve</button>
         <button id="yieldBtn" class="warn">Take Over</button>
         <button id="resumeBtn" class="primary" style="display:none;">Approve / Continue</button>
@@ -343,10 +352,12 @@ const SIDEPANEL_JS: &str = r##"
   const taskInput = document.getElementById("taskInput");
   const autoApproveToggle = document.getElementById("autoApproveToggle");
   const approveToggle = document.getElementById("approveToggle");
+  const maxStepsSelect = document.getElementById("maxStepsSelect");
   const runBtn = document.getElementById("runBtn");
   const liveControls = document.getElementById("liveControls");
   const liveStateLabel = document.getElementById("liveStateLabel");
   const gateReason = document.getElementById("gateReason");
+  const liveMoreStepsBtn = document.getElementById("liveMoreStepsBtn");
   const liveAutoApproveBtn = document.getElementById("liveAutoApproveBtn");
   const yieldBtn = document.getElementById("yieldBtn");
   const resumeBtn = document.getElementById("resumeBtn");
@@ -494,8 +505,22 @@ const SIDEPANEL_JS: &str = r##"
     chipStrip.textContent = "";
     const pid = profileSelect.value;
     const activeProf = cachedProfiles.find((p) => p.id === pid);
-    if (activeProf && activeProf.settings && activeProf.settings.agent_presence) {
-      syncDialHighlight(activeProf.settings.agent_presence);
+    if (activeProf && activeProf.settings) {
+      if (activeProf.settings.agent_presence) {
+        syncDialHighlight(activeProf.settings.agent_presence);
+      }
+      if (activeProf.settings.default_max_steps) {
+        const want = String(activeProf.settings.default_max_steps);
+        if (![...maxStepsSelect.options].some((o) => o.value === want)) {
+          const custom = document.createElement("option");
+          custom.value = want;
+          custom.textContent = `${want} steps`;
+          maxStepsSelect.appendChild(custom);
+        }
+        maxStepsSelect.value = want;
+      } else {
+        maxStepsSelect.value = "24";
+      }
     }
     await refreshTrust(pid);
     if (pid) {
@@ -544,7 +569,10 @@ const SIDEPANEL_JS: &str = r##"
     activeTaskId = view.id;
     const isLive = ["queued", "launching", "running", "awaiting_human", "verifying"].includes(view.state);
     liveControls.style.display = isLive ? "block" : "none";
-    liveStateLabel.textContent = view.state.replace("_", " ").toUpperCase();
+    const stepCount = (view.steps || []).length;
+    const stepCap = view.max_steps || Number(maxStepsSelect.value) || 24;
+    liveStateLabel.textContent = `${view.state.replace("_", " ").toUpperCase()} · ${stepCount}/${stepCap}`;
+    liveMoreStepsBtn.dataset.maxSteps = String(stepCap);
     const awaiting = view.state === "awaiting_human";
     yieldBtn.style.display = awaiting ? "none" : "inline-block";
     resumeBtn.style.display = awaiting ? "inline-block" : "none";
@@ -613,9 +641,11 @@ const SIDEPANEL_JS: &str = r##"
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (tab && tab.url && /^https?:\/\//.test(tab.url)) activeUrl = tab.url;
     } catch (_) {}
+    const chosenMaxSteps = Number(maxStepsSelect.value) || 24;
     const body = {
       task,
       url: activeUrl,
+      max_steps: chosenMaxSteps,
       selected_text: selectedText || undefined,
       auto_approve: autoApproveToggle.checked,
       require_action_approval: autoApproveToggle.checked ? false : approveToggle.checked
@@ -637,6 +667,17 @@ const SIDEPANEL_JS: &str = r##"
       runBtn.click();
     }
   });
+
+  liveMoreStepsBtn.onclick = async () => {
+    if (!activeTaskId) return;
+    const cur = Number(liveMoreStepsBtn.dataset.maxSteps) || 24;
+    const next = Math.min(200, cur + 15);
+    const view = await api(`/tasks/${activeTaskId}/max-steps`, {
+      method: "POST",
+      body: JSON.stringify({ max_steps: next })
+    });
+    renderTask(view);
+  };
 
   liveAutoApproveBtn.onclick = async () => {
     if (!activeTaskId) return;

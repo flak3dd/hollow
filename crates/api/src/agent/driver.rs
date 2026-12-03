@@ -122,15 +122,15 @@ pub fn resolve_credential_handles(
 }
 
 /// Network quiet this long counts as idle after a navigation.
-const NAV_IDLE_QUIET: Duration = Duration::from_millis(500);
+const NAV_IDLE_QUIET: Duration = Duration::from_millis(220);
 /// Cap on the network-idle wait; long-polling pages never go idle.
-const NAV_IDLE_CAP: Duration = Duration::from_secs(5);
+const NAV_IDLE_CAP: Duration = Duration::from_millis(2_000);
 /// Cap on waiting for client-rendered text to stop changing.
-const NAV_TEXT_CAP: Duration = Duration::from_secs(4);
+const NAV_TEXT_CAP: Duration = Duration::from_millis(1_400);
 
 /// Waits, briefly and with hard caps, for a just-loaded page to settle:
-/// network idle, then body text that is present and stable across two
-/// polls. Returns whether the page rendered any text at all.
+/// network idle, then body text that is present and stable. Returns whether
+/// the page rendered any text at all.
 async fn settle_after_navigation(client: &CdpClient) -> bool {
     let _ = client
         .wait_until(
@@ -140,24 +140,26 @@ async fn settle_after_navigation(client: &CdpClient) -> bool {
             NAV_IDLE_CAP,
         )
         .await;
-    let text_len = "(() => { if (!document.body) return 0; const t = (document.body.innerText || '').trim(); if (t.includes('Content is loading')) return 1; return t.length; })()";
+    let probe_js = "(() => { if (!document.body) return 0; const t = (document.body.innerText || '').trim(); if (t.includes('Content is loading')) return 1; const ready = document.readyState === 'complete' ? 1 : 0; return ready * 10000000 + Math.min(t.length, 9999999); })()";
     let started = std::time::Instant::now();
     let mut prev = usize::MAX;
     loop {
-        let len = client
-            .extract_text(text_len)
+        let raw = client
+            .extract_text(probe_js)
             .await
             .ok()
             .and_then(|e| e.value.as_u64())
             .unwrap_or(0) as usize;
-        if len > 1 && len == prev {
+        let is_complete = raw >= 10_000_000;
+        let len = raw % 10_000_000;
+        if (is_complete && len >= 48) || (len > 1 && len == prev) {
             return true;
         }
         if started.elapsed() >= NAV_TEXT_CAP {
             return len > 1;
         }
         prev = len;
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(90)).await;
     }
 }
 
@@ -473,6 +475,28 @@ pub trait PageDriver: Sync {
         async { None }
     }
 
+    /// True when `capture_safe_jpeg` is natively implemented (avoiding fallback to `capture_step_thumbnail`).
+    fn has_native_safe_jpeg(&self) -> bool {
+        false
+    }
+
+    /// Captures a single safe JPEG viewport frame (returning `None` if sensitive fields
+    /// are populated) so callers can reuse one screenshot buffer across disk artifacts
+    /// (`step-{i}.jpg`, `live.jpg`) and inline `data:image/jpeg;base64,...` thumbnails.
+    fn capture_safe_jpeg(&self) -> impl std::future::Future<Output = Option<Vec<u8>>> + Send {
+        async {
+            if !self.sensitive_field_values().await.is_empty() {
+                return None;
+            }
+            let (bytes, _) = self.capture_screenshot("jpeg", false).await.ok()?;
+            if bytes.is_empty() {
+                None
+            } else {
+                Some(bytes)
+            }
+        }
+    }
+
     fn stage_fills(
         &self,
         _table: &RefTable,
@@ -522,6 +546,8 @@ pub struct CdpTaskDriver {
     realism: hollow_cdp::InputRealism,
     navigation_policy: Option<crate::vault::NavigationPolicy>,
     scope_selector: Option<String>,
+    geo_coherence_banner: Option<String>,
+    last_had_sensitive_inputs: std::sync::atomic::AtomicBool,
     inner: Mutex<CdpTaskConn>,
     scrubber: crate::redact::SecretScrubber,
     site_credentials: Vec<SiteCredential>,
@@ -575,6 +601,22 @@ impl CdpTaskDriver {
         )
         .await;
         let upload_sandbox_dir = launcher.data_root().join("task-uploads");
+        let mut geo_coherence_banner = None;
+        if let Ok(profile) = service.get_profile(&profile_id).await {
+            if let Some(iid) = profile.identity_id {
+                if let Ok(ident) = service.get_identity(&iid).await {
+                    geo_coherence_banner = Some(format!(
+                        "PROFILE GEO COHERENCE: os={:?} timezone={} primary_language={} — keep any typed postal codes, phone prefixes, dates, and regional formats consistent with this identity.",
+                        ident.claimed_os, ident.timezone, ident.language
+                    ));
+                }
+            } else if let Some(tz) = profile.settings.timezone.as_deref() {
+                geo_coherence_banner = Some(format!(
+                    "PROFILE GEO COHERENCE: timezone={tz} locale={} — keep typed regional formats consistent with this locale.",
+                    profile.settings.accept_languages.as_deref().unwrap_or("en-US")
+                ));
+            }
+        }
         Ok(Self {
             port,
             profile_id,
@@ -584,6 +626,8 @@ impl CdpTaskDriver {
             realism,
             navigation_policy,
             scope_selector,
+            geo_coherence_banner,
+            last_had_sensitive_inputs: std::sync::atomic::AtomicBool::new(false),
             inner: Mutex::new(CdpTaskConn {
                 client,
                 active_target_id: active_id,
@@ -660,24 +704,26 @@ impl PageDriver for CdpTaskDriver {
                     snap.text = format!("OPEN TABS: {tab_summary}\n{}", snap.text);
                 }
             }
-            if let Ok(profile) = self.service.get_profile(&self.profile_id).await {
-                if let Some(iid) = profile.identity_id {
-                    if let Ok(ident) = self.service.get_identity(&iid).await {
-                        snap.text = format!(
-                            "PROFILE GEO COHERENCE: os={:?} timezone={} primary_language={} — keep any typed postal codes, phone prefixes, dates, and regional formats consistent with this identity.\n{}",
-                            ident.claimed_os, ident.timezone, ident.language, snap.text
-                        );
-                    }
-                } else if let Some(tz) = profile.settings.timezone.as_deref() {
-                    snap.text = format!(
-                        "PROFILE GEO COHERENCE: timezone={tz} locale={} — keep typed regional formats consistent with this locale.\n{}",
-                        profile.settings.accept_languages.as_deref().unwrap_or("en-US"),
-                        snap.text
-                    );
-                }
+            if let Some(ref banner) = self.geo_coherence_banner {
+                snap.text = format!("{banner}\n{}", snap.text);
             }
+            let has_sensitive_dom = snap.elements.iter().any(|e| {
+                e.sensitive.is_some()
+                    || e.input_type
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case("password"))
+            });
+            self.last_had_sensitive_inputs
+                .store(has_sensitive_dom, std::sync::atomic::Ordering::Relaxed);
             guard.prev_refs = table.clone();
-            let on_page = guard.client.sensitive_field_values().await;
+            let on_page = if has_sensitive_dom
+                || guard.taint.is_tainted()
+                || !self.site_credentials.is_empty()
+            {
+                guard.client.sensitive_field_values().await
+            } else {
+                Vec::new()
+            };
             crate::redact::scrub_snapshot(&mut snap, &self.scrubber, &on_page);
             Ok((snap, table))
         }
@@ -1391,8 +1437,24 @@ impl PageDriver for CdpTaskDriver {
 
     fn capture_step_thumbnail(&self) -> impl std::future::Future<Output = Option<String>> + Send {
         async move {
+            let bytes = self.capture_safe_jpeg().await?;
+            Some(format!("data:image/jpeg;base64,{}", encode_base64(&bytes)))
+        }
+    }
+
+    fn has_native_safe_jpeg(&self) -> bool {
+        true
+    }
+
+    fn capture_safe_jpeg(&self) -> impl std::future::Future<Output = Option<Vec<u8>>> + Send {
+        async move {
             let guard = self.inner.lock().await;
-            if !guard.client.sensitive_field_values().await.is_empty() {
+            let needs_sensitive_scan = self
+                .last_had_sensitive_inputs
+                .load(std::sync::atomic::Ordering::Relaxed)
+                || guard.taint.is_tainted()
+                || !self.site_credentials.is_empty();
+            if needs_sensitive_scan && !guard.client.sensitive_field_values().await.is_empty() {
                 return None;
             }
             let shot = guard
@@ -1401,12 +1463,10 @@ impl PageDriver for CdpTaskDriver {
                 .await
                 .ok()?;
             if shot.data.is_empty() {
-                return None;
+                None
+            } else {
+                Some(shot.data)
             }
-            Some(format!(
-                "data:image/jpeg;base64,{}",
-                encode_base64(&shot.data)
-            ))
         }
     }
 

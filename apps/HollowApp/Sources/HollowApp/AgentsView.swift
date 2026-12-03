@@ -130,6 +130,8 @@ struct AgentsView: View {
     @State var teamDoneCriteriaInput = ""
     @State var teamProfileId: String? = nil
     @State var teamExecuteBrowser = false
+    @State var teamMaxIterations: Int = 3
+    @State var teamMaxSteps: Int = 24
     @State var showNewWatcherSheet = false
     @State var watcherNameInput = ""
     @State var watcherKindInput = "standing_goal"
@@ -532,6 +534,9 @@ struct AgentsView: View {
                                         .font(.system(size: 13.5, weight: .semibold))
                                         .foregroundStyle(Palette.text)
                                     PillBadge(text: "Waiting for you", tint: Palette.starting)
+                                    Text("Step \(max(1, task.steps.count))/\(task.effectiveMaxSteps)")
+                                        .font(Typo.monoSmall)
+                                        .foregroundStyle(Palette.textDim)
                                 }
                                 Text(reason)
                                     .font(.system(size: 13))
@@ -658,7 +663,7 @@ struct AgentsView: View {
                                     Text(pName)
                                         .font(.system(size: 13.5, weight: .semibold))
                                         .foregroundStyle(Palette.text)
-                                    Text("· Step \(max(1, task.steps.count))")
+                                    Text("· Step \(max(1, task.steps.count))/\(task.effectiveMaxSteps)")
                                         .font(Typo.small)
                                         .foregroundStyle(Palette.readableInk(for: Palette.live, scheme: colorScheme))
                                     if let skills = task.matchedSkills, !skills.isEmpty {
@@ -677,6 +682,33 @@ struct AgentsView: View {
                                 }
                             }
                             Spacer()
+                            Menu {
+                                Button("+15 steps (to \(min(200, task.effectiveMaxSteps + 15)))") {
+                                    Task {
+                                        await model.setAgentTaskMaxSteps(
+                                            id: task.id,
+                                            maxSteps: min(200, task.effectiveMaxSteps + 15)
+                                        )
+                                    }
+                                }
+                                Divider()
+                                ForEach([24, 40, 75, 120, 200], id: \.self) { cap in
+                                    Button("\(cap == task.effectiveMaxSteps ? "✓ " : "")\(cap) steps") {
+                                        Task { await model.setAgentTaskMaxSteps(id: task.id, maxSteps: cap) }
+                                    }
+                                }
+                            } label: {
+                                Text("Steps: \(task.effectiveMaxSteps)")
+                                    .font(Typo.monoSmall.weight(.semibold))
+                                    .foregroundStyle(Palette.textDim)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.panel))
+                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+
                             Button {
                                 Task {
                                     await model.setAgentTaskAutoApprove(
@@ -1057,6 +1089,33 @@ struct AgentsView: View {
                 .font(Typo.small)
                 .foregroundStyle(Palette.textDim)
 
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Specialist rounds")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                    Picker("Specialist rounds", selection: $teamMaxIterations) {
+                        ForEach([2, 3, 5, 8, 12], id: \.self) { n in
+                            Text("\(n) rounds").tag(n)
+                        }
+                    }
+                    .labelsHidden()
+                }
+                if teamExecuteBrowser {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Browser step limit")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                        Picker("Browser step limit", selection: $teamMaxSteps) {
+                            ForEach([12, 24, 40, 75, 120, 200], id: \.self) { n in
+                                Text("\(n) steps").tag(n)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+                }
+            }
+
             HStack {
                 Button("Cancel") {
                     showTeamRunSheet = false
@@ -1069,6 +1128,8 @@ struct AgentsView: View {
                     let criteria = teamDoneCriteriaInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     let pid = teamProfileId
                     let execBrowser = teamExecuteBrowser
+                    let maxIter = teamMaxIterations
+                    let maxStepsVal = teamMaxSteps
                     showTeamRunSheet = false
                     teamGoalInput = ""
                     Task {
@@ -1077,7 +1138,9 @@ struct AgentsView: View {
                             goal: goal,
                             url: url.isEmpty ? nil : url,
                             doneCriteria: criteria.isEmpty ? nil : criteria,
-                            executeBrowser: execBrowser
+                            executeBrowser: execBrowser,
+                            maxIterations: maxIter,
+                            maxSteps: execBrowser ? maxStepsVal : nil
                         )
                     }
                 }

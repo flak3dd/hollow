@@ -272,6 +272,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
     var humanizeInput: Bool
     var agentPresence: AgentPresenceMode
     var requireCoherenceReady: Bool
+    var defaultMaxSteps: Int?
     var hardwareConcurrency: Int?
     var deviceMemory: Int?
     var webglVendor: String?
@@ -335,7 +336,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case headless, userAgent, acceptLanguages, timezone, homepage
         case autoAdjustFromProxyGeo, hideAutomation
-        case autoPurgeWafOnEgressChange, humanizeInput, agentPresence, requireCoherenceReady
+        case autoPurgeWafOnEgressChange, humanizeInput, agentPresence, requireCoherenceReady, defaultMaxSteps
         case hardwareConcurrency, deviceMemory, webglVendor, webglRenderer
         case canvasNoise, audioNoise, clientRectsNoise, mediaDevicesSpoof, noiseSeed
         case screenWidth, screenHeight
@@ -354,6 +355,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         humanizeInput: Bool = false,
         agentPresence: AgentPresenceMode = .whisper,
         requireCoherenceReady: Bool = false,
+        defaultMaxSteps: Int? = nil,
         hardwareConcurrency: Int? = nil,
         deviceMemory: Int? = nil,
         webglVendor: String? = nil,
@@ -379,6 +381,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         self.humanizeInput = humanizeInput
         self.agentPresence = agentPresence
         self.requireCoherenceReady = requireCoherenceReady
+        self.defaultMaxSteps = defaultMaxSteps
         self.hardwareConcurrency = hardwareConcurrency
         self.deviceMemory = deviceMemory
         self.webglVendor = webglVendor
@@ -409,6 +412,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         humanizeInput = try c.decodeIfPresent(Bool.self, forKey: .humanizeInput) ?? false
         agentPresence = try c.decodeIfPresent(AgentPresenceMode.self, forKey: .agentPresence) ?? .whisper
         requireCoherenceReady = try c.decodeIfPresent(Bool.self, forKey: .requireCoherenceReady) ?? false
+        defaultMaxSteps = try c.decodeIfPresent(Int.self, forKey: .defaultMaxSteps)
         hardwareConcurrency = try c.decodeIfPresent(Int.self, forKey: .hardwareConcurrency)
         deviceMemory = try c.decodeIfPresent(Int.self, forKey: .deviceMemory)
         webglVendor = try c.decodeIfPresent(String.self, forKey: .webglVendor)
@@ -439,6 +443,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         try c.encode(humanizeInput, forKey: .humanizeInput)
         try c.encode(agentPresence, forKey: .agentPresence)
         try c.encode(requireCoherenceReady, forKey: .requireCoherenceReady)
+        try c.encodeIfPresent(defaultMaxSteps, forKey: .defaultMaxSteps)
         try c.encodeIfPresent(hardwareConcurrency, forKey: .hardwareConcurrency)
         try c.encodeIfPresent(deviceMemory, forKey: .deviceMemory)
         try c.encodeIfPresent(webglVendor, forKey: .webglVendor)
@@ -2611,6 +2616,7 @@ struct ScheduleSpecModel: Codable, Hashable, Sendable {
     var cronish: String? = nil
     var repeatWindowSecs: Int? = nil
     var jitterSecs: Int? = nil
+    var maxSteps: Int? = nil
 }
 
 struct ScheduleViewModel: Codable, Identifiable, Hashable, Sendable {
@@ -2788,9 +2794,11 @@ struct AgentTaskView: Codable, Identifiable, Sendable {
     var control: String? = nil
     var pendingApproval: PendingApprovalModel? = nil
     var autoApprove: Bool? = nil
+    var maxSteps: Int? = nil
     var outputFormat: String? = nil
 
     var isAutoApproveEnabled: Bool { autoApprove == true }
+    var effectiveMaxSteps: Int { maxSteps ?? 24 }
 
     var isLive: Bool {
         state == "queued"
@@ -3811,6 +3819,7 @@ struct OrchestrateRequestModel: Codable, Sendable {
     var url: String? = nil
     var doneCriteria: String? = nil
     var maxIterations: Int = 3
+    var maxSteps: Int? = nil
     var maxTokens: Int = 24000
     var executeBrowser: Bool = false
     var background: Bool = true

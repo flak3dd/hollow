@@ -2043,6 +2043,35 @@ final class AppModel {
         }
     }
 
+    /// Saves a per-browser default step limit (`1...200`, or `nil` for the 24-step default)
+    /// directly onto the profile's `BrowserSettings`.
+    func setProfileDefaultMaxSteps(profileId: String, maxSteps: Int?) async {
+        guard let api = server.api else { return }
+        guard let idx = profiles.firstIndex(where: { $0.id == profileId }) else { return }
+        let normalized = maxSteps.map { max(1, min($0, 200)) }
+        var settings = profiles[idx].settings
+        guard settings.defaultMaxSteps != normalized else { return }
+        settings.defaultMaxSteps = normalized
+        let p = profiles[idx]
+        let spec = ProfileSpec(
+            name: p.name,
+            color: p.color,
+            geometry: p.geometry,
+            settings: settings,
+            proxyId: p.proxyId,
+            identityId: p.identityId,
+            proxyRequired: p.proxyRequired
+        )
+        do {
+            let updated = try await api.updateProfile(id: profileId, spec: spec)
+            if let currentIdx = profiles.firstIndex(where: { $0.id == profileId }) {
+                profiles[currentIdx] = updated
+            }
+        } catch {
+            report(error, doing: "update browser step limit")
+        }
+    }
+
     /// Resets learned per-site autonomy trust for a profile (or a single origin).
     func resetProfileOriginTrust(profileId: String, origin: String? = nil) async {
         guard let api = server.api else { return }
@@ -3337,7 +3366,7 @@ struct ProxyDraft: Equatable {
         kind = proxy.kind
         host = proxy.host
         port = String(proxy.port)
-        socksRemoteDns = proxy.socksRemoteDns
+        socksRemoteDns = proxy.kind == .socks5 ? true : proxy.socksRemoteDns
         expectedCountry = proxy.expectedCountry ?? ""
         expectedIp = proxy.expectedIp ?? ""
         hadStoredCredentials = proxy.hasCredentials
@@ -3402,7 +3431,7 @@ struct ProxyDraft: Equatable {
             port: port,
             username: trimmedUser.isEmpty ? nil : trimmedUser,
             password: password.isEmpty ? nil : password,
-            socksRemoteDns: kind == .socks5 ? socksRemoteDns : false,
+            socksRemoteDns: kind == .socks5 ? true : false,
             expectedCountry: optional(expectedCountry),
             expectedIp: optional(expectedIp),
             preserveCredentials: keepExisting
@@ -3432,7 +3461,7 @@ struct ProxyDraft: Equatable {
             port: port,
             username: trimmedUser.isEmpty ? nil : trimmedUser,
             password: password.isEmpty ? nil : password,
-            socksRemoteDns: kind == .socks5 ? socksRemoteDns : false,
+            socksRemoteDns: kind == .socks5 ? true : false,
             expectedCountry: optional(expectedCountry),
             expectedIp: optional(expectedIp),
             preserveCredentials: keepExisting
@@ -3560,10 +3589,12 @@ struct ProxyDraft: Equatable {
         if let parsedKind {
             kind = parsedKind
         }
-        if let remoteDns {
+        if parsedKind == .socks5 || kind == .socks5 {
+            socksRemoteDns = remoteDns ?? true
+        } else if let remoteDns {
             socksRemoteDns = remoteDns
-        } else if parsedKind == .socks5 && isNew {
-            socksRemoteDns = true
+        } else {
+            socksRemoteDns = false
         }
         host = parsedHost
         port = String(parsedPort)
