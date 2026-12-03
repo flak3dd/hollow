@@ -126,6 +126,10 @@ pub struct TaskSpec {
     /// Pause before mutating browser actions for inline approval.
     #[serde(default)]
     pub require_action_approval: bool,
+    /// Auto-approve routine, submit, payment, post, high-stakes, and closure gates
+    /// unattended (still enforces `SensitiveRead` and post-card non-submit boundaries).
+    #[serde(default)]
+    pub auto_approve: bool,
     /// Optional explicit CDP page `target_id` to attach to instead of auto-detecting the focused tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_tab_id: Option<String>,
@@ -197,12 +201,21 @@ impl TaskSpec {
                 .filter(|s| !s.is_empty())
                 .map(|s| s.chars().take(max_chars).collect())
         };
-        let closure_tier = if self.guardrails.ask_before_finish
-            && self.closure_tier == crate::proofs::ClosureTier::Auto
-        {
-            crate::proofs::ClosureTier::HumanGate
+        let (guardrails, require_action_approval, closure_tier) = if self.auto_approve {
+            (
+                crate::workflow::TaskGuardrails::none(),
+                false,
+                crate::proofs::ClosureTier::Auto,
+            )
         } else {
-            self.closure_tier
+            let ct = if self.guardrails.ask_before_finish
+                && self.closure_tier == crate::proofs::ClosureTier::Auto
+            {
+                crate::proofs::ClosureTier::HumanGate
+            } else {
+                self.closure_tier
+            };
+            (self.guardrails.clone(), self.require_action_approval, ct)
         };
         Ok(TaskSpec {
             task,
@@ -217,7 +230,7 @@ impl TaskSpec {
             human_timeout_policy: self.human_timeout_policy,
             navigation_policy: self.navigation_policy.clone(),
             input_realism: self.input_realism,
-            guardrails: self.guardrails.clone(),
+            guardrails,
             output_format: self.output_format,
             proofs: self.proofs.clone(),
             claim_schema: self.claim_schema.clone(),
@@ -225,7 +238,8 @@ impl TaskSpec {
             scope_selector: clean_opt(&self.scope_selector, 256),
             pinned_locator: clean_opt(&self.pinned_locator, 256),
             vision_clip: self.vision_clip,
-            require_action_approval: self.require_action_approval,
+            require_action_approval,
+            auto_approve: self.auto_approve,
             target_tab_id: clean_opt(&self.target_tab_id, 128),
             confidence_threshold: self
                 .confidence_threshold
@@ -483,6 +497,9 @@ pub struct TaskView {
     pub control: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_approval: Option<crate::workflow::PendingApproval>,
+    /// Whether Auto-Approve is currently active for this task.
+    #[serde(default)]
+    pub auto_approve: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_format: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -562,6 +579,7 @@ pub(crate) struct TaskInner {
     /// `pause` or `takeover`.
     pub(crate) control: Option<String>,
     pub(crate) pending_approval: Option<crate::workflow::PendingApproval>,
+    pub(crate) auto_approve: bool,
     /// How the last approval wait was resolved: `approve`, `skip`, or `stop`.
     pub(crate) approval_resolution: Option<String>,
     /// Current lease deadline while awaiting a human or approval.
@@ -641,6 +659,7 @@ impl TaskShared {
                 paused: false,
                 control: None,
                 pending_approval: None,
+                auto_approve: spec.auto_approve,
                 approval_resolution: None,
                 lease_deadline: None,
                 phase: None,
@@ -743,6 +762,10 @@ impl TaskShared {
         self.cancelled.load(Ordering::Relaxed)
     }
 
+    pub(crate) async fn is_auto_approve(&self) -> bool {
+        self.inner.lock().await.auto_approve
+    }
+
     pub(crate) async fn view(&self) -> TaskView {
         let inner = self.inner.lock().await;
         let (error_class, error_message) = match inner.error.as_deref() {
@@ -772,6 +795,7 @@ impl TaskShared {
             live_screenshot: inner.live_screenshot.clone(),
             control: inner.control.clone(),
             pending_approval: inner.pending_approval.clone(),
+            auto_approve: inner.auto_approve,
             output_format: Some(inner.output_format.as_str().to_string()),
             structured_result: inner.structured_result.clone(),
             workspace: inner.workspace.clone(),

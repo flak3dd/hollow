@@ -607,6 +607,17 @@ struct APIClient: Sendable {
         try await send(path: "/tasks/\(id)/approve", method: "POST", body: Optional<Data>.none)
     }
 
+    func setTaskAutoApprove(id: String, enabled: Bool = true) async throws -> AgentTaskView {
+        struct AutoApproveRequestBody: Encodable {
+            let enabled: Bool
+        }
+        return try await send(
+            path: "/tasks/\(id)/auto-approve",
+            method: "POST",
+            body: try encoder.encode(AutoApproveRequestBody(enabled: enabled))
+        )
+    }
+
     func skipTask(id: String) async throws -> AgentTaskView {
         try await send(path: "/tasks/\(id)/skip", method: "POST", body: Optional<Data>.none)
     }

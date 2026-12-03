@@ -33,6 +33,10 @@ extension AppModel {
         await performTaskControl(id: id) { try await $0.approveTask(id: id) }
     }
 
+    func setAgentTaskAutoApprove(id: String, enabled: Bool = true) async {
+        await performTaskControl(id: id) { try await $0.setTaskAutoApprove(id: id, enabled: enabled) }
+    }
+
     func skipAgentTask(id: String) async {
         await performTaskControl(id: id) { try await $0.skipTask(id: id) }
     }

@@ -210,6 +210,11 @@ struct AgentRunView: View {
                             Task { await model.approveAgentTask(id: task.id) }
                         }
                         .keyboardShortcut(.defaultAction)
+                        if task.pendingApproval?.risk != "sensitive_read" {
+                            Button("Auto-Approve") {
+                                Task { await model.setAgentTaskAutoApprove(id: task.id, enabled: true) }
+                            }
+                        }
                         Button("Skip this step") {
                             Task { await model.skipAgentTask(id: task.id) }
                         }
@@ -277,6 +282,14 @@ struct AgentRunView: View {
                     }
                     Button("Take over") {
                         Task { await model.takeoverAgentTask(id: task.id) }
+                    }
+                }
+                Button(task.isAutoApproveEnabled ? "Auto-Approve ON" : "Auto-Approve") {
+                    Task {
+                        await model.setAgentTaskAutoApprove(
+                            id: task.id,
+                            enabled: !task.isAutoApproveEnabled
+                        )
                     }
                 }
                 Button("Tell the agent") {

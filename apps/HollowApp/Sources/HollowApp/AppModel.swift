@@ -2161,6 +2161,7 @@ final class AppModel {
         maxSteps: Int? = nil,
         credentials: [SiteCredentialModel],
         requireActionApproval: Bool = false,
+        autoApprove: Bool = false,
         targetTabId: String? = nil,
         closureTier: String? = nil,
         inputRealism: String? = nil,
@@ -2189,7 +2190,8 @@ final class AppModel {
                 closureTier: closureTier,
                 inputRealism: inputRealism,
                 proofs: (proofs?.isEmpty == false) ? proofs : nil,
-                requireActionApproval: requireActionApproval,
+                requireActionApproval: autoApprove ? false : requireActionApproval,
+                autoApprove: autoApprove,
                 targetTabId: targetTabId,
                 humanTimeoutSecs: timeout
             )

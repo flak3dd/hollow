@@ -22,8 +22,13 @@ import UniformTypeIdentifiers
 @Observable
 final class AgentMissionOptions {
     var maxStepsInput: String = ""
-    /// Safe mode ("Ask before submitting") by default so the agent pauses before logins, payments, posts, or deletes.
+    /// Safe mode ("Ask before submitting") by default unless `autoApprove` is toggled on.
     var closureTierSelection: String = "human_gate"
+    var autoApprove: Bool = UserDefaults.standard.bool(forKey: HollowPrefs.agentAutoApprove) {
+        didSet {
+            UserDefaults.standard.set(autoApprove, forKey: HollowPrefs.agentAutoApprove)
+        }
+    }
     var inputRealismSelection: String = "profile_default"
     var proofEntries: [ProofSpecInputModel] = []
     var credentialEntries: [SiteCredentialModel] = []
@@ -31,6 +36,7 @@ final class AgentMissionOptions {
     var hasConfiguredOptions: Bool {
         !maxStepsInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !credentialEntries.isEmpty
+            || autoApprove
             || closureTierSelection != "human_gate"
             || inputRealismSelection != "profile_default"
             || !proofEntries.isEmpty
@@ -39,6 +45,7 @@ final class AgentMissionOptions {
     func reset() {
         maxStepsInput = ""
         closureTierSelection = "human_gate"
+        autoApprove = false
         inputRealismSelection = "profile_default"
         proofEntries = []
         credentialEntries = []
@@ -907,11 +914,23 @@ struct ProfileAgentPane: View {
                     .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
                 }
             } else if task.pendingApproval != nil {
+                let isSensitiveRead = task.pendingApproval?.risk == "sensitive_read"
                 HStack(spacing: 8) {
                     Button("Approve") {
                         Task { await model.approveAgentTask(id: task.id) }
                     }
                     .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+
+                    if !isSensitiveRead {
+                        Button {
+                            options.autoApprove = true
+                            Task { await model.setAgentTaskAutoApprove(id: task.id, enabled: true) }
+                        } label: {
+                            Label("Auto-Approve", systemImage: "bolt.fill")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+                        .help("Approve this action and automatically approve remaining steps in this run")
+                    }
 
                     Button("Skip step") {
                         Task { await model.skipAgentTask(id: task.id) }
@@ -942,6 +961,17 @@ struct ProfileAgentPane: View {
 
                     Button(continueLabel, action: submitResume)
                         .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+
+                    if isApprovalGate && gate?.kind != "approval:sensitive_read" {
+                        Button {
+                            options.autoApprove = true
+                            Task { await model.setAgentTaskAutoApprove(id: task.id, enabled: true) }
+                        } label: {
+                            Label("Auto-Approve", systemImage: "bolt.fill")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+                        .help("Approve this step and automatically approve remaining steps in this run")
+                    }
 
                     Button("Extend 1h") {
                         Task { await model.extendAgentTask(id: task.id, extraSecs: 3_600) }
@@ -1088,6 +1118,35 @@ struct ProfileAgentPane: View {
                             .foregroundStyle(Palette.textDim)
                         Spacer(minLength: 4)
                     }
+
+                    let isLiveAuto = live.isAutoApproveEnabled
+                    Button {
+                        let next = !isLiveAuto
+                        options.autoApprove = next
+                        Task { await model.setAgentTaskAutoApprove(id: live.id, enabled: next) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isLiveAuto ? "bolt.fill" : "bolt")
+                                .font(.system(size: 10, weight: .bold))
+                            Text(isLiveAuto ? "Auto-Approve ON" : "Auto-Approve")
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(isLiveAuto ? liveInk : Palette.textDim)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isLiveAuto ? Palette.live.opacity(colorScheme == .light ? 0.14 : 0.18) : Palette.inset)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(isLiveAuto ? Palette.live.opacity(0.45) : Palette.stroke, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help(isLiveAuto ? "Auto-Approve is active — click to pause before submits & high-stakes steps" : "Automatically approve routine, submit, payment & post steps for this run")
 
                     Button {
                         cancelTask(id: live.id)
@@ -1351,6 +1410,14 @@ struct ProfileAgentPane: View {
                         } label: {
                             Label("Record My Clicks as a Routine…", systemImage: "record.circle")
                         }
+
+                        Divider()
+
+                        Button {
+                            showProfileRulesSheet = true
+                        } label: {
+                            Label("Custom Rules for This Profile…", systemImage: "slider.horizontal.3")
+                        }
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "plus.circle.fill")
@@ -1408,49 +1475,36 @@ struct ProfileAgentPane: View {
 
                     Spacer(minLength: 4)
 
-                    // Plain-English Safety Mode Pill
-                    let isHandsFree = options.closureTierSelection == "auto"
-                    Menu {
-                        Button {
-                            options.closureTierSelection = "human_gate"
-                        } label: {
-                            Label(
-                                "\(isHandsFree ? "" : "✓ ")Ask before submitting — pause before logins, payments, posts & deletes",
-                                systemImage: "hand.raised"
-                            )
-                        }
-                        Button {
-                            options.closureTierSelection = "auto"
-                        } label: {
-                            Label(
-                                "\(isHandsFree ? "✓ " : "")Hands-free — complete routine steps automatically",
-                                systemImage: "bolt"
-                            )
-                        }
-                        Divider()
-                        Button {
-                            showProfileRulesSheet = true
-                        } label: {
-                            Label("Custom rules for this profile…", systemImage: "slider.horizontal.3")
-                        }
+                    // 1-Click Auto-Approve Toggle Button
+                    Button {
+                        options.autoApprove.toggle()
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: isHandsFree ? "bolt" : "hand.raised")
-                                .font(.system(size: 10.5, weight: .medium))
-                            Text(isHandsFree ? "Hands-free" : "Ask before submitting")
-                                .font(.system(size: 12, weight: .medium))
+                            Image(systemName: options.autoApprove ? "bolt.fill" : "hand.raised")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(options.autoApprove ? "Auto-Approve ON" : "Auto-Approve")
+                                .font(.system(size: 12, weight: .semibold))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(isHandsFree ? Palette.textDim : warnInk)
-                        .padding(.horizontal, 8)
+                        .foregroundStyle(options.autoApprove ? liveInk : Palette.textDim)
+                        .padding(.horizontal, 9)
                         .frame(height: 28)
-                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.inset))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(options.autoApprove ? Palette.live.opacity(colorScheme == .light ? 0.14 : 0.18) : Palette.inset)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(options.autoApprove ? Palette.live.opacity(0.45) : Palette.stroke, lineWidth: 1)
+                        )
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
+                    .buttonStyle(.plain)
                     .fixedSize()
-                    .help("Choose whether Hollow asks for your OK before submitting forms")
+                    .help(
+                        options.autoApprove
+                            ? "Auto-Approve is ON — Hollow executes clicks, logins, and forms without stopping for confirmation (click to require approval)"
+                            : "Click to enable Auto-Approve so Hollow runs unattended without step-by-step confirmation prompts"
+                    )
 
                     // 1-click inline Model switcher right beside Run
                     if let ep = activeEndpoint {
@@ -2038,7 +2092,8 @@ struct ProfileAgentPane: View {
         let maxSteps = parsedSteps.flatMap { $0 > 0 ? min($0, 64) : nil }
         let creds = options.credentialEntries.filter { !$0.site.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let realism = options.inputRealismSelection == "profile_default" ? nil : options.inputRealismSelection
-        let tier = options.closureTierSelection == "auto" ? nil : options.closureTierSelection
+        let isAuto = options.autoApprove
+        let tier = (isAuto || options.closureTierSelection == "auto") ? nil : options.closureTierSelection
         let proofs = options.proofEntries
         Task {
             await model.startAgentTask(
@@ -2047,7 +2102,8 @@ struct ProfileAgentPane: View {
                 url: url.isEmpty ? nil : url,
                 maxSteps: maxSteps,
                 credentials: creds,
-                requireActionApproval: options.closureTierSelection == "human_gate",
+                requireActionApproval: !isAuto && options.closureTierSelection == "human_gate",
+                autoApprove: isAuto,
                 targetTabId: pinnedTabId,
                 closureTier: tier,
                 inputRealism: realism,

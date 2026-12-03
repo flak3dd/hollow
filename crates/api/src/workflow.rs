@@ -44,6 +44,18 @@ impl Default for TaskGuardrails {
 }
 
 impl TaskGuardrails {
+    /// Disables all optional confirmation pauses while preserving the unconditional
+    /// `SensitiveRead` prompt-injection cookie/storage boundary.
+    pub fn none() -> Self {
+        Self {
+            ask_before_submit: false,
+            ask_before_payment: false,
+            ask_before_post: false,
+            ask_before_leave_site: false,
+            ask_before_finish: false,
+        }
+    }
+
     pub fn requires(&self, risk: ActionRisk) -> bool {
         match risk {
             ActionRisk::None => false,

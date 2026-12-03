@@ -37,6 +37,8 @@ enum HollowPrefs {
     static let appearanceMode = "hollow.appearanceMode"
     /// Seconds the agent waits at a needs-you gate before pausing. Default 3600.
     static let agentHumanTimeoutSecs = "hollow.agentHumanTimeoutSecs"
+    /// Whether the AI agent auto-approves routine, submit, payment & post gates by default.
+    static let agentAutoApprove = "hollow.agentAutoApprove"
 }
 
 /// Which appearance the workspace uses. `.system` follows macOS (the default).

@@ -1122,6 +1122,15 @@ impl AgentRunner {
         self.control(id, "approve", None).await
     }
 
+    pub async fn set_auto_approve(
+        &self,
+        id: &TaskId,
+        enabled: bool,
+    ) -> Result<TaskView, AgentError> {
+        let payload = serde_json::json!({ "enabled": enabled }).to_string();
+        self.control(id, "auto_approve", Some(&payload)).await
+    }
+
     pub async fn skip_approval(&self, id: &TaskId) -> Result<TaskView, AgentError> {
         self.control(id, "skip", None).await
     }
@@ -1308,13 +1317,17 @@ fn stored_to_view(
         }
         _ => (None, None),
     };
-    let output_format = serde_json::from_str::<serde_json::Value>(&row.spec_json)
-        .ok()
-        .and_then(|v| {
-            v.get("output_format")
-                .and_then(|f| f.as_str())
-                .map(str::to_string)
-        });
+    let parsed_spec = serde_json::from_str::<serde_json::Value>(&row.spec_json).ok();
+    let output_format = parsed_spec.as_ref().and_then(|v| {
+        v.get("output_format")
+            .and_then(|f| f.as_str())
+            .map(str::to_string)
+    });
+    let auto_approve = parsed_spec
+        .as_ref()
+        .and_then(|v| v.get("auto_approve"))
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
 
     TaskView {
         id,
@@ -1336,6 +1349,7 @@ fn stored_to_view(
         live_screenshot: None,
         control: None,
         pending_approval: None,
+        auto_approve,
         output_format,
         structured_result: None,
         workspace: None,
@@ -1536,6 +1550,58 @@ async fn apply_task_command(
             }
             task.yield_requested.store(false, Ordering::SeqCst);
             task.resume_notify.notify_waiters();
+            Ok(())
+        }
+        "auto_approve" => {
+            let enabled = payload
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                .and_then(|v| v.get("enabled").and_then(|b| b.as_bool()))
+                .unwrap_or(true);
+            let mut inner = task.inner.lock().await;
+            inner.auto_approve = enabled;
+            let sensitive_read = inner.pending_approval.as_ref().map(|p| p.risk)
+                == Some(crate::workflow::ActionRisk::SensitiveRead);
+            let gate_kind = inner
+                .human_gate
+                .as_ref()
+                .map(|g| g.kind.clone())
+                .unwrap_or_default();
+            let is_approvable_gate = (!sensitive_read && inner.pending_approval.is_some())
+                || matches!(
+                    gate_kind.as_str(),
+                    "action_approval" | "high_stakes_commit" | "closure_approval"
+                )
+                || (gate_kind.starts_with("approval:") && gate_kind != "approval:sensitive_read")
+                || gate_kind.starts_with("confidence")
+                || gate_kind.starts_with("escalation");
+            let should_resume =
+                enabled && inner.state == TaskState::AwaitingHuman && is_approvable_gate;
+            if should_resume {
+                inner.approval_resolution = Some("approve".into());
+                if gate_kind == "closure_approval"
+                    || inner.pending_approval.as_ref().map(|p| p.risk)
+                        == Some(crate::workflow::ActionRisk::Finish)
+                {
+                    inner.human_approved_closure = true;
+                }
+                inner.state = TaskState::Running;
+                inner.human_gate = None;
+                inner.paused = false;
+                inner.control = None;
+                inner.pending_approval = None;
+                inner.lease_deadline = None;
+                inner.yield_reason = None;
+            }
+            inner.updated_at = OffsetDateTime::now_utc();
+            let row = task.to_stored_row(&inner);
+            drop(inner);
+            if let Some(ref svc) = task.service {
+                let _ = svc.upsert_task_journal(&row).await;
+            }
+            if should_resume {
+                task.yield_requested.store(false, Ordering::SeqCst);
+                task.resume_notify.notify_waiters();
+            }
             Ok(())
         }
         other => Err(AgentError::BadRequest(format!("unknown command {other}"))),
@@ -2927,8 +2993,14 @@ async fn drive_to_completion_with_usage<D: Decider>(
         }
 
         let start_host = shared.inner.lock().await.start_host.clone();
+        let auto_approve = shared.is_auto_approve().await;
         let risk = crate::workflow::classify_risk(&decision, Some(&page), start_host.as_deref());
-        if spec.guardrails.requires(risk) {
+        let guardrail_requires = if auto_approve {
+            crate::workflow::TaskGuardrails::none().requires(risk)
+        } else {
+            spec.guardrails.requires(risk)
+        };
+        if guardrail_requires {
             let label = driver.scrub(&crate::workflow::plain_label(&decision, Some(&page)));
             let approval = crate::workflow::PendingApproval {
                 risk,
@@ -3201,20 +3273,27 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 .unwrap_or(hollow_store::OriginAutonomyTier::Stage),
             _ => hollow_store::OriginAutonomyTier::Stage,
         };
-        let confidence_escalation = crate::cognitive::evaluate_confidence_escalation(
-            &decision,
-            sink_risk,
-            decision_meta.as_ref(),
-            origin_trust_tier,
-            taint_active,
-            spec.require_action_approval,
-        );
+        let auto_approve_now = shared.is_auto_approve().await;
+        let effective_require_approval = !auto_approve_now && spec.require_action_approval;
+        let confidence_escalation = if auto_approve_now && !taint_active {
+            None
+        } else {
+            crate::cognitive::evaluate_confidence_escalation(
+                &decision,
+                sink_risk,
+                decision_meta.as_ref(),
+                origin_trust_tier,
+                taint_active,
+                effective_require_approval,
+            )
+        };
         let needs_high_stakes_gate = sink_risk == SinkRiskTier::HighStakesCommit
-            && (spec.require_action_approval
-                || taint_active
-                || (shared.service.is_some()
-                    && origin_trust_tier == hollow_store::OriginAutonomyTier::Confirm));
-        let needs_action_approval = (spec.require_action_approval && decision.is_mutating())
+            && (taint_active
+                || (!auto_approve_now
+                    && (spec.require_action_approval
+                        || (shared.service.is_some()
+                            && origin_trust_tier == hollow_store::OriginAutonomyTier::Confirm))));
+        let needs_action_approval = (effective_require_approval && decision.is_mutating())
             || needs_high_stakes_gate
             || confidence_escalation.is_some();
         driver
@@ -3419,7 +3498,8 @@ async fn drive_to_completion_with_usage<D: Decider>(
                     }
                 }
 
-                if spec.closure_tier == crate::proofs::ClosureTier::HumanGate
+                if !shared.is_auto_approve().await
+                    && spec.closure_tier == crate::proofs::ClosureTier::HumanGate
                     && !shared.inner.lock().await.human_approved_closure
                 {
                     let gate_msg = format!("Approve task completion result: {result}");

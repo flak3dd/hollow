@@ -300,6 +300,7 @@ fn router_with_schedules(
         .route("/tasks/{id}/message", post(message_task))
         .route("/tasks/{id}/extend", post(extend_task))
         .route("/tasks/{id}/approve", post(approve_task))
+        .route("/tasks/{id}/auto-approve", post(auto_approve_task))
         .route("/tasks/{id}/skip", post(skip_task))
         .route("/tasks/{id}/continue", post(continue_task_run))
         .route("/tasks/{id}/checkpoint", get(get_task_checkpoint_http))
@@ -2082,6 +2083,11 @@ async fn extend_task(
     }
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct AutoApproveBody {
+    enabled: Option<bool>,
+}
+
 async fn approve_task(State(s): State<AppState>, Path(id): Path<String>) -> Response {
     match parse_task_id(&id) {
         Err(e) => e.into_response(),
@@ -2089,6 +2095,22 @@ async fn approve_task(State(s): State<AppState>, Path(id): Path<String>) -> Resp
             Ok(view) => Json(view).into_response(),
             Err(e) => agent_error_response(&e),
         },
+    }
+}
+
+async fn auto_approve_task(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<AutoApproveBody>>,
+) -> Response {
+    let tid = match parse_task_id(&id) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let enabled = body.and_then(|Json(b)| b.enabled).unwrap_or(true);
+    match s.agents.set_auto_approve(&tid, enabled).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => agent_error_response(&e),
     }
 }
 

@@ -2861,3 +2861,81 @@ fn playwright_and_browser_use_action_and_field_aliases_parse_cleanly() {
     assert!(parse_decision(r#"{"action":"delete","reference":"e1"}"#).is_err());
     assert!(parse_decision(r#"{"action":"goto","url":"javascript:alert(1)"}"#).is_err());
 }
+
+#[tokio::test]
+async fn auto_approve_spec_and_live_toggle_unblock_submit_gates_while_keeping_sensitive_read_protected(
+) {
+    let spec = TaskSpec {
+        task: "Sign in and deposit".into(),
+        require_action_approval: true,
+        closure_tier: crate::proofs::ClosureTier::HumanGate,
+        auto_approve: true,
+        ..Default::default()
+    }
+    .normalized()
+    .unwrap();
+    assert!(spec.auto_approve);
+    assert!(!spec.require_action_approval);
+    assert_eq!(spec.closure_tier, crate::proofs::ClosureTier::Auto);
+    assert!(!spec.guardrails.ask_before_submit);
+    assert!(!spec.guardrails.ask_before_payment);
+    assert!(!spec.guardrails.ask_before_post);
+    assert!(spec
+        .guardrails
+        .requires(crate::workflow::ActionRisk::SensitiveRead));
+
+    // Mid-run Auto-Approve on a task paused at `approval:submit` immediately approves & resumes.
+    let shared = registry::TaskShared::new(hollow_core::ProfileId::new(), "Sign in".into());
+    {
+        let mut inner = shared.inner.lock().await;
+        inner.state = TaskState::AwaitingHuman;
+        inner.pending_approval = Some(crate::workflow::PendingApproval {
+            risk: crate::workflow::ActionRisk::Submit,
+            label: "Click Sign In".into(),
+            url: "https://example.com/login".into(),
+        });
+        inner.human_gate = Some(crate::proofs::HumanGateView {
+            kind: "approval:submit".into(),
+            reason: "Approve this action: Click Sign In".into(),
+            observed_url: "https://example.com/login".into(),
+            triggered_at: "2026-12-03T00:00:00Z".into(),
+            lease_expires_at: "2099-01-01T00:00:00Z".into(),
+            timeout_policy: crate::proofs::HumanTimeoutPolicy::default(),
+        });
+    }
+    super::apply_task_command(&shared, "auto_approve", Some(r#"{"enabled":true}"#))
+        .await
+        .unwrap();
+    let view = shared.view().await;
+    assert!(view.auto_approve);
+    assert_eq!(view.state, TaskState::Running);
+    assert!(view.pending_approval.is_none());
+    assert!(view.human_gate.is_none());
+
+    // `SensitiveRead` cookie/storage guard must NOT be auto-approved even when Auto-Approve is toggled on.
+    {
+        let mut inner = shared.inner.lock().await;
+        inner.auto_approve = false;
+        inner.state = TaskState::AwaitingHuman;
+        inner.pending_approval = Some(crate::workflow::PendingApproval {
+            risk: crate::workflow::ActionRisk::SensitiveRead,
+            label: "Read document.cookie".into(),
+            url: "https://example.com".into(),
+        });
+        inner.human_gate = Some(crate::proofs::HumanGateView {
+            kind: "approval:sensitive_read".into(),
+            reason: "Approve this action: Read document.cookie".into(),
+            observed_url: "https://example.com".into(),
+            triggered_at: "2026-12-03T00:00:00Z".into(),
+            lease_expires_at: "2099-01-01T00:00:00Z".into(),
+            timeout_policy: crate::proofs::HumanTimeoutPolicy::default(),
+        });
+    }
+    super::apply_task_command(&shared, "auto_approve", Some(r#"{"enabled":true}"#))
+        .await
+        .unwrap();
+    let view_sens = shared.view().await;
+    assert!(view_sens.auto_approve);
+    assert_eq!(view_sens.state, TaskState::AwaitingHuman);
+    assert!(view_sens.pending_approval.is_some());
+}

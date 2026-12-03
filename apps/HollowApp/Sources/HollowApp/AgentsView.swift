@@ -557,11 +557,29 @@ struct AgentsView: View {
                                     Task { await model.approveAgentTask(id: task.id) }
                                 }
                                 .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+
+                                if task.pendingApproval?.risk != "sensitive_read" {
+                                    Button {
+                                        Task { await model.setAgentTaskAutoApprove(id: task.id, enabled: true) }
+                                    } label: {
+                                        Label("Auto-Approve", systemImage: "bolt.fill")
+                                    }
+                                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+                                }
                             } else {
                                 Button("Continue") {
                                     Task { await model.resumeAgentTask(id: task.id) }
                                 }
                                 .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+
+                                if task.humanGate?.kind != "approval:sensitive_read" {
+                                    Button {
+                                        Task { await model.setAgentTaskAutoApprove(id: task.id, enabled: true) }
+                                    } label: {
+                                        Label("Auto-Approve", systemImage: "bolt.fill")
+                                    }
+                                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+                                }
                             }
 
                             Button("Open Profile") {
@@ -659,6 +677,27 @@ struct AgentsView: View {
                                 }
                             }
                             Spacer()
+                            Button {
+                                Task {
+                                    await model.setAgentTaskAutoApprove(
+                                        id: task.id,
+                                        enabled: !task.isAutoApproveEnabled
+                                    )
+                                }
+                            } label: {
+                                Label(
+                                    task.isAutoApproveEnabled ? "Auto-Approve ON" : "Auto-Approve",
+                                    systemImage: task.isAutoApproveEnabled ? "bolt.fill" : "bolt"
+                                )
+                            }
+                            .buttonStyle(
+                                SlabButtonStyle(
+                                    tint: task.isAutoApproveEnabled ? Palette.live : Palette.textDim,
+                                    filled: task.isAutoApproveEnabled,
+                                    compact: true
+                                )
+                            )
+
                             Button("Open Profile") {
                                 model.openProfileAgent(profileId: task.profileId)
                             }

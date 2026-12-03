@@ -294,16 +294,22 @@ const SIDEPANEL_HTML: &str = r#"<!doctype html>
   <textarea id="taskInput" placeholder="Ask Hollow to act on this tab… Use @Tab1 or @vault:alias"></textarea>
 
   <div class="row">
-    <label class="muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-      <input type="checkbox" id="approveToggle" /> Approve actions first
-    </label>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <label class="muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+        <input type="checkbox" id="autoApproveToggle" /> Auto-Approve
+      </label>
+      <label class="muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+        <input type="checkbox" id="approveToggle" /> Step-by-step
+      </label>
+    </div>
     <button id="runBtn" class="primary">Run ↵</button>
   </div>
 
   <div id="liveControls" class="card" style="display:none;">
     <div class="row">
       <strong id="liveStateLabel">Running</strong>
-      <div style="display:flex;gap:5px;">
+      <div style="display:flex;gap:5px;flex-wrap:wrap;">
+        <button id="liveAutoApproveBtn" type="button">⚡ Auto-Approve</button>
         <button id="yieldBtn" class="warn">Take Over</button>
         <button id="resumeBtn" class="primary" style="display:none;">Approve / Continue</button>
         <button id="cancelBtn" class="danger">Stop</button>
@@ -335,14 +341,23 @@ const SIDEPANEL_JS: &str = r##"
   const resetTrustBtn = document.getElementById("resetTrustBtn");
   const chipStrip = document.getElementById("chipStrip");
   const taskInput = document.getElementById("taskInput");
+  const autoApproveToggle = document.getElementById("autoApproveToggle");
   const approveToggle = document.getElementById("approveToggle");
   const runBtn = document.getElementById("runBtn");
   const liveControls = document.getElementById("liveControls");
   const liveStateLabel = document.getElementById("liveStateLabel");
   const gateReason = document.getElementById("gateReason");
+  const liveAutoApproveBtn = document.getElementById("liveAutoApproveBtn");
   const yieldBtn = document.getElementById("yieldBtn");
   const resumeBtn = document.getElementById("resumeBtn");
   const cancelBtn = document.getElementById("cancelBtn");
+
+  autoApproveToggle.addEventListener("change", () => {
+    if (autoApproveToggle.checked) approveToggle.checked = false;
+  });
+  approveToggle.addEventListener("change", () => {
+    if (approveToggle.checked) autoApproveToggle.checked = false;
+  });
   const workspaceCard = document.getElementById("workspaceCard");
   const wsGoal = document.getElementById("wsGoal");
   const wsMilestones = document.getElementById("wsMilestones");
@@ -533,6 +548,10 @@ const SIDEPANEL_JS: &str = r##"
     const awaiting = view.state === "awaiting_human";
     yieldBtn.style.display = awaiting ? "none" : "inline-block";
     resumeBtn.style.display = awaiting ? "inline-block" : "none";
+    const isAuto = Boolean(view.auto_approve);
+    liveAutoApproveBtn.textContent = isAuto ? "⚡ Auto-Approve ON" : "⚡ Auto-Approve";
+    liveAutoApproveBtn.classList.toggle("primary", isAuto);
+    liveAutoApproveBtn.dataset.enabled = isAuto ? "1" : "0";
     gateReason.textContent = (view.human_gate && view.human_gate.reason) ? view.human_gate.reason : "";
 
     if (view.workspace && ((view.workspace.milestones && view.workspace.milestones.length) || (view.workspace.entities && view.workspace.entities.length))) {
@@ -598,7 +617,8 @@ const SIDEPANEL_JS: &str = r##"
       task,
       url: activeUrl,
       selected_text: selectedText || undefined,
-      require_action_approval: approveToggle.checked
+      auto_approve: autoApproveToggle.checked,
+      require_action_approval: autoApproveToggle.checked ? false : approveToggle.checked
     };
     try {
       const view = await api(`/profiles/${pid}/tasks`, { method: "POST", body: JSON.stringify(body) });
@@ -617,6 +637,16 @@ const SIDEPANEL_JS: &str = r##"
       runBtn.click();
     }
   });
+
+  liveAutoApproveBtn.onclick = async () => {
+    if (!activeTaskId) return;
+    const next = liveAutoApproveBtn.dataset.enabled !== "1";
+    const view = await api(`/tasks/${activeTaskId}/auto-approve`, {
+      method: "POST",
+      body: JSON.stringify({ enabled: next })
+    });
+    renderTask(view);
+  };
 
   yieldBtn.onclick = async () => {
     if (!activeTaskId) return;

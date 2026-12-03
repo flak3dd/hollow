@@ -2752,6 +2752,7 @@ struct AgentTaskSpec: Codable, Sendable {
     var inputRealism: String? = nil
     var proofs: [ProofSpecInputModel]? = nil
     var requireActionApproval: Bool = false
+    var autoApprove: Bool = false
     var targetTabId: String? = nil
     var selectedText: String? = nil
     var scopeSelector: String? = nil
@@ -2786,7 +2787,10 @@ struct AgentTaskView: Codable, Identifiable, Sendable {
     var liveScreenshot: String? = nil
     var control: String? = nil
     var pendingApproval: PendingApprovalModel? = nil
+    var autoApprove: Bool? = nil
     var outputFormat: String? = nil
+
+    var isAutoApproveEnabled: Bool { autoApprove == true }
 
     var isLive: Bool {
         state == "queued"
