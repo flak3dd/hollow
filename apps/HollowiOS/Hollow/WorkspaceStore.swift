@@ -497,14 +497,33 @@ final class WorkspaceStore {
         if mode == .sample {
             await sampleDelay(1.0)
             let before = SampleData.report(for: profile(profileId), hasProxy: profile(profileId)?.proxyId != nil, hasIdentity: profile(profileId)?.identityId != nil)
+            var updatedProf = profile(profileId)
+            if var p = updatedProf {
+                p.settings.hideAutomation = true
+                p.settings.canvasNoise = true
+                p.settings.audioNoise = true
+                p.settings.clientRectsNoise = true
+                p.settings.mediaDevicesSpoof = true
+                if p.settings.webglVendor == nil { p.settings.webglVendor = "Google Inc. (Apple)" }
+                if p.settings.webglRenderer == nil { p.settings.webglRenderer = "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)" }
+                if p.settings.hardwareConcurrency == nil { p.settings.hardwareConcurrency = 8 }
+                if p.settings.deviceMemory == nil { p.settings.deviceMemory = 8 }
+                if let idx = profiles.firstIndex(where: { $0.id == profileId }) {
+                    profiles[idx] = p
+                }
+                updatedProf = p
+            }
             var after = before
             after.auditFindings.removeAll { $0.autoFixable }
             after.score = min(97, before.score + 12.0 * Double(before.autoFixableCount))
             after.band = after.score >= 80 ? "ready" : "caution"
             append(.ok, "Applied \(before.autoFixableCount) fixes (sample)")
-            return CoherenceFixResult(appliedFixes: before.auditFindings.filter(\.autoFixable).map(\.title), beforeScore: before.score, afterScore: after.score, report: after)
+            return CoherenceFixResult(profile: updatedProf, appliedFixes: before.auditFindings.filter(\.autoFixable).map(\.title), beforeScore: before.score, afterScore: after.score, report: after)
         }
         let result = try await run("POST /profiles/\(profileId)/coherence/fix") { try await $0.fixCoherence(profileId: profileId) }
+        if let fixedProfile = result.profile, let idx = profiles.firstIndex(where: { $0.id == fixedProfile.id }) {
+            profiles[idx] = fixedProfile
+        }
         await refresh()
         return result
     }

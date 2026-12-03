@@ -700,6 +700,7 @@ nonisolated struct CoherenceReport: Decodable, Hashable, Sendable {
 }
 
 nonisolated struct CoherenceFixResult: Decodable, Sendable {
+    var profile: Profile? = nil
     let appliedFixes: [String]
     let beforeScore: Double
     let afterScore: Double

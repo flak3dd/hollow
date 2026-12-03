@@ -545,7 +545,7 @@ pub async fn audit_coherence_with_options(
         engine_major,
     );
     let crowd_similarity_pct = estimate_crowd_similarity(&profile, identity.as_ref());
-    if crowd_similarity_pct < 15.0 {
+    if crowd_similarity_pct < 25.0 {
         extra_findings.push(CoherenceAuditFinding {
             id: "rare_blueprint_combo".into(),
             category: "entropy".into(),
@@ -553,7 +553,7 @@ pub async fn audit_coherence_with_options(
             title: format!(
                 "Rare hardware/screen combination ({crowd_similarity_pct:.0}% crowd blend)"
             ),
-            detail: "Uncommon CPU core count, memory bucket, or non-standard screen resolution places this profile in the rarest <15% tier.".into(),
+            detail: "Uncommon CPU core count, memory bucket, or non-standard screen resolution places this profile in the rarest <25% tier.".into(),
             auto_fixable: true,
             fix_action: Some(
                 "Normalize CPU cores, RAM bucket, and screen resolution to a mainstream OS blueprint."

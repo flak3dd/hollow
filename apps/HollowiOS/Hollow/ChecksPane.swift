@@ -198,7 +198,9 @@ struct ChecksPane: View {
             do {
                 let result = try await store.fixCoherence(profileId: profileId)
                 report = result.report
-                onFixed?(result.profile)
+                if let fixedProfile = result.profile ?? store.profile(profileId) {
+                    onFixed?(fixedProfile)
+                }
                 let beforePct = CoherenceReport.normalizePercent(result.beforeScore)
                 let afterPct = CoherenceReport.normalizePercent(result.afterScore)
                 notice = "Applied \(result.appliedFixes.count) fix\(result.appliedFixes.count == 1 ? "" : "es"): score \(beforePct) → \(afterPct)."
