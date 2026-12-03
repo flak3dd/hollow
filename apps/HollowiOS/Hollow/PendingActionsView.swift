@@ -73,6 +73,12 @@ struct PendingActionsView: View {
                 }
                 Spacer(minLength: 0)
             }
+            if let line = mailboxLine {
+                Label(line, systemImage: "envelope.badge.shield.half.filled")
+                    .font(Typo.caption)
+                    .foregroundStyle(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button {
                 sendNow()
             } label: {
@@ -85,6 +91,15 @@ struct PendingActionsView: View {
         .card()
     }
 
+    private var mailboxLine: String? {
+        guard let m = store.activeMachine else { return nil }
+        guard m.mailboxInfo != nil else {
+            return store.connection.needsRetry ? "No mailbox for this machine, so actions wait on this iPhone until it's back." : nil
+        }
+        if let err = MailboxRelay.shared.status[m.id]?.lastError { return "Mailbox: \(err)" }
+        return "Mailbox on: while \(m.name) is unreachable, waiting actions are encrypted into Hollow Cloud and run when it checks in."
+    }
+
     private var syncLine: String {
         guard let last = store.lastRefresh else { return "Never synced on this iPhone" }
         return "Last synced \(last.formatted(.relative(presentation: .named)))"
@@ -94,8 +109,8 @@ struct PendingActionsView: View {
         sending = true
         Task {
             await store.refresh()
-            if store.isOffline {
-                _ = await store.sealPendingToMailbox()
+            if store.connection.needsRetry, let m = store.activeMachine, m.mailboxInfo != nil {
+                await store.mailWaiting(for: m)
             }
             sending = false
         }
@@ -108,6 +123,7 @@ struct PendingActionsView: View {
         case .done: Palette.live
         case .failed, .blocked: Palette.failed
         case .needsConfirmation: Palette.failed
+        case .mailed: Palette.accent
         }
     }
 
@@ -130,9 +146,9 @@ struct PendingActionsView: View {
                         .foregroundStyle(Palette.textTertiary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text("To \(a.host) · \(a.createdAt.formatted(.relative(presentation: .named)))\(a.attempts > 0 ? " · \(a.attempts) tr\(a.attempts == 1 ? "y" : "ies")" : "")\(a.deliveredViaMailbox && a.state == .queued ? " · Sealed in Cloud Mailbox" : "")")
+                    Text("To \(a.host) · \(a.createdAt.formatted(.relative(presentation: .named)))\(a.attempts > 0 ? " · \(a.attempts) tr\(a.attempts == 1 ? "y" : "ies")" : "")")
                         .font(Typo.caption)
-                        .foregroundStyle(a.deliveredViaMailbox && a.state == .queued ? Palette.accent : Palette.textSecondary)
+                        .foregroundStyle(Palette.textSecondary)
                 }
                 Spacer(minLength: 0)
                 PillBadge(text: a.state.label, tint: tint(a.state))
@@ -169,6 +185,16 @@ struct PendingActionsView: View {
         case .queued:
             Button("Cancel") { withAnimation(.snappy) { Outbox.shared.cancel(a.id) } }
                 .buttonStyle(SlabButtonStyle(tint: Palette.textSecondary, compact: true))
+        case .mailed:
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "envelope.badge.shield.half.filled")
+                    .foregroundStyle(Palette.accent)
+                Text("Encrypted in Hollow Cloud as #\(a.mailSeq ?? 0)\(a.mailedAt.map { ", \($0.formatted(.relative(presentation: .named)))" } ?? ""). It runs when \(a.host) checks its mailbox, and clears here when its receipt arrives.")
+                    .font(Typo.caption)
+                    .foregroundStyle(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
         case .inFlight, .done:
             EmptyView()
         }

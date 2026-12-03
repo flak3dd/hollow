@@ -164,6 +164,7 @@ fn router_with_schedules(
     let api = Router::<AppState>::new()
         .route("/healthz", get(healthz))
         .route("/node/info", get(get_node_info).put(put_node_info))
+        .route("/node/wake", post(post_node_wake))
         .route("/panel/bootstrap", post(panel_bootstrap))
         .route("/companion/pair", post(pair_companion_device))
         .route("/companion/snapshot", get(get_companion_snapshot))
@@ -472,6 +473,26 @@ async fn admit(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
+    if let Some(internal) = req
+        .extensions()
+        .get::<crate::mailbox_worker::MailboxInternalPrincipal>()
+        .cloned()
+    {
+        let rec = internal.0;
+        if !check_rate_limit(&state.rate_windows, &rec.id, rec.rate_limit_per_min) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({ "error": "scoped token rate limit exceeded" })),
+            )
+                .into_response();
+        }
+        if authorize_scoped_request(&rec, req.method(), req.uri().path(), &state.agents).await {
+            let principal = format!("tok:{}", rec.id);
+            return state.idempotency.execute(&principal, req, next).await;
+        }
+        return (StatusCode::FORBIDDEN, "forbidden").into_response();
+    }
+
     match state.auth.authorize_headers(&headers) {
         Ok(()) => state.idempotency.execute("root", req, next).await,
         Err(e) => {
@@ -552,6 +573,9 @@ async fn authorize_scoped_request(
     }
     if path == "/node/info" {
         return is_read && caps.observe;
+    }
+    if path == "/node/wake" {
+        return *method == Method::POST && caps.session_act;
     }
     if path.starts_with("/companion/") || path.starts_with("/node/") {
         return false;
@@ -3043,19 +3067,17 @@ struct CompanionPairRequest {
     ttl_seconds: Option<u64>,
     #[serde(default)]
     allowed_profiles: Vec<ProfileId>,
-    /// Optional per-node capability scopes or preset (`"full"`, `"tasks_only"`, `"readonly"`).
+    /// Optional per-node capability scopes (`observe`, `session_act`, `run_tasks`, …).
     #[serde(default)]
     scopes: Option<Vec<String>>,
-    /// When `true` and Cloud Vault is configured, includes a domain-separated
-    /// `XChaCha20-Poly1305` `mailbox_grant` so the companion can drop sealed
-    /// offline jobs when every node is asleep.
-    #[serde(default)]
-    include_mailbox_grant: Option<bool>,
+    /// Include the zero-knowledge `mailbox=` block when signed in to Hollow Cloud (default `true`).
+    #[serde(default, alias = "include_mailbox_grant")]
+    include_mailbox: Option<bool>,
 }
 
-/// Mints a least-privilege `mobile_companion` scoped token (`hlw_tok_...`) and
-/// returns a QR-ready `hollow://pair?...` URI for pairing an iPhone or iPad to
-/// this Hollow node. Strictly admitted only with the root `api.token`.
+/// Mints a least-privilege `mobile_companion` scoped token (`hlw_tok_...`),
+/// registers a `companion_devices` entry, and returns a QR-ready `hollow://pair?...`
+/// URI (`docs/hollow-server-spec.md` §3). Strictly admitted only with root `api.token`.
 async fn pair_companion_device(
     State(s): State<AppState>,
     Json(body): Json<CompanionPairRequest>,
@@ -3068,22 +3090,43 @@ async fn pair_companion_device(
         )
             .into_response();
     }
+    let capabilities = match crate::node::parse_strict_companion_scopes(body.scopes.as_deref()) {
+        Ok(c) => c,
+        Err(crate::node::ScopeParseError::Empty) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "empty_scopes" })),
+            )
+                .into_response();
+        }
+        Err(crate::node::ScopeParseError::Unknown(scope)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "unknown_scope", "scope": scope })),
+            )
+                .into_response();
+        }
+    };
+    let granted_scopes = crate::node::capabilities_to_scope_list(&capabilities);
     let ttl_seconds = body
         .ttl_seconds
         .unwrap_or(86_400 * 30)
         .clamp(300, 86_400 * 90);
-    let capabilities = crate::node::parse_companion_scopes(body.scopes.as_deref());
-    let granted_scopes = crate::node::capabilities_to_scope_list(&capabilities);
+    let companion_device_id = format!("ph_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let token_label = format!("ios-companion:{device_name}");
     let minted = match s
         .service
-        .mint_scoped_token(ScopedTokenInput {
-            name: token_label,
-            capabilities,
-            allowed_profiles: body.allowed_profiles,
-            rate_limit_per_min: Some(180),
-            ttl_seconds: Some(ttl_seconds),
-        })
+        .mint_companion_device_token(
+            &companion_device_id,
+            device_name,
+            ScopedTokenInput {
+                name: token_label,
+                capabilities,
+                allowed_profiles: body.allowed_profiles,
+                rate_limit_per_min: Some(180),
+                ttl_seconds: Some(ttl_seconds),
+            },
+        )
         .await
     {
         Ok(v) => v,
@@ -3141,66 +3184,85 @@ async fn pair_companion_device(
 
     let scopes_csv = granted_scopes.join(",");
     let mut pairing_uri = format!(
-        "hollow://pair?v=1&url={}&token={}&host={}&node_name={}&node_id={}&role={}&scopes={}",
+        "hollow://pair?v=1&url={}&token={}&host={}&node_id={}&node_name={}&scopes={}",
         percent_encode_query(&base_url),
         percent_encode_query(&minted.token),
         percent_encode_query(&host_name),
-        percent_encode_query(&host_name),
         percent_encode_query(&meta.node_id),
-        percent_encode_query(meta.role.as_str()),
+        percent_encode_query(&host_name),
         percent_encode_query(&scopes_csv),
     );
     if let Some(ref pin) = cert_sha256 {
         pairing_uri.push_str("&pin=");
         pairing_uri.push_str(&percent_encode_query(pin));
     }
-    if let Some(ref exp) = minted.record.expires_at {
+    if let Some(ref exp_str) = minted.record.expires_at {
+        let exp_param = time::OffsetDateTime::parse(
+            exp_str,
+            &time::format_description::well_known::Rfc3339,
+        )
+        .map(|dt| dt.unix_timestamp().to_string())
+        .unwrap_or_else(|_| exp_str.clone());
         pairing_uri.push_str("&exp=");
-        pairing_uri.push_str(&percent_encode_query(exp));
-    }
-    if let Some(ref mac) = meta.wake_mac_address {
-        pairing_uri.push_str("&wake_mac=");
-        pairing_uri.push_str(&percent_encode_query(mac));
+        pairing_uri.push_str(&percent_encode_query(&exp_param));
     }
 
-    let mailbox_grant = if body.include_mailbox_grant.unwrap_or(true) {
-        s.cloud_sync
-            .mint_mailbox_grant(&meta.node_id)
+    let want_mailbox = body.include_mailbox.unwrap_or(true);
+    let mut mailbox_included = false;
+    let mut mailbox_reason: Option<&'static str> = None;
+    let mailbox_grant = if want_mailbox {
+        match s
+            .cloud_sync
+            .mint_spec_mailbox_block(&meta, &companion_device_id)
             .ok()
             .flatten()
+        {
+            Some(spec_block) => {
+                if let Ok(raw_json) = serde_json::to_vec(&spec_block) {
+                    let encoded = idempotency::base64url_encode(&raw_json);
+                    pairing_uri.push_str("&mailbox=");
+                    pairing_uri.push_str(&encoded);
+                    mailbox_included = true;
+                }
+                s.cloud_sync.mint_mailbox_grant(&meta.node_id).ok().flatten()
+            }
+            None => {
+                mailbox_reason = Some("cloud_not_configured");
+                None
+            }
+        }
     } else {
         None
     };
-    if let Some(ref grant) = mailbox_grant {
-        if let Ok(raw_json) = serde_json::to_vec(grant) {
-            let encoded = idempotency::base64url_encode(&raw_json);
-            if pairing_uri.len() + encoded.len() + 5 <= 820 {
-                pairing_uri.push_str("&mbx=");
-                pairing_uri.push_str(&encoded);
-            }
-        }
+
+    let mut payload = serde_json::json!({
+        "v": 1,
+        "token_id": minted.record.id,
+        "token": minted.token,
+        "device_id": companion_device_id,
+        "device_name": device_name,
+        "base_url": base_url,
+        "host_name": host_name,
+        "node_id": meta.node_id,
+        "node_name": host_name,
+        "role": meta.role,
+        "scopes": granted_scopes,
+        "granted_scopes": granted_scopes,
+        "cert_sha256": cert_sha256,
+        "pairing_uri": pairing_uri,
+        "expires_at": minted.record.expires_at,
+        "tunnel_active": active_tunnel_url.is_some(),
+        "mailbox": mailbox_included,
+        "mailbox_grant": mailbox_grant,
+    });
+    if let Some(reason) = mailbox_reason {
+        payload["mailbox_reason"] = serde_json::json!(reason);
     }
 
     (
         StatusCode::CREATED,
         [(axum::http::header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({
-            "v": 1,
-            "token_id": minted.record.id,
-            "token": minted.token,
-            "device_name": device_name,
-            "base_url": base_url,
-            "host_name": host_name,
-            "node_id": meta.node_id,
-            "node_name": host_name,
-            "role": meta.role,
-            "granted_scopes": granted_scopes,
-            "cert_sha256": cert_sha256,
-            "pairing_uri": pairing_uri,
-            "expires_at": minted.record.expires_at,
-            "tunnel_active": active_tunnel_url.is_some(),
-            "mailbox_grant": mailbox_grant,
-        })),
+        Json(payload),
     )
         .into_response()
 }
@@ -3263,6 +3325,10 @@ struct UpdateNodeInfoInput {
     #[serde(default)]
     role: Option<crate::node::NodeRole>,
     #[serde(default)]
+    wake_relay: Option<bool>,
+    #[serde(default)]
+    wake: Option<Option<crate::node::NodeWakeTarget>>,
+    #[serde(default)]
     wake_mac_address: Option<Option<String>>,
 }
 
@@ -3278,8 +3344,19 @@ async fn put_node_info(
         if let Some(role) = input.role {
             guard.role = role;
         }
-        if let Some(wake) = input.wake_mac_address {
-            guard.wake_mac_address = wake.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        if let Some(relay) = input.wake_relay {
+            guard.wake_relay = relay;
+        }
+        if let Some(w) = input.wake {
+            guard.wake_mac_address = w.as_ref().map(|t| t.mac.clone());
+            guard.wake = w;
+        } else if let Some(wake) = input.wake_mac_address {
+            let cleaned = wake.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+            guard.wake = cleaned.as_ref().map(|m| crate::node::NodeWakeTarget {
+                mac: m.clone(),
+                broadcast: None,
+            });
+            guard.wake_mac_address = cleaned;
         }
         if let Err(e) = guard.save(s.launcher.data_root()) {
             return ApiError::Internal(format!("could not persist node.json: {e}")).into_response();
@@ -3287,6 +3364,47 @@ async fn put_node_info(
     }
     let info = build_node_info_view(&s, None).await;
     Json(info).into_response()
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct NodeWakeRequest {
+    mac: String,
+    #[serde(default)]
+    broadcast: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    node_id: Option<String>,
+}
+
+/// Broadcasts a 102-byte Wake-on-LAN magic packet over UDP ports 9 and 7 (`§2.6`).
+async fn post_node_wake(
+    State(s): State<AppState>,
+    Json(req): Json<NodeWakeRequest>,
+) -> Response {
+    let wake_relay = s
+        .node_meta
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .wake_relay;
+    if !wake_relay {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "wake_relay_disabled" })),
+        )
+            .into_response();
+    }
+    match crate::node::send_wol_magic_packet(&req.mac, req.broadcast.as_deref()) {
+        Ok(_) => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "sent": true })),
+        )
+            .into_response(),
+        Err(msg) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid_mac", "message": msg })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -4591,16 +4709,29 @@ pub async fn serve_with_role(
         local_addr.port(),
         auth.clone(),
     ));
+    let worker_node_id = node_meta
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .node_id
+        .clone();
     let app = router_with_schedules(
         service.clone(),
         auth,
         launcher,
-        agents,
+        agents.clone(),
         schedules,
         tunnel.clone(),
         node_meta,
         companion_sync,
     );
+    let _ = crate::mailbox_worker::MailboxWorker::new(
+        data_root.to_path_buf(),
+        worker_node_id,
+        service.clone(),
+        agents.cloud_sync().clone(),
+        app.clone(),
+    )
+    .spawn(ticker_tx.subscribe());
 
     let (tx, rx) = tokio::sync::oneshot::channel();
     let cleanup_addr_file = addr_file.clone();

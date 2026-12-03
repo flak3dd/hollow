@@ -28,13 +28,33 @@ impl NodeRole {
     }
 }
 
-/// Persistent node identity stored at `<data_root>/node.json`.
+/// Wake-on-LAN target stored in `<data_root>/node.json` (`docs/hollow-server-spec.md` §3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NodeWakeTarget {
+    pub mac: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broadcast: Option<String>,
+}
+
+fn default_node_v() -> u32 {
+    1
+}
+
+/// Persistent node identity stored at `<data_root>/node.json` (`docs/hollow-server-spec.md` §3.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NodeMetadata {
+    #[serde(default = "default_node_v")]
+    pub v: u32,
     pub node_id: String,
     pub node_name: String,
     #[serde(default)]
     pub role: NodeRole,
+    #[serde(default)]
+    pub always_on: bool,
+    #[serde(default)]
+    pub wake_relay: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<NodeWakeTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_mac_address: Option<String>,
 }
@@ -50,12 +70,27 @@ impl NodeMetadata {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let env_wake_bcast = std::env::var("HOLLOW_WAKE_BROADCAST")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let env_wake_relay = std::env::var("HOLLOW_WAKE_RELAY").ok().and_then(|raw| {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "on" | "yes" => Some(true),
+                "0" | "false" | "off" | "no" => Some(false),
+                _ => None,
+            }
+        });
 
         if let Ok(bytes) = std::fs::read(&path) {
             if let Ok(mut meta) = serde_json::from_slice::<Self>(&bytes) {
                 let mut changed = false;
+                if meta.v == 0 {
+                    meta.v = 1;
+                    changed = true;
+                }
                 if meta.node_id.trim().is_empty() {
-                    meta.node_id = generate_node_id();
+                    meta.node_id = adopt_or_generate_node_id(data_root);
                     changed = true;
                 }
                 if let Some(ref override_name) = env_name {
@@ -66,11 +101,31 @@ impl NodeMetadata {
                 }
                 if default_role == NodeRole::Headless && meta.role != NodeRole::Headless {
                     meta.role = NodeRole::Headless;
+                    meta.always_on = true;
                     changed = true;
                 }
+                if let Some(relay) = env_wake_relay {
+                    if meta.wake_relay != relay {
+                        meta.wake_relay = relay;
+                        changed = true;
+                    }
+                }
                 if let Some(ref mac) = env_wake {
-                    if meta.wake_mac_address.as_ref() != Some(mac) {
+                    let target = NodeWakeTarget {
+                        mac: mac.clone(),
+                        broadcast: env_wake_bcast.clone(),
+                    };
+                    if meta.wake.as_ref() != Some(&target) {
+                        meta.wake = Some(target);
                         meta.wake_mac_address = Some(mac.clone());
+                        changed = true;
+                    }
+                } else if meta.wake.is_none() {
+                    if let Some(ref legacy_mac) = meta.wake_mac_address {
+                        meta.wake = Some(NodeWakeTarget {
+                            mac: legacy_mac.clone(),
+                            broadcast: env_wake_bcast.clone(),
+                        });
                         changed = true;
                     }
                 }
@@ -81,10 +136,19 @@ impl NodeMetadata {
             }
         }
 
+        let wake = env_wake.as_ref().map(|mac| NodeWakeTarget {
+            mac: mac.clone(),
+            broadcast: env_wake_bcast,
+        });
+        let default_relay = env_wake_relay.unwrap_or_else(default_wake_relay_enabled);
         let meta = Self {
-            node_id: generate_node_id(),
+            v: 1,
+            node_id: adopt_or_generate_node_id(data_root),
             node_name: env_name.unwrap_or_else(|| default_host_label(default_role)),
             role: default_role,
+            always_on: default_role == NodeRole::Headless,
+            wake_relay: default_relay,
+            wake,
             wake_mac_address: env_wake,
         };
         let _ = meta.save(data_root);
@@ -121,9 +185,34 @@ pub struct NodeInfoView {
     pub granted_scopes: Vec<String>,
 }
 
-fn generate_node_id() -> String {
-    let raw = Uuid::new_v4().simple().to_string();
-    format!("node_{}", &raw[..12])
+fn adopt_or_generate_node_id(data_root: &Path) -> String {
+    let cloud_path = data_root.join("cloud-sync.json");
+    if let Ok(raw) = std::fs::read_to_string(&cloud_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(existing) = val
+                .get("device_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| is_valid_node_segment(s) && !s.starts_with("n-"))
+            {
+                return existing.to_string();
+            }
+        }
+    }
+    Uuid::new_v4().to_string()
+}
+
+pub fn is_valid_node_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn default_wake_relay_enabled() -> bool {
+    // Inside a bridge-networked container (`/.dockerenv`), LAN broadcasts do not
+    // reach physical hosts unless explicitly enabled with `HOLLOW_WAKE_RELAY=on`.
+    !Path::new("/.dockerenv").exists()
 }
 
 fn default_host_label(role: NodeRole) -> String {
@@ -268,6 +357,126 @@ pub fn parse_companion_scopes(raw_scopes: Option<&[String]>) -> ScopedTokenCapab
         caps.observe = true;
     }
     caps
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScopeParseError {
+    Empty,
+    Unknown(String),
+}
+
+/// Strict §3.1 scope parser for `POST /companion/pair`:
+/// - `None` -> `default_companion_capabilities()`
+/// - `Some([])` -> `Err(ScopeParseError::Empty)`
+/// - `Some(list)` -> strict 12 `snake_case` capability names (`observe` always included).
+pub fn parse_strict_companion_scopes(
+    raw_scopes: Option<&[String]>,
+) -> Result<ScopedTokenCapabilitiesInput, ScopeParseError> {
+    let Some(items) = raw_scopes else {
+        return Ok(default_companion_capabilities());
+    };
+    if items.is_empty() {
+        return Err(ScopeParseError::Empty);
+    }
+    let mut caps = ScopedTokenCapabilitiesInput {
+        observe: true,
+        session_act: false,
+        run_tasks: false,
+        run_playbooks: false,
+        run_batches: false,
+        manage_profiles: false,
+        delete_profiles: false,
+        manage_proxies: false,
+        manage_cookies: false,
+        manage_vault: false,
+        fingerprint: false,
+        appearance: false,
+    };
+    let mut count = 0usize;
+    for raw in items {
+        let name = raw.trim();
+        if name.is_empty() {
+            continue;
+        }
+        count += 1;
+        match name {
+            "observe" => caps.observe = true,
+            "session_act" => caps.session_act = true,
+            "run_tasks" => caps.run_tasks = true,
+            "run_playbooks" => caps.run_playbooks = true,
+            "run_batches" => caps.run_batches = true,
+            "manage_profiles" => caps.manage_profiles = true,
+            "delete_profiles" => caps.delete_profiles = true,
+            "manage_proxies" => caps.manage_proxies = true,
+            "manage_cookies" => caps.manage_cookies = true,
+            "manage_vault" => caps.manage_vault = true,
+            "fingerprint" => caps.fingerprint = true,
+            "appearance" => caps.appearance = true,
+            other => return Err(ScopeParseError::Unknown(other.to_string())),
+        }
+    }
+    if count == 0 {
+        return Err(ScopeParseError::Empty);
+    }
+    Ok(caps)
+}
+
+/// Parses a 6-byte hardware MAC address (`a4:83:e7:12:34:56` or `a4-83-e7-12-34-56`).
+pub fn parse_mac_bytes(raw: &str) -> Result<[u8; 6], String> {
+    let trimmed = raw.trim();
+    let parts: Vec<&str> = if trimmed.contains(':') {
+        trimmed.split(':').collect()
+    } else if trimmed.contains('-') {
+        trimmed.split('-').collect()
+    } else {
+        return Err("MAC address must be 6 hex octets separated by ':' or '-'".into());
+    };
+    if parts.len() != 6 {
+        return Err("MAC address must contain exactly 6 octets".into());
+    }
+    let mut mac = [0u8; 6];
+    for (i, part) in parts.iter().enumerate() {
+        if part.len() != 2 {
+            return Err(format!("invalid MAC octet `{part}`"));
+        }
+        mac[i] = u8::from_str_radix(part, 16)
+            .map_err(|_| format!("invalid hex in MAC octet `{part}`"))?;
+    }
+    Ok(mac)
+}
+
+/// Builds a standard 102-byte Wake-on-LAN magic packet (`6 × 0xFF` + `16 × MAC`).
+pub fn build_wol_magic_packet(mac: &[u8; 6]) -> [u8; 102] {
+    let mut pkt = [0xFFu8; 102];
+    for i in 0..16 {
+        let start = 6 + i * 6;
+        pkt[start..start + 6].copy_from_slice(mac);
+    }
+    pkt
+}
+
+/// Broadcasts a 102-byte Wake-on-LAN magic packet over UDP to ports 9 and 7 (`§2.6`).
+pub fn send_wol_magic_packet(
+    mac_str: &str,
+    broadcast: Option<&str>,
+) -> Result<[u8; 102], String> {
+    let mac = parse_mac_bytes(mac_str)?;
+    let packet = build_wol_magic_packet(&mac);
+    let bcast_ip: std::net::Ipv4Addr = broadcast
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("255.255.255.255")
+        .parse()
+        .map_err(|_| "broadcast must be a valid IPv4 address".to_string())?;
+
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0")
+        .map_err(|e| format!("could not bind UDP socket: {e}"))?;
+    sock.set_broadcast(true)
+        .map_err(|e| format!("could not enable UDP broadcast: {e}"))?;
+    for port in [9u16, 7u16] {
+        let _ = sock.send_to(&packet, std::net::SocketAddrV4::new(bcast_ip, port));
+    }
+    Ok(packet)
 }
 
 /// Converts [`ScopedTokenCapabilitiesInput`] into canonical scope strings.

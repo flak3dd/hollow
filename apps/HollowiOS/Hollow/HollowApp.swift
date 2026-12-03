@@ -10,6 +10,13 @@ struct HollowApp: App {
     init() {
         AgentAlerts.shared.install()
         HollowShortcuts.updateAppShortcutParameters()
+        #if DEBUG
+        print("mailbox_selftest passed=\(MailboxCrypto.selfTestPassed)")
+        let coherenceFailures = CoherenceEngine.selfTest()
+        print("coherence_selftest passed=\(coherenceFailures.isEmpty) failures=\(coherenceFailures)")
+        let pairingFailures = PairingSelfTest.run()
+        print("pairing_selftest passed=\(pairingFailures.isEmpty) failures=\(pairingFailures)")
+        #endif
     }
 
     var body: some Scene {

@@ -24,8 +24,9 @@ mod proxy;
 mod workflow;
 
 pub use cloud_crypto::{
-    derive_cloud_vault_keys, generate_vault_secret_key, hkdf_sha256, hmac_sha256, hmac_sha256_hex,
-    normalize_vault_secret_key, pbkdf2_hmac_sha256, DEFAULT_KDF_ITERATIONS,
+    derive_cloud_vault_keys, derive_mailbox_key, generate_vault_secret_key, hkdf_sha256,
+    hmac_sha256, hmac_sha256_hex, normalize_vault_secret_key, pbkdf2_hmac_sha256,
+    DEFAULT_KDF_ITERATIONS,
 };
 pub use cognitive::{
     build_initial_plan_dag, compute_plan_delta, sync_ledger_from_dag, today_utc_date_key,
@@ -46,11 +47,12 @@ pub use autofill::{
 pub use automation::{
     decode_totp_secret, generate_totp_at, is_ugc_or_multitenant_origin, normalize_strict_origin,
     now_rfc3339, sha256_bytes, sha256_hex, totp_from_key_bytes, validate_vault_alias, BatchStore,
-    HistoryScrubReport, OriginAutonomyTier, OriginTrustStore, PendingSelectorHeal, PlaybookStore,
-    ProfileOriginTrustRow, ScheduleStore, ScopedTokenRecord, ScopedTokenStore, SealedVaultMaterial,
-    StoredBatchRow, StoredPlaybookRow, StoredScheduleRow, StoredStepRow, StoredTaskRow,
-    StoredTaskWorkspaceRow, TaskJournalStore, TaskWorkspaceStore, TokenCapabilities,
-    VaultSecretRecord, VaultStore, WorkspaceEntityFact, WorkspaceMilestone,
+    CompanionDeviceRow, CompanionMailboxStore, HistoryScrubReport, OriginAutonomyTier,
+    OriginTrustStore, PendingSelectorHeal, PlaybookStore, ProfileOriginTrustRow, ScheduleStore,
+    ScopedTokenRecord, ScopedTokenStore, SealedVaultMaterial, StoredBatchRow, StoredPlaybookRow,
+    StoredScheduleRow, StoredStepRow, StoredTaskRow, StoredTaskWorkspaceRow, TaskJournalStore,
+    TaskWorkspaceStore, TokenCapabilities, VaultSecretRecord, VaultStore, WorkspaceEntityFact,
+    WorkspaceMilestone,
 };
 pub use cookies::{CookieStagingStore, StagedCookieImport};
 pub use crypto::{CryptoError, MasterKey, SecretBox};
@@ -781,7 +783,33 @@ const MIGRATIONS: &[Migration] = &[
         "cognitive_autonomy_collaboration",
         V17_COGNITIVE_AUTONOMY_COLLABORATION,
     ),
+    Migration::sql_only(18, "companion_mailbox_worker", V18_COMPANION_MAILBOX),
 ];
+
+const V18_COMPANION_MAILBOX: &str = r#"
+CREATE TABLE IF NOT EXISTS companion_devices (
+    device_id  TEXT PRIMARY KEY NOT NULL,
+    token_id   TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_companion_devices_token ON companion_devices(token_id);
+
+CREATE TABLE IF NOT EXISTS mailbox_cursors (
+    device_id  TEXT PRIMARY KEY NOT NULL REFERENCES companion_devices(device_id),
+    cursor     INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mailbox_done (
+    action_id   TEXT PRIMARY KEY NOT NULL,
+    device_id   TEXT NOT NULL,
+    http_status INTEGER NOT NULL DEFAULT 200,
+    done_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mailbox_done_done_at ON mailbox_done(done_at);
+"#;
 
 fn has_column(conn: &Connection, table: &str, col: &str) -> Result<bool, StoreError> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;

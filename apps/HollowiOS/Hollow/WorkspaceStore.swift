@@ -171,31 +171,12 @@ final class WorkspaceStore {
         let action = Outbox.shared.enqueue(OutboxAction(
             id: key, kind: kind, scope: queueScope, host: serverHost, profileId: profileId, taskId: taskId,
             method: method, path: path, body: body, label: label, createdAt: .now, state: .queued))
-        let hasMailbox = activeMachine.flatMap { MachineRegistry.shared.mailboxGrant(for: $0) }?.isSupportedFromPhone == true
         let message = action.state == .needsConfirmation
             ? "\(label) is waiting for your confirmation in Pending actions."
-            : (hasMailbox
-                ? "\(label) queued and sealing to \(serverHost)'s Cloud Mailbox."
-                : "\(label) queued. It runs when \(serverHost) is reachable.")
+            : "\(label) queued. It runs when \(serverHost) is reachable."
         append(.warn, "Queued: \(label)")
         withAnimation(.snappy) { toast = message }
-        if action.state == .queued, hasMailbox {
-            Task { _ = await self.sealPendingToMailbox() }
-        }
         return message
-    }
-
-    @discardableResult
-    func sealPendingToMailbox() async -> Int {
-        guard mode == .live,
-              let m = activeMachine,
-              let grant = MachineRegistry.shared.mailboxGrant(for: m),
-              grant.isSupportedFromPhone else { return 0 }
-        let sealed = await Outbox.shared.deliverViaMailbox(scope: queueScope, grant: grant)
-        if sealed > 0 {
-            append(.ok, "Sealed \(sealed) queued action\(sealed == 1 ? "" : "s") into \(serverHost)'s Cloud Mailbox")
-        }
-        return sealed
     }
 
     /// Runs a write now, or queues it when the server can't be reached.
@@ -209,6 +190,7 @@ final class WorkspaceStore {
         let key = UUID()
         if isOffline {
             enqueue(kind, label: label, method: method, path: path, body: body, profileId: profileId, taskId: taskId, key: key)
+            mailSoon()
             return nil
         }
         do {
@@ -216,6 +198,7 @@ final class WorkspaceStore {
         } catch let error as HollowAPIError where error.isRetryable {
             noteUnreachable(error)
             enqueue(kind, label: label, method: method, path: path, body: body, profileId: profileId, taskId: taskId, key: key)
+            mailSoon()
             return nil
         } catch let error as HollowAPIError {
             // Learn what this machine's token can't do, so the button greys out next time.
@@ -230,9 +213,35 @@ final class WorkspaceStore {
         publishWidgetSnapshot()
     }
 
+    /// The open machine can't be reached: if it has a mailbox, put what's waiting there now.
+    private func mailSoon() {
+        guard let m = activeMachine, m.mailboxInfo != nil else { return }
+        Task { await mailWaiting(for: m) }
+    }
+
+    func mailWaiting(for machine: Machine) async {
+        let n = await MailboxRelay.shared.mailQueued(for: machine)
+        guard n > 0 else { return }
+        append(.ok, "Mailed \(n) action\(n == 1 ? "" : "s") to \(machine.name) via Hollow Cloud")
+        withAnimation(.snappy) {
+            toast = "\(n == 1 ? "It's" : "\(n) actions are") in \(machine.name)'s encrypted mailbox and will run when it checks in."
+        }
+    }
+
+    /// Asks another paired machine to wake `machine` (Wake-on-LAN).
+    func wakeMachine(_ machine: Machine) async -> MailboxRelay.WakeResult {
+        let result = await MailboxRelay.shared.wake(machine, registry: MachineRegistry.shared)
+        append(result.ok ? .ok : .warn, "Wake \(machine.name): \(result.message)")
+        return result
+    }
+
     /// Sends waiting actions for this server, then re-syncs if anything went out.
     func drainOutbox() async {
         guard mode == .live, let client, connection == .online else { return }
+        // Receipts first: anything the mailbox already ran doesn't need sending again.
+        if let m = activeMachine, Outbox.shared.hasMailed(scope: m.url) {
+            await MailboxRelay.shared.refreshReceipts(m)
+        }
         let outcome = await Outbox.shared.drain(client: client, scope: queueScope)
         switch outcome {
         case .idle: break
@@ -312,19 +321,8 @@ final class WorkspaceStore {
             throw HollowAPIError.transport(message)
         }
         // Pairing adds a machine; the others stay paired.
-        let fetchedInfo = try? await candidate.nodeInfo()
-        var effectiveLink = link
-        if let fetchedInfo {
-            if effectiveLink.nodeId == nil { effectiveLink.nodeId = fetchedInfo.nodeId }
-            if effectiveLink.nodeName == nil && hostDisplayName == nil { effectiveLink.nodeName = fetchedInfo.nodeName }
-            if effectiveLink.role == nil { effectiveLink.role = fetchedInfo.role }
-        }
-        let machine = MachineRegistry.shared.upsert(url: url, token: token, link: effectiveLink, name: hostDisplayName)
-        if let fetchedInfo {
-            MachineRegistry.shared.applyNodeInfo(fetchedInfo, to: machine.id, allowDefaultRename: hostDisplayName == nil)
-        }
-        let resolvedMachine = MachineRegistry.shared.machine(id: machine.id) ?? machine
-        activate(resolvedMachine, client: candidate)
+        let machine = MachineRegistry.shared.upsert(url: url, token: token, link: link, name: hostDisplayName)
+        activate(machine, client: candidate)
         connection = .online
         append(.ok, "Connected to \(serverHost) via \(transportKind.label)")
         await refresh()
@@ -402,6 +400,10 @@ final class WorkspaceStore {
     func checkMachines() async {
         let registry = MachineRegistry.shared
         await registry.checkAll()
+        for (name, n) in await MailboxRelay.shared.sync(registry) {
+            append(.ok, "\(name) ran \(n) mailed action\(n == 1 ? "" : "s")")
+            withAnimation(.snappy) { toast = "\(name) picked up \(n) action\(n == 1 ? "" : "s") from its mailbox." }
+        }
         for (name, n) in await registry.drainOthers(except: serverURL) {
             append(.ok, "Sent \(n) queued action\(n == 1 ? "" : "s") to \(name)")
             withAnimation(.snappy) { toast = "Sent \(n) queued action\(n == 1 ? "" : "s") to \(name)." }
@@ -538,9 +540,6 @@ final class WorkspaceStore {
             let fetchedSkills = (try? await client.listSkills()) ?? skills
             let fetchedTriggers = (try? await client.listTriggers()) ?? triggers
             let fetchedOrchs = (try? await client.listOrchestrations()) ?? orchestrations
-            if let info = try? await client.nodeInfo(), let m = activeMachine {
-                MachineRegistry.shared.applyNodeInfo(info, to: m.id)
-            }
             withAnimation(.snappy) {
                 self.profiles = profiles.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
                 self.running = running
@@ -737,21 +736,7 @@ final class WorkspaceStore {
         } else {
             guard let updated = try await runOrQueue(.updateProfile, label: "Save \(spec.name)", method: "PATCH", path: "/profiles/\(id)",
                                                      body: try APIClient.encodeBody(spec), profileId: id,
-                                                     { try await $0.updateProfile(id: id, spec: spec) }) else {
-                if let i = profiles.firstIndex(where: { $0.id == id }) {
-                    var p = profiles[i]
-                    p.name = spec.name
-                    p.color = spec.color ?? p.color
-                    p.settings = spec.settings ?? p.settings
-                    p.proxyId = spec.proxyId
-                    p.identityId = spec.identityId
-                    p.proxyRequired = spec.proxyRequired ?? p.proxyRequired
-                    p.updatedAt = Self.now()
-                    profiles[i] = p
-                    saveSnapshot()
-                }
-                return
-            }
+                                                     { try await $0.updateProfile(id: id, spec: spec) }) else { return }
             if let i = profiles.firstIndex(where: { $0.id == id }) { profiles[i] = updated }
         }
     }
@@ -837,96 +822,23 @@ final class WorkspaceStore {
             await sampleDelay(0.9)
             return SampleData.report(for: profile(profileId), hasProxy: profile(profileId)?.proxyId != nil, hasIdentity: profile(profileId)?.identityId != nil)
         }
-        if isOffline, let prof = profile(profileId) {
-            append(.info, "On-device coherence audit for \(prof.name)")
-            return OnDeviceCoherenceValidator.evaluate(
-                profile: prof,
-                proxy: proxy(prof.proxyId),
-                identity: identity(prof.identityId),
-                siblings: profiles
-            )
-        }
-        do {
-            return try await run("GET /profiles/\(profileId)/coherence") { try await $0.coherence(profileId: profileId) }
-        } catch let error as HollowAPIError where error.isUnreachable {
-            if let prof = profile(profileId) {
-                append(.warn, "Node unreachable — evaluated coherence on this iPhone")
-                return OnDeviceCoherenceValidator.evaluate(
-                    profile: prof,
-                    proxy: proxy(prof.proxyId),
-                    identity: identity(prof.identityId),
-                    siblings: profiles
-                )
-            }
-            throw error
-        }
+        return try await run("GET /profiles/\(profileId)/coherence") { try await $0.coherence(profileId: profileId) }
     }
 
     func fixCoherence(profileId: String) async throws -> CoherenceFixResult {
         if mode == .sample {
             await sampleDelay(1.0)
             let before = SampleData.report(for: profile(profileId), hasProxy: profile(profileId)?.proxyId != nil, hasIdentity: profile(profileId)?.identityId != nil)
-            var updatedProf = profile(profileId)
-            if var p = updatedProf {
-                let (repaired, _) = OnDeviceCoherenceValidator.applyAutoFixes(
-                    profile: p,
-                    proxy: proxy(p.proxyId),
-                    identity: identity(p.identityId)
-                )
-                p = repaired
-                if let idx = profiles.firstIndex(where: { $0.id == profileId }) {
-                    profiles[idx] = p
-                }
-                updatedProf = p
-            }
             var after = before
             after.auditFindings.removeAll { $0.autoFixable }
             after.score = min(97, before.score + 12.0 * Double(before.autoFixableCount))
             after.band = after.score >= 80 ? "ready" : "caution"
             append(.ok, "Applied \(before.autoFixableCount) fixes (sample)")
-            return CoherenceFixResult(
-                profile: updatedProf,
-                appliedFixes: before.auditFindings.filter(\.autoFixable).map(\.title),
-                beforeScore: before.score,
-                afterScore: after.score,
-                report: after
-            )
-        }
-        let offlineBefore = profile(profileId).map { prof in
-            OnDeviceCoherenceValidator.evaluate(
-                profile: prof,
-                proxy: proxy(prof.proxyId),
-                identity: identity(prof.identityId),
-                siblings: profiles
-            )
+            return CoherenceFixResult(appliedFixes: before.auditFindings.filter(\.autoFixable).map(\.title), beforeScore: before.score, afterScore: after.score, report: after)
         }
         guard let result = try await runOrQueue(.fixCoherence, label: "Fix \(profile(profileId)?.name ?? "profile")", method: "POST",
                                                 path: "/profiles/\(profileId)/coherence/fix", profileId: profileId,
                                                 { try await $0.fixCoherence(profileId: profileId) }) else {
-            if let prof = profile(profileId), let before = offlineBefore {
-                let (repaired, applied) = OnDeviceCoherenceValidator.applyAutoFixes(
-                    profile: prof,
-                    proxy: proxy(prof.proxyId),
-                    identity: identity(prof.identityId)
-                )
-                if let idx = profiles.firstIndex(where: { $0.id == profileId }) {
-                    profiles[idx] = repaired
-                    saveSnapshot()
-                }
-                let after = OnDeviceCoherenceValidator.evaluate(
-                    profile: repaired,
-                    proxy: proxy(repaired.proxyId),
-                    identity: identity(repaired.identityId),
-                    siblings: profiles
-                )
-                return CoherenceFixResult(
-                    profile: repaired,
-                    appliedFixes: applied,
-                    beforeScore: before.score,
-                    afterScore: after.score,
-                    report: after
-                )
-            }
             throw ActionQueuedError(message: toast ?? "Fix queued. It runs when your Mac is reachable.")
         }
         if let fixedProfile = result.profile, let idx = profiles.firstIndex(where: { $0.id == fixedProfile.id }) {
@@ -989,21 +901,7 @@ final class WorkspaceStore {
             await sampleDelay(1.6)
             return SampleData.proxyReport(for: proxy(id))
         }
-        if isOffline, let p = proxy(id) {
-            append(.info, "Probing \(p.name) directly from this iPhone")
-            let cred = ProxyCredentialStore.read(proxyId: id, scope: phoneScope)
-            return await OnDeviceProxyProber.probe(proxy: p, credential: cred)
-        }
-        do {
-            return try await run("POST /proxies/\(id)/test") { try await $0.testProxy(id: id) }
-        } catch let error as HollowAPIError where error.isUnreachable {
-            if let p = proxy(id) {
-                append(.warn, "Node unreachable — probing \(p.name) from this iPhone")
-                let cred = ProxyCredentialStore.read(proxyId: id, scope: phoneScope)
-                return await OnDeviceProxyProber.probe(proxy: p, credential: cred)
-            }
-            throw error
-        }
+        return try await run("POST /proxies/\(id)/test") { try await $0.testProxy(id: id) }
     }
 
     func testProxyDraft(_ input: ProxyInput) async throws -> ProxyTestReport {
@@ -1011,30 +909,7 @@ final class WorkspaceStore {
             await sampleDelay(1.6)
             return SampleData.proxyReport(for: ProxyView(id: "draft", name: input.name, kind: input.kind, host: input.host, port: input.port, expectedCountry: input.expectedCountry))
         }
-        let draftView = ProxyView(
-            id: "draft",
-            name: input.name.isEmpty ? "\(input.host):\(input.port)" : input.name,
-            kind: input.kind,
-            host: input.host,
-            port: input.port,
-            socksRemoteDns: input.socksRemoteDns,
-            expectedCountry: input.expectedCountry,
-            expectedIp: input.expectedIp,
-            hasCredentials: !(input.username?.isEmpty ?? true)
-        )
-        let draftCred = (input.username?.isEmpty == false)
-            ? ProxyCredential(username: input.username ?? "", password: input.password ?? "")
-            : nil
-        if isOffline {
-            append(.info, "Probing draft proxy \(draftView.name) from this iPhone")
-            return await OnDeviceProxyProber.probe(proxy: draftView, credential: draftCred)
-        }
-        do {
-            return try await run("POST /proxies/test") { try await $0.testProxyDraft(input) }
-        } catch let error as HollowAPIError where error.isUnreachable {
-            append(.warn, "Node unreachable — probing draft proxy from this iPhone")
-            return await OnDeviceProxyProber.probe(proxy: draftView, credential: draftCred)
-        }
+        return try await run("POST /proxies/test") { try await $0.testProxyDraft(input) }
     }
 
     // MARK: Identities

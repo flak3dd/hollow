@@ -428,6 +428,7 @@ pub struct EnvKeySource {
 
 impl EnvKeySource {
     pub const DEFAULT_VAR: &'static str = "HOLLOW_MASTER_KEY";
+    pub const DEFAULT_FILE_VAR: &'static str = "HOLLOW_MASTER_KEY_FILE";
 
     pub fn new(var: &'static str) -> Self {
         Self { var }
@@ -441,9 +442,25 @@ impl KeySource for EnvKeySource {
 
     fn load(&self) -> Result<Option<MasterKey>, StoreError> {
         match std::env::var(self.var) {
-            Ok(v) if !v.trim().is_empty() => Ok(Some(MasterKey::from_hex(&v)?)),
-            _ => Ok(None),
+            Ok(v) if !v.trim().is_empty() => return Ok(Some(MasterKey::from_hex(&v)?)),
+            _ => {}
         }
+        if self.var == Self::DEFAULT_VAR {
+            if let Ok(path_str) = std::env::var(Self::DEFAULT_FILE_VAR) {
+                let trimmed = path_str.trim();
+                if !trimmed.is_empty() {
+                    let text = std::fs::read_to_string(trimmed).map_err(|e| {
+                        StoreError::Crypto(crate::CryptoError::KeyStore(format!(
+                            "reading {} ({}): {e}",
+                            Self::DEFAULT_FILE_VAR,
+                            trimmed
+                        )))
+                    })?;
+                    return Ok(Some(MasterKey::from_hex(text.trim())?));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn store(&self, _key: &MasterKey) -> Result<(), StoreError> {

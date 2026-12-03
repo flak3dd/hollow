@@ -99,6 +99,17 @@ pub fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; 32] {
     okm
 }
 
+/// Derives the domain-separated 256-bit Zero-Knowledge Mailbox key from a
+/// tenant's Cloud Vault encryption `MasterKey` (`docs/hollow-server-spec.md` §2.1).
+pub fn derive_mailbox_key(master: &MasterKey) -> MasterKey {
+    let bytes = hkdf_sha256(
+        b"hollow-zk-subkey-v1",
+        master.as_bytes(),
+        b"mailbox-xchacha20poly1305-v1",
+    );
+    MasterKey::from_bytes(bytes)
+}
+
 /// Generates a fresh 1Password-style high-entropy Vault Secret Key:
 /// `hlw-vk-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX` (24 unambiguous characters, 120 bits).
 pub fn generate_vault_secret_key() -> String {
@@ -244,5 +255,28 @@ mod tests {
         assert!(sbox
             .open("hollow-cloud-v1|user-bob|snapshot|v1", &sealed)
             .is_err());
+    }
+
+    #[test]
+    fn mailbox_key_and_envelopes_match_shared_golden_vectors() {
+        let master = MasterKey::from_bytes([0x11u8; 32]);
+        let mbx_key = derive_mailbox_key(&master);
+        assert_eq!(
+            mbx_key.to_hex(),
+            "4a4d8f0f084bca7b78f7efa46482e77f108f51d3cf6234df9dd87d1f627c3a4e"
+        );
+        let sbox = SecretBox::new(&mbx_key);
+
+        let msg_aad = "hollow-mailbox-v1|t_demo|node_mini|ph_7f3a|1";
+        let msg_ct = "v1:000102030405060708090a0b0c0d0e0f1011121314151617f497eb37c0041e688820613a7ec3938343aa821c0c93665d2e346ae18645c8a4607becadd342ff341cc31667ebb93d1fad87e454e14c328a191582b9e41ea7ed01c01bbd275822e2f2bcbdb444af4f1945dd960300233640c5c2cd95158326c23694bb46371d88d0c0106b88b3c6315e4e2ac0ba28c58e07c0e3ac75cf4529b6e6c995ca31c002eacf79928c1da2e93a68be60482c378bade5af1a2c9bd591e9ee44780f896982e8b595d4c0dae47bafdaba540546ab55ed1fef12ef59133a6d1e7219c8e0b5b9e93cbb8ede3bd44d7c350180eeeb90e8a041bc4a7d1a95c3be70c11b22df0bf3d7969046bdef95790c3d29dc700c01d665f78b63a9c6d48dbb10c160a59a1a12e42cc2fca7";
+        let msg_pt = r#"{"v":1,"action_id":"6F1D2C3B-0A4E-4F5A-9B8C-7D6E5F4A3B2C","idempotency_key":"6F1D2C3B-0A4E-4F5A-9B8C-7D6E5F4A3B2C","kind":"launch","method":"POST","path":"/profiles/p_1/launch","body":null,"created_at":"2026-12-03T07:00:00Z","device":"ph_7f3a","seq":1}"#;
+        assert_eq!(sbox.open(msg_aad, msg_ct).unwrap(), msg_pt);
+        assert!(sbox.open("hollow-mailbox-v1|t_demo|node_mini|ph_7f3a|2", msg_ct).is_err());
+
+        let rc_aad = "hollow-mailbox-v1|t_demo|phone|ph_7f3a|node_mini|receipts";
+        let rc_ct = "v1:6465666768696a6b6c6d6e6f707172737475767778797a7bd9cc56072d530a343d3bea1a890e0fd1783f616c4dd99bc41cfc191dc07c2279386eca90ea50e6464c394fcecfc537527f6dbe76bc567f573f6d8a904d6e83f9288b3edf184108025e34587492ee80c68e09216bf9f03547d9695d0bdde0bdcd86107680e08d9a1e84e1a59a319d74d77a6bacef30ec9ec73db3f20fce012942a7388d2dcec2a332328ec000c9d5856f6da4d7645562fcab475edb08caab956a1db2bfe09b257dc610ed0e0a8dded9221c183c52fa3bb5954362f03fb0667913658b9d8535481e30b4345026a597734b331e6e0aa715b6b4f5ce4d4950c87054d553ea48e953b0c497f15d09bb7e871d8ffed2047ec2";
+        let rc_pt = r#"{"v":1,"node_id":"node_mini","acked_seq":1,"updated_at":"2026-12-03T07:05:00Z","receipts":[{"action_id":"6F1D2C3B-0A4E-4F5A-9B8C-7D6E5F4A3B2C","seq":1,"status":"done","http_status":200,"message":null,"at":"2026-12-03T07:05:00Z"}]}"#;
+        assert_eq!(sbox.open(rc_aad, rc_ct).unwrap(), rc_pt);
+        assert!(sbox.open("hollow-mailbox-v1|t_other|phone|ph_7f3a|node_mini|receipts", rc_ct).is_err());
     }
 }

@@ -324,8 +324,7 @@ struct PhoneProxyEditorSheet: View {
 
     private func test() {
         let cred = username.isEmpty ? nil : ProxyCredential(username: username, password: password)
-        let draftSnapshot = draft
-        guard let config = PhoneBrowserEngine.configuration(for: draftSnapshot, credential: cred) else { return }
+        guard let config = PhoneBrowserEngine.configuration(for: draft, credential: cred) else { return }
         testing = true
         result = nil
         Task {
@@ -334,14 +333,8 @@ struct PhoneProxyEditorSheet: View {
                 withAnimation(.snappy) { result = .success(e) }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             } catch {
-                let probeReport = await OnDeviceProxyProber.probe(proxy: draftSnapshot, credential: cred)
-                if let egress = probeReport.egress, probeReport.tunnelOk {
-                    withAnimation(.snappy) { result = .success(.init(ip: egress.ip, country: egress.country)) }
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                } else {
-                    withAnimation(.snappy) { result = .failure(error) }
-                    UINotificationFeedbackGenerator().notificationOccurred(.error)
-                }
+                withAnimation(.snappy) { result = .failure(error) }
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
             testing = false
         }
@@ -361,7 +354,7 @@ struct PhoneProxyEditorSheet: View {
 struct PhoneProxiesSection: View {
     let edit: (PhoneProxyEditTarget) -> Void
     private var store: PhoneProxyStore { PhoneProxyStore.shared }
-    @State private var results: [String: Result<PhoneBrowserEngine.Egress, Error>] = [:]
+    @State private var results: [String: Result<ProxyProbe, Error>] = [:]
     @State private var testing: Set<String> = []
 
     var body: some View {
@@ -418,14 +411,13 @@ struct PhoneProxiesSection: View {
                     if let r = results[p.id] {
                         Group {
                             switch r {
-                            case .success(let e):
-                                Label("Exit \(e.ip)" + (e.country.map { " · \($0)" } ?? ""), systemImage: "checkmark.circle.fill")
-                                    .foregroundStyle(Palette.live)
+                            case .success(let probe):
+                                ProxyProbeDetail(probe: probe)
                             case .failure(let err):
-                                Label(err.localizedDescription, systemImage: "xmark.circle.fill").foregroundStyle(Palette.failed)
+                                Label(describe(err), systemImage: "xmark.circle.fill").foregroundStyle(Palette.failed)
+                                    .font(Typo.monoSmall)
                             }
                         }
-                        .font(Typo.monoSmall)
                         .transition(.opacity)
                     }
                 }
@@ -447,8 +439,8 @@ struct PhoneProxiesSection: View {
         testing.insert(p.id)
         Task {
             do {
-                let e = try await PhoneBrowserEngine.checkEgress(proxy: config)
-                withAnimation(.snappy) { results[p.id] = .success(e) }
+                let probe = try await ProxyProber.probe(proxy: config, expectedCountry: p.expectedCountry)
+                withAnimation(.snappy) { results[p.id] = .success(probe) }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             } catch {
                 withAnimation(.snappy) { results[p.id] = .failure(error) }

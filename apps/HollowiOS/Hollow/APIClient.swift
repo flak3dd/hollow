@@ -118,7 +118,6 @@ nonisolated struct APIClient: Sendable {
 
     // MARK: Lifecycle
     func health() async throws { _ = try await raw("/healthz", "GET") }
-    func nodeInfo() async throws -> NodeInfoView { try await send("/node/info", "GET") }
     func listRunning() async throws -> [String: Int] { try await send("/running", "GET") }
 
     // MARK: Profiles

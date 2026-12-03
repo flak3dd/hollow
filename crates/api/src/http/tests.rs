@@ -5,7 +5,7 @@ use hollow_store::{MasterKey, SecretBox};
 pub(super) struct TempDir(std::path::PathBuf);
 
 impl TempDir {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let p = std::env::temp_dir().join(format!(
             "hollow-api-{}-{}",
             std::process::id(),

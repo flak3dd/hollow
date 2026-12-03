@@ -50,6 +50,8 @@ struct ChecksPane: View {
                 .card(padding: 0)
             }
 
+            PhoneChecksSection(profileId: profileId)
+
             VStack(alignment: .leading, spacing: 8) {
                 SectionLabel(text: "Cookies")
                 HStack(alignment: .center, spacing: 12) {

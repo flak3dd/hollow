@@ -286,6 +286,17 @@ struct CompanionPairingSheet: View {
         }
     }
 
+    private var selectedScopesList: [String]? {
+        switch scopePreset {
+        case "tasks_only":
+            return ["observe", "session_act", "run_tasks", "run_playbooks", "run_batches"]
+        case "readonly":
+            return ["observe", "fingerprint"]
+        default:
+            return nil
+        }
+    }
+
     private func mintPairToken() async {
         isMinting = true
         defer { isMinting = false }
@@ -295,7 +306,7 @@ struct CompanionPairingSheet: View {
                 deviceName: deviceName.trimmingCharacters(in: .whitespacesAndNewlines),
                 baseUrl: trimmedUrl.isEmpty ? nil : trimmedUrl,
                 hostName: hostName.trimmingCharacters(in: .whitespacesAndNewlines),
-                scopes: [scopePreset],
+                scopes: selectedScopesList,
                 includeMailboxGrant: includeMailboxGrant
             )
             await model.loadAgentsStudioData()

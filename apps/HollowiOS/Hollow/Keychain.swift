@@ -76,11 +76,11 @@ nonisolated enum Keychain {
         SecItemDelete(query as CFDictionary)
     }
 
-    // MARK: Domain-separated Encrypted Mailbox grant per machine
+    // MARK: Mailbox block per machine (Hollow Cloud token + mailbox key)
 
-    private static let mailboxService = "com.hollowbrowser.ios.machine-mailbox"
+    private static let mailboxService = "com.hollowbrowser.ios.mailbox"
 
-    static func readMailbox(machine id: String) -> CompanionMailboxGrant? {
+    static func readMailbox(machine id: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: mailboxService,
@@ -91,18 +91,17 @@ nonisolated enum Keychain {
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
               let data = item as? Data else { return nil }
-        return try? JSONDecoder().decode(CompanionMailboxGrant.self, from: data)
+        return String(data: data, encoding: .utf8)
     }
 
-    static func writeMailbox(_ grant: CompanionMailboxGrant, machine id: String) {
+    static func writeMailbox(_ value: String, machine id: String) {
         deleteMailbox(machine: id)
-        guard let data = try? JSONEncoder().encode(grant) else { return }
         let attributes: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: mailboxService,
             kSecAttrAccount as String: id,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+            kSecValueData as String: Data(value.utf8),
         ]
         SecItemAdd(attributes as CFDictionary, nil)
     }

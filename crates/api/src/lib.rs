@@ -18,6 +18,7 @@ pub mod cookies;
 pub mod fingerprint;
 pub mod http;
 pub mod launch;
+pub mod mailbox_worker;
 pub mod mcp;
 pub mod mcp_clients;
 pub mod mcp_forward;

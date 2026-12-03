@@ -38,7 +38,7 @@ struct MachineSwitcher: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Palette.raised)
                         .frame(width: 38, height: 38)
-                    Image(systemName: open?.isHeadlessNode == true ? "server.rack" : "desktopcomputer")
+                    Image(systemName: "desktopcomputer")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(Palette.accent)
                 }
@@ -297,6 +297,12 @@ private struct MachineListLine: View {
                 HStack(spacing: 6) {
                     Text(machine.name).font(Typo.body.weight(.medium)).lineLimit(1)
                     if isOpen { PillBadge(text: "Open", tint: Palette.accent) }
+                    if machine.mailboxInfo != nil {
+                        Image(systemName: "envelope.badge.shield.half.filled")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.textTertiary)
+                            .accessibilityLabel("Mailbox on")
+                    }
                 }
                 Text(h.isUp ? "\(h.latencyMs ?? 0) ms · \(h.running ?? 0) running" : h.label)
                     .font(Typo.caption).foregroundStyle(Palette.textSecondary)
@@ -314,6 +320,8 @@ struct MachineDetailView: View {
     @State private var newName = ""
     @State private var confirmRemove = false
     @State private var checking = false
+    @State private var waking = false
+    @State private var wakeResult: MailboxRelay.WakeResult?
 
     var body: some View {
         let registry = store.machines
@@ -338,12 +346,6 @@ struct MachineDetailView: View {
                     }
                     LabeledContent("Address") { Text(m.url).font(Typo.monoSmall).lineLimit(1).truncationMode(.middle) }
                     LabeledContent("Node ID") { Text(m.id).font(Typo.monoSmall).foregroundStyle(Palette.textSecondary) }
-                    if let role = m.role {
-                        LabeledContent("Role") {
-                            Text(role.lowercased() == "headless" ? "Headless Node" : "Desktop" + (m.os.map { " (\($0))" } ?? ""))
-                                .foregroundStyle(Palette.textSecondary)
-                        }
-                    }
                     LabeledContent("Queued here") { Text("\(Outbox.shared.activeCount(scope: m.url))").font(Typo.mono) }
                 }
 
@@ -352,6 +354,29 @@ struct MachineDetailView: View {
                         Button {
                             Task { await store.open(m); dismiss() }
                         } label: { Label("Open this machine", systemImage: "arrow.right.circle") }
+                    }
+                    if !h.isUp, m.mailboxInfo?.canBeWoken == true {
+                        Button {
+                            waking = true
+                            Task {
+                                let r = await store.wakeMachine(m)
+                                withAnimation(.snappy) { wakeResult = r }
+                                waking = false
+                            }
+                        } label: {
+                            HStack {
+                                Label("Wake \(m.name)", systemImage: "power")
+                                Spacer()
+                                if waking { ProgressView() }
+                            }
+                        }
+                        .disabled(waking)
+                        .sensoryFeedback(.success, trigger: wakeResult?.ok == true)
+                        if let r = wakeResult {
+                            Label(r.message, systemImage: r.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .font(Typo.caption)
+                                .foregroundStyle(r.ok ? Palette.live : Palette.starting)
+                        }
                     }
                     Button {
                         checking = true
@@ -407,17 +432,13 @@ struct MachineDetailView: View {
                             Text(String(cert.prefix(16)) + "…").font(Typo.monoSmall).foregroundStyle(Palette.textSecondary)
                         }
                     }
-                    LabeledContent("Mailbox") {
-                        Text(m.hasMailboxGrant
-                             ? "Paired (XChaCha20-Poly1305)"
-                             : (m.cloudMailboxEnabled ? "Enabled on node" : "Not set up"))
-                            .foregroundStyle(m.hasMailboxGrant ? Palette.live : Palette.textSecondary)
-                    }
                 } header: { Text("Pairing") } footer: {
                     if m.certSHA256 != nil {
                         Text("The certificate fingerprint is saved but not yet enforced on connections.")
                     }
                 }
+
+                MailboxSection(machine: m)
 
                 Section {
                     Button(role: .destructive) { confirmRemove = true } label: {
@@ -448,10 +469,62 @@ struct MachineDetailView: View {
         }
     }
 
+    private struct MailboxSection: View {
+        let machine: Machine
+        @State private var checking = false
+
+        var body: some View {
+            let relay = MailboxRelay.shared
+            let s = relay.status[machine.id]
+            Section {
+                if let info = machine.mailboxInfo {
+                    LabeledContent("Status") {
+                        Text(s?.lastError == nil ? "On" : "Having trouble")
+                            .foregroundStyle(s?.lastError == nil ? Palette.live : Palette.starting)
+                    }
+                    LabeledContent("Stored at") { Text(info.host).font(Typo.monoSmall) }
+                    LabeledContent("This iPhone") { Text(info.device).font(Typo.monoSmall).foregroundStyle(Palette.textSecondary) }
+                    LabeledContent("Always on") { Text(info.alwaysOn ? "Yes, can wake others" : "No").foregroundStyle(Palette.textSecondary) }
+                    LabeledContent("Wake-on-LAN") { Text(info.canBeWoken ? "Address saved" : "Not included").foregroundStyle(Palette.textSecondary) }
+                    if let at = s?.lastMailedAt {
+                        LabeledContent("Last mailed") { Text(at, style: .relative).foregroundStyle(Palette.textSecondary) }
+                    }
+                    if let at = s?.lastReceiptAt {
+                        LabeledContent("Last receipt") { Text(at, style: .relative).foregroundStyle(Palette.textSecondary) }
+                    }
+                    if let err = s?.lastError {
+                        Text(err).font(Typo.caption).foregroundStyle(Palette.starting)
+                    }
+                    LabeledContent("Encryption check") {
+                        Text(MailboxCrypto.selfTestPassed ? "Passed" : "Failed")
+                            .foregroundStyle(MailboxCrypto.selfTestPassed ? Palette.live : Palette.failed)
+                    }
+                    Button {
+                        checking = true
+                        Task { await relay.refreshReceipts(machine); checking = false }
+                    } label: {
+                        HStack {
+                            Label("Check receipts", systemImage: "tray.and.arrow.down")
+                            Spacer()
+                            if checking { ProgressView() }
+                        }
+                    }
+                    .disabled(checking)
+                } else {
+                    LabeledContent("Status") { Text("Off").foregroundStyle(Palette.textSecondary) }
+                }
+            } header: {
+                Text("Encrypted mailbox")
+            } footer: {
+                Text(machine.mailboxInfo == nil
+                     ? "Off until this machine's pairing link includes a mailbox from Hollow Cloud. Everything else works without it; actions just wait on this iPhone."
+                     : "When \(machine.name) can't be reached, waiting actions are encrypted on this iPhone with a mailbox-only key and left in Hollow Cloud. Hollow Cloud can't read them. Deletes and purges are never mailed without your confirmation.")
+            }
+        }
+    }
+
     private func scopeFootnote(_ m: Machine) -> String {
         switch m.scopeSource {
-        case .serverVerified:
-            return "Verified directly from /node/info on this machine. Actions outside these scopes are greyed out."
         case .link: return "From the pairing link. Actions outside these are greyed out."
         case .companionDefault: return "What a Hollow Desktop pairing code allows. Deleting profiles and managing cookies or the vault need a token with more access."
         case .unknown:

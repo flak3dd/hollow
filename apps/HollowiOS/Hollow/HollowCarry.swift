@@ -137,10 +137,13 @@ nonisolated struct OutboxAction: Codable, Sendable, Identifiable, Hashable {
 
     enum State: String, Codable, Sendable {
         case queued, inFlight, done, failed, blocked, needsConfirmation
+        /// Encrypted into the machine's Hollow Cloud mailbox; waiting for its receipt.
+        case mailed
 
         var label: String {
             switch self {
             case .queued: "Waiting"
+            case .mailed: "In mailbox"
             case .inFlight: "Sending"
             case .done: "Sent"
             case .failed: "Failed"
@@ -167,8 +170,16 @@ nonisolated struct OutboxAction: Codable, Sendable, Identifiable, Hashable {
     var lastError: String?
     var lastAttemptAt: Date?
     var doneAt: Date?
-    /// True once sealed and dropped into the node's Zero-Knowledge Cloud Mailbox.
-    var deliveredViaMailbox: Bool = false
+    /// Mailbox sequence number, once mailed.
+    var mailSeq: Int?
+    var mailedAt: Date?
+    /// Set when the user retries an action the server already answered with a
+    /// definite failure: the server keeps 4xx answers for 24 h under the old key,
+    /// so the retry needs a new one. The action id (and receipts) stay the same.
+    var retryKey: UUID?
+
+    /// Sent as `Idempotency-Key`, directly and inside mailbox messages.
+    var idempotencyKey: String { (retryKey ?? id).uuidString }
 
     var needsAttention: Bool { state == .failed || state == .blocked || state == .needsConfirmation }
     var isPending: Bool { state != .done }
@@ -194,7 +205,7 @@ final class Outbox {
             // Anything cut off mid-send goes back in line; its key keeps the replay safe.
             actions = saved.map { a in
                 var a = a
-                if a.state == .inFlight { a.state = .queued }
+                if a.state == .inFlight { a.state = a.mailSeq != nil ? .mailed : .queued }
                 return a
             }
         }
@@ -225,6 +236,10 @@ final class Outbox {
 
     func retry(_ id: UUID) {
         update(id) {
+            // Only a definite failure (a stored 4xx or a failed receipt) gets a new key.
+            // Anything that may already have run keeps its key, so it can't run twice.
+            if $0.state == .failed { $0.retryKey = UUID() }
+            $0.mailSeq = nil; $0.mailedAt = nil
             $0.state = .queued
             $0.lastError = nil
             // A manual retry restarts the 24-hour clock.
@@ -251,6 +266,63 @@ final class Outbox {
         save()
     }
 
+    // MARK: Mailbox
+
+    /// Waiting actions that may go to the mailbox, oldest first. Never ones that need confirmation.
+    func mailable(scope: String) -> [OutboxAction] {
+        expireOld()
+        return actions.filter { $0.scope == scope && $0.state == .queued }
+    }
+
+    func hasMailed(scope: String) -> Bool { actions.contains { $0.scope == scope && $0.state == .mailed } }
+
+    func markMailed(_ id: UUID, seq: Int) {
+        update(id) {
+            guard $0.state == .queued else { return }
+            $0.state = .mailed; $0.mailSeq = seq; $0.mailedAt = .now; $0.lastError = nil
+        }
+    }
+
+    /// Mailed actions the machine has read past (`acked_seq`) without writing a receipt for
+    /// go back in line. That happens when a PUT reached Hollow Cloud but its answer was lost,
+    /// so the same seq was used again. Their key is unchanged, so they can't run twice.
+    @discardableResult
+    func requeueUnacknowledged(scope: String, ackedSeq: Int, receiptIds: Set<String>) -> Int {
+        var count = 0
+        for a in actions where a.scope == scope && a.state == .mailed {
+            guard let seq = a.mailSeq, seq <= ackedSeq, !receiptIds.contains("\(a.id.uuidString.uppercased())#\(seq)") else { continue }
+            update(a.id) { $0.state = .queued; $0.mailSeq = nil; $0.mailedAt = nil }
+            count += 1
+        }
+        return count
+    }
+
+    /// Settles an action from a machine's mailbox receipt. Returns its kind when it changed.
+    /// A receipt only counts for the attempt it answers (same action id and seq), so an old
+    /// "failed" receipt can't settle a retry that was mailed again under a new seq.
+    func applyReceipt(_ id: UUID, scope: String, seq: Int, status: String, httpStatus: Int?, message: String?) -> OutboxAction.Kind? {
+        guard let a = actions.first(where: { $0.id == id && $0.scope == scope }),
+              a.state == .mailed || a.state == .queued, a.mailSeq == seq else { return nil }
+        let code = httpStatus.map { " (HTTP \($0))" } ?? ""
+        update(id) {
+            switch status {
+            case "done", "duplicate":
+                $0.state = .done; $0.doneAt = .now; $0.lastError = nil
+            case "refused":
+                $0.state = .blocked
+                $0.lastError = "The machine's token isn't allowed to do this. \(message ?? "")\(code)"
+            case "expired":
+                $0.state = .blocked
+                $0.lastError = "The machine picked this up more than 24 hours later, so it held it back. Tap Retry to send it anyway."
+            default:
+                $0.state = .failed
+                $0.lastError = (message ?? "The machine couldn't run it.") + code
+            }
+        }
+        prune()
+        return a.kind
+    }
+
     enum DrainOutcome: Equatable { case idle, sent(Int), stoppedUnreachable(String) }
 
     /// Sends waiting actions for `scope`, oldest first. Stops at the first one
@@ -261,18 +333,21 @@ final class Outbox {
         defer { isDraining = false }
         var sent = 0
         expireOld()
-        while let next = actions.first(where: { $0.scope == scope && $0.state == .queued }) {
+        // Mailed actions go direct too once the machine answers: the same Idempotency-Key
+        // means the mailbox worker and this replay can't both run it.
+        while let next = actions.first(where: { $0.scope == scope && ($0.state == .queued || $0.state == .mailed) }) {
             let id = next.id
+            let waitingState = next.state
             update(id) { $0.state = .inFlight; $0.attempts += 1; $0.lastAttemptAt = .now }
             do {
-                try await client.keyed(id.uuidString).replay(method: next.method, path: next.path, body: next.body,
+                try await client.keyed(next.idempotencyKey).replay(method: next.method, path: next.path, body: next.body,
                                                               long: next.kind == .launch || next.kind == .stop)
                 update(id) { $0.state = .done; $0.lastError = nil; $0.doneAt = .now }
                 sent += 1
             } catch let error as HollowAPIError {
                 let message = error.errorDescription ?? "Failed"
                 if error.isRetryable {
-                    update(id) { $0.state = .queued; $0.lastError = message }
+                    update(id) { $0.state = waitingState; $0.lastError = message }
                     prune()
                     return .stoppedUnreachable(message)
                 }
@@ -281,55 +356,13 @@ final class Outbox {
                     $0.lastError = error.isUnauthorized ? "This Mac's token isn't allowed to do this. \(message)" : message
                 }
             } catch {
-                update(id) { $0.state = .queued; $0.lastError = error.localizedDescription }
+                update(id) { $0.state = waitingState; $0.lastError = error.localizedDescription }
                 prune()
                 return .stoppedUnreachable(error.localizedDescription)
             }
         }
         prune()
         return sent > 0 ? .sent(sent) : .idle
-    }
-
-    /// Seals waiting actions into the sleeping node's Zero-Knowledge Cloud Mailbox
-    /// (`XChaCha20-Poly1305`) and reconciles any completed receipts.
-    func deliverViaMailbox(scope: String, grant: CompanionMailboxGrant) async -> Int {
-        guard grant.isSupportedFromPhone else { return 0 }
-        var sealedCount = 0
-
-        // 1. Check encrypted receipts for previously sealed items.
-        let waitingForReceipt = actions.filter { $0.scope == scope && $0.state == .queued && $0.deliveredViaMailbox }
-        for item in waitingForReceipt {
-            if let receipt = try? await EncryptedMailboxClient.fetchReceipt(actionId: item.id.uuidString, grant: grant) {
-                if receipt.status == "applied" || receipt.status == "deduped_replay" {
-                    update(item.id) { $0.state = .done; $0.lastError = nil; $0.doneAt = .now }
-                } else if receipt.status == "forbidden" {
-                    update(item.id) { $0.state = .blocked; $0.lastError = receipt.error ?? "Token lacked scope for mailbox action." }
-                } else {
-                    update(item.id) { $0.state = .failed; $0.lastError = receipt.error ?? "Mailbox execution failed on node." }
-                }
-            }
-        }
-
-        // 2. Seal newly queued items into `mailbox/<node_id>/`.
-        let candidates = actions.filter {
-            $0.scope == scope && $0.state == .queued && !$0.deliveredViaMailbox
-                && EncryptedMailboxClient.makeQueuedEnvelopeJSON(for: $0) != nil
-        }
-        for item in candidates {
-            do {
-                try await EncryptedMailboxClient.deliver(action: item, grant: grant)
-                update(item.id) {
-                    $0.deliveredViaMailbox = true
-                    $0.lastAttemptAt = .now
-                }
-                sealedCount += 1
-            } catch {
-                // Keep queued for direct HTTP replay or next mailbox attempt.
-                break
-            }
-        }
-        prune()
-        return sealedCount
     }
 
     private func expireOld() {

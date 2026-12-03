@@ -253,7 +253,7 @@ struct ProxyHealthCheck: Identifiable {
     enum Outcome: Equatable {
         case pending
         case skipped(String)
-        case working(ip: String, country: String?, ms: Int)
+        case working(ProxyProbe)
         case failed(String)
 
         static func == (lhs: Outcome, rhs: Outcome) -> Bool {
@@ -261,7 +261,7 @@ struct ProxyHealthCheck: Identifiable {
             case (.pending, .pending): true
             case (.skipped(let a), .skipped(let b)): a == b
             case (.failed(let a), .failed(let b)): a == b
-            case (.working(let a, let b, let c), .working(let d, let e, let f)): a == d && b == e && c == f
+            case (.working(let a), .working(let b)): a == b
             default: false
             }
         }
@@ -352,20 +352,14 @@ struct ProxyHealthSheet: View {
                     }
                 }
                 Spacer()
-                if case .working(_, _, let ms) = check.outcome {
-                    Text("\(ms) ms").font(Typo.monoSmall).foregroundStyle(Palette.textSecondary)
+                if case .working(let probe) = check.outcome {
+                    Text("\(probe.latencyMs) ms").font(Typo.monoSmall).foregroundStyle(Palette.textSecondary)
                 }
             }
             switch check.outcome {
-            case .working(let ip, let country, _):
-                HStack(spacing: 8) {
-                    Text("Exit \(ip)").font(Typo.monoSmall).foregroundStyle(Palette.textSecondary)
-                    if let c = country { Text("· \(c)").font(Typo.monoSmall).foregroundStyle(Palette.textSecondary) }
-                    if let exp = check.expectedCountry, let c = country, !exp.isEmpty, exp.uppercased() != c.uppercased() {
-                        Label("Expected \(exp.uppercased())", systemImage: "exclamationmark.triangle.fill")
-                            .font(Typo.caption).foregroundStyle(Palette.starting)
-                    }
-                }
+            case .working(let probe):
+                ProxyProbeDetail(probe: probe)
+                    .padding(.top, 2)
             case .skipped(let why):
                 Text(why).font(Typo.caption).foregroundStyle(Palette.textTertiary)
             case .failed(let message):
@@ -399,13 +393,10 @@ struct ProxyHealthSheet: View {
         for (offset, target) in targets.enumerated() {
             let index = checks.count - targets.count + offset
             Task {
-                let started = ContinuousClock.now
                 do {
-                    let e = try await PhoneBrowserEngine.checkEgress(proxy: target.config)
-                    let ms = Int((ContinuousClock.now - started).components.seconds * 1000
-                                 + (ContinuousClock.now - started).components.attoseconds / 1_000_000_000_000_000)
+                    let probe = try await ProxyProber.probe(proxy: target.config, expectedCountry: target.expected)
                     if checks.indices.contains(index) {
-                        withAnimation(.snappy) { checks[index].outcome = .working(ip: e.ip, country: e.country, ms: ms) }
+                        withAnimation(.snappy) { checks[index].outcome = .working(probe) }
                     }
                 } catch {
                     if checks.indices.contains(index) {

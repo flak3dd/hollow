@@ -1,0 +1,170 @@
+{
+  "derived_node_ids": [
+    {
+      "url": "http://192.168.1.20:8787",
+      "cert_sha256": null,
+      "seed": "192.168.1.20:8787|",
+      "node_id": "n-f8f2e356ca40"
+    },
+    {
+      "url": "192.168.1.20:8787/",
+      "cert_sha256": null,
+      "seed": "192.168.1.20:8787|",
+      "node_id": "n-f8f2e356ca40"
+    },
+    {
+      "url": "https://mac-studio.tailnet.ts.net",
+      "cert_sha256": null,
+      "seed": "mac-studio.tailnet.ts.net:443|",
+      "node_id": "n-ba7d725727db"
+    },
+    {
+      "url": "https://Mac-Studio.tailnet.ts.net:443",
+      "cert_sha256": null,
+      "seed": "mac-studio.tailnet.ts.net:443|",
+      "node_id": "n-ba7d725727db"
+    },
+    {
+      "url": "https://abc-def.trycloudflare.com",
+      "cert_sha256": "AB12CD34EF56",
+      "seed": "abc-def.trycloudflare.com:443|ab12cd34ef56",
+      "node_id": "n-8afea6a654c2"
+    },
+    {
+      "url": "http://nas.local",
+      "cert_sha256": null,
+      "seed": "nas.local:80|",
+      "node_id": "n-6287be943f05"
+    }
+  ],
+  "scope_lists": [
+    {
+      "raw": "observe,session_act,run_tasks",
+      "capabilities": [
+        "observe",
+        "session_act",
+        "run_tasks"
+      ]
+    },
+    {
+      "raw": "run-tasks runTasks",
+      "capabilities": [
+        "run_tasks"
+      ]
+    },
+    {
+      "raw": "observe+manage_vault+bogus",
+      "capabilities": [
+        "observe",
+        "manage_vault"
+      ]
+    },
+    {
+      "raw": "sessionAct, FINGERPRINT",
+      "capabilities": [
+        "session_act",
+        "fingerprint"
+      ]
+    },
+    {
+      "raw": "all",
+      "capabilities": [
+        "observe",
+        "session_act",
+        "run_tasks",
+        "run_playbooks",
+        "run_batches",
+        "manage_profiles",
+        "delete_profiles",
+        "manage_proxies",
+        "manage_cookies",
+        "manage_vault",
+        "fingerprint",
+        "appearance"
+      ]
+    },
+    {
+      "raw": "*",
+      "capabilities": [
+        "observe",
+        "session_act",
+        "run_tasks",
+        "run_playbooks",
+        "run_batches",
+        "manage_profiles",
+        "delete_profiles",
+        "manage_proxies",
+        "manage_cookies",
+        "manage_vault",
+        "fingerprint",
+        "appearance"
+      ]
+    },
+    {
+      "raw": "nothing_known",
+      "capabilities": []
+    }
+  ],
+  "phone_next_seq": [
+    {
+      "case": "first message",
+      "saved": 0,
+      "acked": 0,
+      "next": 1
+    },
+    {
+      "case": "after three PUTs",
+      "saved": 3,
+      "acked": 1,
+      "next": 4
+    },
+    {
+      "case": "phone reinstalled, machine had read 7",
+      "saved": 0,
+      "acked": 7,
+      "next": 8
+    },
+    {
+      "case": "PUT 4 failed, retry reuses 4",
+      "saved": 3,
+      "acked": 3,
+      "next": 4
+    },
+    {
+      "case": "machine behind the phone",
+      "saved": 5,
+      "acked": 2,
+      "next": 6
+    }
+  ],
+  "worker_start_cursor": [
+    {
+      "case": "normal start",
+      "local_cursor": 4,
+      "receipts_acked": 4,
+      "start": 4,
+      "reads": "seq 5"
+    },
+    {
+      "case": "machine reinstalled",
+      "local_cursor": null,
+      "receipts_acked": 9,
+      "start": 9,
+      "reads": "seq 10"
+    },
+    {
+      "case": "no receipts yet",
+      "local_cursor": null,
+      "receipts_acked": null,
+      "start": 0,
+      "reads": "seq 1"
+    },
+    {
+      "case": "receipts write lost after a crash",
+      "local_cursor": 6,
+      "receipts_acked": 5,
+      "start": 6,
+      "reads": "seq 7; rewrite receipts with acked_seq 6 first"
+    }
+  ]
+}

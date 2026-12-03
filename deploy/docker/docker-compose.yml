@@ -1,0 +1,103 @@
+# hollow-node with Docker Compose (spec §5). Copy next to the Dockerfile in
+# deploy/docker/ of the hollow repository. Pick one profile:
+#
+#   docker compose --profile lan up -d            # NAS, mini-PC, Linux box on your LAN
+#   docker compose --profile vps up -d            # small VPS, Cloudflare tunnel
+#   docker compose --profile vps-tailscale up -d  # small VPS, Tailscale only
+#
+# Variables (HOLLOW_TUNNEL_TOKEN, TS_AUTHKEY, HOLLOW_TUNNEL_URL) go in a .env
+# file next to this one. They default to empty so other profiles still start.
+#
+# Then:  docker compose exec <service> hollow-node pair --name "My iPhone"
+#
+# The API always binds 127.0.0.1:8787 inside the node; nothing here publishes
+# a port. Phones come in through the tunnel (or a LAN reverse proxy).
+
+name: hollow
+
+x-node: &node
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile
+  image: hollow-node:local
+  restart: unless-stopped
+  shm_size: "2gb"          # Chromium tabs crash with the 64 MB default
+  volumes:
+    - hollow-data:/data
+  secrets:
+    - hollow_master_key
+  environment: &node-env
+    HOLLOW_MASTER_KEY_FILE: /run/secrets/hollow_master_key
+    HOLLOW_DISPLAY: auto     # Xvfb; profiles run headful like on a desktop
+    # HOLLOW_HEADLESS: "1"   # opt-in only: headless renders differently
+
+services:
+  # NAS / mini-PC / Linux box on the same network as the machines to wake.
+  # Host networking is needed for Wake-on-LAN broadcast. Not for Docker Desktop
+  # on a Mac (its VM doesn't reach the LAN); run hollow-node natively there.
+  node-lan:
+    <<: *node
+    profiles: ["lan"]
+    network_mode: host
+    environment:
+      <<: *node-env
+      HOLLOW_NODE_NAME: "Home NAS"
+      HOLLOW_WAKE_RELAY: "on"
+      # Reach it from phones with ONE of:
+      HOLLOW_TUNNEL: cloudflared_quick         # zero setup, URL changes each start
+      # HOLLOW_TUNNEL: tailscale_serve         # needs tailscale on the host + HOLLOW_TAILSCALE_BIN
+      # HOLLOW_TUNNEL: custom_https            # your own reverse proxy (Caddy, Traefik)
+      # HOLLOW_TUNNEL_URL: https://hollow.example.com
+
+  # Small VPS: outbound Cloudflare tunnel, no wake (no LAN to broadcast into).
+  node-vps:
+    <<: *node
+    profiles: ["vps"]
+    environment:
+      <<: *node-env
+      HOLLOW_NODE_NAME: "VPS"
+      HOLLOW_WAKE_RELAY: "off"
+      HOLLOW_TUNNEL: cloudflared_token        # stable hostname from the Cloudflare dashboard
+      HOLLOW_TUNNEL_TOKEN: ${HOLLOW_TUNNEL_TOKEN:-}   # set in .env; hollow-node refuses to start without it
+      # Or HOLLOW_TUNNEL: cloudflared_quick with no token.
+
+  # Small VPS reachable only on your tailnet. The sidecar owns the network
+  # namespace and serves https://<TS_HOSTNAME>.<tailnet>.ts.net -> 127.0.0.1:8787.
+  tailscale:
+    profiles: ["vps-tailscale"]
+    image: tailscale/tailscale:stable
+    hostname: hollow-vps
+    restart: unless-stopped
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}                     # set in .env
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: "false"
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - ./tailscale-serve.json:/config/serve.json:ro
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add: [NET_ADMIN, NET_RAW]
+
+  node-vps-tailscale:
+    <<: *node
+    profiles: ["vps-tailscale"]
+    network_mode: service:tailscale
+    depends_on: [tailscale]
+    environment:
+      <<: *node-env
+      HOLLOW_NODE_NAME: "VPS"
+      HOLLOW_WAKE_RELAY: "off"
+      HOLLOW_TUNNEL: custom_https
+      HOLLOW_TUNNEL_URL: ${HOLLOW_TUNNEL_URL:-}       # https://hollow-vps.<tailnet>.ts.net, set in .env
+
+# Create once:  openssl rand -hex 32 > hollow_master_key && chmod 600 hollow_master_key
+# Losing it means losing the vault; keep a copy somewhere other than this host.
+secrets:
+  hollow_master_key:
+    file: ./hollow_master_key
+
+volumes:
+  hollow-data:
+  tailscale-state:

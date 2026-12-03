@@ -1683,6 +1683,79 @@ impl Service {
             .map_err(ApiError::from)
     }
 
+    pub async fn mint_companion_device_token(
+        &self,
+        device_id: &str,
+        device_name: &str,
+        input: crate::vault::ScopedTokenInput,
+    ) -> Result<crate::vault::MintedScopedToken, ApiError> {
+        let minted = self.mint_scoped_token(input).await?;
+        let conn = self.conn.lock().await;
+        hollow_store::CompanionMailboxStore::new(&conn)
+            .register_device(device_id, &minted.record.id, device_name)
+            .map_err(ApiError::from)?;
+        Ok(minted)
+    }
+
+    pub async fn get_active_scoped_token_by_id(
+        &self,
+        id: &str,
+    ) -> Result<Option<hollow_store::ScopedTokenRecord>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::ScopedTokenStore::new(&conn)
+            .get_active_by_id(id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn list_companion_devices(
+        &self,
+    ) -> Result<Vec<hollow_store::CompanionDeviceRow>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::CompanionMailboxStore::new(&conn)
+            .list_devices()
+            .map_err(ApiError::from)
+    }
+
+    pub async fn get_mailbox_cursor(&self, device_id: &str) -> Result<Option<i64>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::CompanionMailboxStore::new(&conn)
+            .get_cursor(device_id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn set_mailbox_cursor(&self, device_id: &str, cursor: i64) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::CompanionMailboxStore::new(&conn)
+            .set_cursor(device_id, cursor)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn lookup_mailbox_done(&self, action_id: &str) -> Result<Option<u16>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::CompanionMailboxStore::new(&conn)
+            .lookup_done(action_id)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn record_mailbox_done(
+        &self,
+        action_id: &str,
+        device_id: &str,
+        http_status: u16,
+    ) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::CompanionMailboxStore::new(&conn)
+            .record_done(action_id, device_id, http_status)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn prune_mailbox_done_older_than(&self, cutoff_rfc3339: &str) -> Result<(), ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::CompanionMailboxStore::new(&conn)
+            .prune_done_older_than(cutoff_rfc3339)
+            .map_err(ApiError::from)
+    }
+
     // ---- durable task journal (Pillar 3) ----
 
     pub async fn get_task_by_idempotency(

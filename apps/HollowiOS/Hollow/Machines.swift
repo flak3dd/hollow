@@ -110,10 +110,9 @@ extension OutboxAction.Kind {
 nonisolated struct MachineLinkInfo: Equatable, Sendable {
     var nodeId: String?
     var nodeName: String?
-    var role: String?
     var scopes: Set<Capability>?
     var certSHA256: String?
-    /// Kept as given for the mailbox phase.
+    /// The raw `mailbox=` block (base64url JSON). Moved to the Keychain on pairing.
     var mailbox: String?
     var expiresAt: String?
     /// True for links minted by `POST /companion/pair` (`v=1`, `hlw_tok_`).
@@ -129,7 +128,6 @@ nonisolated struct MachineLinkInfo: Equatable, Sendable {
         var info = MachineLinkInfo()
         info.nodeId = value("node_id", "node")
         info.nodeName = value("node_name")
-        info.role = value("role")
         info.scopes = value("scopes", "scope").map(Capability.parseList)
         info.certSHA256 = value("pin", "cert_sha256", "cert")
         info.mailbox = value("mailbox", "mbx")
@@ -147,8 +145,6 @@ private extension String {
 
 nonisolated struct Machine: Codable, Identifiable, Hashable, Sendable {
     enum ScopeSource: String, Codable, Sendable {
-        /// Confirmed directly via `GET /node/info` on the server.
-        case serverVerified
         /// The pairing link listed the scopes.
         case link
         /// A plain Hollow Desktop pairing link: we know what it mints.
@@ -160,21 +156,19 @@ nonisolated struct Machine: Codable, Identifiable, Hashable, Sendable {
     var id: String
     var name: String
     var url: String
-    var role: String? = nil
-    var os: String? = nil
     var scopes: [Capability]
     var scopeSource: ScopeSource
     /// Actions the server refused (403) on this machine, by `OutboxAction.Kind` raw value.
     var refused: [String] = []
     var certSHA256: String?
+    /// Legacy: the raw block was briefly saved here. Moved to the Keychain at launch; always nil now.
     var mailbox: String?
-    var cloudMailboxEnabled: Bool = false
-    var hasMailboxGrant: Bool = false
+    /// Non-secret facts about the mailbox; the token and key stay in the Keychain.
+    var mailboxInfo: MailboxSummary?
     var expiresAt: String?
     var pairedAt: Date
 
     var host: String { URL(string: url)?.host() ?? url }
-    var isHeadlessNode: Bool { role?.lowercased() == "headless" }
 
     func allows(_ kind: OutboxAction.Kind) -> Bool {
         if refused.contains(kind.rawValue) { return false }
@@ -260,6 +254,22 @@ final class MachineRegistry {
         }
         pinnedId = UserDefaults.standard.string(forKey: Self.pinKey)
         migrateSingleServer()
+        moveMailboxBlocksToKeychain()
+    }
+
+    /// Builds before the mailbox kept the raw block (with its token and key) in UserDefaults.
+    private func moveMailboxBlocksToKeychain() {
+        var changed = false
+        for i in machines.indices {
+            guard let raw = machines[i].mailbox else { continue }
+            if let config = MailboxConfig.parse(raw) {
+                Keychain.writeMailbox(raw, machine: machines[i].id)
+                machines[i].mailboxInfo = config.summary
+            }
+            machines[i].mailbox = nil
+            changed = true
+        }
+        if changed { save() }
     }
 
     /// The app used to keep one server; it becomes the first machine without re-pairing.
@@ -285,7 +295,6 @@ final class MachineRegistry {
     func machine(id: String?) -> Machine? { id.flatMap { i in machines.first { $0.id == i } } }
     func machine(url: String) -> Machine? { machines.first { $0.url == url } }
     func token(for machine: Machine) -> String? { Keychain.read(machine: machine.id) }
-    func mailboxGrant(for machine: Machine) -> CompanionMailboxGrant? { Keychain.readMailbox(machine: machine.id) }
 
     func client(for machine: Machine) -> APIClient? {
         guard let url = WorkspaceStore.normalize(machine.url), let token = token(for: machine), !token.isEmpty else { return nil }
@@ -308,32 +317,23 @@ final class MachineRegistry {
         }
         let name = link.nodeName ?? fallbackName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank
             ?? (existingIndex.map { machines[$0].name }) ?? url.host() ?? "Hollow"
-        let prior = existingIndex.map { machines[$0] }
-        var hasGrant = prior?.hasMailboxGrant ?? false
-        if let rawMbx = link.mailbox, let parsedGrant = CompanionMailboxGrant.decodeFromPairingParam(rawMbx) {
-            Keychain.writeMailbox(parsedGrant, machine: id)
-            hasGrant = true
+        var machine = Machine(id: id, name: name, url: url.absoluteString, scopes: scopes, scopeSource: source,
+                              refused: [], certSHA256: link.certSHA256, mailbox: nil,
+                              expiresAt: link.expiresAt, pairedAt: .now)
+        // A new mailbox block replaces the old one; a link without one keeps what was paired before.
+        let previousId = existingIndex.map { machines[$0].id }
+        if let raw = link.mailbox, let config = MailboxConfig.parse(raw) {
+            Keychain.writeMailbox(raw, machine: id)
+            machine.mailboxInfo = config.summary
+        } else if let i = existingIndex, let info = machines[i].mailboxInfo,
+                  let raw = Keychain.readMailbox(machine: machines[i].id) {
+            Keychain.writeMailbox(raw, machine: id)
+            machine.mailboxInfo = info
         }
-        let machine = Machine(
-            id: id,
-            name: name,
-            url: url.absoluteString,
-            role: link.role ?? prior?.role,
-            os: prior?.os,
-            scopes: scopes,
-            scopeSource: source,
-            refused: [],
-            certSHA256: link.certSHA256 ?? prior?.certSHA256,
-            mailbox: hasGrant ? "paired" : nil,
-            cloudMailboxEnabled: prior?.cloudMailboxEnabled ?? hasGrant,
-            hasMailboxGrant: hasGrant,
-            expiresAt: link.expiresAt ?? prior?.expiresAt,
-            pairedAt: .now
-        )
         if let i = existingIndex {
-            if machines[i].id != id {
-                Keychain.delete(machine: machines[i].id)
-                Keychain.deleteMailbox(machine: machines[i].id)
+            if let previousId, previousId != id {
+                Keychain.delete(machine: previousId)
+                Keychain.deleteMailbox(machine: previousId)
             }
             machines[i] = machine
         } else {
@@ -342,39 +342,6 @@ final class MachineRegistry {
         Keychain.write(token, machine: id)
         save()
         return machine
-    }
-
-    func applyNodeInfo(_ info: NodeInfoView, to id: String, allowDefaultRename: Bool = false) {
-        guard let i = machines.firstIndex(where: { $0.id == id }) else { return }
-        var changed = false
-        if machines[i].role != info.role {
-            machines[i].role = info.role
-            changed = true
-        }
-        if machines[i].os != info.os {
-            machines[i].os = info.os
-            changed = true
-        }
-        if machines[i].cloudMailboxEnabled != info.cloudMailboxEnabled {
-            machines[i].cloudMailboxEnabled = info.cloudMailboxEnabled
-            changed = true
-        }
-        let parsedScopes = Capability.parseList(info.grantedScopes.joined(separator: ","))
-        if !parsedScopes.isEmpty {
-            let ordered = Capability.allCases.filter(parsedScopes.contains)
-            if machines[i].scopes != ordered || machines[i].scopeSource != .serverVerified {
-                machines[i].scopes = ordered
-                machines[i].scopeSource = .serverVerified
-                changed = true
-            }
-        }
-        if allowDefaultRename,
-           !info.nodeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           (machines[i].name == machines[i].host || machines[i].name == "Hollow" || machines[i].name == "Mac") {
-            machines[i].name = info.nodeName
-            changed = true
-        }
-        if changed { save() }
     }
 
     func rename(_ id: String, to name: String) {
@@ -387,8 +354,9 @@ final class MachineRegistry {
     /// Forgets the machine, its token, its saved copy and its queue.
     func remove(_ id: String) {
         guard let m = machine(id: id) else { return }
-        Keychain.delete(machine: id)
+        MailboxRelay.shared.forget(id, config: MailboxRelay.shared.config(for: m))
         Keychain.deleteMailbox(machine: id)
+        Keychain.delete(machine: id)
         LocalStore.delete(scope: m.url)
         Outbox.shared.removeAll(scope: m.url)
         machines.removeAll { $0.id == id }
@@ -429,9 +397,7 @@ final class MachineRegistry {
             health[machine.id] = MachineHealth(status: .unauthorized, checkedAt: .now, message: "No token saved for this machine.")
             return
         }
-        let (h, info) = await Self.probeWithNodeInfo(client)
-        health[machine.id] = h
-        if let info { applyNodeInfo(info, to: machine.id, allowDefaultRename: true) }
+        health[machine.id] = await Self.probe(client)
     }
 
     func checkAll() async {
@@ -439,25 +405,12 @@ final class MachineRegistry {
         isChecking = true
         defer { isChecking = false }
         let targets = machines.compactMap { m in client(for: m).map { (m.id, $0) } }
-        await withTaskGroup(of: (String, MachineHealth, NodeInfoView?).self) { group in
+        await withTaskGroup(of: (String, MachineHealth).self) { group in
             for (id, client) in targets {
-                group.addTask {
-                    let (h, info) = await Self.probeWithNodeInfo(client)
-                    return (id, h, info)
-                }
+                group.addTask { (id, await Self.probe(client)) }
             }
-            for await (id, h, info) in group {
-                health[id] = h
-                if let info { applyNodeInfo(info, to: id, allowDefaultRename: true) }
-            }
+            for await (id, h) in group { health[id] = h }
         }
-    }
-
-    nonisolated static func probeWithNodeInfo(_ client: APIClient) async -> (MachineHealth, NodeInfoView?) {
-        let h = await probe(client)
-        guard h.isUp else { return (h, nil) }
-        let info = try? await client.nodeInfo()
-        return (h, info)
     }
 
     /// Times `/healthz`, then reads `/running` with the token to prove it still works.
@@ -485,22 +438,54 @@ final class MachineRegistry {
         }
     }
 
-    /// Sends what's queued for machines other than the open one, when they're up,
-    /// or drops sealed envelopes into their Zero-Knowledge Cloud Mailbox when asleep.
+    /// Sends what's queued for machines other than the open one, when they're up.
     func drainOthers(except openURL: String) async -> [(String, Int)] {
         var sent: [(String, Int)] = []
-        for m in machines where m.url != openURL && Outbox.shared.activeCount(scope: m.url) > 0 {
-            if health[m.id]?.isUp == true, let client = client(for: m) {
-                if case .sent(let n) = await Outbox.shared.drain(client: client, scope: m.url) {
-                    sent.append((m.name, n))
-                }
-            } else if health[m.id]?.status == .unreachable, let grant = mailboxGrant(for: m), grant.isSupportedFromPhone {
-                let sealed = await Outbox.shared.deliverViaMailbox(scope: m.url, grant: grant)
-                if sealed > 0 { sent.append(("\(m.name) mailbox", sealed)) }
-            }
+        for m in machines where m.url != openURL && health[m.id]?.isUp == true
+            && Outbox.shared.activeCount(scope: m.url) > 0 {
+            guard let client = client(for: m) else { continue }
+            if case .sent(let n) = await Outbox.shared.drain(client: client, scope: m.url) { sent.append((m.name, n)) }
         }
         return sent
     }
 
     var totalRunning: Int { machines.reduce(0) { $0 + (health[$1.id]?.running ?? 0) } }
+}
+
+// MARK: - Pairing self-test (DEBUG)
+
+/// Checks this code against `docs/pairing-vectors.json`, the values the server
+/// spec (§6) asks hollow-api to reproduce. Printed at launch in debug builds.
+enum PairingSelfTest {
+    static func run() -> [String] {
+        var failures: [String] = []
+        let ids: [(String, String?, String)] = [
+            ("http://192.168.1.20:8787", nil, "n-f8f2e356ca40"),
+            ("192.168.1.20:8787/", nil, "n-f8f2e356ca40"),
+            ("https://mac-studio.tailnet.ts.net", nil, "n-ba7d725727db"),
+            ("https://Mac-Studio.tailnet.ts.net:443", nil, "n-ba7d725727db"),
+            ("https://abc-def.trycloudflare.com", "AB12CD34EF56", "n-8afea6a654c2"),
+            ("http://nas.local", nil, "n-6287be943f05"),
+        ]
+        for (raw, cert, want) in ids {
+            guard let url = WorkspaceStore.normalize(raw) else { failures.append("normalize \(raw)"); continue }
+            let got = Machine.derivedId(url: url, cert: cert)
+            if got != want { failures.append("id \(raw) got \(got)") }
+        }
+        let scopes: [(String, [String])] = [
+            ("observe,session_act,run_tasks", ["observe", "session_act", "run_tasks"]),
+            ("run-tasks runTasks", ["run_tasks"]),
+            ("observe+manage_vault+bogus", ["observe", "manage_vault"]),
+            ("sessionAct, FINGERPRINT", ["session_act", "fingerprint"]),
+            ("all", Capability.allCases.map(\.rawValue)),
+            ("*", Capability.allCases.map(\.rawValue)),
+            ("nothing_known", []),
+        ]
+        for (raw, want) in scopes {
+            let parsed = Capability.parseList(raw)
+            let got = Capability.allCases.filter(parsed.contains).map(\.rawValue)
+            if got != want { failures.append("scopes \(raw) got \(got)") }
+        }
+        return failures
+    }
 }

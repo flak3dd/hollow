@@ -905,7 +905,37 @@ impl<'a> ScopedTokenStore<'a> {
         Ok(Some(rec))
     }
 
+    pub fn get_active_by_id(&self, id: &str) -> Result<Option<ScopedTokenRecord>, StoreError> {
+        let rec = self
+            .conn
+            .query_row(
+                "SELECT id, name, token_prefix, allowed_profiles, capabilities,
+                        rate_limit_per_min, expires_at, created_at, last_used_at
+                 FROM scoped_tokens WHERE id = ?1",
+                [id],
+                Self::map_row,
+            )
+            .optional()?;
+        let Some(rec) = rec else {
+            return Ok(None);
+        };
+        if let Some(ref exp_str) = rec.expires_at {
+            if let Ok(exp) =
+                OffsetDateTime::parse(exp_str, &time::format_description::well_known::Rfc3339)
+            {
+                if exp <= OffsetDateTime::now_utc() {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(rec))
+    }
+
     pub fn revoke(&self, id: &str) -> Result<(), StoreError> {
+        let _ = self.conn.execute(
+            "UPDATE companion_devices SET revoked = 1 WHERE token_id = ?1",
+            [id],
+        );
         let n = self
             .conn
             .execute("DELETE FROM scoped_tokens WHERE id = ?1", [id])?;
@@ -935,6 +965,133 @@ impl<'a> ScopedTokenStore<'a> {
             created_at: r.get(7)?,
             last_used_at: r.get(8)?,
         })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanionDeviceRow {
+    pub device_id: String,
+    pub token_id: String,
+    pub name: String,
+    pub created_at: String,
+    pub revoked: bool,
+}
+
+pub struct CompanionMailboxStore<'a> {
+    conn: &'a Connection,
+}
+
+impl<'a> CompanionMailboxStore<'a> {
+    pub fn new(conn: &'a Connection) -> Self {
+        Self { conn }
+    }
+
+    pub fn register_device(
+        &self,
+        device_id: &str,
+        token_id: &str,
+        name: &str,
+    ) -> Result<CompanionDeviceRow, StoreError> {
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO companion_devices (device_id, token_id, name, created_at, revoked)
+             VALUES (?1, ?2, ?3, ?4, 0)
+             ON CONFLICT(device_id) DO UPDATE SET
+                 token_id = excluded.token_id,
+                 name = excluded.name,
+                 revoked = 0",
+            params![device_id, token_id, name.trim(), now],
+        )?;
+        Ok(CompanionDeviceRow {
+            device_id: device_id.to_string(),
+            token_id: token_id.to_string(),
+            name: name.trim().to_string(),
+            created_at: now,
+            revoked: false,
+        })
+    }
+
+    pub fn list_devices(&self) -> Result<Vec<CompanionDeviceRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT device_id, token_id, name, created_at, revoked
+             FROM companion_devices ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(CompanionDeviceRow {
+                device_id: r.get(0)?,
+                token_id: r.get(1)?,
+                name: r.get(2)?,
+                created_at: r.get(3)?,
+                revoked: r.get::<_, i64>(4)? != 0,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_cursor(&self, device_id: &str) -> Result<Option<i64>, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT cursor FROM mailbox_cursors WHERE device_id = ?1",
+                [device_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    pub fn set_cursor(&self, device_id: &str, cursor: i64) -> Result<(), StoreError> {
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO mailbox_cursors (device_id, cursor, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(device_id) DO UPDATE SET
+                 cursor = excluded.cursor,
+                 updated_at = excluded.updated_at",
+            params![device_id, cursor, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn lookup_done(&self, action_id: &str) -> Result<Option<u16>, StoreError> {
+        let status: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT http_status FROM mailbox_done WHERE action_id = ?1",
+                [action_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(status.map(|v| v.clamp(100, 599) as u16))
+    }
+
+    pub fn record_done(
+        &self,
+        action_id: &str,
+        device_id: &str,
+        http_status: u16,
+    ) -> Result<(), StoreError> {
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO mailbox_done (action_id, device_id, http_status, done_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(action_id) DO UPDATE SET
+                 http_status = excluded.http_status,
+                 done_at = excluded.done_at",
+            params![action_id, device_id, i64::from(http_status), now],
+        )?;
+        Ok(())
+    }
+
+    pub fn prune_done_older_than(&self, cutoff_rfc3339: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM mailbox_done WHERE done_at < ?1",
+            [cutoff_rfc3339],
+        )?;
+        Ok(())
     }
 }
 

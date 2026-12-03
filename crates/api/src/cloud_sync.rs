@@ -496,10 +496,25 @@ impl CloudSyncCoordinator {
 
     fn load_stored(&self) -> StoredCloudSyncFile {
         let path = self.config_path();
-        std::fs::read_to_string(&path)
+        let mut stored = std::fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str::<StoredCloudSyncFile>(&raw).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Keep `device_id` unified with `<data_root>/node.json` (`§3.3`).
+        let node_path = self.data_root.join("node.json");
+        if let Ok(raw_node) = std::fs::read_to_string(&node_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_node) {
+                if let Some(nid) = val
+                    .get("node_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    stored.device_id = nid.to_string();
+                }
+            }
+        }
+        stored
     }
 
     fn save_stored(&self, cfg: &StoredCloudSyncFile) -> Result<(), ApiError> {
@@ -698,24 +713,29 @@ impl CloudSyncCoordinator {
         Ok(cur.view())
     }
 
-    fn unlock_keys(&self, cfg: &StoredCloudSyncFile) -> Result<(SecretBox, [u8; 32]), ApiError> {
+    fn unlock_cloud_master_key(&self, cfg: &StoredCloudSyncFile) -> Result<MasterKey, ApiError> {
         let sealed_mk = cfg.sealed_master_key_hex.as_deref().ok_or_else(|| {
             ApiError::BadRequest("Cloud Vault zero-knowledge key is not configured yet.".into())
-        })?;
-        let sealed_mac = cfg.sealed_lease_mac_hex.as_deref().ok_or_else(|| {
-            ApiError::BadRequest("Cloud Vault lease authentication key is missing.".into())
         })?;
         let mut mk_hex = self
             .service
             .open_local_secret("cloud-sync:master_key", sealed_mk)?;
+        let master = MasterKey::from_hex(&mk_hex)
+            .map_err(|e| ApiError::Internal(format!("corrupt cloud master key: {e}")))?;
+        mk_hex.zeroize();
+        Ok(master)
+    }
+
+    fn unlock_keys(&self, cfg: &StoredCloudSyncFile) -> Result<(SecretBox, [u8; 32]), ApiError> {
+        let master = self.unlock_cloud_master_key(cfg)?;
+        let sealed_mac = cfg.sealed_lease_mac_hex.as_deref().ok_or_else(|| {
+            ApiError::BadRequest("Cloud Vault lease authentication key is missing.".into())
+        })?;
         let mut mac_hex = self
             .service
             .open_local_secret("cloud-sync:lease_mac", sealed_mac)?;
-        let master = MasterKey::from_hex(&mk_hex)
-            .map_err(|e| ApiError::Internal(format!("corrupt cloud master key: {e}")))?;
         let mac_vec = decode_hex(&mac_hex)
             .map_err(|e| ApiError::Internal(format!("corrupt cloud lease mac: {e}")))?;
-        mk_hex.zeroize();
         mac_hex.zeroize();
         let mac_arr: [u8; 32] = mac_vec
             .try_into()
@@ -1048,10 +1068,9 @@ impl CloudSyncCoordinator {
     }
 
     fn unlock_mailbox_box(&self, cfg: &StoredCloudSyncFile) -> Result<SecretBox, ApiError> {
-        let (_, mut lease_mac_key) = self.unlock_keys(cfg)?;
-        let derived = derive_mailbox_key_bytes(&lease_mac_key, &cfg.tenant_id);
-        lease_mac_key.zeroize();
-        Ok(SecretBox::new(&MasterKey::from_bytes(derived)))
+        let master = self.unlock_cloud_master_key(cfg)?;
+        let mbx_key = hollow_store::derive_mailbox_key(&master);
+        Ok(SecretBox::new(&mbx_key))
     }
 
     /// Mints a domain-separated `CompanionMailboxGrant` so a paired companion can
@@ -1062,14 +1081,12 @@ impl CloudSyncCoordinator {
         target_node_id: &str,
     ) -> Result<Option<CompanionMailboxGrant>, ApiError> {
         let cfg = self.load_stored();
-        if !cfg.enabled || cfg.tenant_id.is_empty() || cfg.sealed_lease_mac_hex.is_none() {
+        if !cfg.enabled || cfg.tenant_id.is_empty() || cfg.sealed_master_key_hex.is_none() {
             return Ok(None);
         }
-        let (_, mut lease_mac_key) = self.unlock_keys(&cfg)?;
-        let mut derived = derive_mailbox_key_bytes(&lease_mac_key, &cfg.tenant_id);
-        lease_mac_key.zeroize();
-        let key_hex = hex_bytes(&derived);
-        derived.zeroize();
+        let master = self.unlock_cloud_master_key(&cfg)?;
+        let mbx_key = hollow_store::derive_mailbox_key(&master);
+        let key_hex = mbx_key.to_hex();
 
         let account_token = if cfg.provider == CloudSyncProvider::HollowCloud {
             self.hollow_cloud_token(&cfg).ok().flatten()
@@ -1089,6 +1106,73 @@ impl CloudSyncCoordinator {
             target_node_id: target_node_id.to_string(),
             mailbox_key_hex: key_hex,
         }))
+    }
+
+    /// Mints the exact §2.2 `mailbox=` JSON object embedded in `hollow://pair` QR links.
+    pub fn mint_spec_mailbox_block(
+        &self,
+        meta: &crate::node::NodeMetadata,
+        device_id: &str,
+    ) -> Result<Option<serde_json::Value>, ApiError> {
+        let cfg = self.load_stored();
+        if !cfg.enabled || cfg.tenant_id.is_empty() || cfg.sealed_master_key_hex.is_none() {
+            return Ok(None);
+        }
+        let token = match self.hollow_cloud_token(&cfg)? {
+            Some(t) if !t.trim().is_empty() => t,
+            _ if cfg.provider == CloudSyncProvider::LocalFolder => "local-folder".to_string(),
+            _ => return Ok(None),
+        };
+        let master = self.unlock_cloud_master_key(&cfg)?;
+        let mbx_key = hollow_store::derive_mailbox_key(&master);
+        let endpoint = {
+            let trimmed = cfg.endpoint_url.trim();
+            if trimmed.is_empty() {
+                DEFAULT_HOLLOW_CLOUD_ENDPOINT
+            } else {
+                trimmed
+            }
+        };
+        let mut obj = serde_json::Map::new();
+        obj.insert("v".into(), serde_json::json!(1));
+        obj.insert("endpoint".into(), serde_json::json!(endpoint));
+        obj.insert("tenant".into(), serde_json::json!(cfg.tenant_id));
+        obj.insert("token".into(), serde_json::json!(token));
+        obj.insert("key".into(), serde_json::json!(mbx_key.to_hex()));
+        obj.insert("node".into(), serde_json::json!(meta.node_id));
+        obj.insert("device".into(), serde_json::json!(device_id));
+        if meta.always_on {
+            obj.insert("always_on".into(), serde_json::json!(true));
+        }
+        if let Some(ref wake) = meta.wake {
+            obj.insert("wake".into(), serde_json::to_value(wake).unwrap_or_default());
+        }
+        Ok(Some(serde_json::Value::Object(obj)))
+    }
+
+    /// Unlocks `(tenant_id, mailbox SecretBox)` for the §2.4/§2.8 background mailbox worker.
+    pub fn unlock_worker_mailbox(&self) -> Result<Option<(String, SecretBox)>, ApiError> {
+        let cfg = self.load_stored();
+        if !cfg.enabled || cfg.tenant_id.is_empty() || cfg.sealed_master_key_hex.is_none() {
+            return Ok(None);
+        }
+        let box_ = self.unlock_mailbox_box(&cfg)?;
+        Ok(Some((cfg.tenant_id, box_)))
+    }
+
+    pub async fn read_mailbox_raw(&self, rel_key: &str) -> Result<Option<Vec<u8>>, ApiError> {
+        let cfg = self.load_stored();
+        self.read_remote_object(&cfg, rel_key).await
+    }
+
+    pub async fn write_mailbox_raw(&self, rel_key: &str, body: &[u8]) -> Result<(), ApiError> {
+        let cfg = self.load_stored();
+        self.write_remote_object(&cfg, rel_key, body).await
+    }
+
+    pub async fn delete_mailbox_raw(&self, rel_key: &str) -> Result<(), ApiError> {
+        let cfg = self.load_stored();
+        self.delete_remote_object(&cfg, rel_key).await
     }
 
     /// Seals a queued action with `XChaCha20-Poly1305` and appends it to the
@@ -1836,13 +1920,6 @@ fn snapshot_aad(tenant_id: &str, revision: u64) -> String {
 
 fn lease_name_aad(tenant_id: &str, profile_id: &str) -> String {
     format!("hollow-cloud-v1|{tenant_id}|lease_device|{profile_id}")
-}
-
-fn derive_mailbox_key_bytes(lease_mac_key: &[u8; 32], tenant_id: &str) -> [u8; 32] {
-    hmac_sha256(
-        lease_mac_key,
-        format!("hollow-mailbox-v1|{tenant_id}").as_bytes(),
-    )
 }
 
 fn mailbox_cmd_aad(tenant_id: &str, target_node: &str, action_id: &str) -> String {

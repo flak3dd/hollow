@@ -1073,7 +1073,17 @@ impl Launcher {
         // the host machine's values while claiming otherwise - the exact
         // disagreement the validator exists to catch, introduced by our own
         // launch path.
-        let settings: BrowserSettings = profile.settings.clone();
+        let mut settings: BrowserSettings = profile.settings.clone();
+        if !settings.headless
+            && std::env::var("HOLLOW_HEADLESS").ok().is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+        {
+            settings.headless = true;
+        }
         // Start on `about:blank` so Chrome never navigates to an external
         // homepage before CDP identity overrides and staged cookies have been
         // applied. Callers invoke `open_homepage` after `apply_staged`.

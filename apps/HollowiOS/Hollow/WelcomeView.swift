@@ -19,7 +19,7 @@ struct WelcomeView: View {
                         Label("Scan pairing code from your Mac", systemImage: "qrcode.viewfinder")
                     }
                     .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, fullWidth: true))
-                    ConnectForm()
+                    ConnectForm(showsScanButton: false, title: "Or enter it by hand")
                         .card(padding: 18)
                     VStack(spacing: 12) {
                         Button {
@@ -30,9 +30,15 @@ struct WelcomeView: View {
                         }
                         .buttonStyle(SlabButtonStyle(tint: Palette.textSecondary, fullWidth: true))
 
-                        Button("Where do I find the address and token?") { showHelp = true }
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.accent)
+                        Button {
+                            showHelp = true
+                        } label: {
+                            Text("Where do I find the address and token?")
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.accent)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -92,6 +98,9 @@ struct WelcomeView: View {
 
 /// Server address + token form, shared by Welcome and Settings › Server.
 struct ConnectForm: View {
+    /// Off where the screen already has its own big scan button (Welcome).
+    var showsScanButton: Bool = true
+    var title: String = "Connect to your Mac"
     @Environment(WorkspaceStore.self) private var store
     @State private var address = ""
     @State private var token = ""
@@ -105,15 +114,17 @@ struct ConnectForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                SectionLabel(text: "Connect to your Mac")
+                SectionLabel(text: title)
                 Spacer()
-                Button {
-                    showQRScanner = true
-                } label: {
-                    Label("Scan Mac QR", systemImage: "qrcode.viewfinder")
+                if showsScanButton {
+                    Button {
+                        showQRScanner = true
+                    } label: {
+                        Label("Scan Mac QR", systemImage: "qrcode.viewfinder")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+                    .disabled(working)
                 }
-                .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
-                .disabled(working)
             }
             VStack(spacing: 10) {
                 field(icon: "server.rack") {

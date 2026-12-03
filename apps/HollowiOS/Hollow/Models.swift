@@ -721,23 +721,6 @@ nonisolated struct ServerErrorBody: Decodable, Sendable {
     let subjectName: String?
 }
 
-// MARK: - Node Identity & Capability Discovery (`GET /node/info`)
-
-nonisolated struct NodeInfoView: Codable, Equatable, Sendable {
-    let nodeId: String
-    let nodeName: String
-    let role: String
-    let os: String
-    let arch: String
-    let version: String
-    let runningProfiles: Int
-    let activeTasks: Int
-    let cloudMailboxEnabled: Bool
-    var tenantId: String? = nil
-    var wakeMacAddress: String? = nil
-    var grantedScopes: [String] = []
-}
-
 // MARK: - Companion Pairing URI (`hollow://pair`)
 
 nonisolated struct PairingPayload: Equatable, Sendable {
