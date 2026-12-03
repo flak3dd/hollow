@@ -1898,15 +1898,20 @@ final class AppModel {
         }
     }
 
-    func saveAutofillPreset(_ input: AutofillPresetInputModel) async -> Bool {
+    func saveAutofillPreset(_ input: AutofillPresetInputModel, existingId: String? = nil) async -> Bool {
         guard let api = server.api else {
             banner = Banner(level: .failure, text: "Start the server to save encrypted cards and presets.")
             return false
         }
         do {
-            let created = try await api.createAutofillPreset(input)
+            let saved: AutofillPresetViewModel
+            if let existingId {
+                saved = try await api.updateAutofillPreset(id: existingId, input: input)
+            } else {
+                saved = try await api.createAutofillPreset(input)
+            }
             await refreshAutofillVault()
-            banner = Banner(level: .success, text: "Saved encrypted preset \(created.handle).")
+            banner = Banner(level: .success, text: "Saved \(saved.label) (\(saved.handle)).")
             return true
         } catch {
             report(error, doing: "save autofill preset")

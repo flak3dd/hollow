@@ -34,6 +34,14 @@ final class WorkspaceStore {
     var proxies: [ProxyView] = []
     var identities: [GeoIdentity] = []
     var tasks: [AgentTaskView] = []
+    var recipes: [AgentRecipe] = []
+    var playbooks: [PlaybookSummary] = []
+    var schedules: [ScheduleEntry] = []
+    var batches: [FleetBatch] = []
+    var cognitiveOverview: CognitiveOverview? = nil
+    var skills: [LearnedSkill] = []
+    var triggers: [ProactiveTrigger] = []
+    var orchestrations: [OrchestrationRun] = []
     var autofillPresets: [AutofillPreset] = []
     var pendingFillApprovals: [PendingFillApproval] = []
     var autofillReceipts: [AutofillReceipt] = []
@@ -115,7 +123,7 @@ final class WorkspaceStore {
             return
         }
         guard let url = Self.normalize(urlString) else {
-            throw HollowAPIError.transport("That doesn't look like a server address. Paste a hollow://pair URI or https://your-tunnel.trycloudflare.com")
+            throw HollowAPIError.transport("That doesn't look like a server address. Paste a hollow://pair link, an https:// tunnel address, or try http://192.168.1.20:8787")
         }
         let typed = rawToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let token = typed.isEmpty ? (Keychain.read() ?? "") : typed
@@ -166,6 +174,7 @@ final class WorkspaceStore {
         UserDefaults.standard.set(WorkspaceMode.sample.rawValue, forKey: Self.modeKey)
         loadSample()
         append(.info, "Opened the sample workspace. Changes are not saved.")
+        publishWidgetSnapshot()
     }
 
     func disconnect(forgetToken: Bool = false) {
@@ -182,6 +191,7 @@ final class WorkspaceStore {
         }
         UserDefaults.standard.set(WorkspaceMode.disconnected.rawValue, forKey: Self.modeKey)
         append(.info, forgetToken ? "Disconnected and forgot the token" : "Disconnected")
+        publishWidgetSnapshot()
     }
 
     // MARK: Real-Time SSE Streaming (Mac <-> iPhone instant updates)
@@ -226,9 +236,12 @@ final class WorkspaceStore {
 
     func refresh() async {
         switch mode {
-        case .disconnected: return
+        case .disconnected:
+            publishWidgetSnapshot()
+            return
         case .sample:
             lastRefresh = .now
+            publishWidgetSnapshot()
             return
         case .live: break
         }
@@ -246,6 +259,14 @@ final class WorkspaceStore {
             let fetchedPresets = (try? await client.listAutofillPresets()) ?? autofillPresets
             let fetchedApprovals = (try? await client.listPendingFillApprovals()) ?? []
             let fetchedReceipts = (try? await client.listAutofillReceipts()) ?? autofillReceipts
+            let fetchedRecipes = (try? await client.listRecipes()) ?? recipes
+            let fetchedPlaybooks = (try? await client.listPlaybooks()) ?? playbooks
+            let fetchedSchedules = (try? await client.listSchedules()) ?? schedules
+            let fetchedBatches = (try? await client.listBatches()) ?? batches
+            let fetchedCog = (try? await client.cognitiveOverview()) ?? cognitiveOverview
+            let fetchedSkills = (try? await client.listSkills()) ?? skills
+            let fetchedTriggers = (try? await client.listTriggers()) ?? triggers
+            let fetchedOrchs = (try? await client.listOrchestrations()) ?? orchestrations
             withAnimation(.snappy) {
                 self.profiles = profiles.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
                 self.running = running
@@ -255,14 +276,44 @@ final class WorkspaceStore {
                 self.autofillPresets = fetchedPresets
                 self.pendingFillApprovals = fetchedApprovals
                 self.autofillReceipts = fetchedReceipts
+                self.recipes = fetchedRecipes
+                self.playbooks = fetchedPlaybooks
+                self.schedules = fetchedSchedules
+                self.batches = fetchedBatches
+                self.cognitiveOverview = fetchedCog
+                self.skills = fetchedSkills
+                self.triggers = fetchedTriggers
+                self.orchestrations = fetchedOrchs
             }
             connection = .online
             lastRefresh = .now
+            publishWidgetSnapshot()
         } catch {
             let message = (error as? HollowAPIError)?.errorDescription ?? error.localizedDescription
             connection = .failed(message)
             append(.error, "refresh: \(message)")
+            publishWidgetSnapshot()
         }
+    }
+
+    // MARK: Home Screen widget
+
+    /// Writes the widget snapshot into the shared App Group so the
+    /// StatusWidget can show the workspace at a glance.
+    private func publishWidgetSnapshot() {
+        let kind: WidgetSnapshot.StatusKind = switch mode {
+        case .sample: .sample
+        case .disconnected: .idle
+        case .live:
+            switch connection {
+            case .online: .live
+            case .checking: .checking
+            case .failed: .failed
+            case .idle: .checking
+            }
+        }
+        let host = mode == .sample ? "Sample workspace" : serverHost
+        WidgetPublisher.publish(statusKind: kind, host: host, profileCount: profiles.count, liveCount: running.count)
     }
 
     /// Light poll: running map and agent tasks.
@@ -277,7 +328,10 @@ final class WorkspaceStore {
                 return
             }
             if let r = try? await client.listRunning() {
-                if r != running { withAnimation(.snappy) { running = r } }
+                if r != running {
+                    withAnimation(.snappy) { running = r }
+                    publishWidgetSnapshot()
+                }
             }
             if liveTaskCount > 0 || tasks.isEmpty, let t = try? await client.listTasks() {
                 tasks = t.sorted { $0.createdAt > $1.createdAt }
@@ -400,6 +454,7 @@ final class WorkspaceStore {
             withAnimation(.snappy) { running[id] = launched.debugPort }
             if let r = try? await client?.listRunning() { running = r }
         }
+        publishWidgetSnapshot()
     }
 
     func stop(id: String) async throws {
@@ -414,6 +469,7 @@ final class WorkspaceStore {
         }
         withAnimation(.snappy) { running[id] = nil }
         lastLaunch[id] = nil
+        publishWidgetSnapshot()
     }
 
     func stopAll() async {
@@ -630,6 +686,277 @@ final class WorkspaceStore {
         replaceTask(id) { $0 = t }
     }
 
+    func approveTask(id: String) async throws {
+        if mode == .sample {
+            replaceTask(id) {
+                $0.state = "running"
+                $0.pendingApproval = nil
+                $0.humanGate = nil
+            }
+            return
+        }
+        let t = try await run("POST /tasks/\(id)/approve") { try await $0.approveTask(id: id) }
+        replaceTask(id) { $0 = t }
+    }
+
+    func setTaskAutoApprove(id: String, enabled: Bool) async throws {
+        if mode == .sample {
+            replaceTask(id) {
+                $0.autoApprove = enabled
+                if enabled, $0.state == "awaiting_human" {
+                    $0.state = "running"
+                    $0.pendingApproval = nil
+                    $0.humanGate = nil
+                }
+            }
+            return
+        }
+        let t = try await run("POST /tasks/\(id)/auto-approve") { try await $0.setTaskAutoApprove(id: id, enabled: enabled) }
+        replaceTask(id) { $0 = t }
+    }
+
+    func skipTask(id: String) async throws {
+        if mode == .sample {
+            replaceTask(id) {
+                $0.state = "running"
+                $0.pendingApproval = nil
+            }
+            return
+        }
+        let t = try await run("POST /tasks/\(id)/skip") { try await $0.skipTask(id: id) }
+        replaceTask(id) { $0 = t }
+    }
+
+    func pauseTask(id: String) async throws {
+        if mode == .sample {
+            replaceTask(id) { $0.control = "pause" }
+            return
+        }
+        let t = try await run("POST /tasks/\(id)/pause") { try await $0.pauseTask(id: id) }
+        replaceTask(id) { $0 = t }
+    }
+
+    func takeoverTask(id: String) async throws {
+        if mode == .sample {
+            replaceTask(id) { $0.control = "takeover" }
+            return
+        }
+        let t = try await run("POST /tasks/\(id)/takeover") { try await $0.takeoverTask(id: id) }
+        replaceTask(id) { $0 = t }
+    }
+
+    func handbackTask(id: String, note: String? = nil) async throws {
+        if mode == .sample {
+            replaceTask(id) { $0.control = nil; $0.state = "running" }
+            return
+        }
+        let t = try await run("POST /tasks/\(id)/handback") { try await $0.handbackTask(id: id, note: note) }
+        replaceTask(id) { $0 = t }
+    }
+
+    func extendTask(id: String, extraSecs: UInt64 = 3600) async throws {
+        if mode == .sample { return }
+        let t = try await run("POST /tasks/\(id)/extend") { try await $0.extendTask(id: id, extraSecs: extraSecs) }
+        replaceTask(id) { $0 = t }
+    }
+
+    @discardableResult
+    func continueTask(id: String, extraSteps: Int = 10) async throws -> AgentTaskView {
+        if mode == .sample {
+            let next = AgentTaskView(id: Self.sampleId("task"), profileId: tasks.first?.profileId ?? "prof_a1", state: "running", task: "Continue previous run (+\(extraSteps) steps)", createdAt: Self.now(), updatedAt: Self.now())
+            withAnimation(.snappy) { tasks.insert(next, at: 0) }
+            return next
+        }
+        let created = try await run("POST /tasks/\(id)/continue") { try await $0.continueTask(id: id, extraSteps: extraSteps) }
+        withAnimation(.snappy) { tasks.insert(created, at: 0) }
+        return created
+    }
+
+    // MARK: Saved Cards, Routines, Schedules & Cognitive / Team Runs
+
+    func saveCardPreset(_ input: AutofillPresetInput) async throws {
+        if mode == .sample {
+            let last4 = String((input.cardNumber ?? "4242").suffix(4))
+            let created = AutofillPreset(
+                id: Self.sampleId("card"),
+                kind: "card",
+                alias: input.alias,
+                label: input.label,
+                handle: "{{card:\(input.alias)}}",
+                tier: 2,
+                profileId: input.profileId,
+                countryCode: input.countryCode,
+                metadata: AutofillPresetMetadata(cardBrand: "visa", cardLast4: last4, maskedSummary: "Visa •••• \(last4)"),
+                createdAt: Self.now(),
+                updatedAt: Self.now()
+            )
+            withAnimation(.snappy) { autofillPresets.insert(created, at: 0) }
+            return
+        }
+        let created = try await run("POST /autofill/presets") { try await $0.createAutofillPreset(input) }
+        withAnimation(.snappy) { autofillPresets.insert(created, at: 0) }
+    }
+
+    func deleteCardPreset(id: String) async throws {
+        if mode == .live {
+            try await run("DELETE /autofill/presets/\(id)") { try await $0.deleteAutofillPreset(id: id) }
+        }
+        withAnimation(.snappy) { autofillPresets.removeAll { $0.id == id } }
+    }
+
+    func saveRecipe(name: String, prompt: String) async throws {
+        if mode == .sample {
+            let created = AgentRecipe(id: Self.sampleId("rcp"), name: name, prompt: prompt, createdAt: Self.now())
+            withAnimation(.snappy) { recipes.insert(created, at: 0) }
+            return
+        }
+        let saved = try await run("POST /agent/recipes") { try await $0.upsertRecipe(AgentRecipeInput(name: name, prompt: prompt)) }
+        withAnimation(.snappy) {
+            if let idx = recipes.firstIndex(where: { $0.id == saved.id }) { recipes[idx] = saved } else { recipes.insert(saved, at: 0) }
+        }
+    }
+
+    func deleteRecipe(id: String) async throws {
+        if mode == .live {
+            try await run("DELETE /agent/recipes/\(id)") { try await $0.deleteRecipe(id: id) }
+        }
+        withAnimation(.snappy) { recipes.removeAll { $0.id == id } }
+    }
+
+    func runPlaybook(profileId: String, playbookId: String) async throws -> PlaybookRunResult {
+        if mode == .sample {
+            await sampleDelay(0.5)
+            return PlaybookRunResult(passed: true, summary: "Completed recorded steps (sample)")
+        }
+        return try await run("POST /profiles/\(profileId)/playbooks/\(playbookId)/run") {
+            try await $0.runPlaybook(profileId: profileId, playbookId: playbookId)
+        }
+    }
+
+    func createSchedule(name: String, profileId: String, task: String, cronish: String) async throws {
+        if mode == .sample {
+            let entry = ScheduleEntry(id: Self.sampleId("sch"), name: name, profileId: profileId, task: task, cronish: cronish, active: true)
+            withAnimation(.snappy) { schedules.insert(entry, at: 0) }
+            return
+        }
+        let entry = try await run("POST /agent/schedules") {
+            try await $0.createSchedule(ScheduleInput(name: name, profileId: profileId, task: task, cronish: cronish))
+        }
+        withAnimation(.snappy) { schedules.insert(entry, at: 0) }
+    }
+
+    func toggleSchedule(id: String, active: Bool) async throws {
+        if mode == .sample {
+            if let i = schedules.firstIndex(where: { $0.id == id }) { schedules[i].active = active }
+            return
+        }
+        let updated = try await run("POST /agent/schedules/\(id)/active") {
+            try await $0.setScheduleActive(id: id, active: active)
+        }
+        if let i = schedules.firstIndex(where: { $0.id == id }) { schedules[i] = updated }
+    }
+
+    func deleteSchedule(id: String) async throws {
+        if mode == .live {
+            try await run("DELETE /agent/schedules/\(id)") { try await $0.deleteSchedule(id: id) }
+        }
+        withAnimation(.snappy) { schedules.removeAll { $0.id == id } }
+    }
+
+    func cancelBatch(id: String) async throws {
+        if mode == .live {
+            try await run("POST /batches/\(id)/cancel") { try await $0.cancelBatch(id: id) }
+        }
+        if let i = batches.firstIndex(where: { $0.id == id }) { batches[i].state = "cancelled" }
+    }
+
+    func consolidateMemory() async throws -> SleepConsolidationReport {
+        if mode == .sample {
+            await sampleDelay(0.4)
+            return SleepConsolidationReport(episodesScanned: 6, semanticDistilled: 3, proceduralDistilled: 1)
+        }
+        let res = try await run("POST /agent/memory/consolidate") { try await $0.consolidateMemory() }
+        if let client, let cog = try? await client.cognitiveOverview() { cognitiveOverview = cog }
+        return res.consolidation
+    }
+
+    func pruneSkills() async throws -> Int {
+        if mode == .sample { return 0 }
+        let pruned = try await run("POST /agent/skills/prune") { try await $0.pruneSkills() }
+        if let client { skills = (try? await client.listSkills()) ?? skills }
+        return pruned
+    }
+
+    func deleteSkill(id: String) async throws {
+        if mode == .live {
+            try await run("DELETE /agent/skills/\(id)") { try await $0.deleteSkill(id: id) }
+        }
+        withAnimation(.snappy) { skills.removeAll { $0.id == id } }
+    }
+
+    func createTrigger(name: String, profileId: String, kind: String, target: String, goalTemplate: String) async throws {
+        if mode == .sample {
+            let t = ProactiveTrigger(id: Self.sampleId("trg"), name: name, profileId: profileId, kind: kind, goalTemplate: goalTemplate, enabled: true, fireCount: 0)
+            withAnimation(.snappy) { triggers.insert(t, at: 0) }
+            return
+        }
+        var cond: [String: String] = [:]
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            switch kind {
+            case "file_changed": cond["path"] = trimmed
+            case "webhook_event": cond["event"] = trimmed
+            default: cond["url"] = trimmed
+            }
+        }
+        let created = try await run("POST /agent/proactive/triggers") {
+            try await $0.upsertTrigger(ProactiveTriggerInput(name: name, profileId: profileId, kind: kind, condition: cond, goalTemplate: goalTemplate))
+        }
+        withAnimation(.snappy) { triggers.insert(created, at: 0) }
+    }
+
+    func deleteTrigger(id: String) async throws {
+        if mode == .live {
+            try await run("DELETE /agent/proactive/triggers/\(id)") { try await $0.deleteTrigger(id: id) }
+        }
+        withAnimation(.snappy) { triggers.removeAll { $0.id == id } }
+    }
+
+    func updateDailyInitiativeCap(_ cap: Int) async throws {
+        if mode == .sample {
+            cognitiveOverview?.initiativeBudget.dailyCap = cap
+            return
+        }
+        let snap = try await run("PUT /agent/proactive/budget") { try await $0.setDailyInitiativeCap(cap) }
+        cognitiveOverview?.initiativeBudget = snap
+    }
+
+    func startTeamRun(profileId: String?, goal: String, url: String?, doneCriteria: String?, executeBrowser: Bool) async throws {
+        if mode == .sample {
+            let run = OrchestrationRun(id: Self.sampleId("orch"), profileId: profileId, goal: goal, state: "running", iterationsUsed: 1, maxIterations: 3)
+            withAnimation(.snappy) { orchestrations.insert(run, at: 0) }
+            return
+        }
+        let detail = try await run("POST /agent/orchestrate") {
+            try await $0.startOrchestration(OrchestrateRequest(
+                profileId: profileId,
+                goal: goal,
+                url: url?.isEmpty == true ? nil : url,
+                doneCriteria: doneCriteria?.isEmpty == true ? nil : doneCriteria,
+                executeBrowser: executeBrowser,
+                background: true
+            ))
+        }
+        withAnimation(.snappy) { orchestrations.insert(detail.run, at: 0) }
+    }
+
+    func cancelTeamRun(id: String) async throws {
+        if mode == .live {
+            _ = try await run("POST /agent/orchestrate/\(id)/cancel") { try await $0.cancelOrchestration(id: id) }
+        }
+        if let i = orchestrations.firstIndex(where: { $0.id == id }) { orchestrations[i].state = "cancelled" }
+    }
+
     func viewportFrame(profileId: String) async throws -> ViewportFrame {
         if mode == .sample {
             throw HollowAPIError.transport("Live Mac screen streaming requires a connected Hollow Mac server.")
@@ -708,6 +1035,22 @@ final class WorkspaceStore {
         proxies = data.proxies
         identities = data.identities
         tasks = data.tasks
+        recipes = [
+            AgentRecipe(id: "rcp_1", name: "Morning HN Brief", prompt: "Open https://news.ycombinator.com and summarise the top 5 stories.", createdAt: Self.now()),
+            AgentRecipe(id: "rcp_2", name: "Verify Exit IP & Geo", prompt: "Open https://ipinfo.io/json and confirm the exit IP country matches this profile.", createdAt: Self.now()),
+        ]
+        cognitiveOverview = CognitiveOverview(
+            memoryTiers: MemoryTierSummary(episodicCount: 14, semanticCount: 6, proceduralCount: 3, unconsolidatedEpisodes: 2),
+            activeSkillsCount: 3,
+            enabledTriggersCount: 1,
+            initiativeBudget: InitiativeBudgetSnapshot(dayUtc: "2026-12-03", actionsUsed: 2, dailyCap: 12)
+        )
+        skills = [
+            LearnedSkill(id: "sk_1", name: "Dismiss Cookie Banner", description: "Rejects optional analytics banners cleanly before acting.", whenToUse: "First visit on EU/UK sites", version: 2, successCount: 9)
+        ]
+        triggers = [
+            ProactiveTrigger(id: "trg_1", name: "Daily Stock Check", profileId: "prof_b2", kind: "standing_goal", goalTemplate: "Check restock status and alert if available.", enabled: true, fireCount: 4)
+        ]
         running = data.running
         exports = []
         lastRefresh = .now

@@ -9,6 +9,7 @@ struct ProfilesView: View {
     @State private var pendingDelete: Profile?
     @State private var error: String?
     @State private var phoneProfile: Profile?
+    @State private var pinned: Set<String> = []
 
     enum Filter: String, CaseIterable, Identifiable {
         case all = "All", live = "Live", proxied = "Proxy set", direct = "Direct"
@@ -16,7 +17,7 @@ struct ProfilesView: View {
     }
 
     private var filtered: [Profile] {
-        store.profiles.filter { p in
+        let list = store.profiles.filter { p in
             let matches = search.isEmpty || p.name.localizedCaseInsensitiveContains(search) || p.id.localizedCaseInsensitiveContains(search)
             let passes: Bool = switch filter {
             case .all: true
@@ -25,6 +26,11 @@ struct ProfilesView: View {
             case .direct: p.proxyId == nil
             }
             return matches && passes
+        }
+        return list.sorted { lhs, rhs in
+            let lp = pinned.contains(lhs.id), rp = pinned.contains(rhs.id)
+            if lp != rp { return lp }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
         }
     }
 
@@ -57,6 +63,18 @@ struct ProfilesView: View {
                     ForEach(filtered) { p in
                         NavigationLink(value: ProfileRoute(id: p.id)) {
                             ProfileRow(profile: p)
+                                .overlay(alignment: .topTrailing) {
+                                    if pinned.contains(p.id) {
+                                        Image(systemName: "pin.fill")
+                                            .font(.system(size: 8, weight: .bold))
+                                            .foregroundStyle(Palette.accent)
+                                            .padding(4)
+                                            .background(Circle().fill(Palette.elevated))
+                                            .overlay(Circle().strokeBorder(Palette.stroke))
+                                            .padding(6)
+                                            .accessibilityLabel("Pinned")
+                                    }
+                                }
                         }
                         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 12))
                         .listRowBackground(Palette.raised)
@@ -71,6 +89,10 @@ struct ProfilesView: View {
                             }
                             Button { phoneProfile = p } label: { Label("iPhone", systemImage: "iphone") }
                                 .tint(Palette.accent)
+                            Button { togglePin(p) } label: {
+                                Label(pinned.contains(p.id) ? "Unpin" : "Pin to top", systemImage: pinned.contains(p.id) ? "pin.slash" : "pin")
+                            }
+                            .tint(Palette.starting)
                         }
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) { pendingDelete = p } label: { Label("Delete", systemImage: "trash") }
@@ -82,6 +104,9 @@ struct ProfilesView: View {
                                 Button { act { try await store.launch(id: p.id) } } label: { Label("Launch", systemImage: "play.fill") }
                             }
                             Button { phoneProfile = p } label: { Label("Open on this iPhone", systemImage: "iphone") }
+                            Button { togglePin(p) } label: {
+                                Label(pinned.contains(p.id) ? "Unpin" : "Pin to top", systemImage: pinned.contains(p.id) ? "pin.slash" : "pin")
+                            }
                             Button { UIPasteboard.general.string = p.id } label: { Label("Copy ID", systemImage: "doc.on.doc") }
                             Button(role: .destructive) { pendingDelete = p } label: { Label("Delete", systemImage: "trash") }
                         }
@@ -166,5 +191,10 @@ struct ProfilesView: View {
                 withAnimation { self.error = (error as? HollowAPIError)?.errorDescription ?? error.localizedDescription }
             }
         }
+    }
+
+    private func togglePin(_ p: Profile) {
+        withAnimation(.snappy) { pinned = PinnedProfiles.toggle(p.id, scope: store.phoneScope) }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 }

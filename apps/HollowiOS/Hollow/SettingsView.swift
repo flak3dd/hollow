@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(WorkspaceStore.self) private var store
+    @Environment(AppLock.self) private var lock
     @Binding var showTour: Bool
     @State private var showConnect = false
     @State private var confirmForget = false
@@ -34,13 +35,13 @@ struct SettingsView: View {
                                 .foregroundStyle(store.transportKind.isEncrypted ? Palette.live : Palette.starting)
                         }
                         LabeledContent("Address") { Text(store.serverURL).font(Typo.mono).lineLimit(1) }
-                        LabeledContent("Live stream") {
-                            Text(store.liveSSEConnected ? "SSE Connected" : "Polling standby")
-                                .foregroundStyle(store.liveSSEConnected ? Palette.live : Palette.textSecondary)
-                        }
                         LabeledContent("Token") {
                             Text(store.hasToken ? "Saved in Keychain" : "Missing")
                                 .foregroundStyle(store.hasToken ? Palette.textSecondary : Palette.failed)
+                        }
+                        LabeledContent("Live stream") {
+                            Text(store.liveSSEConnected ? "SSE Connected" : "Polling standby")
+                                .foregroundStyle(store.liveSSEConnected ? Palette.live : Palette.textSecondary)
                         }
                         if let last = store.lastRefresh {
                             LabeledContent("Last refresh") {
@@ -70,6 +71,19 @@ struct SettingsView: View {
                             Label("Disconnect and forget token", systemImage: "key.slash")
                         }
                     }
+                }
+
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { lock.isEnabled },
+                        set: { lock.setEnabled($0) }
+                    )) {
+                        Label("Lock with Face ID", systemImage: "faceid")
+                    }
+                } header: { Text("Privacy") } footer: {
+                    Text(lock.isEnabled
+                         ? "Hollow locks as soon as you switch away from it and asks for Face ID (or your passcode) when you come back."
+                         : "Ask for Face ID or your passcode whenever Hollow reopens.")
                 }
 
                 Section("Activity") {
@@ -233,11 +247,11 @@ struct HelpView: View {
                     .font(Typo.body).foregroundStyle(Palette.textSecondary)
 
                 topic("server.rack", "Reach your server from this iPhone",
-                      "Hollow's server listens strictly on 127.0.0.1:8787 by default. Start the built-in HTTPS tunnel from Hollow Desktop (Server › HTTPS Tunnel, or run hollow-api --tunnel), then mint a companion pairing URI and paste or open the hollow://pair link here.")
+                      "Hollow's server listens strictly on 127.0.0.1:8787 by default. Start the built-in HTTPS tunnel from Hollow Desktop (Server › HTTPS Tunnel, or run hollow-api --tunnel), then mint a companion pairing URI and scan or open the hollow://pair link here.")
                 topic("lock.shield", "Away from home",
                       "Use Cloudflare Quick/Named Tunnel or Tailscale HTTPS. Remote hosts only admit least-privilege hlw_tok_ companion tokens — your root api.token stays strictly loopback-only.")
                 topic("key.fill", "Find your companion token",
-                      "In Hollow Desktop, open iOS Companion Pairing to copy a hollow://pair URI (which carries both the HTTPS tunnel URL and hlw_tok_ token). Paste the full URI into the Server address field. This app stores the token in the iPhone Keychain.")
+                      "In Hollow Desktop, open iOS Companion Pairing to show a QR code or copy a hollow://pair URI (which carries both the HTTPS tunnel URL and hlw_tok_ token). Scan it, or paste the full URI into the Server address field. This app stores the token in the iPhone Keychain.")
                 topic("person.crop.rectangle.stack", "Profiles",
                       "Each profile keeps its own cookies, settings and browser data, and can use its own proxy. A plain launch needs a supported browser installed on the server.")
                 topic("checkmark.shield", "Checks",

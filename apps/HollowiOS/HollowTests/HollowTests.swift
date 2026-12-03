@@ -181,4 +181,96 @@ struct HollowTests {
         #expect(a != b)
         #expect(a != c)
     }
+
+    @Test("AgentTaskSpec encodes auto_approve and AgentTaskView decodes pending_approval, ledger, and plan_dag")
+    func decodesAutoApproveAndCognitiveTaskFields() throws {
+        let spec = AgentTaskSpec(
+            task: "Sign in and export invoices",
+            url: "https://billing.example.com",
+            maxSteps: 30,
+            credentials: [],
+            idempotencyKey: "idem-1",
+            requireActionApproval: false,
+            autoApprove: true,
+            closureTier: "auto"
+        )
+        let encoded = String(decoding: try encoder.encode(spec), as: UTF8.self)
+        #expect(encoded.contains("\"auto_approve\":true"))
+
+        let taskJSON = """
+        {
+          "id": "task-auto-1",
+          "profile_id": "prof-au",
+          "state": "awaiting_human",
+          "task": "Submit deposit form",
+          "steps": [],
+          "auto_approve": true,
+          "pending_approval": {
+            "risk": "submit",
+            "label": "Click Sign In",
+            "url": "https://example.com/login"
+          },
+          "matched_skills": ["Login Flow"],
+          "plan_dag": [
+            { "id": "s1", "title": "Open login", "status": "done", "depends_on": [] },
+            { "id": "s2", "title": "Submit form", "status": "in_progress", "depends_on": ["s1"] }
+          ],
+          "ledger": {
+            "done": ["Verified AU exit IP"],
+            "blocked": [],
+            "next": ["Submit sign-in"],
+            "open_questions": []
+          },
+          "created_at": "2026-12-03T03:00:00Z",
+          "updated_at": "2026-12-03T03:01:00Z"
+        }
+        """
+        let decoded = try decoder.decode(AgentTaskView.self, from: Data(taskJSON.utf8))
+        #expect(decoded.autoApprove == true)
+        #expect(decoded.pendingApproval?.label == "Click Sign In")
+        #expect(decoded.matchedSkills == ["Login Flow"])
+        #expect(decoded.planDag.count == 2)
+        #expect(decoded.ledger?.done == ["Verified AU exit IP"])
+    }
+
+    @Test("CognitiveOverview and OrchestrationRun decode v17 cognitive wire contracts")
+    func decodesCognitiveOverviewAndOrchestration() throws {
+        let cogJSON = """
+        {
+          "memory_tiers": {
+            "episodic_count": 12,
+            "semantic_count": 5,
+            "procedural_count": 3,
+            "unconsolidated_episodes": 2
+          },
+          "active_skills_count": 3,
+          "enabled_triggers_count": 1,
+          "initiative_budget": {
+            "day_utc": "2026-12-03",
+            "actions_used": 2,
+            "daily_cap": 12
+          },
+          "active_orchestrations_count": 1,
+          "resumable_checkpoints_count": 4
+        }
+        """
+        let cog = try decoder.decode(CognitiveOverview.self, from: Data(cogJSON.utf8))
+        #expect(cog.memoryTiers.episodicCount == 12)
+        #expect(cog.activeSkillsCount == 3)
+        #expect(cog.initiativeBudget.dailyCap == 12)
+
+        let orchJSON = """
+        {
+          "id": "orch-1",
+          "profile_id": "prof-au",
+          "goal": "Compare provider rates",
+          "state": "running",
+          "iterations_used": 2,
+          "max_iterations": 3
+        }
+        """
+        let run = try decoder.decode(OrchestrationRun.self, from: Data(orchJSON.utf8))
+        #expect(run.isLive)
+        #expect(run.iterationsUsed == 2)
+    }
 }

@@ -6,7 +6,7 @@
 # so each proxy the phone should use is passed here, with its sign-in.
 #
 # Usage:
-#   ./hollow-pair-qr.sh --server http://192.168.1.20:7777 \
+#   ./hollow-pair-qr.sh --server https://your-tunnel.trycloudflare.com \
 #       --token-file "<Hollow data folder>/api.token" \
 #       --proxy 'http://user:pass@gate.provider.com:8000' \
 #       --proxy 'socks5://user:pass@de.provider.com:1080'

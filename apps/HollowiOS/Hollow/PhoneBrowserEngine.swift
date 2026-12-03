@@ -139,6 +139,26 @@ enum PhoneBrowserEngine {
             homepage: home)
     }
 
+    /// The profile's identity with the per-profile iPhone override applied on
+    /// top. Only fields the override actually fills win; the rest come from
+    /// the server identity.
+    static func identity(for profile: Profile, geo: GeoIdentity?, override: PhoneIdentityOverride?) -> Identity {
+        var id = identity(for: profile, geo: geo)
+        guard let o = override, o.enabled else { return id }
+        let customUA = o.userAgent.trimmingCharacters(in: .whitespaces).nilIfEmpty
+        if let customUA {
+            id.userAgent = customUA
+            id.desktop = !customUA.contains("iPhone") && !customUA.contains("Mobile")
+        }
+        if !o.languageList.isEmpty { id.languages = o.languageList }
+        let tz = o.timezone.trimmingCharacters(in: .whitespaces).nilIfEmpty
+        if let tz, TimeZone(identifier: tz) != nil { id.timezone = tz }
+        if let lat = Double(o.latitude.trimmingCharacters(in: .whitespaces)) { id.latitude = lat }
+        if let lon = Double(o.longitude.trimmingCharacters(in: .whitespaces)) { id.longitude = lon }
+        if let home = URL(string: o.homepage.trimmingCharacters(in: .whitespaces)), home.scheme != nil { id.homepage = home }
+        return id
+    }
+
     static func desktopUserAgent(for os: ClaimedOs) -> String {
         switch os {
         case .macos:

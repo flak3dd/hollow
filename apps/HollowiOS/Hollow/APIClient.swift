@@ -128,6 +128,33 @@ nonisolated struct APIClient: Sendable {
     func yieldTask(id: String, reason: String? = nil) async throws -> AgentTaskView {
         try await send("/tasks/\(id)/yield", "POST", body: encoder.encode(YieldTaskBody(reason: reason)))
     }
+    func approveTask(id: String) async throws -> AgentTaskView {
+        try await send("/tasks/\(id)/approve", "POST")
+    }
+    private struct AutoApproveBody: Encodable { let enabled: Bool }
+    func setTaskAutoApprove(id: String, enabled: Bool = true) async throws -> AgentTaskView {
+        try await send("/tasks/\(id)/auto-approve", "POST", body: encoder.encode(AutoApproveBody(enabled: enabled)))
+    }
+    func skipTask(id: String) async throws -> AgentTaskView {
+        try await send("/tasks/\(id)/skip", "POST")
+    }
+    func pauseTask(id: String) async throws -> AgentTaskView {
+        try await send("/tasks/\(id)/pause", "POST")
+    }
+    func takeoverTask(id: String) async throws -> AgentTaskView {
+        try await send("/tasks/\(id)/takeover", "POST")
+    }
+    func handbackTask(id: String, note: String? = nil) async throws -> AgentTaskView {
+        try await send("/tasks/\(id)/handback", "POST", body: encoder.encode(ResumeTaskBody(operatorNote: note)))
+    }
+    private struct ExtendBody: Encodable { let extraSecs: UInt64 }
+    func extendTask(id: String, extraSecs: UInt64 = 3600) async throws -> AgentTaskView {
+        try await send("/tasks/\(id)/extend", "POST", body: encoder.encode(ExtendBody(extraSecs: extraSecs)))
+    }
+    private struct ContinueBody: Encodable { let extraSteps: Int? }
+    func continueTask(id: String, extraSteps: Int? = 10) async throws -> AgentTaskView {
+        try await send("/tasks/\(id)/continue", "POST", body: encoder.encode(ContinueBody(extraSteps: extraSteps)))
+    }
     func viewportFrame(profileId: String) async throws -> ViewportFrame {
         try await send("/profiles/\(profileId)/viewport/frame", "GET")
     }
@@ -187,6 +214,10 @@ nonisolated struct APIClient: Sendable {
 
     // MARK: Encrypted Autofill Vault (Cards & Presets)
     func listAutofillPresets() async throws -> [AutofillPreset] { try await send("/autofill/presets", "GET") }
+    func createAutofillPreset(_ input: AutofillPresetInput) async throws -> AutofillPreset {
+        try await send("/autofill/presets", "POST", body: encoder.encode(input))
+    }
+    func deleteAutofillPreset(id: String) async throws { _ = try await raw("/autofill/presets/\(id)", "DELETE") }
     func listPendingFillApprovals() async throws -> [PendingFillApproval] { try await send("/autofill/approvals", "GET") }
     func approveFill(id: String, body: ApproveFillRequest) async throws -> ExecuteFillResult {
         try await send("/autofill/approvals/\(id)/approve", "POST", body: encoder.encode(body))
@@ -196,6 +227,63 @@ nonisolated struct APIClient: Sendable {
     }
     func listAutofillReceipts(limit: Int = 25) async throws -> [AutofillReceipt] {
         try await send("/autofill/receipts?limit=\(limit)", "GET")
+    }
+
+    // MARK: Routines, Playbooks, Schedules & Fleet Batches
+    func listRecipes() async throws -> [AgentRecipe] { try await send("/agent/recipes", "GET") }
+    func upsertRecipe(_ input: AgentRecipeInput) async throws -> AgentRecipe {
+        try await send("/agent/recipes", "POST", body: encoder.encode(input))
+    }
+    func deleteRecipe(id: String) async throws { _ = try await raw("/agent/recipes/\(id)", "DELETE") }
+
+    func listPlaybooks() async throws -> [PlaybookSummary] { try await send("/playbooks", "GET") }
+    private struct RunPlaybookBody: Encodable { let params: [String: String] }
+    func runPlaybook(profileId: String, playbookId: String, params: [String: String] = [:]) async throws -> PlaybookRunResult {
+        try await send("/profiles/\(profileId)/playbooks/\(playbookId)/run", "POST", body: encoder.encode(RunPlaybookBody(params: params)), long: true)
+    }
+
+    func listSchedules() async throws -> [ScheduleEntry] { try await send("/agent/schedules", "GET") }
+    func createSchedule(_ input: ScheduleInput) async throws -> ScheduleEntry {
+        try await send("/agent/schedules", "POST", body: encoder.encode(input))
+    }
+    private struct ActiveBody: Encodable { let active: Bool }
+    func setScheduleActive(id: String, active: Bool) async throws -> ScheduleEntry {
+        try await send("/agent/schedules/\(id)/active", "POST", body: encoder.encode(ActiveBody(active: active)))
+    }
+    func deleteSchedule(id: String) async throws { _ = try await raw("/agent/schedules/\(id)", "DELETE") }
+
+    func listBatches() async throws -> [FleetBatch] { try await send("/batches", "GET") }
+    func cancelBatch(id: String) async throws { _ = try await raw("/batches/\(id)/cancel", "POST") }
+
+    // MARK: 8-Pillar Cognitive Memory, Skills, Watchers & Multi-Agent Team Runs
+    func cognitiveOverview() async throws -> CognitiveOverview { try await send("/agent/cognitive/overview", "GET") }
+    func consolidateMemory() async throws -> SleepConsolidateResponse {
+        try await send("/agent/memory/consolidate", "POST", long: true)
+    }
+    func listSkills() async throws -> [LearnedSkill] { try await send("/agent/skills", "GET") }
+    private struct PruneReply: Decodable { let pruned: Int }
+    func pruneSkills() async throws -> Int {
+        let r: PruneReply = try await send("/agent/skills/prune", "POST")
+        return r.pruned
+    }
+    func deleteSkill(id: String) async throws { _ = try await raw("/agent/skills/\(id)", "DELETE") }
+
+    func listTriggers() async throws -> [ProactiveTrigger] { try await send("/agent/proactive/triggers", "GET") }
+    func upsertTrigger(_ input: ProactiveTriggerInput) async throws -> ProactiveTrigger {
+        try await send("/agent/proactive/triggers", "POST", body: encoder.encode(input))
+    }
+    func deleteTrigger(id: String) async throws { _ = try await raw("/agent/proactive/triggers/\(id)", "DELETE") }
+    private struct BudgetBody: Encodable { let dailyCap: Int }
+    func setDailyInitiativeCap(_ cap: Int) async throws -> InitiativeBudgetSnapshot {
+        try await send("/agent/proactive/budget", "PUT", body: encoder.encode(BudgetBody(dailyCap: cap)))
+    }
+
+    func listOrchestrations() async throws -> [OrchestrationRun] { try await send("/agent/orchestrate", "GET") }
+    func startOrchestration(_ req: OrchestrateRequest) async throws -> OrchestrationDetail {
+        try await send("/agent/orchestrate", "POST", body: encoder.encode(req), long: true)
+    }
+    func cancelOrchestration(id: String) async throws -> OrchestrationDetail {
+        try await send("/agent/orchestrate/\(id)/cancel", "POST")
     }
 
     // MARK: Transport

@@ -11,9 +11,11 @@ struct LibraryView: View {
     @State private var editingIdentity: IdentityEditTarget?
     @State private var editingPhoneProxy: PhoneProxyEditTarget?
     @State private var showScanner = false
+    @State private var showHealth = false
+    @State private var showAddCard = false
 
     enum Section: String, CaseIterable, Identifiable {
-        case proxies = "Proxies", identities = "Identities", archives = "Archives"
+        case proxies = "Proxies", identities = "Identities", cards = "Cards", archives = "Archives"
         var id: String { rawValue }
     }
 
@@ -32,6 +34,7 @@ struct LibraryView: View {
                         PhoneProxiesSection(edit: { editingPhoneProxy = $0 })
                         ProxiesPane(edit: { editingProxy = $0 })
                     case .identities: IdentitiesPane(edit: { editingIdentity = $0 })
+                    case .cards: SavedCardsPane(onAddCard: { showAddCard = true })
                     case .archives: ArchivesPane()
                     }
                 }
@@ -44,6 +47,13 @@ struct LibraryView: View {
             .navigationTitle("Library")
             .refreshable { await store.refresh() }
             .toolbar {
+                if section == .proxies {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showHealth = true } label: {
+                            Label("Proxy health", systemImage: "stethoscope")
+                        }
+                    }
+                }
                 if section != .archives {
                     ToolbarItem(placement: .topBarTrailing) {
                         if section == .proxies {
@@ -61,6 +71,10 @@ struct LibraryView: View {
                             } label: {
                                 Label("New proxy", systemImage: "plus")
                             }
+                        } else if section == .cards {
+                            Button { showAddCard = true } label: {
+                                Label("Add card", systemImage: "plus")
+                            }
                         } else {
                             Button { editingIdentity = IdentityEditTarget(identity: nil) } label: {
                                 Label("New identity", systemImage: "plus")
@@ -72,6 +86,8 @@ struct LibraryView: View {
             .sheet(item: $editingProxy) { ProxyEditorSheet(existing: $0.proxy) }
             .sheet(item: $editingIdentity) { IdentityEditorSheet(existing: $0.identity) }
             .sheet(item: $editingPhoneProxy) { PhoneProxyEditorSheet(existing: $0.proxy) }
+            .sheet(isPresented: $showHealth) { ProxyHealthSheet() }
+            .sheet(isPresented: $showAddCard) { AddSavedCardSheet() }
             .fullScreenCover(isPresented: $showScanner) { PairingScannerSheet() }
         }
     }
@@ -742,6 +758,216 @@ private struct ArchivesPane: View {
                 inspected = nil
             } catch { self.error = describe(error) }
             working = nil
+        }
+    }
+}
+
+// MARK: - Encrypted Saved Cards & Autofill Vault
+
+private struct SavedCardsPane: View {
+    @Environment(WorkspaceStore.self) private var store
+    let onAddCard: () -> Void
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                SectionLabel(text: "Saved Cards & Presets", trailing: "\(store.autofillPresets.count)")
+                Spacer()
+                Button(action: onAddCard) {
+                    Label("Add Card", systemImage: "plus.circle.fill")
+                        .font(Typo.caption.weight(.semibold))
+                }
+            }
+
+            if let error { ErrorBanner(message: error) { self.error = nil } }
+
+            if store.autofillPresets.isEmpty {
+                VStack(spacing: 12) {
+                    EmptyStateView(
+                        icon: "creditcard",
+                        title: "No saved cards yet",
+                        message: "Save encrypted cards with optional spend caps. AI agents only ever see masked handles and require your Face ID approval before filling."
+                    )
+                    Button(action: onAddCard) {
+                        Label("Add & Save Card", systemImage: "lock.fill")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                    .padding(.bottom, 16)
+                }
+                .card(padding: 0)
+            } else {
+                ForEach(store.autofillPresets) { preset in
+                    HStack(spacing: 12) {
+                        Image(systemName: preset.kind == "card" ? "creditcard.fill" : "person.text.rectangle.fill")
+                            .foregroundStyle(Palette.accent)
+                            .frame(width: 36, height: 36)
+                            .background(Palette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.medium, style: .continuous))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(preset.label).font(Typo.body.weight(.semibold)).foregroundStyle(Palette.text)
+                            Text("\(preset.metadata.maskedSummary ?? preset.handle) · \(preset.handle)")
+                                .font(Typo.monoSmall)
+                                .foregroundStyle(Palette.textSecondary)
+                        }
+                        Spacer()
+                        Button(role: .destructive) {
+                            Task {
+                                do { try await store.deleteCardPreset(id: preset.id) }
+                                catch { self.error = describe(error) }
+                            }
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                    }
+                    .card(padding: 14)
+                }
+            }
+
+            if !store.autofillReceipts.isEmpty {
+                SectionLabel(text: "Recent Face ID Fill Receipts", trailing: "\(store.autofillReceipts.count)")
+                ForEach(store.autofillReceipts.prefix(6)) { r in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(r.presetLabel).font(Typo.small.weight(.semibold)).foregroundStyle(Palette.text)
+                            Text(r.origin).font(Typo.monoSmall).foregroundStyle(Palette.textTertiary)
+                        }
+                        Spacer()
+                        PillBadge(text: r.status.uppercased(), tint: r.status == "filled" ? Palette.live : Palette.starting)
+                    }
+                    .card(padding: 12)
+                }
+            }
+        }
+    }
+}
+
+private struct AddSavedCardSheet: View {
+    @Environment(WorkspaceStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var nickname = ""
+    @State private var cardholderName = ""
+    @State private var cardNumber = ""
+    @State private var expMonth = ""
+    @State private var expYear = ""
+    @State private var cvv = ""
+    @State private var billingPostal = ""
+    @State private var maxAmountDollars = ""
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Card Details (Encrypted with XChaCha20-Poly1305)") {
+                    TextField("Nickname (optional, e.g. Work Visa)", text: $nickname)
+                    TextField("Cardholder name", text: $cardholderName)
+                        .textContentType(.name)
+                    SecureField("Card number (12–19 digits)", text: $cardNumber)
+                        .keyboardType(.numberPad)
+                    HStack {
+                        TextField("Exp MM", text: $expMonth)
+                            .keyboardType(.numberPad)
+                        Divider()
+                        TextField("Exp YY / YYYY", text: $expYear)
+                            .keyboardType(.numberPad)
+                        Divider()
+                        SecureField("CVV", text: $cvv)
+                            .keyboardType(.numberPad)
+                    }
+                    TextField("Billing postcode / ZIP (optional)", text: $billingPostal)
+                }
+                Section("Guardrails (Optional)") {
+                    TextField("Per-fill spend cap $ (e.g. 250.00)", text: $maxAmountDollars)
+                        .keyboardType(.decimalPad)
+                }
+                Section {
+                    Button {
+                        saveCard()
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Label(saving ? "Saving…" : "Save Card", systemImage: "lock.fill")
+                                .fontWeight(.semibold)
+                            Spacer()
+                        }
+                    }
+                    .disabled(saving)
+                }
+                if let error {
+                    Section { ErrorBanner(message: error) }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Palette.base)
+            .navigationTitle("Add Saved Card")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save Card") { saveCard() }
+                        .fontWeight(.semibold)
+                        .disabled(saving)
+                }
+            }
+        }
+    }
+
+    private func saveCard() {
+        error = nil
+        let digits = cardNumber.filter(\.isNumber)
+        guard digits.count >= 12 else {
+            error = "Enter a valid 12 to 19 digit card number."
+            return
+        }
+        guard let m = Int(expMonth.trimmingCharacters(in: .whitespaces)), (1...12).contains(m) else {
+            error = "Enter expiry month (01–12)."
+            return
+        }
+        let rawY = Int(expYear.trimmingCharacters(in: .whitespaces))
+        let y = rawY.map { (24...99).contains($0) ? 2000 + $0 : $0 }
+        guard let validY = y, (2024...2099).contains(validY) else {
+            error = "Enter expiry year (e.g. 28 or 2028)."
+            return
+        }
+        let holder = cardholderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !holder.isEmpty else {
+            error = "Enter the cardholder name."
+            return
+        }
+
+        let last4 = String(digits.suffix(4))
+        let resolvedLabel = nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Card •••• \(last4)"
+            : nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let slugBase = resolvedLabel.lowercased().filter { $0.isLetter || $0.isNumber }
+        let resolvedAlias = slugBase.isEmpty ? "card_\(last4)" : "c_\(slugBase.prefix(20))_\(last4)"
+        let cents = Double(maxAmountDollars.trimmingCharacters(in: .whitespaces)).flatMap { $0 > 0 ? UInt64(($0 * 100.0).rounded()) : nil }
+
+        saving = true
+        Task {
+            do {
+                try await store.saveCardPreset(
+                    AutofillPresetInput(
+                        kind: "card",
+                        alias: resolvedAlias,
+                        label: resolvedLabel,
+                        maxAmountCents: cents,
+                        cardNumber: digits,
+                        cardCvv: cvv.trimmingCharacters(in: .whitespaces).isEmpty ? nil : cvv.trimmingCharacters(in: .whitespaces),
+                        cardExpMonth: m,
+                        cardExpYear: validY,
+                        cardholderName: holder,
+                        billingPostalCode: billingPostal.trimmingCharacters(in: .whitespaces).isEmpty ? nil : billingPostal.trimmingCharacters(in: .whitespaces)
+                    )
+                )
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                dismiss()
+            } catch {
+                self.error = describe(error)
+            }
+            saving = false
         }
     }
 }

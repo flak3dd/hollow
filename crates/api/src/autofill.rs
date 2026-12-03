@@ -558,13 +558,18 @@ pub fn build_sealed_preset(
             if !(1..=12).contains(&exp_month) {
                 return Err(ApiError::BadRequest("card_exp_month must be 1..=12".into()));
             }
-            let exp_year = input
+            let raw_exp_year = input
                 .card_exp_year
                 .or_else(|| prev.map(|p| p.3))
                 .ok_or_else(|| ApiError::BadRequest("card_exp_year is required".into()))?;
+            let exp_year = if (24..=99).contains(&raw_exp_year) {
+                2000 + raw_exp_year
+            } else {
+                raw_exp_year
+            };
             if !(2024..=2099).contains(&exp_year) {
                 return Err(ApiError::BadRequest(
-                    "card_exp_year must be a 4-digit year (2024..=2099)".into(),
+                    "card_exp_year must be a valid year (24..=99 or 2024..=2099)".into(),
                 ));
             }
             let cardholder_name = clean_opt(input.cardholder_name.as_deref())

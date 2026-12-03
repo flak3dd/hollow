@@ -291,7 +291,7 @@ struct PhoneBrowserGate: View {
 // MARK: - Browser state
 
 @Observable
-final class PhoneBrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class PhoneBrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     let webView: WKWebView
     let identity: PhoneBrowserEngine.Identity
     var title = ""
@@ -405,11 +405,64 @@ final class PhoneBrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         preferences.preferredContentMode = desktopMode ? .desktop : .mobile
+        if navigationAction.shouldPerformDownload { return (.download, preferences) }
         if let scheme = navigationAction.request.url?.scheme?.lowercased(),
            !["http", "https", "about", "data", "blob", "javascript"].contains(scheme) {
             return (.cancel, preferences)
         }
         return (.allow, preferences)
+    }
+
+    /// Responses the phone can't display (zip, pdf handlers, …) become downloads.
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        navigationResponse.canShowMIMEType ? .allow : .download
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    // MARK: Downloads
+
+    @ObservationIgnored private var pendingDestination: URL?
+
+    nonisolated static func downloadsDirectory() -> URL {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("Downloads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String) async -> URL? {
+        let dir = Self.downloadsDirectory()
+        let clean = (suggestedFilename.isEmpty ? "download" : suggestedFilename).replacingOccurrences(of: "/", with: "-")
+        var url = dir.appendingPathComponent(clean)
+        var n = 1
+        while FileManager.default.fileExists(atPath: url.path) {
+            let base = (clean as NSString).deletingPathExtension
+            let ext = (clean as NSString).pathExtension
+            url = dir.appendingPathComponent(ext.isEmpty ? "\(base)-\(n)" : "\(base)-\(n).\(ext)")
+            n += 1
+        }
+        pendingDestination = url
+        return url
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        let url = pendingDestination
+        pendingDestination = nil
+        guard let url else { return }
+        NotificationCenter.default.post(name: PhoneBrowserView.downloadFinished, object: nil, userInfo: ["url": url])
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        pendingDestination = nil
+        NotificationCenter.default.post(name: PhoneBrowserView.downloadFinished, object: nil,
+                                        userInfo: ["message": "Download failed: \(error.localizedDescription)"])
     }
 }
 
@@ -422,6 +475,8 @@ struct WebViewHost: UIViewRepresentable {
 // MARK: - Browser screen
 
 struct PhoneBrowserView: View {
+    static let downloadFinished = Notification.Name("hollow.downloadFinished")
+
     @Environment(WorkspaceStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let profile: Profile
@@ -430,14 +485,24 @@ struct PhoneBrowserView: View {
     var onChangeRoute: () -> Void = {}
     private let proxy: ProxyConfiguration?
 
-    @State private var model: PhoneBrowserModel
+    @State private var tabs: [PhoneBrowserModel]
+    @State private var activeTabIndex = 0
     @State private var address = ""
     @State private var editing = false
     @State private var egress: EgressState = .checking
     @State private var showInfo = false
     @State private var confirmClear = false
     @State private var noteVisible = true
+    @State private var editingIdentity = false
+    @State private var shareItem: DownloadShare?
+    @State private var downloadNotice: String?
     @FocusState private var addressFocused: Bool
+
+    private var modelIndex: Int { max(0, min(activeTabIndex, tabs.count - 1)) }
+    private var model: PhoneBrowserModel { tabs[modelIndex] }
+    private var hasIdentityOverride: Bool {
+        PhoneIdentityOverride.load(scope: store.phoneScope, profileId: profile.id) != nil
+    }
 
     enum EgressState: Equatable {
         case checking
@@ -454,8 +519,9 @@ struct PhoneBrowserView: View {
         // The store isn't reachable in init, so the scope is read from the same defaults the store writes.
         let mode = UserDefaults.standard.string(forKey: "hollow.mode")
         let scope = mode == "sample" ? "sample" : (UserDefaults.standard.string(forKey: "hollow.server.url") ?? "")
-        let identity = PhoneBrowserEngine.identity(for: profile, geo: nil)
-        _model = State(initialValue: PhoneBrowserModel(profile: profile, scope: scope, identity: identity, proxy: proxy))
+        let override = PhoneIdentityOverride.load(scope: scope, profileId: profile.id)
+        let identity = PhoneBrowserEngine.identity(for: profile, geo: nil, override: override)
+        _tabs = State(initialValue: [PhoneBrowserModel(profile: profile, scope: scope, identity: identity, proxy: proxy)])
     }
 
     private var tint: Color { Color(hexString: profile.color) }
@@ -463,11 +529,16 @@ struct PhoneBrowserView: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
+            tabStrip
             ZStack(alignment: .top) {
                 Palette.deep
-                WebViewHost(webView: model.webView)
-                    .id(ObjectIdentifier(model))
-                    .ignoresSafeArea(.container, edges: .bottom)
+                ForEach(Array(tabs.enumerated()), id: \.offset) { index, tab in
+                    WebViewHost(webView: tab.webView)
+                        .id(ObjectIdentifier(tab))
+                        .opacity(index == modelIndex ? 1 : 0)
+                        .allowsHitTesting(index == modelIndex)
+                        .ignoresSafeArea(.container, edges: .bottom)
+                }
                 if let err = model.loadError { errorCard(err) }
                 if let note, noteVisible {
                     noteCard(note).padding(12).transition(.move(edge: .top).combined(with: .opacity))
@@ -478,20 +549,37 @@ struct PhoneBrowserView: View {
         .background(Palette.surface.ignoresSafeArea())
         .task { await start() }
         .sheet(isPresented: $showInfo) { infoSheet }
+        .sheet(isPresented: $editingIdentity, onDismiss: { applyIdentityOverride() }) {
+            PhoneIdentityOverrideSheet(scope: store.phoneScope, profileId: profile.id)
+        }
+        .sheet(item: $shareItem) { item in
+            ActivityView(items: [item.url])
+        }
+        .overlay(alignment: .top) { downloadToast }
         .confirmationDialog("Clear \(profile.name)'s phone data?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear cookies and site data", role: .destructive) { clearData() }
         } message: {
             Text("Removes every cookie, login and stored item this profile has on this iPhone. Your server's copy isn't touched.")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Self.downloadFinished)) { notification in
+            if let url = notification.userInfo?["url"] as? URL {
+                withAnimation(.snappy) { shareItem = DownloadShare(url: url) }
+            } else if let message = notification.userInfo?["message"] as? String {
+                withAnimation(.snappy) { downloadNotice = message }
+                Task {
+                    try? await Task.sleep(for: .seconds(4))
+                    if downloadNotice == message { withAnimation(.snappy) { downloadNotice = nil } }
+                }
+            }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: model.isLoading) { old, new in old && !new }
     }
 
     private func start() async {
         // Apply the identity once it's known (identity lookups need the store).
-        let identity = PhoneBrowserEngine.identity(for: profile, geo: store.identity(profile.identityId))
-        if identity.timezone != model.identity.timezone || identity.languages != model.identity.languages
-            || identity.userAgent != model.identity.userAgent || identity.latitude != model.identity.latitude {
-            model = PhoneBrowserModel(profile: profile, scope: store.phoneScope, identity: identity, proxy: proxy)
+        let identity = currentIdentity()
+        if differs(identity, model.identity) {
+            withAnimation(.snappy) { tabs[modelIndex] = PhoneBrowserModel(profile: profile, scope: store.phoneScope, identity: identity, proxy: proxy) }
         }
         model.load(identity.homepage)
         if note != nil {
@@ -500,10 +588,30 @@ struct PhoneBrowserView: View {
         }
     }
 
+    private func currentIdentity() -> PhoneBrowserEngine.Identity {
+        PhoneBrowserEngine.identity(for: profile, geo: store.identity(profile.identityId),
+                                    override: PhoneIdentityOverride.load(scope: store.phoneScope, profileId: profile.id))
+    }
+
+    private func differs(_ a: PhoneBrowserEngine.Identity, _ b: PhoneBrowserEngine.Identity) -> Bool {
+        a.userAgent != b.userAgent || a.desktop != b.desktop || a.languages != b.languages
+            || a.timezone != b.timezone || a.latitude != b.latitude || a.longitude != b.longitude || a.homepage != b.homepage
+    }
+
+    /// Re-applies the per-profile identity override after it was edited.
+    private func applyIdentityOverride() {
+        let identity = currentIdentity()
+        guard differs(identity, model.identity) else { return }
+        let replacement = PhoneBrowserModel(profile: profile, scope: store.phoneScope, identity: identity, proxy: proxy)
+        withAnimation(.snappy) { tabs[modelIndex] = replacement }
+        replacement.load(identity.homepage)
+    }
+
     private func refreshEgress() async {
         egress = .checking
         do {
             let e = try await PhoneBrowserEngine.checkEgress(proxy: proxy)
+            EgressHistory.record(e, proxyName: proxyView?.name ?? "Direct", scope: store.phoneScope, profileId: profile.id)
             withAnimation(.snappy) { egress = .ok(e) }
         } catch {
             withAnimation(.snappy) { egress = .failed(proxy == nil ? "No connection" : "Proxy unreachable") }
@@ -546,6 +654,101 @@ struct PhoneBrowserView: View {
             .frame(height: 2)
         }
         .background(Palette.surface)
+    }
+
+    // MARK: Tabs
+
+    private var tabStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Array(tabs.enumerated()), id: \.offset) { index, tab in
+                    tabPill(index, tab)
+                }
+                Button { addTab() } label: {
+                    Image(systemName: "plus")
+                        .font(.footnote.weight(.bold))
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(Palette.inset))
+                        .overlay(Circle().strokeBorder(Palette.stroke))
+                }
+                .foregroundStyle(Palette.text)
+                .accessibilityLabel("New tab")
+            }
+            .padding(.horizontal, 12)
+        }
+        .padding(.vertical, 6)
+        .background(Palette.surface)
+        .overlay(alignment: .top) { Rectangle().fill(Palette.stroke).frame(height: 1) }
+    }
+
+    private func tabPill(_ index: Int, _ tab: PhoneBrowserModel) -> some View {
+        let selected = index == modelIndex
+        return HStack(spacing: 0) {
+            Button { withAnimation(.snappy) { activeTabIndex = index } } label: {
+                HStack(spacing: 6) {
+                    StatusDot(color: selected ? tint : (tab.isLoading ? Palette.starting : Palette.textTertiary),
+                              pulsing: tab.isLoading, size: 6)
+                    Text(tab.title.nilIfEmpty ?? tab.url?.host() ?? "New tab")
+                        .font(Typo.caption)
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(1)
+                        .frame(maxWidth: 104)
+                }
+                .padding(.leading, 10)
+                .padding(.vertical, 6)
+            }
+            .buttonStyle(.plain)
+            if tabs.count > 1 {
+                Button { closeTab(index) } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(Palette.textTertiary)
+                        .frame(width: 24, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close tab")
+            }
+        }
+        .background(Capsule().fill(selected ? Palette.elevated : Palette.inset))
+        .overlay(Capsule().strokeBorder(selected ? tint.opacity(0.55) : Palette.stroke))
+    }
+
+    private func addTab() {
+        let tab = PhoneBrowserModel(profile: profile, scope: store.phoneScope, identity: model.identity, proxy: proxy)
+        withAnimation(.snappy) {
+            tabs.append(tab)
+            activeTabIndex = tabs.count - 1
+        }
+        tab.load(model.identity.homepage)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func closeTab(_ index: Int) {
+        guard tabs.count > 1 else { dismiss(); return }
+        withAnimation(.snappy) {
+            tabs.remove(at: index)
+            if index < activeTabIndex {
+                activeTabIndex -= 1
+            } else if activeTabIndex >= tabs.count {
+                activeTabIndex = tabs.count - 1
+            }
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    @ViewBuilder
+    private var downloadToast: some View {
+        if let notice = downloadNotice {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill").foregroundStyle(Palette.starting)
+                Text(notice).font(Typo.small).foregroundStyle(Palette.text).lineLimit(2)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.ultraThinMaterial, in: Capsule())
+            .padding(.top, 8)
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
     }
 
     private var addressField: some View {
@@ -626,6 +829,9 @@ struct PhoneBrowserView: View {
                         Button { UIPasteboard.general.url = url } label: { Label("Copy link", systemImage: "link") }
                     }
                     Button { Task { await refreshEgress() } } label: { Label("Check exit IP again", systemImage: "network") }
+                    Button { editingIdentity = true } label: {
+                        Label(hasIdentityOverride ? "Edit iPhone identity" : "Customise identity on this iPhone", systemImage: "wand.and.stars")
+                    }
                     Button { onChangeRoute() } label: { Label("Change connection", systemImage: "arrow.triangle.branch") }
                     Button { showInfo = true } label: { Label("What sites see", systemImage: "person.text.rectangle") }
                     Divider()
@@ -765,8 +971,33 @@ struct PhoneBrowserView: View {
                 } header: { Text("What sites see") } footer: {
                     Text("Identity values are applied with page scripts. They cover what most sites check, but a determined site may still detect WebKit on iPhone. Canvas and audio noise from the desktop browser aren't applied here.")
                 }
+                Section("Recent exits") {
+                    let history = EgressHistory.entries(scope: store.phoneScope, profileId: profile.id)
+                    if history.isEmpty {
+                        Text("No exit checks yet.").font(Typo.caption).foregroundStyle(Palette.textTertiary)
+                    }
+                    ForEach(history.prefix(6)) { entry in
+                        HStack(spacing: 10) {
+                            Text(entry.ip).font(Typo.monoSmall).foregroundStyle(Palette.text)
+                            if let c = entry.country { Text(c).font(Typo.monoSmall).foregroundStyle(Palette.textTertiary) }
+                            Spacer(minLength: 8)
+                            Text(entry.proxyName).font(Typo.caption).foregroundStyle(Palette.textTertiary).lineLimit(1)
+                            Text(entry.date, format: .dateTime.hour().minute())
+                                .font(Typo.caption).foregroundStyle(Palette.textTertiary)
+                        }
+                    }
+                    if !history.isEmpty {
+                        Button("Clear history", role: .destructive) {
+                            EgressHistory.clear(scope: store.phoneScope, profileId: profile.id)
+                        }
+                    }
+                }
                 Section {
                     LabeledContent("Cookies & storage", value: "Only this profile, on this iPhone")
+                    Button { showInfo = false; editingIdentity = true } label: {
+                        Label(hasIdentityOverride ? "Edit iPhone identity" : "Customise identity on this iPhone",
+                              systemImage: "wand.and.stars")
+                    }
                     Button("Clear this profile's phone data", role: .destructive) { showInfo = false; confirmClear = true }
                 } footer: {
                     Text("Separate from Safari, from other profiles, and from the browser on your server.")

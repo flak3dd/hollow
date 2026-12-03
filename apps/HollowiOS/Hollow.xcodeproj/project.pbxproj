@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		XX0E698ACBB660A96D2132XX /* StatusWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = XX487B18D9531ADE74A4EDXX /* StatusWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		105FC58A2E9EAD3200EA8BCF /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -21,13 +25,45 @@
 			remoteGlobalIDString = 105FC5792E9EAD3100EA8BCF;
 			remoteInfo = Hollow;
 		};
+		XXE4D8862EBA4D637267D2XX /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 105FC5722E9EAD3100EA8BCF /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = XXB21B1BFC538BF057794EXX;
+			remoteInfo = StatusWidget;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		XX8618DA762832199DA68BXX /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				XX0E698ACBB660A96D2132XX /* StatusWidget.appex in Embed Foundation Extensions */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			name = "Embed Foundation Extensions";
+			dstPath = "";
+			dstSubfolderSpec = 13;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		105FC57A2E9EAD3100EA8BCF /* Hollow.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Hollow.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		105FC5892E9EAD3200EA8BCF /* HollowTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HollowTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		105FC5932E9EAD3200EA8BCF /* HollowUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HollowUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		XX487B18D9531ADE74A4EDXX /* StatusWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = StatusWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		XX4B6824950C8F814920D5XX /* Exceptions for "StatusWidget" folder in "StatusWidget" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = XXB21B1BFC538BF057794EXX /* StatusWidget */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		105FC57C2E9EAD3100EA8BCF /* Hollow */ = {
@@ -44,6 +80,14 @@
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = HollowUITests;
 			sourceTree = "<group>";
+		};
+		XXAC520112925D96BBC820XX /* StatusWidget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = StatusWidget;
+			sourceTree = "<group>";
+			exceptions = (
+				XX4B6824950C8F814920D5XX /* Exceptions for "StatusWidget" folder in "StatusWidget" target */,
+			);
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
@@ -69,6 +113,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		XXE423E127B486CDBCEA73XX /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -79,6 +130,7 @@
 				105FC58C2E9EAD3200EA8BCF /* HollowTests */,
 				105FC5962E9EAD3200EA8BCF /* HollowUITests */,
 				105FC57B2E9EAD3100EA8BCF /* Products */,
+				XXAC520112925D96BBC820XX /* StatusWidget */,
 			);
 			sourceTree = "<group>";
 		};
@@ -88,6 +140,7 @@
 				105FC57A2E9EAD3100EA8BCF /* Hollow.app */,
 				105FC5892E9EAD3200EA8BCF /* HollowTests.xctest */,
 				105FC5932E9EAD3200EA8BCF /* HollowUITests.xctest */,
+				XX487B18D9531ADE74A4EDXX /* StatusWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -102,10 +155,12 @@
 				105FC5762E9EAD3100EA8BCF /* Sources */,
 				105FC5772E9EAD3100EA8BCF /* Frameworks */,
 				105FC5782E9EAD3100EA8BCF /* Resources */,
+				XX8618DA762832199DA68BXX /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				XX748075CA334487E3499DXX /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				105FC57C2E9EAD3100EA8BCF /* Hollow */,
@@ -163,6 +218,26 @@
 			productReference = 105FC5932E9EAD3200EA8BCF /* HollowUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		XXB21B1BFC538BF057794EXX /* StatusWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = XXC8090C7ABB50C09C42ACXX /* Build configuration list for PBXNativeTarget "StatusWidget" */;
+			buildPhases = (
+				XXEEFF525B1274D07BB718XX /* Sources */,
+				XXE423E127B486CDBCEA73XX /* Frameworks */,
+				XXA4874AF0937336F50AC7XX /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = StatusWidget;
+			productName = StatusWidget;
+			productReference = XX487B18D9531ADE74A4EDXX /* StatusWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+			fileSystemSynchronizedGroups = (
+				XXAC520112925D96BBC820XX /* StatusWidget */,
+			);
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -203,6 +278,7 @@
 				105FC5792E9EAD3100EA8BCF /* Hollow */,
 				105FC5882E9EAD3200EA8BCF /* HollowTests */,
 				105FC5922E9EAD3200EA8BCF /* HollowUITests */,
+				XXB21B1BFC538BF057794EXX /* StatusWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -223,6 +299,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		105FC5912E9EAD3200EA8BCF /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		XXA4874AF0937336F50AC7XX /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -253,6 +336,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		XXEEFF525B1274D07BB718XX /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -265,6 +355,11 @@
 			isa = PBXTargetDependency;
 			target = 105FC5792E9EAD3100EA8BCF /* Hollow */;
 			targetProxy = 105FC5942E9EAD3200EA8BCF /* PBXContainerItemProxy */;
+		};
+		XX748075CA334487E3499DXX /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = XXB21B1BFC538BF057794EXX /* StatusWidget */;
+			targetProxy = XXE4D8862EBA4D637267D2XX /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -401,7 +496,10 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Hollow-Info.plist";
+				CODE_SIGN_ENTITLEMENTS = Hollow.entitlements;
 				INFOPLIST_KEY_CFBundleDisplayName = Hollow;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Hollow uses the camera to scan the pairing QR code shown on your Mac, so it can connect and use the same proxies.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Hollow uses Face ID to lock your workspace behind biometrics or your passcode.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Hollow connects to your Hollow server on your network to manage and launch browser profiles.";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -437,7 +535,10 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Hollow-Info.plist";
+				CODE_SIGN_ENTITLEMENTS = Hollow.entitlements;
 				INFOPLIST_KEY_CFBundleDisplayName = Hollow;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Hollow uses the camera to scan the pairing QR code shown on your Mac, so it can connect and use the same proxies.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Hollow uses Face ID to lock your workspace behind biometrics or your passcode.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Hollow connects to your Hollow server on your network to manage and launch browser profiles.";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -472,7 +573,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.hollowbrowser.ios.tests";
+				PRODUCT_BUNDLE_IDENTIFIER = com.hollowbrowser.ios.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -494,7 +595,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.hollowbrowser.ios.tests";
+				PRODUCT_BUNDLE_IDENTIFIER = com.hollowbrowser.ios.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -514,7 +615,7 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.hollowbrowser.ios.uitests";
+				PRODUCT_BUNDLE_IDENTIFIER = com.hollowbrowser.ios.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -534,7 +635,7 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.hollowbrowser.ios.uitests";
+				PRODUCT_BUNDLE_IDENTIFIER = com.hollowbrowser.ios.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -545,6 +646,52 @@
 				TEST_TARGET_NAME = Hollow;
 			};
 			name = Release;
+		};
+		XX4E822F981750F85C07BFXX /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = com.hollowbrowser.ios.statuswidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = StatusWidget/Info.plist;
+				CODE_SIGN_ENTITLEMENTS = StatusWidget/StatusWidget.entitlements;
+				SWIFT_VERSION = 5.0;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				INFOPLIST_KEY_CFBundleDisplayName = "$(PRODUCT_NAME)";
+			};
+			name = Release;
+		};
+		XX68079AF9FE566693067AXX /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = com.hollowbrowser.ios.statuswidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = StatusWidget/Info.plist;
+				CODE_SIGN_ENTITLEMENTS = StatusWidget/StatusWidget.entitlements;
+				SWIFT_VERSION = 5.0;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				INFOPLIST_KEY_CFBundleDisplayName = "$(PRODUCT_NAME)";
+			};
+			name = Debug;
 		};
 /* End XCBuildConfiguration section */
 
@@ -581,6 +728,15 @@
 			buildConfigurations = (
 				105FC5A42E9EAD3200EA8BCF /* Debug */,
 				105FC5A52E9EAD3200EA8BCF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		XXC8090C7ABB50C09C42ACXX /* Build configuration list for PBXNativeTarget "StatusWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				XX68079AF9FE566693067AXX /* Debug */,
+				XX4E822F981750F85C07BFXX /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

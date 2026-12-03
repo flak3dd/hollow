@@ -355,6 +355,11 @@ nonisolated struct AgentTaskSpec: Codable, Sendable {
     var maxSteps: Int?
     var credentials: [SiteCredential] = []
     var idempotencyKey: String?
+    var requireActionApproval: Bool = false
+    var autoApprove: Bool = false
+    var closureTier: String? = nil
+    var inputRealism: String? = nil
+    var outputFormat: String? = nil
 }
 
 nonisolated struct AgentAction: Codable, Hashable, Sendable {
@@ -362,6 +367,8 @@ nonisolated struct AgentAction: Codable, Hashable, Sendable {
     var reference: String?
     var value: String?
     var url: String?
+    var expression: String? = nil
+    var result: String? = nil
     var reason: String?
     var thought: String?
 }
@@ -370,6 +377,91 @@ nonisolated struct AgentStep: Codable, Hashable, Sendable {
     var index: Int
     var action: AgentAction
     var outcome: String
+    var label: String? = nil
+    var elapsedMs: Int? = nil
+}
+
+nonisolated struct HumanGate: Codable, Hashable, Sendable {
+    var kind: String
+    var reason: String
+    var observedUrl: String?
+    var leaseExpiresAt: String?
+}
+
+nonisolated struct PendingApproval: Codable, Hashable, Sendable {
+    var risk: String
+    var label: String
+    var url: String
+}
+
+nonisolated struct TaskUsage: Codable, Hashable, Sendable {
+    var promptTokens: Int = 0
+    var completionTokens: Int = 0
+    var totalTokens: Int = 0
+    var estimatedCostUsd: Double = 0
+
+    init(promptTokens: Int = 0, completionTokens: Int = 0, totalTokens: Int = 0, estimatedCostUsd: Double = 0) {
+        self.promptTokens = promptTokens
+        self.completionTokens = completionTokens
+        self.totalTokens = totalTokens
+        self.estimatedCostUsd = estimatedCostUsd
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        promptTokens = try c.decodeIfPresent(Int.self, forKey: .promptTokens) ?? 0
+        completionTokens = try c.decodeIfPresent(Int.self, forKey: .completionTokens) ?? 0
+        totalTokens = try c.decodeIfPresent(Int.self, forKey: .totalTokens) ?? 0
+        estimatedCostUsd = try c.decodeIfPresent(Double.self, forKey: .estimatedCostUsd) ?? 0
+    }
+}
+
+nonisolated struct PlanSubtaskNode: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var title: String
+    var status: String
+    var dependsOn: [String] = []
+
+    init(id: String, title: String, status: String, dependsOn: [String] = []) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.dependsOn = dependsOn
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "pending"
+        dependsOn = (try? c.decodeIfPresent([String].self, forKey: .dependsOn)) ?? []
+    }
+}
+
+nonisolated struct TaskLedger: Codable, Hashable, Sendable {
+    var done: [String] = []
+    var blocked: [String] = []
+    var next: [String] = []
+    var openQuestions: [String] = []
+
+    init(done: [String] = [], blocked: [String] = [], next: [String] = [], openQuestions: [String] = []) {
+        self.done = done
+        self.blocked = blocked
+        self.next = next
+        self.openQuestions = openQuestions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        done = (try? c.decodeIfPresent([String].self, forKey: .done)) ?? []
+        blocked = (try? c.decodeIfPresent([String].self, forKey: .blocked)) ?? []
+        next = (try? c.decodeIfPresent([String].self, forKey: .next)) ?? []
+        openQuestions = (try? c.decodeIfPresent([String].self, forKey: .openQuestions)) ?? []
+    }
+
+    var hasEntries: Bool {
+        !done.isEmpty || !blocked.isEmpty || !next.isEmpty || !openQuestions.isEmpty
+    }
 }
 
 nonisolated struct AgentTaskView: Codable, Identifiable, Hashable, Sendable {
@@ -380,14 +472,49 @@ nonisolated struct AgentTaskView: Codable, Identifiable, Hashable, Sendable {
     var steps: [AgentStep]
     var result: String?
     var error: String?
+    var errorClass: String? = nil
+    var errorMessage: String? = nil
+    var phase: String? = nil
+    var control: String? = nil
+    var humanGate: HumanGate? = nil
+    var pendingApproval: PendingApproval? = nil
+    var autoApprove: Bool = false
+    var usage: TaskUsage? = nil
+    var recalledMemories: [String] = []
+    var matchedSkills: [String] = []
+    var planDag: [PlanSubtaskNode] = []
+    var ledger: TaskLedger? = nil
     var createdAt: String
     var updatedAt: String
 
-    init(id: String, profileId: String, state: String, task: String, steps: [AgentStep] = [],
-         result: String? = nil, error: String? = nil, createdAt: String, updatedAt: String) {
-        self.id = id; self.profileId = profileId; self.state = state; self.task = task
-        self.steps = steps; self.result = result; self.error = error
-        self.createdAt = createdAt; self.updatedAt = updatedAt
+    init(
+        id: String,
+        profileId: String,
+        state: String,
+        task: String,
+        steps: [AgentStep] = [],
+        result: String? = nil,
+        error: String? = nil,
+        humanGate: HumanGate? = nil,
+        pendingApproval: PendingApproval? = nil,
+        autoApprove: Bool = false,
+        ledger: TaskLedger? = nil,
+        createdAt: String,
+        updatedAt: String
+    ) {
+        self.id = id
+        self.profileId = profileId
+        self.state = state
+        self.task = task
+        self.steps = steps
+        self.result = result
+        self.error = error
+        self.humanGate = humanGate
+        self.pendingApproval = pendingApproval
+        self.autoApprove = autoApprove
+        self.ledger = ledger
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -399,6 +526,18 @@ nonisolated struct AgentTaskView: Codable, Identifiable, Hashable, Sendable {
         steps = (try? c.decodeIfPresent([AgentStep].self, forKey: .steps)) ?? []
         result = try c.decodeIfPresent(String.self, forKey: .result)
         error = try c.decodeIfPresent(String.self, forKey: .error)
+        errorClass = try c.decodeIfPresent(String.self, forKey: .errorClass)
+        errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
+        phase = try c.decodeIfPresent(String.self, forKey: .phase)
+        control = try c.decodeIfPresent(String.self, forKey: .control)
+        humanGate = try? c.decodeIfPresent(HumanGate.self, forKey: .humanGate)
+        pendingApproval = try? c.decodeIfPresent(PendingApproval.self, forKey: .pendingApproval)
+        autoApprove = try c.decodeIfPresent(Bool.self, forKey: .autoApprove) ?? false
+        usage = try? c.decodeIfPresent(TaskUsage.self, forKey: .usage)
+        recalledMemories = (try? c.decodeIfPresent([String].self, forKey: .recalledMemories)) ?? []
+        matchedSkills = (try? c.decodeIfPresent([String].self, forKey: .matchedSkills)) ?? []
+        planDag = (try? c.decodeIfPresent([PlanSubtaskNode].self, forKey: .planDag)) ?? []
+        ledger = try? c.decodeIfPresent(TaskLedger.self, forKey: .ledger)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
     }
@@ -406,13 +545,15 @@ nonisolated struct AgentTaskView: Codable, Identifiable, Hashable, Sendable {
     static let liveStates: Set<String> = ["queued", "launching", "running", "awaiting_human", "verifying"]
     var isLive: Bool { Self.liveStates.contains(state) }
     var canResume: Bool { state == "awaiting_human" || state == "detached" }
+    var isPaused: Bool { control == "pause" || control == "takeover" }
+    var isTakeover: Bool { control == "takeover" }
 
     var stateLabel: String {
-        switch state {
-        case "awaiting_human": "Needs you"
-        case "detached": "Detached"
-        default: state.capitalized
-        }
+        if state == "awaiting_human" { return "Needs you" }
+        if state == "detached" { return "Detached" }
+        if isTakeover { return "Takeover" }
+        if isPaused { return "Paused" }
+        return state.capitalized
     }
 }
 
@@ -613,6 +754,12 @@ nonisolated struct AutofillPresetMetadata: Codable, Hashable, Sendable {
     var maskedSummary: String?
     var availableFields: [String] = []
 
+    init(cardBrand: String? = nil, cardLast4: String? = nil, maskedSummary: String? = nil) {
+        self.cardBrand = cardBrand
+        self.cardLast4 = cardLast4
+        self.maskedSummary = maskedSummary
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         cardBrand = try c.decodeIfPresent(String.self, forKey: .cardBrand)
@@ -723,4 +870,333 @@ nonisolated struct ExecuteFillResult: Codable, Sendable {
     let redactionShieldActive: Bool
     let postCardClickFrozen: Bool
     let receipt: AutofillReceipt
+}
+
+nonisolated struct AutofillPresetInput: Codable, Sendable {
+    var kind: String
+    var alias: String
+    var label: String
+    var profileId: String? = nil
+    var countryCode: String? = nil
+    var maxAmountCents: UInt64? = nil
+    var allowedCurrencies: [String] = []
+    var allowedMerchants: [String] = []
+    var requireKnownPspIframe: Bool = true
+    var cardNumber: String? = nil
+    var cardCvv: String? = nil
+    var cardExpMonth: Int? = nil
+    var cardExpYear: Int? = nil
+    var cardholderName: String? = nil
+    var billingPostalCode: String? = nil
+}
+
+// MARK: - Routines, Playbooks, Schedules, Batches & Cognitive / Multi-Agent Team Runs
+
+nonisolated struct AgentRecipe: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var prompt: String
+    var createdAt: String?
+}
+
+nonisolated struct AgentRecipeInput: Codable, Sendable {
+    var name: String
+    var prompt: String
+}
+
+nonisolated struct PlaybookSummary: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var description: String = ""
+    var version: Int = 1
+
+    init(id: String, name: String, description: String = "", version: Int = 1) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.version = version
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Routine"
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+    }
+}
+
+nonisolated struct PlaybookRunResult: Codable, Sendable {
+    var passed: Bool
+    var summary: String?
+}
+
+nonisolated struct ScheduleEntry: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var profileId: String
+    var task: String
+    var cronish: String?
+    var active: Bool
+
+    init(id: String, name: String, profileId: String, task: String, cronish: String? = nil, active: Bool = true) {
+        self.id = id
+        self.name = name
+        self.profileId = profileId
+        self.task = task
+        self.cronish = cronish
+        self.active = active
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Schedule"
+        profileId = try c.decodeIfPresent(String.self, forKey: .profileId) ?? ""
+        task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
+        cronish = try c.decodeIfPresent(String.self, forKey: .cronish)
+        active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? true
+    }
+}
+
+nonisolated struct ScheduleInput: Codable, Sendable {
+    var name: String
+    var profileId: String
+    var task: String
+    var cronish: String
+}
+
+nonisolated struct BatchPartition: Codable, Hashable, Sendable {
+    var profileId: String
+    var state: String
+}
+
+nonisolated struct FleetBatch: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var state: String
+    var partitions: [BatchPartition] = []
+
+    var isLive: Bool { state == "queued" || state == "running" }
+
+    init(id: String, name: String, state: String, partitions: [BatchPartition] = []) {
+        self.id = id
+        self.name = name
+        self.state = state
+        self.partitions = partitions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Fleet Batch"
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "running"
+        partitions = (try? c.decodeIfPresent([BatchPartition].self, forKey: .partitions)) ?? []
+    }
+}
+
+nonisolated struct MemoryTierSummary: Codable, Hashable, Sendable {
+    var episodicCount: Int = 0
+    var semanticCount: Int = 0
+    var proceduralCount: Int = 0
+    var unconsolidatedEpisodes: Int = 0
+    var lastConsolidationAt: String? = nil
+
+    init(episodicCount: Int = 0, semanticCount: Int = 0, proceduralCount: Int = 0, unconsolidatedEpisodes: Int = 0, lastConsolidationAt: String? = nil) {
+        self.episodicCount = episodicCount
+        self.semanticCount = semanticCount
+        self.proceduralCount = proceduralCount
+        self.unconsolidatedEpisodes = unconsolidatedEpisodes
+        self.lastConsolidationAt = lastConsolidationAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        episodicCount = try c.decodeIfPresent(Int.self, forKey: .episodicCount) ?? 0
+        semanticCount = try c.decodeIfPresent(Int.self, forKey: .semanticCount) ?? 0
+        proceduralCount = try c.decodeIfPresent(Int.self, forKey: .proceduralCount) ?? 0
+        unconsolidatedEpisodes = try c.decodeIfPresent(Int.self, forKey: .unconsolidatedEpisodes) ?? 0
+        lastConsolidationAt = try c.decodeIfPresent(String.self, forKey: .lastConsolidationAt)
+    }
+}
+
+nonisolated struct InitiativeBudgetSnapshot: Codable, Hashable, Sendable {
+    var dayUtc: String = ""
+    var actionsUsed: Int = 0
+    var dailyCap: Int = 12
+
+    init(dayUtc: String = "", actionsUsed: Int = 0, dailyCap: Int = 12) {
+        self.dayUtc = dayUtc
+        self.actionsUsed = actionsUsed
+        self.dailyCap = dailyCap
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dayUtc = try c.decodeIfPresent(String.self, forKey: .dayUtc) ?? ""
+        actionsUsed = try c.decodeIfPresent(Int.self, forKey: .actionsUsed) ?? 0
+        dailyCap = try c.decodeIfPresent(Int.self, forKey: .dailyCap) ?? 12
+    }
+}
+
+nonisolated struct CognitiveOverview: Codable, Hashable, Sendable {
+    var memoryTiers: MemoryTierSummary = MemoryTierSummary()
+    var activeSkillsCount: Int = 0
+    var enabledTriggersCount: Int = 0
+    var initiativeBudget: InitiativeBudgetSnapshot = InitiativeBudgetSnapshot()
+    var activeOrchestrationsCount: Int = 0
+    var resumableCheckpointsCount: Int = 0
+
+    init(
+        memoryTiers: MemoryTierSummary = MemoryTierSummary(),
+        activeSkillsCount: Int = 0,
+        enabledTriggersCount: Int = 0,
+        initiativeBudget: InitiativeBudgetSnapshot = InitiativeBudgetSnapshot(),
+        activeOrchestrationsCount: Int = 0,
+        resumableCheckpointsCount: Int = 0
+    ) {
+        self.memoryTiers = memoryTiers
+        self.activeSkillsCount = activeSkillsCount
+        self.enabledTriggersCount = enabledTriggersCount
+        self.initiativeBudget = initiativeBudget
+        self.activeOrchestrationsCount = activeOrchestrationsCount
+        self.resumableCheckpointsCount = resumableCheckpointsCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        memoryTiers = (try? c.decodeIfPresent(MemoryTierSummary.self, forKey: .memoryTiers)) ?? MemoryTierSummary()
+        activeSkillsCount = try c.decodeIfPresent(Int.self, forKey: .activeSkillsCount) ?? 0
+        enabledTriggersCount = try c.decodeIfPresent(Int.self, forKey: .enabledTriggersCount) ?? 0
+        initiativeBudget = (try? c.decodeIfPresent(InitiativeBudgetSnapshot.self, forKey: .initiativeBudget)) ?? InitiativeBudgetSnapshot()
+        activeOrchestrationsCount = try c.decodeIfPresent(Int.self, forKey: .activeOrchestrationsCount) ?? 0
+        resumableCheckpointsCount = try c.decodeIfPresent(Int.self, forKey: .resumableCheckpointsCount) ?? 0
+    }
+}
+
+nonisolated struct SleepConsolidationReport: Codable, Sendable {
+    var episodesScanned: Int = 0
+    var semanticDistilled: Int = 0
+    var proceduralDistilled: Int = 0
+}
+
+nonisolated struct SleepConsolidateResponse: Codable, Sendable {
+    var consolidation: SleepConsolidationReport
+}
+
+nonisolated struct LearnedSkill: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var description: String
+    var whenToUse: String = ""
+    var version: Int = 1
+    var successCount: Int = 0
+
+    init(id: String, name: String, description: String, whenToUse: String = "", version: Int = 1, successCount: Int = 0) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.whenToUse = whenToUse
+        self.version = version
+        self.successCount = successCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Skill"
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        whenToUse = try c.decodeIfPresent(String.self, forKey: .whenToUse) ?? ""
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        successCount = try c.decodeIfPresent(Int.self, forKey: .successCount) ?? 0
+    }
+}
+
+nonisolated struct ProactiveTrigger: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var profileId: String
+    var kind: String
+    var goalTemplate: String
+    var enabled: Bool = true
+    var fireCount: Int = 0
+
+    init(id: String, name: String, profileId: String, kind: String, goalTemplate: String, enabled: Bool = true, fireCount: Int = 0) {
+        self.id = id
+        self.name = name
+        self.profileId = profileId
+        self.kind = kind
+        self.goalTemplate = goalTemplate
+        self.enabled = enabled
+        self.fireCount = fireCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Watcher"
+        profileId = try c.decodeIfPresent(String.self, forKey: .profileId) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "standing_goal"
+        goalTemplate = try c.decodeIfPresent(String.self, forKey: .goalTemplate) ?? ""
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        fireCount = try c.decodeIfPresent(Int.self, forKey: .fireCount) ?? 0
+    }
+}
+
+nonisolated struct ProactiveTriggerInput: Codable, Sendable {
+    var name: String
+    var profileId: String
+    var kind: String
+    var condition: [String: String] = [:]
+    var goalTemplate: String
+    var enabled: Bool = true
+    var cooldownSecs: Int = 600
+}
+
+nonisolated struct OrchestrationRun: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var profileId: String?
+    var goal: String
+    var state: String
+    var iterationsUsed: Int = 0
+    var maxIterations: Int = 3
+    var finalArtifactJson: String? = nil
+
+    var isLive: Bool { state == "running" || state == "queued" }
+
+    init(id: String, profileId: String? = nil, goal: String, state: String, iterationsUsed: Int = 0, maxIterations: Int = 3, finalArtifactJson: String? = nil) {
+        self.id = id
+        self.profileId = profileId
+        self.goal = goal
+        self.state = state
+        self.iterationsUsed = iterationsUsed
+        self.maxIterations = maxIterations
+        self.finalArtifactJson = finalArtifactJson
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        profileId = try c.decodeIfPresent(String.self, forKey: .profileId)
+        goal = try c.decodeIfPresent(String.self, forKey: .goal) ?? ""
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "running"
+        iterationsUsed = try c.decodeIfPresent(Int.self, forKey: .iterationsUsed) ?? 0
+        maxIterations = try c.decodeIfPresent(Int.self, forKey: .maxIterations) ?? 3
+        finalArtifactJson = try c.decodeIfPresent(String.self, forKey: .finalArtifactJson)
+    }
+}
+
+nonisolated struct OrchestrationDetail: Codable, Sendable {
+    var run: OrchestrationRun
+}
+
+nonisolated struct OrchestrateRequest: Codable, Sendable {
+    var profileId: String?
+    var goal: String
+    var url: String? = nil
+    var doneCriteria: String? = nil
+    var maxIterations: Int = 3
+    var maxTokens: Int = 24000
+    var executeBrowser: Bool = false
+    var background: Bool = true
 }

@@ -48,8 +48,13 @@ struct AutofillVaultSection: View {
     @Environment(\.openURL) private var openURL
 
     @State private var selectedTab: AutofillVaultTab = .card
-    @State private var showAddForm = false
+    /// Always open by default (matching Saved Logins) so the Save Card button is immediately visible.
+    @State private var showAddForm = true
+    @State private var editingPresetId: String? = nil
     @State private var isSaving = false
+    @State private var showCardLimitsDisclosure = false
+    @State private var revealCardSecrets = false
+    @State private var formValidationHint: String? = nil
     @State private var checkedFieldsByApproval: [String: Set<String>] = [:]
 
     // Shared preset fields
@@ -66,7 +71,7 @@ struct AutofillVaultSection: View {
     @State private var cardholderName = ""
     @State private var billingPostal = ""
     @State private var maxAmountDollars = ""
-    @State private var allowedCurrencies = "USD"
+    @State private var allowedCurrencies = ""
     @State private var allowedMerchants = ""
     @State private var requireKnownPsp = true
 
@@ -104,78 +109,90 @@ struct AutofillVaultSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                SectionLabel(
-                    text: "Cards & Presets (Encrypted Autofill Vault)",
-                    trailing: model.autofillPresets.isEmpty ? nil : "\(model.autofillPresets.count)"
-                )
-                Spacer()
+        VStack(alignment: .leading, spacing: 16) {
+            if !model.pendingFillApprovals.isEmpty {
+                pendingApprovalsCard
+            }
+
+            HStack(spacing: 8) {
+                Picker("Preset type", selection: $selectedTab) {
+                    ForEach(AutofillVaultTab.allCases) { tab in
+                        Text(tab.label).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .onChange(of: selectedTab) { _, _ in
+                    editingPresetId = nil
+                    formValidationHint = nil
+                    showAddForm = true
+                }
+
                 Button {
                     Task { await model.refreshAutofillVault() }
                 } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(SlabButtonStyle())
+                .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
             }
 
-            if !model.pendingFillApprovals.isEmpty {
-                pendingApprovalsCard
-            }
-
+            // Primary Add / Edit Card Form — always visible with an explicit Save button
             Card {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Cards, personal details, business entities, and KYC documents are sealed with XChaCha20-Poly1305. Agents only ever see a preset’s label, handle, and masked summary — every fill requires your explicit approval, and Hollow freezes clicks after card fills so orders are never submitted automatically.")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    HStack(spacing: 8) {
-                        Picker("Preset type", selection: $selectedTab) {
-                            ForEach(AutofillVaultTab.allCases) { tab in
-                                Text(tab.label).tag(tab)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text(editingPresetId == nil ? "Add a \(shortSingular.lowercased())" : "Update \(shortSingular.lowercased())")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Palette.text)
+                        Spacer()
+                        if !filteredPresets.isEmpty {
+                            Button(showAddForm ? "Hide form" : "New \(shortSingular)") {
+                                showAddForm.toggle()
                             }
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.accent)
+                            .buttonStyle(.plain)
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-
-                        Button {
-                            showAddForm.toggle()
-                        } label: {
-                            Label(showAddForm ? "Close" : "Add \(shortSingular)", systemImage: showAddForm ? "xmark" : "plus")
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: !showAddForm))
                     }
 
-                    if showAddForm {
-                        Rectangle().fill(Palette.stroke).frame(height: 1)
+                    if showAddForm || filteredPresets.isEmpty {
                         addPresetForm
                     }
+                }
+            }
 
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
+            // Saved Presets List
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionLabel(
+                        text: selectedTab.label,
+                        trailing: filteredPresets.isEmpty ? "0" : "\(filteredPresets.count)"
+                    )
 
                     if filteredPresets.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: selectedTab.icon)
                                 .foregroundStyle(Palette.textFaint)
-                            Text("No \(selectedTab.label.lowercased()) saved yet.")
+                            Text("No \(selectedTab.label.lowercased()) saved yet — fill out the form above and click Save \(shortSingular).")
                                 .font(Typo.small)
-                                .foregroundStyle(Palette.textFaint)
+                                .foregroundStyle(Palette.textDim)
                         }
                         .padding(.vertical, 4)
                     } else {
                         VStack(spacing: 8) {
                             ForEach(filteredPresets) { preset in
                                 presetRow(preset)
+                                if preset.id != filteredPresets.last?.id {
+                                    HairlineDivider()
+                                }
                             }
                         }
                     }
 
-                    Rectangle().fill(Palette.stroke).frame(height: 1)
+                    HairlineDivider()
                     practiceSandboxRow
 
                     if !model.autofillReceipts.isEmpty {
-                        Rectangle().fill(Palette.stroke).frame(height: 1)
+                        HairlineDivider()
                         receiptsList
                     }
                 }
@@ -189,10 +206,16 @@ struct AutofillVaultSection: View {
     private var shortSingular: String {
         switch selectedTab {
         case .card: "Card"
-        case .personal: "Preset"
+        case .personal: "Details"
         case .entity: "Entity"
         case .document: "Document"
         }
+    }
+
+    private var saveButtonTitle: String {
+        if isSaving { return "Saving…" }
+        let verb = editingPresetId == nil ? "Save" : "Update"
+        return "\(verb) \(shortSingular)"
     }
 
     // MARK: - Pending Approvals Queue
@@ -357,9 +380,6 @@ struct AutofillVaultSection: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    Text("Tier \(preset.tier)")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textFaint)
                     if let cap = preset.metadata.maxAmountCents {
                         Text(String(format: "Cap: $%.2f", Double(cap) / 100.0))
                             .font(Typo.small)
@@ -376,15 +396,46 @@ struct AutofillVaultSection: View {
                 }
             }
             Spacer()
+            Button("Edit") {
+                beginEditing(preset)
+            }
+            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
             Button {
                 Task { await model.deleteAutofillPreset(id: preset.id) }
             } label: {
                 Image(systemName: "trash")
             }
-            .buttonStyle(SlabButtonStyle(tint: Palette.failed))
+            .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
             .help("Delete encrypted preset")
         }
         .padding(.vertical, 4)
+    }
+
+    private func beginEditing(_ preset: AutofillPresetViewModel) {
+        editingPresetId = preset.id
+        alias = preset.alias
+        label = preset.label
+        profileId = preset.profileId
+        countryCode = preset.countryCode ?? ""
+        if let cents = preset.metadata.maxAmountCents {
+            maxAmountDollars = String(format: "%.2f", Double(cents) / 100.0)
+        } else {
+            maxAmountDollars = ""
+        }
+        allowedCurrencies = preset.metadata.allowedCurrencies.joined(separator: ", ")
+        allowedMerchants = preset.metadata.allowedMerchants.joined(separator: ", ")
+        requireKnownPsp = preset.metadata.requireKnownPspIframe
+        if let m = preset.metadata.cardExpMonth {
+            cardExpMonth = String(format: "%02d", m)
+        }
+        if let y = preset.metadata.cardExpYear {
+            cardExpYear = "\(y)"
+        }
+        cardNumber = ""
+        cardCvv = ""
+        formValidationHint = nil
+        showAddForm = true
     }
 
     private func iconForKind(_ kind: String) -> String {
@@ -396,56 +447,117 @@ struct AutofillVaultSection: View {
         }
     }
 
-    // MARK: - Add Preset Form
+    // MARK: - Add / Edit Preset Form
 
     @ViewBuilder
     private var addPresetForm: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                MonoField(placeholder: "Alias (e.g. work_visa)", text: $alias)
-                MonoField(placeholder: "Label (e.g. Work Visa)", text: $label)
-                MonoField(placeholder: "Country (US/AU)", text: $countryCode)
-                    .frame(maxWidth: 110)
-            }
-
-            HStack(spacing: 8) {
-                Text("Profile lock")
-                    .font(Typo.small)
-                    .foregroundStyle(Palette.textDim)
-                Picker("Profile lock", selection: $profileId) {
-                    Text("Any profile").tag(String?.none)
-                    ForEach(model.profiles) { p in
-                        Text(p.name).tag(String?.some(p.id))
-                    }
+        VStack(alignment: .leading, spacing: 12) {
+            TwoColumnRow(spacing: 12) {
+                FieldRow(label: "\(shortSingular) nickname") {
+                    MonoField(
+                        placeholder: selectedTab == .card ? "e.g. Personal Visa (optional)" : "e.g. Home Address",
+                        text: $label
+                    )
                 }
-                .labelsHidden()
-                .frame(maxWidth: 220)
-                Spacer()
+            } trailing: {
+                FieldRow(label: "Profile lock") {
+                    Picker("Profile lock", selection: $profileId) {
+                        Text("Any profile").tag(String?.none)
+                        ForEach(model.profiles) { p in
+                            Text(p.name).tag(String?.some(p.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
 
             switch selectedTab {
             case .card:
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        SecureField("Card number (Luhn verified, never shown again)", text: $cardNumber)
-                            .textFieldStyle(.roundedBorder)
-                        SecureField("CVV", text: $cardCvv)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: 80)
+                VStack(alignment: .leading, spacing: 10) {
+                    TwoColumnRow(spacing: 12) {
+                        FieldRow(label: "Cardholder name") {
+                            MonoField(placeholder: "Name on card", text: $cardholderName)
+                        }
+                    } trailing: {
+                        FieldRow(label: "Billing postcode / ZIP (optional)") {
+                            MonoField(placeholder: "e.g. 3000", text: $billingPostal)
+                        }
                     }
-                    HStack(spacing: 8) {
-                        MonoField(placeholder: "Exp MM", text: $cardExpMonth).frame(maxWidth: 80)
-                        MonoField(placeholder: "Exp YYYY", text: $cardExpYear).frame(maxWidth: 100)
-                        MonoField(placeholder: "Cardholder name", text: $cardholderName)
-                        MonoField(placeholder: "Billing ZIP", text: $billingPostal).frame(maxWidth: 110)
+
+                    HStack(alignment: .bottom, spacing: 10) {
+                        FieldRow(label: editingPresetId == nil ? "Card number" : "Card number (leave blank to keep existing)") {
+                            if revealCardSecrets {
+                                MonoField(placeholder: "1234 5678 9012 3456", text: $cardNumber)
+                            } else {
+                                SecureMonoField(placeholder: "1234 5678 9012 3456", text: $cardNumber)
+                            }
+                        }
+
+                        FieldRow(label: "Exp MM") {
+                            MonoField(placeholder: "08", text: $cardExpMonth)
+                        }
+                        .frame(width: 82)
+
+                        FieldRow(label: "Exp YY/YYYY") {
+                            MonoField(placeholder: "29 or 2029", text: $cardExpYear)
+                        }
+                        .frame(width: 112)
+
+                        FieldRow(label: "CVV") {
+                            if revealCardSecrets {
+                                MonoField(placeholder: "123", text: $cardCvv)
+                            } else {
+                                SecureMonoField(placeholder: "•••", text: $cardCvv)
+                            }
+                        }
+                        .frame(width: 86)
+
+                        Button {
+                            revealCardSecrets.toggle()
+                        } label: {
+                            Image(systemName: revealCardSecrets ? "eye.slash" : "eye")
+                                .frame(height: 22)
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                        .help(revealCardSecrets ? "Hide card digits" : "Show card digits while typing")
                     }
-                    HStack(spacing: 8) {
-                        MonoField(placeholder: "Per-fill cap USD (e.g. 150.00)", text: $maxAmountDollars)
-                        MonoField(placeholder: "Currencies (USD,AUD)", text: $allowedCurrencies).frame(maxWidth: 150)
-                        MonoField(placeholder: "Allowed merchants (comma-sep)", text: $allowedMerchants)
+
+                    CalmDisclosure(
+                        title: "Spend cap, merchant rules & handle (optional)",
+                        detail: showCardLimitsDisclosure ? "Hide" : "Show",
+                        isExpanded: $showCardLimitsDisclosure
+                    ) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            TwoColumnRow(spacing: 12) {
+                                FieldRow(label: "Per-fill spend cap ($)") {
+                                    MonoField(placeholder: "No limit (e.g. 250.00)", text: $maxAmountDollars)
+                                }
+                            } trailing: {
+                                FieldRow(label: "Allowed currencies") {
+                                    MonoField(placeholder: "Any currency (or AUD, USD)", text: $allowedCurrencies)
+                                }
+                            }
+                            TwoColumnRow(spacing: 12) {
+                                FieldRow(label: "Allowed merchant domains") {
+                                    MonoField(placeholder: "Any site (or stripe.com, example.com)", text: $allowedMerchants)
+                                }
+                            } trailing: {
+                                FieldRow(label: "Custom handle alias & country") {
+                                    HStack(spacing: 8) {
+                                        MonoField(placeholder: "Auto handle (e.g. work_visa)", text: $alias)
+                                        MonoField(placeholder: "AU/US", text: $countryCode)
+                                            .frame(width: 72)
+                                    }
+                                }
+                            }
+                            Toggle("Warn when card iframe is outside recognized PCI payment processors", isOn: $requireKnownPsp)
+                                .toggleStyle(.checkbox)
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
+                        }
+                        .padding(.top, 8)
                     }
-                    Toggle("Warn when card iframe is outside recognized PCI payment processors", isOn: $requireKnownPsp)
-                        .font(Typo.small)
                 }
 
             case .personal:
@@ -478,13 +590,13 @@ struct AutofillVaultSection: View {
                         MonoField(placeholder: "Trade / DBA name", text: $tradeName)
                     }
                     HStack(spacing: 8) {
-                        SecureField("Tax ID / ABN / EIN / VAT", text: $taxId).textFieldStyle(.roundedBorder)
+                        SecureMonoField(placeholder: "Tax ID / ABN / EIN / VAT", text: $taxId)
                         MonoField(placeholder: "Billing email", text: $billingEmail)
                         MonoField(placeholder: "Billing phone", text: $billingPhone)
                     }
                     HStack(spacing: 8) {
-                        SecureField("IBAN (optional)", text: $iban).textFieldStyle(.roundedBorder)
-                        SecureField("BSB / Account (optional)", text: $bsbAccount).textFieldStyle(.roundedBorder)
+                        SecureMonoField(placeholder: "IBAN (optional)", text: $iban)
+                        SecureMonoField(placeholder: "BSB / Account (optional)", text: $bsbAccount)
                     }
                 }
 
@@ -505,19 +617,43 @@ struct AutofillVaultSection: View {
                 }
             }
 
-            HStack {
+            if let hint = formValidationHint {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.starting)
+                    Text(hint)
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.starting)
+                }
+            }
+
+            HStack(spacing: 10) {
+                Text("Encrypted locally with XChaCha20-Poly1305 · AI never sees raw card numbers")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textFaint)
+
+                Spacer()
+
+                if editingPresetId != nil {
+                    Button("Cancel") {
+                        clearForm()
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                } else {
+                    Button("Clear") {
+                        clearForm()
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                }
+
                 Button {
                     Task { await submitNewPreset() }
                 } label: {
-                    Label(isSaving ? "Sealing…" : "Seal & Save Encrypted \(shortSingular)", systemImage: "lock.fill")
+                    Label(saveButtonTitle, systemImage: "lock.fill")
                 }
                 .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-                .disabled(isSaving || alias.trimmingCharacters(in: .whitespaces).isEmpty || label.trimmingCharacters(in: .whitespaces).isEmpty)
-
-                Button("Reset") {
-                    clearForm()
-                }
-                .buttonStyle(SlabButtonStyle())
+                .disabled(isSaving || !model.serverState.isRunning)
             }
         }
     }
@@ -601,26 +737,147 @@ struct AutofillVaultSection: View {
         }
     }
 
+    private static func slugifyAlias(_ raw: String, fallback: String) -> String {
+        let lowered = raw.lowercased()
+        var slug = ""
+        var prevUnderscore = false
+        for scalar in lowered.unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                slug.unicodeScalars.append(scalar)
+                prevUnderscore = false
+            } else if !prevUnderscore && !slug.isEmpty {
+                slug.append("_")
+                prevUnderscore = true
+            }
+        }
+        slug = slug.trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        if let first = slug.first, first.isNumber {
+            slug = "c_\(slug)"
+        }
+        return slug.isEmpty ? fallback : String(slug.prefix(40))
+    }
+
+    private func parseExpiryFields() -> (month: Int?, year: Int?) {
+        let rawMonth = cardExpMonth.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawYear = cardExpYear.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Support users typing "08/29" or "08/2029" into Exp MM
+        if rawYear.isEmpty, rawMonth.contains("/") {
+            let parts = rawMonth.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2 {
+                let m = Int(parts[0])
+                let y = Int(parts[1]).map { $0 >= 24 && $0 <= 99 ? 2000 + $0 : $0 }
+                return (m, y)
+            }
+        }
+        let m = Int(rawMonth)
+        let y = Int(rawYear).map { $0 >= 24 && $0 <= 99 ? 2000 + $0 : $0 }
+        return (m, y)
+    }
+
     private func submitNewPreset() async {
+        formValidationHint = nil
+        let digits = cardNumber.filter(\.isNumber)
+        let parsedExp = parseExpiryFields()
+
+        // Validate clearly in plain English instead of keeping the Save button silently disabled
+        switch selectedTab {
+        case .card:
+            if editingPresetId == nil && digits.count < 12 {
+                formValidationHint = "Enter a valid 12 to 19 digit card number."
+                return
+            }
+            guard let m = parsedExp.month, (1...12).contains(m) else {
+                formValidationHint = "Enter expiry month (01–12)."
+                return
+            }
+            guard let y = parsedExp.year, (2024...2099).contains(y) else {
+                formValidationHint = "Enter expiry year (e.g. 28 or 2028)."
+                return
+            }
+            if cardholderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && editingPresetId == nil {
+                formValidationHint = "Enter the cardholder name shown on the card."
+                return
+            }
+        case .personal:
+            if fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && addressLine1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                formValidationHint = "Enter at least a name, email, or street address."
+                return
+            }
+        case .entity:
+            if legalName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && tradeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                formValidationHint = "Enter a legal or trade entity name."
+                return
+            }
+        case .document:
+            if editingPresetId == nil && docBase64.isEmpty {
+                formValidationHint = "Choose a document file (<= 8 MB) first."
+                return
+            }
+        }
+
+        let resolvedLabel: String = {
+            let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+            switch selectedTab {
+            case .card:
+                let last4 = digits.count >= 4 ? String(digits.suffix(4)) : "Card"
+                return digits.count >= 4 ? "Card •••• \(last4)" : cardholderName.trimmingCharacters(in: .whitespacesAndNewlines)
+            case .personal:
+                let n = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+                return n.isEmpty ? "Personal Details" : n
+            case .entity:
+                let n = legalName.trimmingCharacters(in: .whitespacesAndNewlines)
+                return n.isEmpty ? tradeName.trimmingCharacters(in: .whitespacesAndNewlines) : n
+            case .document:
+                return docFilename.isEmpty ? "Document" : docFilename
+            }
+        }()
+
+        let resolvedAlias: String = {
+            let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return Self.slugifyAlias(trimmed, fallback: "preset_\(Int.random(in: 100...999))")
+            }
+            if selectedTab == .card, digits.count >= 4 {
+                let base = Self.slugifyAlias(label, fallback: "card_\(digits.suffix(4))")
+                let existingAliases = Set(model.autofillPresets.filter { $0.id != editingPresetId }.map(\.alias))
+                if !existingAliases.contains(base) { return base }
+                return "\(base)_\(digits.suffix(4))"
+            }
+            return Self.slugifyAlias(resolvedLabel, fallback: "\(selectedTab.rawValue)_\(Int.random(in: 100...999))")
+        }()
+
         isSaving = true
         defer { isSaving = false }
 
         var input = AutofillPresetInputModel(
             kind: selectedTab.rawValue,
-            alias: alias.trimmingCharacters(in: .whitespacesAndNewlines),
-            label: label.trimmingCharacters(in: .whitespacesAndNewlines),
+            alias: resolvedAlias,
+            label: resolvedLabel,
             profileId: profileId,
             countryCode: countryCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : countryCode.trimmingCharacters(in: .whitespacesAndNewlines)
         )
 
         switch selectedTab {
         case .card:
-            input.cardNumber = cardNumber
-            input.cardCvv = cardCvv
-            input.cardExpMonth = Int(cardExpMonth.trimmingCharacters(in: .whitespaces))
-            input.cardExpYear = Int(cardExpYear.trimmingCharacters(in: .whitespaces))
-            input.cardholderName = cardholderName
-            input.billingPostalCode = billingPostal
+            if !digits.isEmpty {
+                input.cardNumber = digits
+            }
+            if !cardCvv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                input.cardCvv = cardCvv.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            input.cardExpMonth = parsedExp.month
+            input.cardExpYear = parsedExp.year
+            if !cardholderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                input.cardholderName = cardholderName.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if !billingPostal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                input.billingPostalCode = billingPostal.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             if let dollars = Double(maxAmountDollars.trimmingCharacters(in: .whitespaces)), dollars > 0 {
                 input.maxAmountCents = UInt64((dollars * 100.0).rounded())
             }
@@ -660,16 +917,19 @@ struct AutofillVaultSection: View {
             input.docFilename = docFilename
             input.docMime = docMime
             input.docType = docType
-            input.docBase64 = docBase64
+            if !docBase64.isEmpty {
+                input.docBase64 = docBase64
+            }
         }
 
-        if await model.saveAutofillPreset(input) {
+        if await model.saveAutofillPreset(input, existingId: editingPresetId) {
             clearForm()
-            showAddForm = false
         }
     }
 
     private func clearForm() {
+        editingPresetId = nil
+        formValidationHint = nil
         alias = ""
         label = ""
         countryCode = ""
@@ -680,6 +940,7 @@ struct AutofillVaultSection: View {
         cardholderName = ""
         billingPostal = ""
         maxAmountDollars = ""
+        allowedCurrencies = ""
         allowedMerchants = ""
         fullName = ""
         email = ""
