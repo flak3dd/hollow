@@ -2746,3 +2746,118 @@ fn browser_cdp_attachment_failure_classifies_as_browser_closed_not_model_offline
         crate::workflow::FailureClass::BrowserClosed
     );
 }
+
+#[test]
+fn playwright_and_browser_use_action_and_field_aliases_parse_cleanly() {
+    // Exact payload from live run where the model emitted Playwright's `goto`
+    let goto = parse_decision(
+        r#"{"action":"goto","url":"https://thepokies126.net","thought":"Egress confirmed as Australian (Belong/Telstra, VIC) matching the AU profile, so proceed to the target site to begin sign-in and deposit flow."}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        goto,
+        Decision::Navigate {
+            url: "https://thepokies126.net".into(),
+            thought: Some(
+                "Egress confirmed as Australian (Belong/Telstra, VIC) matching the AU profile, so proceed to the target site to begin sign-in and deposit flow.".into()
+            ),
+        }
+    );
+
+    // `type` + `ref` + `text` + `reasoning`
+    let typed = parse_decision(
+        r#"{"action":"type","ref":"e3","text":"hello@example.com","reasoning":"enter email"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        typed,
+        Decision::Fill {
+            reference: "e3".into(),
+            value: "hello@example.com".into(),
+            thought: Some("enter email".into()),
+        }
+    );
+
+    // `click_element` + `ref_id`
+    let clicked =
+        parse_decision(r#"{"action":"click_element","ref_id":"e7","why":"submit"}"#).unwrap();
+    assert_eq!(
+        clicked,
+        Decision::Click {
+            reference: "e7".into(),
+            thought: Some("submit".into()),
+        }
+    );
+
+    // `scroll_up` and `scroll` with `direction`
+    let up = parse_decision(r#"{"action":"scroll_up","thought":"back up"}"#).unwrap();
+    match up {
+        Decision::Scroll { dy, .. } => assert_eq!(dy, -480.0),
+        other => panic!("expected Scroll, got {other:?}"),
+    }
+    let bottom =
+        parse_decision(r#"{"action":"scroll","direction":"bottom","thought":"footer"}"#).unwrap();
+    match bottom {
+        Decision::Scroll { edge, .. } => assert_eq!(edge.as_deref(), Some("bottom")),
+        other => panic!("expected Scroll, got {other:?}"),
+    }
+
+    // `sleep` with `seconds` and `wait` with `kind: "timeout"`
+    let slept = parse_decision(r#"{"action":"sleep","seconds":2}"#).unwrap();
+    assert_eq!(
+        slept,
+        Decision::Wait {
+            kind: "network_idle".into(),
+            value: None,
+            timeout_ms: Some(2000),
+            thought: None,
+        }
+    );
+
+    // `evaluate` + `script`, `ask_human` + `message`, `finish` + `answer`
+    let evaled = parse_decision(r#"{"action":"evaluate","script":"document.title"}"#).unwrap();
+    assert_eq!(evaled.kind(), "extract");
+
+    let human =
+        parse_decision(r#"{"action":"ask_human","message":"Please complete 2FA"}"#).unwrap();
+    assert_eq!(human.kind(), "request_human");
+
+    let done = parse_decision(r#"{"action":"finish","answer":"All done"}"#).unwrap();
+    assert_eq!(
+        done,
+        Decision::Done {
+            result: "All done".into()
+        }
+    );
+    let done_field_alias = parse_decision(r#"{"action":"done","answer":"Summary text"}"#).unwrap();
+    assert_eq!(
+        done_field_alias,
+        Decision::Done {
+            result: "Summary text".into()
+        }
+    );
+    let read_ref_alias = parse_decision(r#"{"action":"read","ref":"e8"}"#).unwrap();
+    assert_eq!(
+        read_ref_alias,
+        Decision::Read {
+            reference: Some("e8".into()),
+            from: None,
+            thought: None,
+        }
+    );
+
+    // Inline tool-call envelope inside message content (`name` + `arguments`)
+    let envelope = parse_decision(
+        r#"{"name":"hollow_goto","arguments":{"href":"https://example.com"},"confidence":0.9}"#,
+    )
+    .unwrap();
+    assert_eq!(envelope.kind(), "navigate");
+    let meta = super::decision::extract_decision_meta(
+        r#"{"name":"hollow_goto","arguments":{"href":"https://example.com"},"confidence":0.9}"#,
+    );
+    assert_eq!(meta.confidence, Some(0.9));
+
+    // Destructive/unknown actions and unsafe URL schemes remain strictly rejected
+    assert!(parse_decision(r#"{"action":"delete","reference":"e1"}"#).is_err());
+    assert!(parse_decision(r#"{"action":"goto","url":"javascript:alert(1)"}"#).is_err());
+}

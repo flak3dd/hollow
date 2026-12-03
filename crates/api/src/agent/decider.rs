@@ -924,12 +924,19 @@ Reply with ONLY JSON: {\"verified\":true|false,\"satisfies_goal\":true|false,\"c
                     Ok(d)
                 }
                 Err(parse_err) => {
+                    let err_head = parse_err
+                        .split_once("): ")
+                        .map(|(head, _)| format!("{head})"))
+                        .unwrap_or_else(|| parse_err.clone());
                     let conversion_prompt = format!(
-                        "IMPORTANT CORRECTION: Your previous message could not be parsed as an action ({}). Convert your intended next step into ONLY one valid JSON object now with NO markdown or prose:\n\
-- If the task is complete or you are giving the final answer: {{\"action\":\"done\",\"result\":\"<complete answer>\"}}\n\
-- If you need the user to clarify an option, sign in, or solve a gate: {{\"action\":\"request_human\",\"kind\":\"agent_requested\",\"reason\":\"<exact question or instruction>\"}}\n\
-- Otherwise emit the next browser action object (for example {{\"action\":\"click\",\"reference\":\"e1\",\"thought\":\"why\"}}).",
-                        preview_body_snippet(&parse_err, 180)
+                        "IMPORTANT CORRECTION: Your previous message could not be parsed ({}).\n\
+Convert your intended next step into ONLY one valid JSON object now with NO markdown or prose, using one of these exact `\"action\"` names and fields:\n\
+- Navigate to URL: {{\"action\":\"navigate\",\"url\":\"https://...\",\"thought\":\"why\"}} (never `goto`)\n\
+- Click / Fill / Press / Select: {{\"action\":\"click\",\"reference\":\"e1\",\"thought\":\"why\"}}, {{\"action\":\"fill\",\"reference\":\"e1\",\"value\":\"...\",\"thought\":\"why\"}}, {{\"action\":\"press\",\"reference\":\"e1\",\"key\":\"Enter\",\"thought\":\"why\"}}, {{\"action\":\"select\",\"reference\":\"e1\",\"option\":\"...\",\"thought\":\"why\"}}\n\
+- Scroll / Wait / Read / Extract: {{\"action\":\"scroll\",\"dy\":480,\"thought\":\"why\"}}, {{\"action\":\"wait\",\"kind\":\"network_idle\",\"timeout_ms\":3000,\"thought\":\"why\"}}, {{\"action\":\"read\",\"reference\":\"e1\",\"thought\":\"why\"}}, {{\"action\":\"extract\",\"expression\":\"document.title\",\"thought\":\"why\"}}\n\
+- Ask human (login, 2FA, CAPTCHA, or clarification): {{\"action\":\"request_human\",\"kind\":\"agent_requested\",\"reason\":\"<exact question or instruction>\"}}\n\
+- Finish or fail: {{\"action\":\"done\",\"result\":\"<complete answer>\"}} or {{\"action\":\"fail\",\"reason\":\"<why impossible>\"}}",
+                        preview_body_snippet(&err_head, 360)
                     );
                     let multi_turn = serde_json::json!([
                         { "role": "system", "content": sys_prompt },

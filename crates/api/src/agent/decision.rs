@@ -855,7 +855,8 @@ pub fn extract_decision_meta(reply: &str) -> DecisionMeta {
     for (idx, _) in body.match_indices('{') {
         let tail = &body[idx..];
         let mut stream = serde_json::Deserializer::from_str(tail).into_iter::<serde_json::Value>();
-        if let Some(Ok(v)) = stream.next() {
+        if let Some(Ok(mut v)) = stream.next() {
+            let _ = normalize_decision_value(&mut v);
             if v.get("action").and_then(|a| a.as_str()).is_some() {
                 let confidence = v
                     .get("confidence")
@@ -876,6 +877,378 @@ pub fn extract_decision_meta(reply: &str) -> DecisionMeta {
         }
     }
     DecisionMeta::default()
+}
+
+fn copy_first_alias(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    canonical: &str,
+    aliases: &[&str],
+) -> bool {
+    if obj.get(canonical).is_some_and(|v| !v.is_null()) {
+        return false;
+    }
+    for &alias in aliases {
+        if obj.get(alias).is_some_and(|v| !v.is_null()) {
+            if let Some(val) = obj.remove(alias) {
+                obj.insert(canonical.to_string(), val);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Normalizes common Playwright / Puppeteer / browser-use / MCP action and field
+/// aliases (such as `"action":"goto"` -> `"navigate"`, `"type"` -> `"fill"`,
+/// `"ref"` -> `"reference"`) into Hollow's canonical [`Decision`] wire shape.
+pub(crate) fn normalize_decision_value(v: &mut serde_json::Value) -> bool {
+    let Some(obj) = v.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+
+    // 1. Unwrap inline tool-call envelopes (`{"name":"goto","arguments":{...}}`)
+    // emitted directly inside `message.content`.
+    if !obj.contains_key("action") {
+        let tool_name = obj
+            .get("name")
+            .or_else(|| obj.get("tool"))
+            .and_then(|n| n.as_str())
+            .map(str::to_string);
+        if let Some(name) = tool_name {
+            let inner_val = obj
+                .remove("arguments")
+                .or_else(|| obj.remove("parameters"))
+                .or_else(|| obj.remove("args"));
+            if let Some(inner) = inner_val {
+                let parsed_inner = match inner {
+                    serde_json::Value::String(s) => {
+                        serde_json::from_str::<serde_json::Value>(&s).ok()
+                    }
+                    other @ serde_json::Value::Object(_) => Some(other),
+                    _ => None,
+                };
+                if let Some(serde_json::Value::Object(inner_map)) = parsed_inner {
+                    for (k, val) in inner_map {
+                        obj.entry(k).or_insert(val);
+                    }
+                }
+            }
+            obj.insert("action".into(), serde_json::Value::String(name));
+            changed = true;
+        } else if copy_first_alias(obj, "action", &["command", "type"]) {
+            changed = true;
+        }
+    }
+
+    let Some(raw_action) = obj
+        .get("action")
+        .and_then(|a| a.as_str())
+        .map(str::to_string)
+    else {
+        return changed;
+    };
+
+    let mut norm = raw_action
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_");
+    for prefix in ["mcp_hollow_", "hollow_", "browser_", "playwright_", "page_"] {
+        if let Some(stripped) = norm.strip_prefix(prefix) {
+            if !stripped.is_empty() {
+                norm = stripped.to_string();
+                break;
+            }
+        }
+    }
+
+    let canonical_action: &str = match norm.as_str() {
+        "goto" | "go_to" | "go_to_url" | "open" | "open_url" | "visit" | "visit_url" | "browse"
+        | "load_url" => "navigate",
+        "click_element" | "left_click" | "single_click" | "tap" | "press_button" => "click",
+        "type" | "type_text" | "input" | "input_text" | "enter_text" | "set_value"
+        | "fill_input" | "write" => "fill",
+        "press_key" | "send_keys" | "key" | "key_press" | "keydown" | "keyboard_press" => "press",
+        "select_option" | "choose" | "choose_option" | "dropdown_select" => "select",
+        "check" | "uncheck" | "toggle_checkbox" => "toggle",
+        "mouse_over" | "mouseover" | "move_to" => "hover",
+        "scroll_down" => {
+            if !obj.contains_key("dy") {
+                obj.insert("dy".into(), serde_json::json!(480.0));
+            }
+            "scroll"
+        }
+        "scroll_up" => {
+            if !obj.contains_key("dy") {
+                obj.insert("dy".into(), serde_json::json!(-480.0));
+            }
+            "scroll"
+        }
+        "scroll_to_bottom" => {
+            if !obj.contains_key("edge") {
+                obj.insert("edge".into(), serde_json::Value::String("bottom".into()));
+            }
+            "scroll"
+        }
+        "scroll_to_top" => {
+            if !obj.contains_key("edge") {
+                obj.insert("edge".into(), serde_json::Value::String("top".into()));
+            }
+            "scroll"
+        }
+        "sleep" | "wait_for" | "wait_for_timeout" | "delay" | "pause" => "wait",
+        "open_tab" | "create_tab" | "new_page" => "new_tab",
+        "activate_tab" | "focus_tab" | "select_tab" => "switch_tab",
+        "upload" | "set_input_files" => "upload_file",
+        "dialog" => "handle_dialog",
+        "accept_dialog" => {
+            obj.entry("accept").or_insert(serde_json::Value::Bool(true));
+            "handle_dialog"
+        }
+        "dismiss_dialog" => {
+            obj.entry("accept")
+                .or_insert(serde_json::Value::Bool(false));
+            "handle_dialog"
+        }
+        "evaluate" | "eval" | "js" | "run_js" | "execute_script" | "extract_content" => "extract",
+        "read_page" | "get_text" | "read_text" => "read",
+        "ask_human" | "ask_user" | "human" | "escalate" | "pause_for_human" | "wait_for_human" => {
+            "request_human"
+        }
+        "autofill" | "fill_card" | "fill_preset" => "request_autofill",
+        "finish" | "complete" | "answer" | "final_answer" | "succeed" => "done",
+        "abort" | "give_up" | "error" => "fail",
+        other => other,
+    };
+
+    if canonical_action != raw_action {
+        obj.insert(
+            "action".into(),
+            serde_json::Value::String(canonical_action.to_string()),
+        );
+        changed = true;
+    }
+
+    changed |= copy_first_alias(
+        obj,
+        "thought",
+        &["reasoning", "rationale", "why", "explanation"],
+    );
+
+    const REF_ALIASES: &[&str] = &[
+        "ref",
+        "ref_id",
+        "element",
+        "element_id",
+        "target",
+        "selector",
+        "id",
+    ];
+
+    match canonical_action {
+        "navigate" | "new_tab" => {
+            changed |= copy_first_alias(
+                obj,
+                "url",
+                &["href", "uri", "link", "target_url", "address"],
+            );
+        }
+        "click" | "toggle" | "hover" => {
+            changed |= copy_first_alias(obj, "reference", REF_ALIASES);
+        }
+        "fill" => {
+            changed |= copy_first_alias(obj, "reference", REF_ALIASES);
+            changed |= copy_first_alias(obj, "value", &["text", "input", "content"]);
+        }
+        "stage_fills" => {
+            if let Some(fields) = obj.get_mut("fields").and_then(|f| f.as_array_mut()) {
+                for item in fields {
+                    if let Some(item_obj) = item.as_object_mut() {
+                        changed |= copy_first_alias(
+                            item_obj,
+                            "reference",
+                            &["ref", "ref_id", "element", "element_id", "id"],
+                        );
+                        changed |=
+                            copy_first_alias(item_obj, "value", &["text", "input", "content"]);
+                    }
+                }
+            }
+        }
+        "press" => {
+            changed |= copy_first_alias(
+                obj,
+                "reference",
+                &["ref", "ref_id", "element", "element_id"],
+            );
+            changed |= copy_first_alias(obj, "key", &["keys", "key_name", "button"]);
+        }
+        "select" => {
+            changed |= copy_first_alias(
+                obj,
+                "reference",
+                &["ref", "ref_id", "element", "element_id", "id"],
+            );
+            changed |= copy_first_alias(obj, "option", &["value", "label", "text", "choice"]);
+        }
+        "scroll" => {
+            changed |= copy_first_alias(
+                obj,
+                "reference",
+                &["ref", "ref_id", "element", "element_id"],
+            );
+            if !obj.contains_key("dy") && !obj.contains_key("edge") {
+                if let Some(dir) = obj
+                    .get("direction")
+                    .and_then(|d| d.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase())
+                {
+                    let amount = obj
+                        .get("amount")
+                        .or_else(|| obj.get("pixels"))
+                        .and_then(|a| a.as_f64())
+                        .filter(|a| a.is_finite() && *a > 0.0)
+                        .unwrap_or(480.0);
+                    match dir.as_str() {
+                        "up" => {
+                            obj.insert("dy".into(), serde_json::json!(-amount));
+                            changed = true;
+                        }
+                        "down" => {
+                            obj.insert("dy".into(), serde_json::json!(amount));
+                            changed = true;
+                        }
+                        "top" | "bottom" => {
+                            obj.insert("edge".into(), serde_json::Value::String(dir));
+                            changed = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        "wait" => {
+            changed |= copy_first_alias(
+                obj,
+                "timeout_ms",
+                &["ms", "duration_ms", "milliseconds", "timeout"],
+            );
+            if !obj.contains_key("timeout_ms") {
+                if let Some(secs) = obj.get("seconds").and_then(|s| s.as_f64()) {
+                    if secs.is_finite() && secs >= 0.0 {
+                        obj.insert(
+                            "timeout_ms".into(),
+                            serde_json::json!((secs * 1000.0).round() as u64),
+                        );
+                        changed = true;
+                    }
+                }
+            }
+            if let Some(kind_str) = obj
+                .get("kind")
+                .and_then(|k| k.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+            {
+                match kind_str.as_str() {
+                    "timeout" | "delay" | "sleep" | "time" | "ms" | "idle" => {
+                        obj.insert(
+                            "kind".into(),
+                            serde_json::Value::String("network_idle".into()),
+                        );
+                        changed = true;
+                    }
+                    "domcontentloaded" | "navigation" | "page_load" => {
+                        obj.insert("kind".into(), serde_json::Value::String("load".into()));
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "switch_tab" | "close_tab" => {
+            changed |= copy_first_alias(obj, "target_id", &["tab_id", "tab", "id", "page_id"]);
+        }
+        "upload_file" => {
+            changed |= copy_first_alias(
+                obj,
+                "reference",
+                &["ref", "ref_id", "element", "element_id", "id"],
+            );
+            if !obj.contains_key("files") {
+                if let Some(single) = obj
+                    .remove("file")
+                    .or_else(|| obj.remove("path"))
+                    .or_else(|| obj.remove("file_path"))
+                {
+                    if single.is_string() {
+                        obj.insert("files".into(), serde_json::Value::Array(vec![single]));
+                        changed = true;
+                    } else if single.is_array() {
+                        obj.insert("files".into(), single);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        "extract" => {
+            changed |= copy_first_alias(
+                obj,
+                "expression",
+                &["script", "code", "js", "javascript", "query"],
+            );
+            if !obj.contains_key("expression") && norm == "extract_content" {
+                obj.insert(
+                    "expression".into(),
+                    serde_json::Value::String(
+                        "document.body ? document.body.innerText.slice(0, 4000) : ''".into(),
+                    ),
+                );
+                changed = true;
+            }
+        }
+        "read" => {
+            changed |= copy_first_alias(
+                obj,
+                "reference",
+                &["ref", "ref_id", "element", "element_id"],
+            );
+            changed |= copy_first_alias(obj, "from", &["offset", "start"]);
+        }
+        "screenshot" if obj.get("format").is_none_or(|f| f.is_null()) => {
+            obj.insert("action".into(), serde_json::Value::String("extract".into()));
+            obj.insert(
+                "expression".into(),
+                serde_json::Value::String(
+                    "document.body ? document.body.innerText.slice(0, 4000) : ''".into(),
+                ),
+            );
+            changed = true;
+        }
+        "request_human" => {
+            changed |= copy_first_alias(
+                obj,
+                "reason",
+                &["message", "question", "prompt", "text", "explanation"],
+            );
+        }
+        "request_autofill" => {
+            changed |= copy_first_alias(obj, "preset_alias", &["alias", "preset", "card_alias"]);
+        }
+        "done" => {
+            changed |= copy_first_alias(
+                obj,
+                "result",
+                &["answer", "output", "summary", "message", "text", "response"],
+            );
+        }
+        "fail" => {
+            changed |=
+                copy_first_alias(obj, "reason", &["error", "message", "explanation", "text"]);
+        }
+        _ => {}
+    }
+
+    changed
 }
 
 /// Parses a model reply into a [`Decision`].
@@ -971,33 +1344,25 @@ fn try_parse_decision_candidate(
     candidate: &str,
     last_err: &mut Option<serde_json::Error>,
 ) -> Result<Option<Decision>, String> {
-    let mut stream = serde_json::Deserializer::from_str(candidate).into_iter::<Decision>();
-    if let Some(res) = stream.next() {
+    let mut val_stream =
+        serde_json::Deserializer::from_str(candidate).into_iter::<serde_json::Value>();
+    if let Some(res) = val_stream.next() {
         match res {
-            Ok(decision) => {
-                decision.validate()?;
-                return Ok(Some(decision));
-            }
-            Err(e) => {
-                let mut val_stream =
-                    serde_json::Deserializer::from_str(candidate).into_iter::<serde_json::Value>();
-                if let Some(Ok(v)) = val_stream.next() {
-                    if v.get("action").and_then(|a| a.as_str()) == Some("screenshot")
-                        && v.get("format").is_none()
-                    {
-                        let thought = v
-                            .get("thought")
-                            .and_then(|t| t.as_str())
-                            .map(str::to_string);
-                        let decision = Decision::Extract {
-                            expression:
-                                "document.body ? document.body.innerText.slice(0, 4000) : ''".into(),
-                            thought,
-                        };
+            Ok(mut v) => {
+                let _ = normalize_decision_value(&mut v);
+                match serde_json::from_value::<Decision>(v) {
+                    Ok(decision) => {
                         decision.validate()?;
                         return Ok(Some(decision));
                     }
+                    Err(e) => {
+                        if last_err.is_none() || candidate.starts_with("{\"action\"") {
+                            *last_err = Some(e);
+                        }
+                    }
                 }
+            }
+            Err(e) => {
                 if last_err.is_none() || candidate.starts_with("{\"action\"") {
                     *last_err = Some(e);
                 }
