@@ -12,15 +12,22 @@ pub struct PageTarget {
 }
 
 impl PageTarget {
-    /// Picks the first page target from a `/json/list` response.
+    /// Picks the first web page target from a `/json/list` response.
     ///
-    /// Chrome keeps background pages and extension targets in the same list;
-    /// filtering to `type == "page"` is what keeps automation pointed at the
-    /// tab the user actually cares about.
+    /// Chrome keeps background pages, MV3 sidepanel extension pages, and WebUI
+    /// targets in the same list with `type == "page"`; preferring non-internal
+    /// pages keeps automation and fingerprint probes pointed at an actual web
+    /// tab rather than `chrome-extension://` or `chrome://` surfaces.
     pub fn first_page(targets: &[TargetInfo]) -> Result<Self> {
-        targets
+        let chosen = targets
             .iter()
-            .find(|t| t.is_page() && !t.websocket_url.is_empty())
+            .find(|t| t.is_page() && !t.websocket_url.is_empty() && !t.is_internal_browser_url())
+            .or_else(|| {
+                targets
+                    .iter()
+                    .find(|t| t.is_page() && !t.websocket_url.is_empty())
+            });
+        chosen
             .map(|t| Self {
                 ws_url: t.websocket_url.clone(),
                 info: t.clone(),
@@ -55,16 +62,29 @@ pub async fn attach_first_page(port: u16, startup_grace: Duration) -> Result<Pag
 
     loop {
         match crate::client::list_targets(port).await {
-            Ok(targets) => match PageTarget::first_page(&targets) {
-                Ok(t) => return Ok(t),
-                Err(e) => {
-                    if !tried_creating_window {
-                        tried_creating_window = true;
-                        let _ = open_blank_page_on_port(port).await;
+            Ok(targets) => {
+                let has_web_page = targets.iter().any(|t| {
+                    t.is_page() && !t.websocket_url.is_empty() && !t.is_internal_browser_url()
+                });
+                if !has_web_page && !tried_creating_window {
+                    tried_creating_window = true;
+                    let _ = open_blank_page_on_port(port).await;
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    if let Ok(refreshed) = crate::client::list_targets(port).await {
+                        if let Ok(t) = PageTarget::first_page(&refreshed) {
+                            if !t.info.is_internal_browser_url()
+                                || std::time::Instant::now() >= deadline
+                            {
+                                return Ok(t);
+                            }
+                        }
                     }
-                    last = e;
                 }
-            },
+                match PageTarget::first_page(&targets) {
+                    Ok(t) => return Ok(t),
+                    Err(e) => last = e,
+                }
+            }
             Err(e) => last = e,
         }
 
@@ -76,8 +96,8 @@ pub async fn attach_first_page(port: u16, startup_grace: Duration) -> Result<Pag
 }
 
 /// Ranks candidate page targets when no live focus probe is available: prefers
-/// real HTTP(S) tabs over `about:blank` or `chrome://` pages while preserving
-/// `/json/list` MRU order.
+/// real HTTP(S) tabs over `about:blank` and never picks internal extension or
+/// `chrome://` pages when a web tab exists, while preserving `/json/list` MRU order.
 pub fn preferred_page(targets: &[TargetInfo]) -> Result<PageTarget> {
     let pages: Vec<&TargetInfo> = targets
         .iter()
@@ -86,19 +106,26 @@ pub fn preferred_page(targets: &[TargetInfo]) -> Result<PageTarget> {
     if pages.is_empty() {
         return Err(CdpError::NoPageTarget);
     }
-    let best = pages
+    let web_pages: Vec<&TargetInfo> = pages
+        .iter()
+        .copied()
+        .filter(|t| !t.is_internal_browser_url())
+        .collect();
+    let pool = if web_pages.is_empty() {
+        &pages
+    } else {
+        &web_pages
+    };
+    let best = pool
         .iter()
         .copied()
         .find(|t| t.url.starts_with("https://") || t.url.starts_with("http://"))
         .or_else(|| {
-            pages.iter().copied().find(|t| {
-                !t.url.is_empty()
-                    && t.url != "about:blank"
-                    && !t.url.starts_with("chrome://")
-                    && !t.url.starts_with("devtools://")
+            pool.iter().copied().find(|t| {
+                !t.url.is_empty() && t.url != "about:blank" && !t.is_internal_browser_url()
             })
         })
-        .unwrap_or(pages[0]);
+        .unwrap_or(pool[0]);
     Ok(PageTarget {
         ws_url: best.websocket_url.clone(),
         info: (*best).clone(),
@@ -116,16 +143,21 @@ pub async fn attach_active_page(port: u16, startup_grace: Duration) -> Result<Pa
     let targets = loop {
         match crate::client::list_targets(port).await {
             Ok(ts)
-                if ts
-                    .iter()
-                    .any(|t| t.is_page() && !t.websocket_url.is_empty()) =>
+                if ts.iter().any(|t| {
+                    t.is_page() && !t.websocket_url.is_empty() && !t.is_internal_browser_url()
+                }) =>
             {
                 break ts;
             }
-            Ok(_) => {
+            Ok(ts) => {
                 if !tried_creating_window {
                     tried_creating_window = true;
                     let _ = open_blank_page_on_port(port).await;
+                } else if ts
+                    .iter()
+                    .any(|t| t.is_page() && !t.websocket_url.is_empty())
+                {
+                    break ts;
                 }
                 last = CdpError::NoPageTarget;
             }
@@ -137,16 +169,16 @@ pub async fn attach_active_page(port: u16, startup_grace: Duration) -> Result<Pa
         tokio::time::sleep(Duration::from_millis(150)).await;
     };
 
-    let pages: Vec<&TargetInfo> = targets
+    let web_pages: Vec<&TargetInfo> = targets
         .iter()
-        .filter(|t| t.is_page() && !t.websocket_url.is_empty())
+        .filter(|t| t.is_page() && !t.websocket_url.is_empty() && !t.is_internal_browser_url())
         .collect();
-    if pages.len() <= 1 {
+    if web_pages.len() <= 1 {
         return preferred_page(&targets);
     }
 
     let mut visible_fallback: Option<PageTarget> = None;
-    for candidate in pages.iter().take(6) {
+    for candidate in web_pages.iter().take(6) {
         let probe_timeout = Duration::from_millis(300);
         let Ok(client) =
             crate::client::CdpClient::connect_with_timeout(&candidate.websocket_url, probe_timeout)
@@ -439,11 +471,19 @@ mod tests {
     #[test]
     fn preferred_page_chooses_https_tab_over_about_blank_and_chrome_internal() {
         let targets = vec![
+            t(
+                "page",
+                "SIDEPANEL",
+                "chrome-extension://abcdef/sidepanel.html",
+            ),
             t("page", "BLANK", "about:blank"),
             t("page", "EXT", "chrome://extensions"),
             t("page", "LIVE", "https://app.example.com/dashboard"),
         ];
         let picked = preferred_page(&targets).expect("preferred page");
         assert_eq!(picked.info.id, "LIVE");
+
+        let first = PageTarget::first_page(&targets).expect("first web page");
+        assert_eq!(first.info.id, "BLANK");
     }
 }

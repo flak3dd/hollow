@@ -4,6 +4,7 @@ import SwiftUI
 struct ChecksPane: View {
     @Environment(WorkspaceStore.self) private var store
     let profileId: String
+    var onFixed: ((Profile) -> Void)? = nil
 
     @State private var report: CoherenceReport?
     @State private var loading = false
@@ -162,7 +163,10 @@ struct ChecksPane: View {
                 VStack(spacing: 0) {
                     ForEach(r.auditFindings) { f in
                         HStack(alignment: .top, spacing: 12) {
-                            PillBadge(text: f.severity.uppercased(), tint: f.severity == "high" ? Palette.failed : (f.severity == "medium" ? Palette.starting : Palette.textTertiary))
+                            let sevTint: Color = (f.severity == "fatal" || f.severity == "high")
+                                ? Palette.failed
+                                : ((f.severity == "warning" || f.severity == "medium") ? Palette.starting : Palette.textTertiary)
+                            PillBadge(text: f.severity.uppercased(), tint: sevTint)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(f.title).font(Typo.body.weight(.medium)).foregroundStyle(Palette.text)
                                 Text(f.detail).font(Typo.caption).foregroundStyle(Palette.textSecondary)
@@ -194,6 +198,7 @@ struct ChecksPane: View {
             do {
                 let result = try await store.fixCoherence(profileId: profileId)
                 report = result.report
+                onFixed?(result.profile)
                 let beforePct = CoherenceReport.normalizePercent(result.beforeScore)
                 let afterPct = CoherenceReport.normalizePercent(result.afterScore)
                 notice = "Applied \(result.appliedFixes.count) fix\(result.appliedFixes.count == 1 ? "" : "es"): score \(beforePct) → \(afterPct)."

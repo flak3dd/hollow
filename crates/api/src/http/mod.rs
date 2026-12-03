@@ -1380,10 +1380,22 @@ async fn fingerprint_profile(State(s): State<AppState>, Path(id): Path<String>) 
     // Checked first so an unknown profile is a 404 rather than a 409. The two
     // are different mistakes and the difference is the whole of the remedy:
     // one means fix the id, the other means launch the profile.
-    if let Err(e) = s.service.get_profile(&id).await {
-        return e.into_response();
-    }
-    match crate::fingerprint::inspect(&s.launcher, &id).await {
+    let profile = match s.service.get_profile(&id).await {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let identity = match profile.identity_id {
+        Some(iid) => s.service.get_identity(&iid).await.ok(),
+        None => None,
+    };
+    match crate::fingerprint::inspect_with_profile(
+        &s.launcher,
+        &id,
+        Some(&profile),
+        identity.as_ref(),
+    )
+    .await
+    {
         Ok(report) => (StatusCode::OK, Json(report)).into_response(),
         Err(crate::fingerprint::FingerprintError::NotRunning) => (
             StatusCode::CONFLICT,

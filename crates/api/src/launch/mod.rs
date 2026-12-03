@@ -582,7 +582,7 @@ async fn apply_identity_overrides(
     // fires, and dropping `client` asynchronously reverts `navigator.platform`
     // and `Intl` timezone back to host values.
     client.close().await;
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    tokio::time::sleep(Duration::from_millis(90)).await;
     apply_res.map_err(|e| e.to_string())?;
 
     if mode == hollow_gateway::OverrideMode::Native && tap.is_none() && copilot.is_none() {
@@ -616,6 +616,9 @@ pub struct Launcher {
     vault_aliases: Mutex<Vec<String>>,
     recent_prompts: Mutex<Vec<String>>,
     focus_reticles: Mutex<std::collections::HashMap<ProfileId, AgentFocusReticle>>,
+    /// Active override watchers attached to cross-process leased browsers
+    /// (e.g. profiles that stayed open across a `Hollow.app` restart).
+    foreign_watches: Mutex<std::collections::HashMap<ProfileId, hollow_gateway::OverrideWatch>>,
 }
 
 impl Launcher {
@@ -632,6 +635,7 @@ impl Launcher {
             vault_aliases: Mutex::new(Vec::new()),
             recent_prompts: Mutex::new(Vec::new()),
             focus_reticles: Mutex::new(std::collections::HashMap::new()),
+            foreign_watches: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -1308,22 +1312,45 @@ impl Launcher {
         identity: Option<&GeoIdentity>,
     ) {
         self.reap().await;
-        let (port, attach_timeout, cached_egress, override_mode) = {
+        let had_foreign_watch = self
+            .foreign_watches
+            .lock()
+            .await
+            .remove(&profile.id)
+            .is_some();
+        let target_state = {
             let mut running = self.running.lock().await;
-            let Some(tracked) = running.get_mut(&profile.id) else {
-                return;
-            };
-            // Drop the existing watch first so its browser-level CDP session
-            // closes and releases per-renderer locale/timezone locks.
-            tracked._watch = None;
-            (
-                tracked.instance.debug_port,
-                tracked.attach_timeout,
-                tracked.observed_egress.clone(),
-                tracked.override_mode,
-            )
+            if let Some(tracked) = running.get_mut(&profile.id) {
+                // Drop the existing watch first so its browser-level CDP session
+                // closes and releases per-renderer locale/timezone/UA locks.
+                tracked._watch = None;
+                Some((
+                    true,
+                    tracked.instance.debug_port,
+                    tracked.attach_timeout,
+                    tracked.observed_egress.clone(),
+                    tracked.override_mode,
+                ))
+            } else {
+                None
+            }
         };
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        let (in_process, port, attach_timeout, cached_egress, override_mode) = match target_state {
+            Some(state) => state,
+            None => match self.debug_port(&profile.id).await {
+                Some(port) => {
+                    let mode = self
+                        .resolve_engine_for(profile.engine, false)
+                        .map(|e| hollow_gateway::OverrideMode::from_engine_kind(e.kind))
+                        .unwrap_or(hollow_gateway::OverrideMode::Injected);
+                    (false, port, Duration::from_secs(10), None, mode)
+                }
+                None => return,
+            },
+        };
+        if in_process || had_foreign_watch {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
 
         let proxy_geo = hollow_core::ProxyGeoHint {
             country: cached_egress
@@ -1343,16 +1370,43 @@ impl Launcher {
         );
         let tap = self.overlay_tap(profile).await;
         let copilot = self.copilot_tap(profile).await;
-        let watch = match apply_identity_overrides(
-            port,
-            &resolved_overrides,
-            override_mode,
-            tap.as_ref(),
-            copilot.as_ref(),
-            attach_timeout,
-        )
-        .await
-        {
+        // In `Injected` mode, attach `supervise_with_copilot_and_mode` directly
+        // without opening a throwaway validation session first—otherwise closing
+        // that validation session asynchronously triggers `EmulationAgent::Disable()`
+        // in Chromium and reverts `navigator.platform` right after `supervise` runs.
+        let watch_res = match override_mode {
+            hollow_gateway::OverrideMode::Injected => {
+                if !hollow_gateway::has_any(&resolved_overrides)
+                    && tap.is_none()
+                    && copilot.is_none()
+                {
+                    Ok(None)
+                } else {
+                    hollow_gateway::supervise_with_copilot_and_mode(
+                        port,
+                        &resolved_overrides,
+                        tap.as_ref(),
+                        copilot.as_ref(),
+                        override_mode,
+                    )
+                    .await
+                    .map(Some)
+                    .map_err(|e| e.to_string())
+                }
+            }
+            hollow_gateway::OverrideMode::Native => {
+                apply_identity_overrides(
+                    port,
+                    &resolved_overrides,
+                    override_mode,
+                    tap.as_ref(),
+                    copilot.as_ref(),
+                    attach_timeout,
+                )
+                .await
+            }
+        };
+        let watch = match watch_res {
             Ok(w) => w,
             Err(e) => {
                 tracing::warn!(
@@ -1367,11 +1421,15 @@ impl Launcher {
         let expected_os = infer_expected_os(&resolved_overrides, identity);
         let headless_expected = profile.settings.headless;
         let fingerprint_applied_by = override_mode.applied_by(&resolved_overrides);
-        if let Some(tracked) = self.running.lock().await.get_mut(&profile.id) {
-            tracked.expected_os = expected_os;
-            tracked.headless_expected = headless_expected;
-            tracked.fingerprint_applied_by = fingerprint_applied_by;
-            tracked._watch = watch;
+        if in_process {
+            if let Some(tracked) = self.running.lock().await.get_mut(&profile.id) {
+                tracked.expected_os = expected_os;
+                tracked.headless_expected = headless_expected;
+                tracked.fingerprint_applied_by = fingerprint_applied_by;
+                tracked._watch = watch;
+            }
+        } else if let Some(w) = watch {
+            self.foreign_watches.lock().await.insert(profile.id, w);
         }
     }
 
@@ -1495,6 +1553,7 @@ impl Launcher {
     pub async fn stop(&self, id: &ProfileId) -> Result<(), LaunchError> {
         let _transition = TransitionGuard::try_enter(&self.in_transition, *id)
             .ok_or(LaunchError::AlreadyRunning)?;
+        self.foreign_watches.lock().await.remove(id);
         let Some(tracked) = self.running.lock().await.remove(id) else {
             let foreign = hollow_supervisor::inspect_active_leases(&self.data_root);
             if let Some(record) = foreign.get(id) {

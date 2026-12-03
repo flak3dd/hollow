@@ -413,7 +413,6 @@ struct ProfileAgentPane: View {
     // MARK: - Focal Element 1: Single Clean Header
 
     private var calmProfileHeader: some View {
-        let isVeto = coherence?.band == .veto
         let liveInk = Palette.readableInk(for: Palette.live, scheme: colorScheme)
         let failedInk = Palette.readableInk(for: Palette.failed, scheme: colorScheme)
         let warnInk = Palette.readableInk(for: Palette.starting, scheme: colorScheme)
@@ -509,8 +508,8 @@ struct ProfileAgentPane: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .help("Open Health settings (⌘3)")
 
-                    // Inline 1-click Auto-fix when profile has a VETO
-                    if isVeto, let c = coherence, c.autoFixableCount > 0 {
+                    // Inline 1-click Auto-fix when profile has VETO or CAUTION findings
+                    if let c = coherence, (c.band == .veto || c.band == .caution), c.autoFixableCount > 0 {
                         Text("·").foregroundStyle(Palette.textFaint)
                         Button {
                             Task { _ = await model.fixCoherence(profileId: profileId) }

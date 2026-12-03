@@ -1018,7 +1018,7 @@ struct FingerprintView: View {
     private func footprintStudioLayers(_ c: CoherenceReport) -> some View {
         let layers: [(id: String, title: String, icon: String, cats: Set<String>)] = [
             ("identity", "Identity & UA-CH", "person.text.rectangle", ["amiunique"]),
-            ("hardware", "Hardware, WebGL & WebGPU", "cpu", ["browser"]),
+            ("hardware", "Hardware, WebGL & WebGPU", "cpu", ["browser", "hardware"]),
             ("entropy", "Entropy, Fonts & Cloaking", "waveform.path.ecg", ["entropy"]),
             ("network", "Network, TLS/JA4 & WebRTC", "network", ["network"]),
             ("geo", "Geo, Locale & Storage", "globe.americas", ["geo", "storage"]),

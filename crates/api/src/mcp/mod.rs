@@ -536,8 +536,19 @@ impl Toolset {
         let id = profile_id(&args.id)?;
         // Same order as the HTTP route: an unknown profile is a lookup
         // failure, and only a known-but-stopped one is "not running".
-        self.service.get_profile(&id).await.map_err(lookup)?;
-        match crate::fingerprint::inspect(&self.launcher, &id).await {
+        let profile = self.service.get_profile(&id).await.map_err(lookup)?;
+        let identity = match profile.identity_id {
+            Some(iid) => self.service.get_identity(&iid).await.ok(),
+            None => None,
+        };
+        match crate::fingerprint::inspect_with_profile(
+            &self.launcher,
+            &id,
+            Some(&profile),
+            identity.as_ref(),
+        )
+        .await
+        {
             Ok(report) => ok(json!(report)),
             Err(e) => Err(McpError::invalid_params(e.to_string(), None)),
         }

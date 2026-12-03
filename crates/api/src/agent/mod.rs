@@ -2959,7 +2959,10 @@ async fn drive_to_completion_with_usage<D: Decider>(
                         shared.inner.lock().await.live_screenshot = Some(name);
                     }
                 }
-                Some(format!("data:image/jpeg;base64,{}", encode_base64(&jpeg_bytes)))
+                Some(format!(
+                    "data:image/jpeg;base64,{}",
+                    encode_base64(&jpeg_bytes)
+                ))
             } else if !driver.has_native_safe_jpeg() {
                 driver.capture_step_thumbnail().await
             } else {

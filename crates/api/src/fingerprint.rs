@@ -135,12 +135,24 @@ pub async fn inspect(
     launcher: &Launcher,
     id: &ProfileId,
 ) -> Result<FingerprintReport, FingerprintError> {
+    inspect_with_profile(launcher, id, None, None).await
+}
+
+/// Like [`inspect`], using `profile` and `identity` to supply target OS,
+/// headless expectation, and proxy status when inspecting cross-process leased
+/// browsers that were started before the current server process booted.
+pub async fn inspect_with_profile(
+    launcher: &Launcher,
+    id: &ProfileId,
+    profile: Option<&Profile>,
+    identity: Option<&GeoIdentity>,
+) -> Result<FingerprintReport, FingerprintError> {
     let port = launcher
         .debug_port(id)
         .await
         .ok_or(FingerprintError::NotRunning)?;
 
-    let target = crate::agent::attach_with_backoff(port)
+    let target = crate::agent::attach_active_with_backoff(port)
         .await
         .map_err(|e| FingerprintError::Attach(e.to_string()))?;
     let client = hollow_cdp::CdpClient::connect(&target.ws_url)
@@ -161,9 +173,13 @@ pub async fn inspect(
     if let Some((expected_os, headless_expected)) = launcher.expected_environment(id).await {
         expectation.host_os = expected_os;
         expectation.headless_expected = headless_expected;
+    } else if let Some(prof) = profile {
+        expectation.host_os = resolve_target_os(prof, identity).to_string();
+        expectation.headless_expected = prof.settings.headless;
     }
     expectation.engine_major = pinned_major.or(live_major);
-    expectation.proxied = launcher.has_live_proxy(*id);
+    expectation.proxied =
+        launcher.has_live_proxy(*id) || profile.is_some_and(|p| p.proxy_id.is_some());
     let report = hollow_validator::check(&snapshot, &expectation);
 
     Ok(FingerprintReport {
@@ -574,7 +590,8 @@ pub async fn audit_coherence_with_options(
     let mut live_report = None;
     let mut amiunique = None;
     if let Some(port) = live_port {
-        if let Ok(fp) = inspect(launcher, id).await {
+        if let Ok(fp) = inspect_with_profile(launcher, id, Some(&profile), identity.as_ref()).await
+        {
             live_report = Some(fp.report);
         }
         if let Ok(live_cookies) = crate::cookies::list(launcher, id).await {
@@ -908,8 +925,51 @@ pub async fn auto_fix_coherence_with_options(
         }
     }
 
-    // Determine coherent target OS family ("macos", "windows", "linux")
+    // Determine coherent target OS family ("macos", "windows", "linux", "android", "ios")
     let target_os = resolve_target_os(&profile, identity.as_ref());
+
+    // Keep an unshared GeoIdentity's `claimed_os` aligned when the profile uses a desktop OS.
+    if let Some(mut ident) = identity.clone() {
+        let desired_claimed = match target_os {
+            "windows" => Some(hollow_core::ClaimedOs::Windows),
+            "macos" => Some(hollow_core::ClaimedOs::Macos),
+            "linux" => Some(hollow_core::ClaimedOs::Linux),
+            _ => None,
+        };
+        if let Some(want_os) = desired_claimed {
+            if ident.claimed_os != want_os {
+                let shared_by_other = service
+                    .list_profiles()
+                    .await
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|p| p.id != profile.id && p.identity_id == Some(ident.id));
+                if !shared_by_other {
+                    let prev_os = ident.claimed_os.as_str();
+                    let updated_input = crate::service::IdentityInput {
+                        timezone: ident.timezone.clone(),
+                        timezone_offset_minutes: ident.timezone_offset_minutes,
+                        language: ident.language.clone(),
+                        languages: ident.languages.clone(),
+                        latitude: ident.latitude,
+                        longitude: ident.longitude,
+                        accuracy_metres: ident.accuracy_metres,
+                        claimed_os: want_os,
+                    };
+                    if let Ok(saved_ident) = service.update_identity(&ident.id, updated_input).await
+                    {
+                        ident = saved_ident.clone();
+                        identity = Some(saved_ident);
+                        let _ = &ident;
+                        applied_fixes.push(format!(
+                            "Aligned Geo Identity OS to profile target OS ({prev_os} → {})",
+                            want_os.as_str()
+                        ));
+                    }
+                }
+            }
+        }
+    }
 
     // 4. Headless UA leak, AmIUnique HTTP/JS/Client-Hints parity & OS <-> WebGL parity
     let ua_lower = settings
@@ -928,6 +988,8 @@ pub async fn auto_fix_coherence_with_options(
         .unwrap_or_default()
         .to_ascii_lowercase();
 
+    let has_finding = |id_match: &str| before.audit_findings.iter().any(|f| f.id == id_match);
+
     let amiu_ua_drift = before.audit_findings.iter().any(|f| {
         matches!(
             f.id.as_str(),
@@ -936,10 +998,34 @@ pub async fn auto_fix_coherence_with_options(
                 | "amiunique_js_platform_mismatch"
         )
     });
+    let live_ua_or_platform_drift = before.audit_findings.iter().any(|f| {
+        matches!(
+            f.id.as_str(),
+            "live_os.platform_ua_mismatch"
+                | "live_os.client_hints_ua_mismatch"
+                | "live_os.unexpected_platform"
+                | "live_os.ua_brand_version_mismatch"
+                | "live_os.app_version_mismatch"
+                | "live_os.touch_points_mismatch"
+                | "live_browser.kernel_lag"
+                | "live_browser.missing_google_chrome_brand"
+                | "live_realm.iframe_platform_mismatch"
+                | "live_entropy.font_os_mismatch"
+        )
+    });
     let amiu_gpu_drift = before.audit_findings.iter().any(|f| {
         matches!(
             f.id.as_str(),
             "amiunique_software_webgl" | "amiunique_webgl_os_mismatch"
+        )
+    });
+    let live_gpu_drift = before.audit_findings.iter().any(|f| {
+        matches!(
+            f.id.as_str(),
+            "live_gpu.os_renderer_mismatch"
+                | "live_gpu.software_renderer"
+                | "live_entropy.webgpu_leak"
+                | "live_gpu.param_model_mismatch"
         )
     });
 
@@ -958,7 +1044,8 @@ pub async fn auto_fix_coherence_with_options(
         _ => false,
     };
     let gpu_os_mismatch = is_gpu_contradicting_os(target_os, &vendor_lower, &renderer_lower)
-        || is_mobile_gpu_on_desktop(target_os, &renderer_lower);
+        || is_mobile_gpu_on_desktop(target_os, &renderer_lower)
+        || is_webgl_vendor_renderer_contradicting(&vendor_lower, &renderer_lower);
     let software_gpu = is_software_renderer(&renderer_lower);
     let missing_or_incomplete_webgl =
         settings.webgl_vendor.is_none() || settings.webgl_renderer.is_none();
@@ -974,33 +1061,46 @@ pub async fn auto_fix_coherence_with_options(
     ) = coherent_os_blueprint_with_version(target_os, engine_major);
 
     let mut blueprint_repaired = false;
-    if headless_ua_leak || ua_missing || ua_os_mismatch || ua_version_lag || amiu_ua_drift {
-        let updated_ua = if !headless_ua_leak
-            && !ua_missing
-            && !ua_os_mismatch
-            && !amiu_ua_drift
-            && ua_version_lag
-        {
+    if headless_ua_leak
+        || ua_missing
+        || ua_os_mismatch
+        || ua_version_lag
+        || amiu_ua_drift
+        || live_ua_or_platform_drift
+    {
+        let updated_ua = if !headless_ua_leak && !ua_missing && !ua_os_mismatch && !amiu_ua_drift {
             if let (Some(actual), Some(existing)) = (engine_major, settings.user_agent.as_deref()) {
                 rewrite_ua_chrome_major(existing, actual).unwrap_or_else(|| default_ua.clone())
             } else {
-                default_ua.clone()
+                settings
+                    .user_agent
+                    .clone()
+                    .unwrap_or_else(|| default_ua.clone())
             }
         } else {
             default_ua.clone()
         };
-        settings.user_agent = Some(updated_ua);
-        blueprint_repaired = true;
-        if target_os == "ios" {
-            applied_fixes.push("Aligned User-Agent to coherent iOS 18 Safari blueprint".into());
-        } else {
-            applied_fixes.push(format!(
-                "Aligned User-Agent & Client Hints to installed engine ({target_os} Chrome {})",
-                engine_major.unwrap_or(146)
-            ));
+        if settings.user_agent.as_deref() != Some(updated_ua.as_str()) {
+            settings.user_agent = Some(updated_ua);
+            blueprint_repaired = true;
+            if target_os == "ios" {
+                applied_fixes.push("Aligned User-Agent to coherent iOS 18 Safari blueprint".into());
+            } else {
+                applied_fixes.push(format!(
+                    "Aligned User-Agent & Client Hints to installed engine ({target_os} Chrome {})",
+                    engine_major.unwrap_or(146)
+                ));
+            }
         }
     }
-    if gpu_os_mismatch || software_gpu || missing_or_incomplete_webgl || amiu_gpu_drift {
+    if (gpu_os_mismatch
+        || software_gpu
+        || missing_or_incomplete_webgl
+        || amiu_gpu_drift
+        || live_gpu_drift)
+        && (settings.webgl_vendor.as_deref() != Some(default_vendor)
+            || settings.webgl_renderer.as_deref() != Some(default_renderer))
+    {
         settings.webgl_vendor = Some(default_vendor.into());
         settings.webgl_renderer = Some(default_renderer.into());
         blueprint_repaired = true;
@@ -1009,16 +1109,27 @@ pub async fn auto_fix_coherence_with_options(
         ));
     }
 
-    // 5. Hardware concurrency & device memory normalization
-    let valid_mem = matches!(settings.device_memory, Some(1 | 2 | 4 | 8));
-    let valid_cores = matches!(settings.hardware_concurrency, Some(2..=64));
-    if !valid_cores {
+    // 5. Hardware concurrency & device memory normalization (including rare <15% combo & live drift)
+    let rare_combo = has_finding("rare_blueprint_combo");
+    let live_cpu_drift = has_finding("live_os.hardware_concurrency_zero")
+        || has_finding("live_os.hardware_concurrency_absurd")
+        || has_finding("live_realm.iframe_hardware_mismatch");
+    let live_mem_drift = has_finding("live_os.device_memory");
+    let valid_mem = matches!(settings.device_memory, Some(1 | 2 | 4 | 8))
+        && (!rare_combo || matches!(settings.device_memory, Some(4 | 8)));
+    let valid_cores = matches!(settings.hardware_concurrency, Some(2..=64))
+        && (!rare_combo
+            || matches!(
+                settings.hardware_concurrency,
+                Some(4 | 6 | 8 | 10 | 12 | 14 | 16)
+            ));
+    if !valid_cores || (live_cpu_drift && settings.hardware_concurrency != Some(default_cores)) {
         settings.hardware_concurrency = Some(default_cores);
         applied_fixes.push(format!(
             "Normalized hardware_concurrency to {default_cores} logical cores"
         ));
     }
-    if !valid_mem {
+    if !valid_mem || (live_mem_drift && settings.device_memory != Some(default_mem)) {
         settings.device_memory = Some(default_mem);
         applied_fixes.push(format!(
             "Normalized device_memory to {default_mem} GB (Chromium power-of-two bucket)"
@@ -1039,13 +1150,24 @@ pub async fn auto_fix_coherence_with_options(
     } else {
         (1024, 600)
     };
+    let live_screen_drift = has_finding("live_os.dpr_mismatch")
+        || has_finding("live_realm.css_screen_mismatch")
+        || has_finding("live_os.no_screen")
+        || has_finding("live_os.zero_screen")
+        || has_finding("live_os.avail_wider_than_screen");
     let dims_ok = match (settings.screen_width, settings.screen_height) {
-        (Some(w), Some(h)) => w >= min_w && h >= min_h,
+        (Some(w), Some(h)) => {
+            w >= min_w && h >= min_h && (!rare_combo || is_mainstream_screen_resolution(w, h))
+        }
         _ => false,
     };
     let geom_ok = is_mobile_os || geometry.max_width >= 600;
     let mut bounds_repaired = false;
-    if !dims_ok {
+    if !dims_ok
+        || (live_screen_drift
+            && (settings.screen_width != Some(default_w)
+                || settings.screen_height != Some(default_h)))
+    {
         let fixed_w = default_w.max(min_w);
         let fixed_h = default_h.max(min_h);
         settings.screen_width = Some(fixed_w);
@@ -1108,20 +1230,19 @@ pub async fn auto_fix_coherence_with_options(
         profile = service.update_profile(id, spec).await?;
     }
 
-    let live_cdp_drift = before.live_cdp_included
-        && before
-            .audit_findings
-            .iter()
-            .any(|f| f.id.starts_with("live_cdp_"));
+    let live_cdp_drift = before
+        .audit_findings
+        .iter()
+        .any(|f| f.auto_fixable && (f.id.starts_with("live_") || f.id.starts_with("amiunique_")));
     if (config_updated || amiu_ua_drift || amiu_gpu_drift || live_cdp_drift)
-        && launcher.is_running(id).await == Some(true)
+        && launcher.debug_port(id).await.is_some()
     {
         let upstream = service.profile_proxy(id).await.ok().flatten();
         launcher
             .refresh_running_profile(&profile, upstream.as_ref(), identity.as_ref())
             .await;
         applied_fixes.push(
-            "Hot-applied updated overrides to running browser and cleanly refreshed amiunique.org"
+            "Hot-applied updated overrides to running browser and cleanly refreshed active tabs"
                 .into(),
         );
     }
@@ -1424,11 +1545,14 @@ fn collect_profile_audit_findings(
             id: "ua_os_mismatch".into(),
             category: "browser".into(),
             severity: "fatal".into(),
-            title: "User-Agent OS contradicts Geo Identity".into(),
-            detail: format!("User-Agent OS disagrees with target OS '{target_os}'."),
+            title: "User-Agent has no recognizable OS token".into(),
+            detail: format!(
+                "User-Agent does not identify a valid operating system token for target OS '{target_os}'."
+            ),
             auto_fixable: true,
             fix_action: Some(format!(
-                "Update User-Agent to a coherent {target_os} Chrome 158 string."
+                "Update User-Agent to a coherent {target_os} Chrome {} string.",
+                engine_major.unwrap_or(146)
             )),
         });
     }
@@ -1460,6 +1584,22 @@ fn collect_profile_audit_findings(
             auto_fixable: true,
             fix_action: Some(format!(
                 "Align WebGL vendor/renderer to a coherent {target_os} hardware GPU."
+            )),
+        });
+    } else if is_webgl_vendor_renderer_contradicting(&vendor_lower, &renderer_lower) {
+        out.push(CoherenceAuditFinding {
+            id: "webgl_vendor_renderer_mismatch".into(),
+            category: "browser".into(),
+            severity: "fatal".into(),
+            title: "WebGL vendor contradicts WebGL renderer".into(),
+            detail: format!(
+                "WebGL vendor '{}' disagrees with renderer '{}'.",
+                s.webgl_vendor.as_deref().unwrap_or_default(),
+                s.webgl_renderer.as_deref().unwrap_or_default()
+            ),
+            auto_fixable: true,
+            fix_action: Some(format!(
+                "Align WebGL vendor and renderer to a matching {target_os} GPU blueprint."
             )),
         });
     }
@@ -2141,7 +2281,41 @@ fn is_mobile_gpu_on_desktop(target_os: &str, renderer_lower: &str) -> bool {
             || renderer_lower.contains("mali-")
             || renderer_lower.contains("immortalis")
             || renderer_lower.contains("powervr")
+            || renderer_lower.contains("xclipse")
             || renderer_lower.contains("apple gpu"))
+}
+
+fn gpu_silicon_family(s: &str) -> Option<&'static str> {
+    if s.contains("nvidia") || s.contains("geforce") || s.contains("quadro") {
+        Some("nvidia")
+    } else if s.contains("amd") || s.contains("radeon") {
+        Some("amd")
+    } else if s.contains("intel") || s.contains("iris(r)") || s.contains("uhd graphics") {
+        Some("intel")
+    } else if s.contains("apple") || s.contains("metal") {
+        Some("apple")
+    } else if s.contains("qualcomm") || s.contains("adreno") {
+        Some("qualcomm")
+    } else if s.contains("samsung") || s.contains("xclipse") {
+        Some("samsung")
+    } else if s.contains("(arm") || s.contains("mali-") || s.contains("immortalis") {
+        Some("arm")
+    } else {
+        None
+    }
+}
+
+fn is_webgl_vendor_renderer_contradicting(vendor_lower: &str, renderer_lower: &str) -> bool {
+    if vendor_lower.is_empty() || renderer_lower.is_empty() {
+        return false;
+    }
+    match (
+        gpu_silicon_family(vendor_lower),
+        gpu_silicon_family(renderer_lower),
+    ) {
+        (Some(vf), Some(rf)) => vf != rf,
+        _ => false,
+    }
 }
 
 fn is_gpu_contradicting_os(target_os: &str, vendor_lower: &str, renderer_lower: &str) -> bool {
@@ -2152,11 +2326,25 @@ fn is_gpu_contradicting_os(target_os: &str, vendor_lower: &str, renderer_lower: 
         || renderer_lower.contains("apple")
         || renderer_lower.contains("metal");
     let gpu_d3d = renderer_lower.contains("direct3d") || renderer_lower.contains("d3d11");
+    let gpu_mesa = renderer_lower.contains("mesa ")
+        || renderer_lower.contains("radeonsi")
+        || renderer_lower.contains("virgl");
+    let gpu_nvidia = vendor_lower.contains("nvidia")
+        || renderer_lower.contains("nvidia")
+        || renderer_lower.contains("geforce")
+        || renderer_lower.contains("rtx ")
+        || renderer_lower.contains("gtx ")
+        || renderer_lower.contains("quadro");
+    let gpu_desktop_discrete = gpu_nvidia
+        || renderer_lower.contains("radeon rx")
+        || renderer_lower.contains("iris(r)")
+        || renderer_lower.contains("uhd graphics");
     match target_os {
-        "windows" => gpu_apple,
-        "macos" => gpu_d3d,
+        "windows" => gpu_apple || gpu_mesa,
+        "macos" => gpu_d3d || gpu_mesa || gpu_nvidia,
         "ios" => !gpu_apple || gpu_d3d || renderer_lower.contains("angle metal renderer"),
-        "linux" | "android" => gpu_apple || gpu_d3d,
+        "linux" => gpu_apple || gpu_d3d,
+        "android" => gpu_apple || gpu_d3d || gpu_mesa || gpu_desktop_discrete,
         _ => false,
     }
 }
@@ -2164,7 +2352,42 @@ fn is_gpu_contradicting_os(target_os: &str, vendor_lower: &str, renderer_lower: 
 fn is_software_renderer(renderer_lower: &str) -> bool {
     renderer_lower.contains("swiftshader")
         || renderer_lower.contains("llvmpipe")
+        || renderer_lower.contains("softwarerasterizer")
+        || renderer_lower.contains("software rasterizer")
+        || renderer_lower.contains("microsoft basic render")
         || renderer_lower.contains("basic render driver")
+        || renderer_lower.contains("mesa offscreen")
+}
+
+fn is_mainstream_screen_resolution(w: u32, h: u32) -> bool {
+    matches!(
+        (w, h),
+        (1920, 1080)
+            | (1920, 1200)
+            | (2560, 1440)
+            | (1680, 1050)
+            | (1512, 982)
+            | (1470, 956)
+            | (1440, 900)
+            | (1710, 1107)
+            | (1536, 864)
+            | (1366, 768)
+            | (1728, 1117)
+            | (1280, 800)
+            | (3840, 2160)
+            | (360, 780)
+            | (360, 800)
+            | (368, 884)
+            | (384, 824)
+            | (384, 832)
+            | (384, 854)
+            | (390, 844)
+            | (393, 873)
+            | (412, 892)
+            | (412, 915)
+            | (427, 952)
+            | (448, 998)
+    )
 }
 
 fn parse_chrome_major_from_ua(ua_lower: &str) -> Option<u32> {
@@ -2187,35 +2410,7 @@ fn estimate_crowd_similarity(profile: &Profile, identity: Option<&GeoIdentity>) 
         }
     }
     if let (Some(w), Some(h)) = (s.screen_width, s.screen_height) {
-        let mainstream_res = matches!(
-            (w, h),
-            (1920, 1080)
-                | (1920, 1200)
-                | (2560, 1440)
-                | (1680, 1050)
-                | (1512, 982)
-                | (1470, 956)
-                | (1440, 900)
-                | (1710, 1107)
-                | (1536, 864)
-                | (1366, 768)
-                | (1728, 1117)
-                | (1280, 800)
-                | (3840, 2160)
-                | (360, 780)
-                | (360, 800)
-                | (368, 884)
-                | (384, 824)
-                | (384, 832)
-                | (384, 854)
-                | (390, 844)
-                | (393, 873)
-                | (412, 892)
-                | (412, 915)
-                | (427, 952)
-                | (448, 998)
-        );
-        if !mainstream_res {
+        if !is_mainstream_screen_resolution(w, h) {
             score -= 24.0;
         }
     }
@@ -2531,6 +2726,149 @@ mod velocity_cooldown_tests {
             fixed.profile.lifecycle_state,
             hollow_core::ProfileLifecycleState::Ready
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn hardware_contradictions_vendor_mismatch_rare_combo_and_nvidia_on_macos_auto_fix() {
+        let dir = std::env::temp_dir().join(format!("hollow-hw-fix-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = std::sync::Arc::new(hollow_store::SecretBox::new(
+            &hollow_store::MasterKey::from_bytes([9u8; 32]),
+        ));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        let appearance = std::sync::Arc::new(crate::appearance::Appearance::load(&dir));
+        let service = Service::new(conn, secrets, appearance);
+        let launcher = Launcher::new(&dir);
+        let opts = CoherenceAuditOptions {
+            include_amiunique: false,
+        };
+
+        // Case 1: macOS UA + NVIDIA GeForce GPU + rare combo (32 cores, 2 GB RAM, 1600x900)
+        // + unshared GeoIdentity claiming Linux -> auto_fix_coherence repairs everything to Ready with 0 auto_fixable_count!
+        let ident = service
+            .create_identity(crate::service::IdentityInput {
+                timezone: "Australia/Melbourne".into(),
+                timezone_offset_minutes: 660,
+                language: "en-AU".into(),
+                languages: vec!["en-AU".into(), "en".into()],
+                latitude: -37.8136,
+                longitude: 144.9631,
+                accuracy_metres: 50,
+                claimed_os: hollow_core::ClaimedOs::Linux,
+            })
+            .await
+            .unwrap();
+
+        let mac_nvidia = service
+            .create_profile_spec(ProfileSpec {
+                name: "mac-nvidia-rare".into(),
+                identity_id: Some(Some(ident.id)),
+                geometry: Some(hollow_core::WindowGeometry {
+                    max_width: 1600,
+                    max_height: 900,
+                    min_width: None,
+                    min_height: None,
+                }),
+                settings: Some(hollow_core::BrowserSettings {
+                    user_agent: Some(
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+                            .into(),
+                    ),
+                    webgl_vendor: Some("Google Inc. (NVIDIA Corporation)".into()),
+                    webgl_renderer: Some(
+                        "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3070/PCIe/SSE2, OpenGL 4.5.0)"
+                            .into(),
+                    ),
+                    hardware_concurrency: Some(32),
+                    device_memory: Some(2),
+                    screen_width: Some(1600),
+                    screen_height: Some(900),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let pre_mac = audit_coherence_with_options(&service, &launcher, &mac_nvidia.id, opts)
+            .await
+            .unwrap();
+        assert!(pre_mac
+            .audit_findings
+            .iter()
+            .any(|f| f.id == "os_webgl_mismatch"));
+        assert!(pre_mac
+            .audit_findings
+            .iter()
+            .any(|f| f.id == "rare_blueprint_combo"));
+
+        let fixed_mac = auto_fix_coherence_with_options(&service, &launcher, &mac_nvidia.id, opts)
+            .await
+            .unwrap();
+        assert_eq!(
+            fixed_mac.report.auto_fixable_count, 0,
+            "remaining findings: {:?}",
+            fixed_mac.report.audit_findings
+        );
+        assert_eq!(
+            fixed_mac.report.band,
+            hollow_validator::coherence::CoherenceBand::Ready
+        );
+        assert_eq!(fixed_mac.profile.settings.hardware_concurrency, Some(8));
+        assert_eq!(fixed_mac.profile.settings.device_memory, Some(8));
+        assert_eq!(fixed_mac.profile.settings.screen_width, Some(1512));
+        assert_eq!(fixed_mac.profile.settings.screen_height, Some(982));
+        let synced_ident = service.get_identity(&ident.id).await.unwrap();
+        assert_eq!(synced_ident.claimed_os, hollow_core::ClaimedOs::Macos);
+
+        // Case 2: Windows UA + mismatched vendor (NVIDIA) vs renderer (Intel) + "Software Rasterizer"
+        let win_mismatch = service
+            .create_profile_spec(ProfileSpec {
+                name: "win-vendor-renderer-conflict".into(),
+                settings: Some(hollow_core::BrowserSettings {
+                    user_agent: Some(
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+                            .into(),
+                    ),
+                    webgl_vendor: Some("Google Inc. (NVIDIA)".into()),
+                    webgl_renderer: Some(
+                        "ANGLE (Intel, Intel(R) UHD Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"
+                            .into(),
+                    ),
+                    hardware_concurrency: Some(8),
+                    device_memory: Some(8),
+                    screen_width: Some(1920),
+                    screen_height: Some(1080),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let pre_win = audit_coherence_with_options(&service, &launcher, &win_mismatch.id, opts)
+            .await
+            .unwrap();
+        assert!(pre_win
+            .audit_findings
+            .iter()
+            .any(|f| f.id == "webgl_vendor_renderer_mismatch"));
+
+        let fixed_win =
+            auto_fix_coherence_with_options(&service, &launcher, &win_mismatch.id, opts)
+                .await
+                .unwrap();
+        assert_eq!(
+            fixed_win.report.auto_fixable_count, 0,
+            "remaining findings: {:?}",
+            fixed_win.report.audit_findings
+        );
+        assert_eq!(
+            fixed_win.report.band,
+            hollow_validator::coherence::CoherenceBand::Ready
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -114,7 +114,9 @@ struct ProfileDetailView: View {
                         BrowserSettingsPane(draft: Binding(get: { draft ?? profile }, set: { draft = $0 }))
                     }
                 case .checks:
-                    ChecksPane(profileId: profileId)
+                    ChecksPane(profileId: profileId) { updatedProfile in
+                        draft = updatedProfile
+                    }
                 case .agent:
                     ProfileAgentPane(profileId: profileId)
                 }
@@ -351,7 +353,7 @@ struct BrowserSettingsPane: View {
                 rowDivider
                 StepperRow(label: "CPU cores", value: $draft.settings.hardwareConcurrency, options: [2, 4, 6, 8, 12, 16])
                 rowDivider
-                StepperRow(label: "Device memory (GB)", value: $draft.settings.deviceMemory, options: [2, 4, 8, 16, 32])
+                StepperRow(label: "Device memory (GB)", value: $draft.settings.deviceMemory, options: [1, 2, 4, 8])
                 rowDivider
                 TextRow(label: "WebGL vendor", text: optional(\.settings.webglVendor), placeholder: "Engine default")
                 rowDivider

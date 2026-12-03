@@ -1570,6 +1570,8 @@ final class AppModel {
     @discardableResult
     func fixCoherence(profileId: String) async -> CoherenceFixResult? {
         guard let api = server.api else { return nil }
+        let prevHideAutomation = profiles.first(where: { $0.id == profileId })?.settings.hideAutomation ?? true
+        let prevIdentitiesReloadNeeded = profiles.first(where: { $0.id == profileId })?.identityId != nil
         fixingCoherence.insert(profileId)
         defer { fixingCoherence.remove(profileId) }
         do {
@@ -1579,11 +1581,22 @@ final class AppModel {
             }
             coherenceReports[profileId] = result.report
             lastCoherenceFixes[profileId] = result
+            if prevIdentitiesReloadNeeded, let freshIdentities = try? await api.listIdentities() {
+                identities = freshIdentities
+            }
             if let rows = try? await api.listCoherenceHistory(profileId: profileId) {
                 coherenceHistory[profileId] = rows
             }
+            if running[profileId] != nil && (fingerprints[profileId] != nil || result.report.liveCdpIncluded) {
+                if let refreshedFp = try? await api.fingerprint(profileId: profileId) {
+                    fingerprints[profileId] = refreshedFp
+                }
+            }
             let count = result.appliedFixes.count
-            let restartHint = running[profileId] != nil ? " Restart the browser to apply launch settings." : ""
+            let needsRestartForFlags = running[profileId] != nil
+                && !prevHideAutomation
+                && result.profile.settings.hideAutomation
+            let restartHint = needsRestartForFlags ? " Restart the browser to apply launch flags." : ""
             banner = Banner(
                 level: .success,
                 text: count == 0

@@ -616,14 +616,26 @@ async fn apply_via(
             // retry without `userAgentMetadata` so C++ `platform` and `userAgent`
             // still land natively on the renderer.
             if !is_worker {
-                if let Err(e) = send_via(
+                let mut emu_res = send_via(
                     client,
                     session,
                     "Emulation.setUserAgentOverride",
                     params.clone(),
                 )
-                .await
-                {
+                .await;
+                if let Err(ref e) = emu_res {
+                    if retry_already_in_effect && is_already_in_effect(e) {
+                        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                        emu_res = send_via(
+                            client,
+                            session,
+                            "Emulation.setUserAgentOverride",
+                            params.clone(),
+                        )
+                        .await;
+                    }
+                }
+                if let Err(e) = emu_res {
                     let mut fallback = json!({ "userAgent": ua });
                     if let Some(p) = params.get("platform") {
                         fallback["platform"] = p.clone();
@@ -631,9 +643,26 @@ async fn apply_via(
                     if let Some(al) = params.get("acceptLanguage") {
                         fallback["acceptLanguage"] = al.clone();
                     }
-                    if let Err(e2) =
-                        send_via(client, session, "Emulation.setUserAgentOverride", fallback).await
-                    {
+                    let mut fb_res = send_via(
+                        client,
+                        session,
+                        "Emulation.setUserAgentOverride",
+                        fallback.clone(),
+                    )
+                    .await;
+                    if let Err(ref e2) = fb_res {
+                        if retry_already_in_effect && is_already_in_effect(e2) {
+                            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                            fb_res = send_via(
+                                client,
+                                session,
+                                "Emulation.setUserAgentOverride",
+                                fallback,
+                            )
+                            .await;
+                        }
+                    }
+                    if let Err(e2) = fb_res {
                         tracing::debug!(error = %e, fallback_error = %e2, "the renderer-side user agent alias did not land");
                     }
                 }
@@ -1511,11 +1540,12 @@ async fn apply_to_attached(
                 }
             }
         }
-        let should_reload_http = mode == OverrideMode::Injected
+        let is_http = url.starts_with("http://") || url.starts_with("https://");
+        let should_reload_page = mode == OverrideMode::Injected
             && kind == "page"
             && has_any(overrides)
-            && (url.starts_with("http://") || url.starts_with("https://"));
-        if should_reload_http {
+            && (is_http || url == "about:blank");
+        if should_reload_page {
             if url.contains("amiunique.org") {
                 let _ = client
                     .send_in_session(
@@ -1531,10 +1561,13 @@ async fn apply_to_attached(
             // Navigate to `url` rather than calling `Page.reload`: `Page.reload`
             // forces Chrome to attach `Cache-Control: max-age=0` (3.32% similarity
             // on AmIUnique), whereas `Page.navigate` performs a clean navigation
-            // with the newly applied HTTP overrides and no `Cache-Control` header.
+            // with the newly applied HTTP/Emulation overrides and runs
+            // `Page.addScriptToEvaluateOnNewDocument` once in a fresh V8 realm.
             let _ = client
                 .send_in_session(session, "Page.navigate", json!({ "url": url }))
                 .await;
+            let settle_ms = if is_http { 150 } else { 60 };
+            tokio::time::sleep(std::time::Duration::from_millis(settle_ms)).await;
         }
     }
 }

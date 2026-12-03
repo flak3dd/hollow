@@ -29,6 +29,17 @@ impl TargetInfo {
     pub fn is_page(&self) -> bool {
         self.kind == "page"
     }
+
+    /// True for Chromium internal WebUI, DevTools, or MV3 extension surfaces
+    /// (such as Hollow's Side Panel `chrome-extension://.../sidepanel.html`)
+    /// that have `type == "page"` in `/json/list` but are not web tabs.
+    pub fn is_internal_browser_url(&self) -> bool {
+        let u = self.url.as_str();
+        u.starts_with("chrome://")
+            || u.starts_with("chrome-untrusted://")
+            || u.starts_with("devtools://")
+            || u.starts_with("chrome-extension://")
+    }
 }
 
 /// The subset of `Runtime.evaluate` results Hollow needs.

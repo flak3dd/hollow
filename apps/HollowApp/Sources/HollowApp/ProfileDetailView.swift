@@ -203,6 +203,11 @@ struct ProfileDetailView: View {
         .onChange(of: model.profiles) { _, _ in
             if !isDirty { reload() }
         }
+        .onChange(of: model.lastCoherenceFixes[profileId]?.profile) { _, fixedProfile in
+            if let fixedProfile {
+                draft = ProfileDraft(profile: fixedProfile)
+            }
+        }
         .onChange(of: model.activeInspectorLens) { _, lens in
             if lens == .cookies {
                 showLiveCookies = true
@@ -785,7 +790,7 @@ struct ProfileDetailView: View {
     /// Non-optional Picker tags (`0` represents Host / unset `nil`) so macOS SwiftUI
     /// menu Pickers always match and select every option reliably.
     private static let cpuCoreOptions: [Int] = [0, 4, 6, 8, 10, 12, 14, 16, 24, 32]
-    private static let deviceMemoryOptions: [Int] = [0, 4, 8, 16, 32, 64]
+    private static let deviceMemoryOptions: [Int] = [0, 2, 4, 8]
 
     private func deviceSettingsTab(draft: Binding<ProfileDraft>, profile: Profile) -> some View {
         let s = draft.wrappedValue.settings
@@ -1317,19 +1322,31 @@ struct ProfileDetailView: View {
                             }
                         }
                     }
-                } else if !c.auditFindings.isEmpty {
+                }
+                if !c.auditFindings.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(c.auditFindings) { finding in
+                        ForEach(c.auditFindings.prefix(6)) { finding in
                             HStack(alignment: .top, spacing: 9) {
                                 StatusDot(color: finding.severity == "fatal" ? Palette.failed : Palette.starting, size: 7)
                                     .padding(.top, 5)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(finding.title)
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(Palette.text)
+                                    HStack(spacing: 6) {
+                                        Text(finding.title)
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(Palette.text)
+                                        if finding.autoFixable {
+                                            Text("Auto-fix")
+                                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Palette.live.opacity(0.15), in: Capsule())
+                                                .foregroundStyle(Palette.readableInk(for: Palette.live, scheme: colorScheme))
+                                        }
+                                    }
                                     Text(finding.detail)
                                         .font(.system(size: 12))
                                         .foregroundStyle(Palette.textDim)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                         }
@@ -1642,34 +1659,102 @@ struct ProfileDetailView: View {
         return uaOs != identity.claimedOs ? (identity.claimedOs, uaLabel) : nil
     }
 
+    private func gpuFamily(_ text: String) -> String? {
+        if text.contains("nvidia") || text.contains("geforce") || text.contains("quadro") { return "nvidia" }
+        if text.contains("amd") || text.contains("radeon") { return "amd" }
+        if text.contains("intel") || text.contains("iris(r)") || text.contains("uhd graphics") { return "intel" }
+        if text.contains("apple") || text.contains("metal") { return "apple" }
+        if text.contains("qualcomm") || text.contains("adreno") { return "qualcomm" }
+        if text.contains("samsung") || text.contains("xclipse") { return "samsung" }
+        if text.contains("(arm") || text.contains("mali-") || text.contains("immortalis") { return "arm" }
+        return nil
+    }
+
     private func webglOsMismatch(_ draft: ProfileDraft) -> (message: String, preset: HardwareFootprintPreset)? {
         guard let ua = draft.settings.userAgent?.lowercased(), !ua.isEmpty else { return nil }
+        let vendor = (draft.settings.webglVendor ?? "").lowercased()
         let renderer = (draft.settings.webglRenderer ?? "").lowercased()
         let catalog = HardwareFootprintPreset.all + HardwareFootprintPreset.commonPool
-        if ua.contains("android") {
-            if renderer.isEmpty || renderer.contains("apple") || renderer.contains("direct3d") || renderer.contains("d3d11") {
-                if let p = catalog.first(where: { $0.platform == "Android" }) {
-                    return ("GPU doesn't match Android.", p)
-                }
+
+        let targetPlatform: String? = {
+            if ua.contains("android") { return "Android" }
+            if ua.contains("windows") { return "Windows" }
+            if ua.contains("x11") || ua.contains("linux") { return "Linux" }
+            if ua.contains("macintosh") || ua.contains("mac os x") { return "macOS" }
+            return nil
+        }()
+        guard let platform = targetPlatform,
+              let fallbackPreset = catalog.first(where: { $0.platform == platform }) else {
+            return nil
+        }
+
+        let isSoftware = renderer.contains("swiftshader")
+            || renderer.contains("llvmpipe")
+            || renderer.contains("software rasterizer")
+            || renderer.contains("softwarerasterizer")
+            || renderer.contains("basic render")
+            || renderer.contains("mesa offscreen")
+        if isSoftware {
+            return ("Software WebGL renderer exposes automation.", fallbackPreset)
+        }
+        if let vf = gpuFamily(vendor), let rf = gpuFamily(renderer), vf != rf {
+            return ("WebGL vendor contradicts WebGL renderer.", fallbackPreset)
+        }
+
+        let isMobileGpu = renderer.contains("adreno")
+            || renderer.contains("mali-")
+            || renderer.contains("immortalis")
+            || renderer.contains("powervr")
+            || renderer.contains("xclipse")
+            || renderer.contains("apple gpu")
+
+        switch platform {
+        case "Android":
+            if renderer.isEmpty
+                || renderer.contains("apple")
+                || renderer.contains("direct3d")
+                || renderer.contains("d3d11")
+                || renderer.contains("mesa ")
+                || renderer.contains("geforce")
+                || renderer.contains("rtx ")
+                || renderer.contains("gtx ")
+                || renderer.contains("radeon rx")
+                || renderer.contains("iris(r)")
+                || renderer.contains("uhd graphics") {
+                return ("GPU doesn't match Android.", fallbackPreset)
             }
-        } else if ua.contains("windows") {
-            if renderer.isEmpty || renderer.contains("apple") || renderer.contains("metal") || renderer.contains("mesa") {
-                if let p = catalog.first(where: { $0.platform == "Windows" }) {
-                    return ("GPU doesn't match Windows.", p)
-                }
+        case "Windows":
+            if renderer.isEmpty
+                || renderer.contains("apple")
+                || renderer.contains("metal")
+                || renderer.contains("mesa ")
+                || isMobileGpu {
+                return ("GPU doesn't match Windows.", fallbackPreset)
             }
-        } else if ua.contains("x11") || ua.contains("linux") {
-            if renderer.isEmpty || renderer.contains("apple") || renderer.contains("metal") || renderer.contains("direct3d") || renderer.contains("d3d11") {
-                if let p = catalog.first(where: { $0.platform == "Linux" }) {
-                    return ("GPU doesn't match Linux.", p)
-                }
+        case "Linux":
+            if renderer.isEmpty
+                || renderer.contains("apple")
+                || renderer.contains("metal")
+                || renderer.contains("direct3d")
+                || renderer.contains("d3d11")
+                || isMobileGpu {
+                return ("GPU doesn't match Linux.", fallbackPreset)
             }
-        } else if ua.contains("macintosh") || ua.contains("mac os x") {
-            if renderer.contains("direct3d") || renderer.contains("d3d11") || renderer.contains("mesa") {
-                if let p = catalog.first(where: { $0.platform == "macOS" }) {
-                    return ("GPU doesn't match macOS.", p)
-                }
+        case "macOS":
+            if renderer.isEmpty
+                || renderer.contains("direct3d")
+                || renderer.contains("d3d11")
+                || renderer.contains("mesa ")
+                || vendor.contains("nvidia")
+                || renderer.contains("nvidia")
+                || renderer.contains("geforce")
+                || renderer.contains("rtx ")
+                || renderer.contains("gtx ")
+                || isMobileGpu {
+                return ("GPU doesn't match macOS.", fallbackPreset)
             }
+        default:
+            break
         }
         return nil
     }
