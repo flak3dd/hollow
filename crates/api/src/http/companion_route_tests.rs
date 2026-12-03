@@ -361,3 +361,230 @@ async fn paired_iphone_can_manage_proxies_waf_purge_and_archives_but_cannot_dele
 
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn multi_node_scoped_pairing_snapshot_etag_idempotent_queue_and_stateless_diagnostics() {
+    let (handle, root_token, _dir) = boot().await;
+    let addr = handle.local_addr();
+    let root_auth = format!("Bearer {root_token}");
+    let root_hdrs = [("Authorization", root_auth.as_str())];
+
+    // 1. Mint a Full Operator companion token with custom node_name & scopes.
+    let (st, pair_body) = post_json(
+        addr,
+        &root_hdrs,
+        "/companion/pair",
+        r#"{"device_name":"Carry iPhone","node_name":"Mini-PC Node","scopes":["full"]}"#,
+    )
+    .await;
+    assert_eq!(st, 201, "pair: {pair_body}");
+    let pair_json: serde_json::Value = serde_json::from_str(&pair_body).unwrap();
+    let node_id = pair_json["node_id"].as_str().unwrap().to_string();
+    assert!(node_id.starts_with("node_"));
+    assert_eq!(pair_json["node_name"], "Mini-PC Node");
+    let full_tok = pair_json["token"].as_str().unwrap().to_string();
+    let uri = pair_json["pairing_uri"].as_str().unwrap();
+    assert!(uri.contains(&format!("node_id={node_id}")));
+    assert!(uri.contains("scopes="));
+
+    let full_auth = format!("Bearer {full_tok}");
+    let full_hdrs = [("Authorization", full_auth.as_str())];
+
+    // 2. GET /node/info returns node identity + granted scopes.
+    let (st, info_body) = get(addr, &full_hdrs, "/node/info").await;
+    assert_eq!(st, 200, "node info: {info_body}");
+    let info_json: serde_json::Value = serde_json::from_str(&info_body).unwrap();
+    assert_eq!(info_json["node_id"], node_id);
+    assert_eq!(info_json["node_name"], "Mini-PC Node");
+
+    // 3. POST /companion/queue/drain applies CreateProfile once and deduplicates retries!
+    let drain_payload = r##"{
+        "actions": [
+            {
+                "action_id": "carry_act_1001",
+                "kind": "create_profile",
+                "spec": { "name": "Queued On Subway", "color": "#7496FF" }
+            }
+        ]
+    }"##;
+    let (st1, drain1) = post_json(addr, &full_hdrs, "/companion/queue/drain", drain_payload).await;
+    assert_eq!(st1, 200, "drain1: {drain1}");
+    let d1: serde_json::Value = serde_json::from_str(&drain1).unwrap();
+    assert_eq!(d1["applied_count"], 1);
+    assert_eq!(d1["outcomes"][0]["status"], "applied");
+
+    let (st2, drain2) = post_json(addr, &full_hdrs, "/companion/queue/drain", drain_payload).await;
+    assert_eq!(st2, 200, "drain2: {drain2}");
+    let d2: serde_json::Value = serde_json::from_str(&drain2).unwrap();
+    assert_eq!(d2["deduped_count"], 1);
+    assert_eq!(d2["outcomes"][0]["status"], "deduped_replay");
+
+    // 4. GET /companion/snapshot returns full workspace + 304 Not Modified on matching since_sha256.
+    let (st_snap, snap_body) = get(addr, &full_hdrs, "/companion/snapshot").await;
+    assert_eq!(st_snap, 200, "snapshot: {snap_body}");
+    let snap: serde_json::Value = serde_json::from_str(&snap_body).unwrap();
+    assert_eq!(snap["profiles"].as_array().unwrap().len(), 1);
+    let sha = snap["snapshot_sha256"].as_str().unwrap();
+
+    let (st_304, _) = get(
+        addr,
+        &full_hdrs,
+        &format!("/companion/snapshot?since_sha256={sha}"),
+    )
+    .await;
+    assert_eq!(st_304, 304);
+
+    // 5. Mint a `readonly` companion token and verify it can read snapshot & run stateless
+    //    coherence diagnostics, but is strictly forbidden from mutating profiles via queue drain!
+    let (st_ro, ro_pair) = post_json(
+        addr,
+        &root_hdrs,
+        "/companion/pair",
+        r#"{"device_name":"ReadOnly iPad","scopes":["readonly"]}"#,
+    )
+    .await;
+    assert_eq!(st_ro, 201);
+    let ro_tok = serde_json::from_str::<serde_json::Value>(&ro_pair).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ro_auth = format!("Bearer {ro_tok}");
+    let ro_hdrs = [("Authorization", ro_auth.as_str())];
+
+    let (_, ro_drain) = post_json(
+        addr,
+        &ro_hdrs,
+        "/companion/queue/drain",
+        r#"{"actions":[{"action_id":"ro_attempt_1","kind":"create_profile","spec":{"name":"Blocked"}}]}"#,
+    )
+    .await;
+    let ro_d: serde_json::Value = serde_json::from_str(&ro_drain).unwrap();
+    assert_eq!(ro_d["outcomes"][0]["status"], "forbidden");
+
+    let profile_json = &snap["profiles"][0];
+    let diag_req = serde_json::json!({ "profile": profile_json }).to_string();
+    let (st_diag, diag_body) =
+        post_json(addr, &ro_hdrs, "/diagnostics/coherence/evaluate", &diag_req).await;
+    assert_eq!(st_diag, 200, "stateless coherence: {diag_body}");
+    let diag_val: serde_json::Value = serde_json::from_str(&diag_body).unwrap();
+    assert!(diag_val["score"].as_f64().is_some());
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_idempotency_key_replays_once_rejects_reuse_and_isolates_principals() {
+    let (handle, root_token, dir) = boot().await;
+    let addr = handle.local_addr();
+    let root_auth = format!("Bearer {root_token}");
+    let root_hdrs = [("Authorization", root_auth.as_str())];
+
+    let (st, pair_body) = post_json(
+        addr,
+        &root_hdrs,
+        "/companion/pair",
+        r#"{"device_name":"iPhone 16 Pro","node_name":"Home Mini","scopes":["full"]}"#,
+    )
+    .await;
+    assert_eq!(st, 201);
+    let pair_json: serde_json::Value = serde_json::from_str(&pair_body).unwrap();
+    assert!(pair_json["pairing_uri"]
+        .as_str()
+        .unwrap()
+        .contains("node_name=Home%20Mini"));
+    let comp_tok = pair_json["token"].as_str().unwrap().to_string();
+    let comp_auth = format!("Bearer {comp_tok}");
+
+    let client = reqwest::Client::new();
+    let idem_key = "6F1C2A4E-9B0D-4C55-8E1F-2D7A3B9C0E11";
+
+    // 1. First write with Idempotency-Key runs handler (201 Created, no Idempotent-Replay header).
+    let res1 = client
+        .post(format!("http://{addr}/profiles"))
+        .header("Authorization", &comp_auth)
+        .header("Content-Type", "application/json")
+        .header("Idempotency-Key", idem_key)
+        .body(r#"{"name":"Subway Replay Profile"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res1.status(), 201);
+    assert!(res1.headers().get("idempotent-replay").is_none());
+    let body1 = res1.text().await.unwrap();
+    let prof1_id = serde_json::from_str::<serde_json::Value>(&body1).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 2. Duplicate replay with same Idempotency-Key returns stored 201 + body + Idempotent-Replay: true
+    //    WITHOUT creating a second profile!
+    let res2 = client
+        .post(format!("http://{addr}/profiles"))
+        .header("Authorization", &comp_auth)
+        .header("Content-Type", "application/json")
+        .header("Idempotency-Key", idem_key)
+        .body(r#"{"name":"Subway Replay Profile"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res2.status(), 201);
+    assert_eq!(
+        res2.headers()
+            .get("idempotent-replay")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "true"
+    );
+    let body2 = res2.text().await.unwrap();
+    assert_eq!(body1, body2);
+
+    let (_, list_body) = get(
+        addr,
+        &[("Authorization", comp_auth.as_str())],
+        "/profiles",
+    )
+    .await;
+    let profiles: Vec<serde_json::Value> = serde_json::from_str(&list_body).unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0]["id"].as_str().unwrap(), prof1_id);
+
+    // 3. Reusing the same Idempotency-Key on a different path or method returns 422 idempotency_key_reused.
+    let res_reused = client
+        .patch(format!("http://{addr}/profiles/{prof1_id}"))
+        .header("Authorization", &comp_auth)
+        .header("Content-Type", "application/json")
+        .header("Idempotency-Key", idem_key)
+        .body(r#"{"name":"Wrong Reuse"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res_reused.status(), 422);
+    let err_reused: serde_json::Value = res_reused.json().await.unwrap();
+    assert_eq!(err_reused["error"], "idempotency_key_reused");
+
+    // 4. In-flight guard returns 409 idempotency_in_flight while active, and persists to disk on completion.
+    let reloaded = super::idempotency::IdempotencyStore::new(dir.path());
+    let token_id = pair_json["token_id"].as_str().unwrap();
+    match reloaded.begin(&format!("tok:{token_id}"), idem_key, "POST", "/profiles") {
+        super::idempotency::BeginOutcome::Replay(stored) => {
+            assert_eq!(stored.status.as_u16(), 201);
+        }
+        _ => panic!("expected persisted replay entry after reload"),
+    }
+    let guard = match reloaded.begin("root", "inflight-k1", "POST", "/profiles") {
+        super::idempotency::BeginOutcome::Proceed(g) => g,
+        _ => panic!("expected Proceed"),
+    };
+    assert!(matches!(
+        reloaded.begin("root", "inflight-k1", "POST", "/profiles"),
+        super::idempotency::BeginOutcome::InFlight
+    ));
+    drop(guard);
+    assert!(matches!(
+        reloaded.begin("root", "inflight-k1", "POST", "/profiles"),
+        super::idempotency::BeginOutcome::Proceed(_)
+    ));
+
+    handle.shutdown().await;
+}

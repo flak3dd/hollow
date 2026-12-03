@@ -247,7 +247,7 @@ struct SlabButtonStyle: ButtonStyle {
             .foregroundStyle(filled ? Palette.ink(on: colorScheme) : tint)
             .padding(.horizontal, compact ? 11 : 16)
             .padding(.vertical, compact ? 7 : 12)
-            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: 44)
             .background(shape.fill(filled ? tint : Palette.elevated.opacity(configuration.isPressed ? 0.95 : 0.65)))
             .overlay(shape.strokeBorder(filled ? tint.opacity(0.4) : tint.opacity(0.32), lineWidth: 1))
             .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.45)

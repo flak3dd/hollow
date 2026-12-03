@@ -702,14 +702,17 @@ async fn apply_via(
                     )
                     .await;
                     if let (Some(w), Some(h)) = (overrides.screen_width, overrides.screen_height) {
+                        let work = hollow_core::primary_host_work_area();
+                        let (vp_w, vp_h) = hollow_core::fit_mobile_emulation_viewport(w, h, work);
+                        let dpr = if w >= 700 { 2 } else { 3 };
                         let _ = send_via(
                             client,
                             session,
                             "Emulation.setDeviceMetricsOverride",
                             json!({
-                                "width": w,
-                                "height": h,
-                                "deviceScaleFactor": 3,
+                                "width": vp_w,
+                                "height": vp_h,
+                                "deviceScaleFactor": dpr,
                                 "mobile": true,
                                 "screenWidth": w,
                                 "screenHeight": h,
@@ -1394,8 +1397,12 @@ async fn apply_to_attached(
         }
     }
 
-    // Resize the physical browser window to match the profile's blueprint dimensions
-    // (including when switching to a portrait Android resolution like 360×780 or 412×915).
+    // Resize the physical browser window to fit within the host display's usable
+    // work area while respecting the profile's blueprint dimensions (including
+    // portrait Android/iOS viewports like 390×844 or 412×915, and clamping
+    // oversized desktop blueprints like 1920×1080 on smaller laptop screens).
+    // On subsequent user-opened tabs (`initial_sync.is_none()`), preserve manual
+    // user window resizing unless the window currently overflows the screen.
     if kind == "page" {
         if let (Some(target_id), Some(w), Some(h)) = (
             params
@@ -1408,45 +1415,20 @@ async fn apply_to_attached(
                 .user_agent
                 .as_deref()
                 .is_some_and(is_mobile_user_agent);
-            let outer_h = if is_mobile { h.saturating_add(86) } else { h };
-            if let Ok(win_info) = client
-                .send(
-                    "Browser.getWindowForTarget",
-                    json!({ "targetId": target_id }),
-                )
-                .await
-            {
-                if let Some(window_id) = win_info.get("windowId").and_then(|v| v.as_i64()) {
-                    let res = client
-                        .send(
-                            "Browser.setWindowBounds",
-                            json!({
-                                "windowId": window_id,
-                                "bounds": {
-                                    "windowState": "normal",
-                                    "width": w,
-                                    "height": outer_h,
-                                }
-                            }),
-                        )
-                        .await;
-                    if res.is_err() && w < 500 {
-                        let _ = client
-                            .send(
-                                "Browser.setWindowBounds",
-                                json!({
-                                    "windowId": window_id,
-                                    "bounds": {
-                                        "windowState": "normal",
-                                        "width": 500,
-                                        "height": outer_h,
-                                    }
-                                }),
-                            )
-                            .await;
-                    }
-                }
-            }
+            let outer_h = if is_mobile {
+                h.saturating_add(hollow_core::CHROME_TOP_UI_HEIGHT)
+            } else {
+                h
+            };
+            fit_target_window_to_host_screen(
+                client,
+                target_id,
+                w,
+                outer_h,
+                is_mobile,
+                initial_sync.is_some(),
+            )
+            .await;
         }
     }
 
@@ -1570,6 +1552,209 @@ async fn apply_to_attached(
             tokio::time::sleep(std::time::Duration::from_millis(settle_ms)).await;
         }
     }
+}
+
+/// Resizes and repositions the browser window containing `target_id` so it fits
+/// cleanly inside the host display's usable work area.
+async fn fit_target_window_to_host_screen(
+    client: &CdpClient,
+    target_id: &str,
+    desired_w: u32,
+    desired_outer_h: u32,
+    is_mobile: bool,
+    force_blueprint_fit: bool,
+) {
+    let Ok(win_info) = client
+        .send(
+            "Browser.getWindowForTarget",
+            json!({ "targetId": target_id }),
+        )
+        .await
+    else {
+        return;
+    };
+    let Some(window_id) = win_info.get("windowId").and_then(|v| v.as_i64()) else {
+        return;
+    };
+    let bounds = win_info.get("bounds");
+    let win_state = bounds
+        .and_then(|b| b.get("windowState"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("normal");
+    if matches!(win_state, "fullscreen" | "minimized") {
+        return;
+    }
+
+    let cur_left = bounds
+        .and_then(|b| b.get("left"))
+        .and_then(|v| v.as_i64())
+        .and_then(|v| i32::try_from(v).ok());
+    let cur_top = bounds
+        .and_then(|b| b.get("top"))
+        .and_then(|v| v.as_i64())
+        .and_then(|v| i32::try_from(v).ok());
+    let cur_w = bounds
+        .and_then(|b| b.get("width"))
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok());
+    let cur_h = bounds
+        .and_then(|b| b.get("height"))
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok());
+
+    let work = hollow_core::primary_host_work_area();
+    let cur_overflows = match (cur_left, cur_top, cur_w, cur_h) {
+        (Some(l), Some(t), Some(cw), Some(ch)) => work.overflows(l, t, cw, ch),
+        _ => false,
+    };
+
+    let mobile_maximized = win_state == "maximized" && is_mobile;
+    if !(force_blueprint_fit || cur_overflows || mobile_maximized) {
+        return;
+    }
+
+    let preferred_origin = cur_left.zip(cur_top);
+    let fitted =
+        hollow_core::fit_window_to_work_area(desired_w, desired_outer_h, preferred_origin, work);
+
+    if win_state == "maximized" {
+        let _ = client
+            .send(
+                "Browser.setWindowBounds",
+                json!({
+                    "windowId": window_id,
+                    "bounds": { "windowState": "normal" }
+                }),
+            )
+            .await;
+    }
+
+    let res = client
+        .send(
+            "Browser.setWindowBounds",
+            json!({
+                "windowId": window_id,
+                "bounds": {
+                    "windowState": "normal",
+                    "left": fitted.left,
+                    "top": fitted.top,
+                    "width": fitted.width,
+                    "height": fitted.height,
+                }
+            }),
+        )
+        .await;
+
+    if res.is_err() && fitted.width < 500 {
+        let fallback =
+            hollow_core::fit_window_to_work_area(500, desired_outer_h, preferred_origin, work);
+        let _ = client
+            .send(
+                "Browser.setWindowBounds",
+                json!({
+                    "windowId": window_id,
+                    "bounds": {
+                        "windowState": "normal",
+                        "left": fallback.left,
+                        "top": fallback.top,
+                        "width": fallback.width,
+                        "height": fallback.height,
+                    }
+                }),
+            )
+            .await;
+    }
+}
+
+/// Ensures every top-level window of an already-running browser on `port` fits
+/// cleanly inside the host display's usable work area without disturbing active
+/// Emulation overrides or open tabs.
+pub async fn fit_browser_windows_to_host_screen(port: u16) {
+    let Ok(info) = hollow_cdp::browser_endpoint(port).await else {
+        return;
+    };
+    if info.browser.contains("HeadlessChrome") {
+        return;
+    }
+    let Ok(client) = CdpClient::connect(&info.websocket_url).await else {
+        return;
+    };
+    if let Ok(targets) = client.send("Target.getTargets", json!({})).await {
+        if let Some(arr) = targets.get("targetInfos").and_then(|v| v.as_array()) {
+            let mut seen_windows = std::collections::HashSet::new();
+            let work = hollow_core::primary_host_work_area();
+            for item in arr {
+                let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or_default();
+                let url = item.get("url").and_then(|v| v.as_str()).unwrap_or_default();
+                if kind != "page" || is_internal_webui_url(url) {
+                    continue;
+                }
+                let Some(tid) = item.get("targetId").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let Ok(win_info) = client
+                    .send("Browser.getWindowForTarget", json!({ "targetId": tid }))
+                    .await
+                else {
+                    continue;
+                };
+                let Some(window_id) = win_info.get("windowId").and_then(|v| v.as_i64()) else {
+                    continue;
+                };
+                if !seen_windows.insert(window_id) {
+                    continue;
+                }
+                let Some(bounds) = win_info.get("bounds") else {
+                    continue;
+                };
+                let win_state = bounds
+                    .get("windowState")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("normal");
+                if matches!(win_state, "fullscreen" | "minimized") {
+                    continue;
+                }
+                let cur_left = bounds
+                    .get("left")
+                    .and_then(|v| v.as_i64())
+                    .and_then(|v| i32::try_from(v).ok());
+                let cur_top = bounds
+                    .get("top")
+                    .and_then(|v| v.as_i64())
+                    .and_then(|v| i32::try_from(v).ok());
+                let cur_w = bounds
+                    .get("width")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u32::try_from(v).ok());
+                let cur_h = bounds
+                    .get("height")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u32::try_from(v).ok());
+                if let (Some(l), Some(t), Some(cw), Some(ch)) = (cur_left, cur_top, cur_w, cur_h) {
+                    if work.overflows(l, t, cw, ch) {
+                        let fitted =
+                            hollow_core::fit_window_to_work_area(cw, ch, Some((l, t)), work);
+                        let _ = client
+                            .send(
+                                "Browser.setWindowBounds",
+                                json!({
+                                    "windowId": window_id,
+                                    "bounds": {
+                                        "windowState": "normal",
+                                        "left": fitted.left,
+                                        "top": fitted.top,
+                                        "width": fitted.width,
+                                        "height": fitted.height,
+                                    }
+                                }),
+                            )
+                            .await;
+                    }
+                }
+            }
+        }
+    }
+    client.close().await;
 }
 
 /// Maps a user agent string to the corresponding `navigator.platform` value.

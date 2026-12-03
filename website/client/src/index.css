@@ -269,33 +269,46 @@ summary:focus-visible {
 }
 
 .hero {
-  min-height: 600px;
-  background-size: cover;
-  background-position: center;
+  min-height: clamp(720px, 53vw, 840px);
+  background-color: var(--night);
   position: relative;
   display: flex;
   align-items: center;
   overflow: hidden;
 }
 
+.hero-backdrop {
+  position: absolute;
+  inset: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(100%, 1920px);
+  background-repeat: no-repeat;
+  background-size: cover;
+  background-position: right center;
+  pointer-events: none;
+  z-index: 0;
+}
+
 .hero:after {
   content: "";
   position: absolute;
   inset: auto 0 0;
-  height: 150px;
+  height: 120px;
   background: linear-gradient(transparent, var(--night));
   pointer-events: none;
+  z-index: 0;
 }
 
 .hero-inner {
-  padding-top: 120px;
-  padding-bottom: 72px;
+  padding-top: 132px;
+  padding-bottom: 84px;
   position: relative;
   z-index: 1;
 }
 
 .hero-copy {
-  max-width: 760px;
+  max-width: 610px;
 }
 
 .eyebrow,
@@ -2226,7 +2239,20 @@ details[open] .faq-plus:after {
 
   .hero {
     min-height: 720px;
-    background-position: 58% center;
+  }
+
+  .hero-backdrop {
+    inset: 0;
+    left: 0;
+    transform: none;
+    width: 100%;
+    background-size: 1080px auto;
+    background-position: calc(100% + 150px) 56%;
+    opacity: 0.94;
+  }
+
+  .hero-copy {
+    max-width: 520px;
   }
 
   .hero h1 {
@@ -2299,26 +2325,44 @@ details[open] .faq-plus:after {
   }
 
   .hero {
-    min-height: 730px;
+    min-height: 800px;
     align-items: start;
-    background-position: 61% center;
+  }
+
+  .hero-backdrop {
+    inset: auto 0 0 0;
+    transform: none;
+    width: 100%;
+    height: 295px;
+    background-size: 510px auto;
+    background-position: calc(100% + 14px) bottom;
+    opacity: 0.98;
   }
 
   .hero:before {
     content: "";
     position: absolute;
     inset: 0;
+    z-index: 0;
+    pointer-events: none;
     background: linear-gradient(
-      90deg,
-      color-mix(in srgb, var(--night) 92%, transparent) 0%,
-      color-mix(in srgb, var(--night) 65%, transparent) 70%,
-      color-mix(in srgb, var(--night) 30%, transparent)
+      180deg,
+      var(--night) 0%,
+      color-mix(in srgb, var(--night) 94%, transparent) 58%,
+      color-mix(in srgb, var(--night) 26%, transparent) 80%,
+      var(--night) 100%
     );
   }
 
   .hero-inner {
-    padding-top: 180px;
-    padding-bottom: 110px;
+    min-width: 0;
+    padding-top: 112px;
+    padding-bottom: 315px;
+  }
+
+  .hero-copy {
+    width: 100%;
+    max-width: 100%;
   }
 
   .hero h1 {
@@ -2332,12 +2376,16 @@ details[open] .faq-plus:after {
   }
 
   .hero-actions {
-    gap: 18px;
-    flex-wrap: wrap;
+    gap: 12px;
+    flex-direction: column;
+    align-items: flex-start;
   }
 
   .hero-note {
-    margin-top: 35px;
+    margin-top: 26px;
+    flex-wrap: wrap;
+    font-size: 9.5px;
+    line-height: 1.5;
   }
 
   .signal-inner {

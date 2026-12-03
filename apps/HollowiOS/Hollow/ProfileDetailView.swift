@@ -51,7 +51,15 @@ struct ProfileDetailView: View {
                     Button { export() } label: { Label("Export archive", systemImage: "archivebox") }
                     Button { UIPasteboard.general.string = profileId } label: { Label("Copy ID", systemImage: "doc.on.doc") }
                     Divider()
-                    Button(role: .destructive) { confirmDelete = true } label: { Label("Delete profile", systemImage: "trash") }
+                    Button(role: .destructive) { confirmDelete = true } label: {
+                        if let reason = store.refusalReason(.deleteProfile) {
+                            Label("Delete profile", systemImage: "trash")
+                            Text(reason)
+                        } else {
+                            Label("Delete profile", systemImage: "trash")
+                        }
+                    }
+                    .disabled(!store.can(.deleteProfile))
                 } label: {
                     Label("More", systemImage: "ellipsis.circle")
                 }
@@ -189,6 +197,7 @@ struct ProfileDetailView: View {
             .sheet(isPresented: $showViewport) {
                 ViewportPreviewSheet(profileId: profile.id, profileName: profile.name)
             }
+            ScopeLockNote(kind: live ? .stop : .launch)
 
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -230,14 +239,17 @@ struct ProfileDetailView: View {
             }
         }
         .buttonStyle(SlabButtonStyle(tint: live ? Palette.failed : Palette.live, filled: !live, compact: true))
-        .disabled(busy)
+        .disabled(busy || !store.can(live ? .stop : .launch))
+        .opacity(store.can(live ? .stop : .launch) ? 1 : 0.45)
+        .accessibilityHint(store.refusalReason(live ? .stop : .launch) ?? "")
     }
 
     private var saveBar: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Unsaved changes").font(Typo.small.weight(.semibold)).foregroundStyle(Palette.text)
-                Text(store.isLive(profileId) ? "Applies on next launch" : "Saved to the server")
+                Text(!store.can(.updateProfile) ? "This machine's token can't edit profiles"
+                     : (store.isLive(profileId) ? "Applies on next launch" : "Saved to the server"))
                     .font(Typo.caption).foregroundStyle(Palette.textTertiary)
             }
             Spacer()
@@ -249,7 +261,8 @@ struct ProfileDetailView: View {
                 if saving { ProgressView().controlSize(.small) } else { Text("Save") }
             }
             .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
-            .disabled(saving || (draft?.name.trimmingCharacters(in: .whitespaces).isEmpty ?? true))
+            .disabled(saving || !store.can(.updateProfile) || (draft?.name.trimmingCharacters(in: .whitespaces).isEmpty ?? true))
+            .accessibilityHint(store.refusalReason(.updateProfile) ?? "")
         }
         .padding(14)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))

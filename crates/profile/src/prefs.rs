@@ -62,20 +62,65 @@ pub fn apply_homepage_prefs(user_data_dir: &Path, homepage: &str) -> std::io::Re
     write_atomic(&path, &root)
 }
 
+/// Reads Chrome's last recorded monitor `work_area_*` from
+/// `<user_data_dir>/Default/Preferences`, falling back to the host primary
+/// display's usable work area when no valid work area has been recorded yet.
+pub fn resolve_profile_work_area(user_data_dir: &Path) -> hollow_core::HostWorkArea {
+    let path = user_data_dir.join("Default").join("Preferences");
+    if let Some(root) = read_object(&path) {
+        if let Some(wp) = root.pointer("/browser/window_placement") {
+            let wl = wp.get("work_area_left").and_then(|v| v.as_i64());
+            let wt = wp.get("work_area_top").and_then(|v| v.as_i64());
+            let wr = wp.get("work_area_right").and_then(|v| v.as_i64());
+            let wb = wp.get("work_area_bottom").and_then(|v| v.as_i64());
+            if let (Some(l), Some(t), Some(r), Some(b)) = (wl, wt, wr, wb) {
+                if let (Ok(l), Ok(t), Ok(r), Ok(b)) = (
+                    i32::try_from(l),
+                    i32::try_from(t),
+                    i32::try_from(r),
+                    i32::try_from(b),
+                ) {
+                    if let Some(area) = hollow_core::HostWorkArea::new(l, t, r, b) {
+                        return area;
+                    }
+                }
+            }
+        }
+    }
+    hollow_core::primary_host_work_area()
+}
+
+/// Clamps a desired `(width, height)` outer browser window size so it fits
+/// cleanly within the profile's display work area.
+pub fn fit_profile_window_size(user_data_dir: &Path, width: u32, height: u32) -> (u32, u32) {
+    let work = resolve_profile_work_area(user_data_dir);
+    let fitted = hollow_core::fit_window_to_work_area(width, height, Some((80, 60)), work);
+    (fitted.width, fitted.height)
+}
+
 /// Updates `browser.window_placement` in `<user_data_dir>/Default/Preferences`
 /// before spawn so a profile switched to a new blueprint (e.g. `1512×982` desktop
-/// → `360×780` or `412×915` Android mobile) opens at its configured dimensions
-/// rather than restoring a stale saved window rectangle.
+/// → `360×780` or `412×915` Android mobile, or `1920×1080` Windows on a `1512×982`
+/// laptop) opens cleanly fitted inside the host screen's usable work area rather
+/// than overflowing off-screen or restoring a stale saved window rectangle.
 pub fn apply_window_prefs(user_data_dir: &Path, width: u32, height: u32) -> std::io::Result<()> {
     let default_dir = user_data_dir.join("Default");
     std::fs::create_dir_all(&default_dir)?;
     let path = default_dir.join("Preferences");
 
     let mut root = read_object(&path).unwrap_or_else(|| json!({}));
-    let left: i64 = 80;
-    let top: i64 = 60;
-    let right: i64 = left + i64::from(width.max(320));
-    let bottom: i64 = top + i64::from(height.max(480));
+    let work = root
+        .pointer("/browser/window_placement")
+        .and_then(|wp| {
+            let l = i32::try_from(wp.get("work_area_left")?.as_i64()?).ok()?;
+            let t = i32::try_from(wp.get("work_area_top")?.as_i64()?).ok()?;
+            let r = i32::try_from(wp.get("work_area_right")?.as_i64()?).ok()?;
+            let b = i32::try_from(wp.get("work_area_bottom")?.as_i64()?).ok()?;
+            hollow_core::HostWorkArea::new(l, t, r, b)
+        })
+        .unwrap_or_else(hollow_core::primary_host_work_area);
+
+    let fitted = hollow_core::fit_window_to_work_area(width, height, Some((80, 60)), work);
 
     let browser = root
         .as_object_mut()
@@ -93,10 +138,10 @@ pub fn apply_window_prefs(user_data_dir: &Path, width: u32, height: u32) -> std:
     if !placement.is_object() {
         *placement = json!({});
     }
-    placement["left"] = json!(left);
-    placement["top"] = json!(top);
-    placement["right"] = json!(right);
-    placement["bottom"] = json!(bottom);
+    placement["left"] = json!(fitted.left);
+    placement["top"] = json!(fitted.top);
+    placement["right"] = json!(fitted.right());
+    placement["bottom"] = json!(fitted.bottom());
     placement["maximized"] = json!(false);
     placement["minimized"] = json!(false);
 
@@ -214,6 +259,34 @@ mod tests {
             "failed rename must remove temp file: {leftover_tmps:?}"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window_prefs_clamp_oversized_blueprint_into_saved_work_area() {
+        let dir = temp_dir();
+        let default_dir = dir.join("Default");
+        std::fs::create_dir_all(&default_dir).unwrap();
+        std::fs::write(
+            default_dir.join("Preferences"),
+            r#"{"browser":{"window_placement":{"work_area_left":0,"work_area_top":33,"work_area_right":1512,"work_area_bottom":929,"maximized":false}}}"#,
+        )
+        .unwrap();
+
+        apply_window_prefs(&dir, 1920, 1080).unwrap();
+        let v: Value = serde_json::from_str(
+            &std::fs::read_to_string(default_dir.join("Preferences")).unwrap(),
+        )
+        .unwrap();
+        let left = v["browser"]["window_placement"]["left"].as_i64().unwrap();
+        let top = v["browser"]["window_placement"]["top"].as_i64().unwrap();
+        let right = v["browser"]["window_placement"]["right"].as_i64().unwrap();
+        let bottom = v["browser"]["window_placement"]["bottom"].as_i64().unwrap();
+        assert!(left >= 0 && right <= 1512, "left={left} right={right}");
+        assert!(top >= 33 && bottom <= 929, "top={top} bottom={bottom}");
+        let (fw, fh) = fit_profile_window_size(&dir, 1920, 1080);
+        assert_eq!(right - left, i64::from(fw));
+        assert_eq!(bottom - top, i64::from(fh));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

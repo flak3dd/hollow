@@ -13,6 +13,8 @@ nonisolated struct WidgetSnapshot: Codable, Sendable {
     var profileCount: Int
     var liveCount: Int
     var updatedAt: Date
+    var taskLiveCount: Int? = nil
+    var waitingCount: Int? = nil
 }
 
 nonisolated extension Color {

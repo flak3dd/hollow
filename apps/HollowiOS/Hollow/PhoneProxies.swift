@@ -324,7 +324,8 @@ struct PhoneProxyEditorSheet: View {
 
     private func test() {
         let cred = username.isEmpty ? nil : ProxyCredential(username: username, password: password)
-        guard let config = PhoneBrowserEngine.configuration(for: draft, credential: cred) else { return }
+        let draftSnapshot = draft
+        guard let config = PhoneBrowserEngine.configuration(for: draftSnapshot, credential: cred) else { return }
         testing = true
         result = nil
         Task {
@@ -333,8 +334,14 @@ struct PhoneProxyEditorSheet: View {
                 withAnimation(.snappy) { result = .success(e) }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             } catch {
-                withAnimation(.snappy) { result = .failure(error) }
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                let probeReport = await OnDeviceProxyProber.probe(proxy: draftSnapshot, credential: cred)
+                if let egress = probeReport.egress, probeReport.tunnelOk {
+                    withAnimation(.snappy) { result = .success(.init(ip: egress.ip, country: egress.country)) }
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                } else {
+                    withAnimation(.snappy) { result = .failure(error) }
+                    UINotificationFeedbackGenerator().notificationOccurred(.error)
+                }
             }
             testing = false
         }

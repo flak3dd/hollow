@@ -4,12 +4,32 @@ nonisolated enum HollowAPIError: LocalizedError, Sendable {
     case server(status: Int, message: String)
     case proxyCredential(status: Int, message: String, proxyId: String, proxyName: String)
     case transport(String)
+    /// The request never reached the server (no network, host down, timeout).
+    case unreachable(String)
 
     var errorDescription: String? {
         switch self {
         case let .server(_, message): message
         case let .proxyCredential(_, message, _, proxyName): "\(message) (proxy: \(proxyName))"
         case let .transport(detail): detail
+        case let .unreachable(detail): detail
+        }
+    }
+
+    var isUnreachable: Bool {
+        if case .unreachable = self { return true }
+        return false
+    }
+
+    /// Worth sending again later: the server was not reached, or it (or the
+    /// tunnel in front of it) failed temporarily.
+    var isRetryable: Bool {
+        switch self {
+        case .unreachable: true
+        case let .server(status, message):
+            status >= 500 || status == 408 || status == 429
+                || (status == 409 && message.contains("idempotency_in_flight"))
+        default: false
         }
     }
 
@@ -18,7 +38,7 @@ nonisolated enum HollowAPIError: LocalizedError, Sendable {
         switch self {
         case let .server(status, _): status == 409
         case .proxyCredential: true
-        case .transport: false
+        case .transport, .unreachable: false
         }
     }
 
@@ -44,6 +64,28 @@ nonisolated enum HollowAPIError: LocalizedError, Sendable {
 nonisolated struct APIClient: Sendable {
     let baseURL: URL
     let token: String
+    /// Sent as `Idempotency-Key` so a retried write runs once on the server.
+    var idempotencyKey: String? = nil
+
+    /// A copy that sends `key` as the `Idempotency-Key` header.
+    func keyed(_ key: String) -> APIClient {
+        var copy = self
+        copy.idempotencyKey = key
+        return copy
+    }
+
+    /// Encodes a request body the way the API expects (snake_case keys).
+    static func encodeBody<T: Encodable>(_ value: T) throws -> Data {
+        let e = JSONEncoder()
+        e.keyEncodingStrategy = .convertToSnakeCase
+        return try e.encode(value)
+    }
+
+    /// Replays a queued write exactly as it was recorded.
+    @discardableResult
+    func replay(method: String, path: String, body: Data?, long: Bool = false) async throws -> Data {
+        try await raw(path, method, body: body, long: long)
+    }
 
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
@@ -76,6 +118,7 @@ nonisolated struct APIClient: Sendable {
 
     // MARK: Lifecycle
     func health() async throws { _ = try await raw("/healthz", "GET") }
+    func nodeInfo() async throws -> NodeInfoView { try await send("/node/info", "GET") }
     func listRunning() async throws -> [String: Int] { try await send("/running", "GET") }
 
     // MARK: Profiles
@@ -252,7 +295,7 @@ nonisolated struct APIClient: Sendable {
     }
     private struct ActiveBody: Encodable { let active: Bool }
     func setScheduleActive(id: String, active: Bool) async throws -> ScheduleEntry {
-        try await send("/agent/schedules/\(id)/active", "POST", body: encoder.encode(ActiveBody(active: active)))
+        try await send("/agent/schedules/\(id)/active", "PUT", body: encoder.encode(ActiveBody(active: active)))
     }
     func deleteSchedule(id: String) async throws { _ = try await raw("/agent/schedules/\(id)", "DELETE") }
 
@@ -316,6 +359,9 @@ nonisolated struct APIClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let idempotencyKey, method != "GET" {
+            request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
+        }
 
         let data: Data
         let status: Int
@@ -329,7 +375,7 @@ nonisolated struct APIClient: Sendable {
         } catch let error as HollowAPIError {
             throw error
         } catch {
-            throw HollowAPIError.transport("Could not reach the server: \(error.localizedDescription)")
+            throw HollowAPIError.unreachable("Could not reach the server: \(error.localizedDescription)")
         }
         guard (200..<300).contains(status) else {
             throw HollowAPIError.from(status: status, body: try? decoder.decode(ServerErrorBody.self, from: data))

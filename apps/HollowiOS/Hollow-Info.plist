@@ -23,8 +23,8 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan the Hollow Desktop pairing QR code to connect your iPhone over an encrypted HTTPS tunnel.</string>
+	<string>Scan the Hollow pairing QR code to connect your iPhone to a Mac or headless Hollow node over an encrypted tunnel.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Verify your identity before approving encrypted card or personal detail fills on your Hollow desktop.</string>
+	<string>Verify your identity before approving encrypted card or personal detail fills on your Hollow browser.</string>
 </dict>
 </plist>

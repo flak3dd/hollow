@@ -676,6 +676,122 @@ pub async fn audit_coherence_with_options(
     Ok(report)
 }
 
+/// Stateless offline coherence evaluator for portable diagnostics (`POST /diagnostics/coherence/evaluate`)
+/// — evaluates an arbitrary `(Profile, Option<ProxyView>, Option<GeoIdentity>, Option<Egress>)`
+/// payload without requiring the profile to already exist in `hollow.db`.
+pub fn evaluate_stateless_coherence(
+    profile: &Profile,
+    proxy: Option<&ProxyView>,
+    identity: Option<&GeoIdentity>,
+    probed_egress: Option<&hollow_proxy::Egress>,
+    sibling_profiles: &[Profile],
+) -> CoherenceReport {
+    let mut audit_findings =
+        collect_profile_audit_findings(profile, proxy, identity, probed_egress, None);
+    let crowd_similarity_pct = estimate_crowd_similarity(profile, identity);
+    if crowd_similarity_pct < 25.0 {
+        audit_findings.push(CoherenceAuditFinding {
+            id: "rare_blueprint_combo".into(),
+            category: "entropy".into(),
+            severity: "warning".into(),
+            title: format!(
+                "Rare hardware/screen combination ({crowd_similarity_pct:.0}% crowd blend)"
+            ),
+            detail: "Uncommon CPU core count, memory bucket, or non-standard screen resolution places this profile in the rarest <25% tier.".into(),
+            auto_fixable: true,
+            fix_action: Some(
+                "Normalize CPU cores, RAM bucket, and screen resolution to a mainstream OS blueprint."
+                    .into(),
+            ),
+        });
+    }
+    if profile.proxy_id.is_some() && !profile.settings.auto_purge_waf_on_egress_change {
+        audit_findings.push(CoherenceAuditFinding {
+            id: "auto_waf_purge_disabled".into(),
+            category: "storage".into(),
+            severity: "info".into(),
+            title: "Auto WAF purge on IP rotation is off".into(),
+            detail: "Enabling automatic WAF token purge clears stale Cloudflare/DataDome/Akamai clearance cookies whenever the proxy exit IP changes on launch.".into(),
+            auto_fixable: true,
+            fix_action: Some("Enable auto_purge_waf_on_egress_change".into()),
+        });
+    }
+
+    let mut colliding = Vec::new();
+    let shared_ep = proxy.map(|p| format!("{}:{}", p.host, p.port)).or_else(|| {
+        profile
+            .observed_egress_ip
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    });
+    for sib in sibling_profiles {
+        if sib.id == profile.id {
+            continue;
+        }
+        let same_proxy = profile.proxy_id.is_some() && sib.proxy_id == profile.proxy_id;
+        let same_ip = match (
+            profile.observed_egress_ip.as_deref(),
+            sib.observed_egress_ip.as_deref(),
+        ) {
+            (Some(a), Some(b)) if !a.is_empty() => a == b,
+            _ => false,
+        };
+        if same_proxy || same_ip {
+            colliding.push(sib.name.clone());
+        }
+    }
+    let workspace_collision = WorkspaceIpCollision {
+        shared_endpoint: if colliding.is_empty() {
+            None
+        } else {
+            shared_ep
+        },
+        colliding_profiles: colliding,
+        is_cgnat: false,
+    };
+
+    let static_fatal_count = audit_findings
+        .iter()
+        .filter(|f| f.severity == "fatal")
+        .count();
+    let static_warning_count = audit_findings
+        .iter()
+        .filter(|f| f.severity == "warning")
+        .count();
+    let geo_locale_alignment = evaluate_geo_alignment(profile, proxy, identity, probed_egress);
+
+    let input = CoherenceInput {
+        has_proxy: profile.proxy_id.is_some() || proxy.is_some(),
+        proxy_required: profile.proxy_required,
+        observed_egress_ip: probed_egress
+            .map(|e| e.ip.clone())
+            .or_else(|| profile.observed_egress_ip.clone()),
+        transport_alignment: TransportAlignment::AlignedOrUnprobed,
+        anonymizer_status: AnonymizerStatus::CleanOrUnprobed,
+        geo_locale_alignment,
+        live_report: None,
+        amiunique: None,
+        static_fatal_count,
+        static_warning_count,
+        storage: hollow_validator::coherence::StorageForensics {
+            is_day_zero_cold: true,
+            ..Default::default()
+        },
+        workspace_collision,
+        dbsc_cross_host_warning: false,
+        billing_geo_aligned: None,
+        recent_failed_attempts: None,
+        human_cadence_or_3ds: None,
+        card_term_override: (profile.lifecycle_state == hollow_core::ProfileLifecycleState::Burned)
+            .then_some(0.0),
+        crowd_similarity_pct: Some(crowd_similarity_pct),
+        audit_findings,
+    };
+    evaluate_coherence(&input)
+}
+
 /// Fail-closed pre-launch gate (`BrowserSettings::require_coherence_ready`).
 ///
 /// When enabled on a profile, runs the fast offline Coherence Audit before

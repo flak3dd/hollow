@@ -118,7 +118,9 @@ final class ServerController {
     func pairCompanionDevice(
         deviceName: String,
         baseUrl: String? = nil,
-        hostName: String? = nil
+        hostName: String? = nil,
+        scopes: [String]? = nil,
+        includeMailboxGrant: Bool = false
     ) async throws -> APIClient.CompanionPairResponse {
         guard let client else {
             throw HollowAPIError.transport("Start the local Hollow server first.")
@@ -126,7 +128,9 @@ final class ServerController {
         return try await client.pairCompanionDevice(
             deviceName: deviceName,
             baseUrl: baseUrl,
-            hostName: hostName
+            hostName: hostName,
+            scopes: scopes,
+            includeMailboxGrant: includeMailboxGrant
         )
     }
 

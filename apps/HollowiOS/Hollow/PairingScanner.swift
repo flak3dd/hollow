@@ -12,6 +12,7 @@ struct HollowPairing {
     var token: String?
     var label: String?
     var proxies: [ParsedProxy]
+    var link: MachineLinkInfo = .none
 
     static func parse(_ raw: String) -> HollowPairing? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -25,7 +26,8 @@ struct HollowPairing {
                 return ParsedProxy.parse(v)
             }
             guard server != nil || !proxies.isEmpty else { return nil }
-            return HollowPairing(server: server, token: token, label: label, proxies: proxies)
+            let link = MachineLinkInfo.parse(items, token: token)
+            return HollowPairing(server: server, token: token, label: link.nodeName ?? label, proxies: proxies, link: link)
         }
         if let p = ParsedProxy.parse(text) { return HollowPairing(server: nil, token: nil, label: nil, proxies: [p]) }
         return nil
@@ -44,7 +46,7 @@ struct HollowPairing {
     func apply(to store: WorkspaceStore) async throws -> Outcome {
         var outcome = Outcome()
         if let server {
-            try await store.connect(urlString: server, token: token, hostDisplayName: label)
+            try await store.connect(urlString: server, token: token, hostDisplayName: label, link: link)
             outcome.connectedTo = store.serverHost
         }
         var matchedIds: Set<String> = []

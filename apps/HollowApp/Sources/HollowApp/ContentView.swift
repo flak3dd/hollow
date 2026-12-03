@@ -379,10 +379,17 @@ struct ContentView: View {
             get: { model.presentCreateProfile },
             set: { model.presentCreateProfile = $0 }
         )) {
+            let maxSheetH = max(500, (NSScreen.main?.visibleFrame.height ?? 860) - 80)
             CreateProfileSheet(model: model) {
                 model.presentCreateProfile = false
             }
-            .frame(minWidth: 560, idealWidth: 600, minHeight: 650)
+            .frame(
+                minWidth: 500,
+                idealWidth: 600,
+                minHeight: min(560, maxSheetH),
+                idealHeight: min(650, maxSheetH),
+                maxHeight: maxSheetH
+            )
         }
         .sheet(isPresented: Binding(
             get: { model.presentPairiOSSheet },
@@ -391,8 +398,9 @@ struct ContentView: View {
             CompanionPairingSheet(model: model)
         }
         .sheet(isPresented: $showActivateSheet) {
+            let maxSheetH = max(520, (NSScreen.main?.visibleFrame.height ?? 860) - 80)
             LicenseLoginView(model: model, presentedAsSheet: true)
-                .frame(width: 560, height: 700)
+                .frame(width: 560, height: min(700, maxSheetH))
         }
         .task {
             while !Task.isCancelled {

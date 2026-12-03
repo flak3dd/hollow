@@ -128,7 +128,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|p| p.parse())
         .transpose()?
         .unwrap_or(8787);
+    let startup_launcher = launcher.clone();
     let handle = http::serve(service, &data_root, port, launcher, agents).await?;
+    tokio::spawn(async move {
+        startup_launcher.fit_running_windows_to_screen().await;
+    });
 
     // Optional startup HTTPS tunnel (`--tunnel [provider]` or `HOLLOW_TUNNEL=...`)
     // so iPhone / iPad Companion can communicate over CA-trusted HTTPS while the

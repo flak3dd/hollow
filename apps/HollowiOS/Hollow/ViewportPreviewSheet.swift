@@ -20,7 +20,22 @@ struct ViewportPreviewSheet: View {
                 HollowBackdrop()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        if let error {
+                        if store.isOffline {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: "wifi.slash")
+                                    .foregroundStyle(Palette.starting)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Live screen needs your Mac")
+                                        .font(Typo.body.weight(.semibold))
+                                        .foregroundStyle(Palette.text)
+                                    Text("\(store.serverHost) can't be reached. The screen streams live, so it can't be queued. It comes back on its own when the Mac does.")
+                                        .font(Typo.small)
+                                        .foregroundStyle(Palette.textSecondary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .card(padding: 12)
+                        } else if let error {
                             ErrorBanner(message: error) { self.error = nil }
                         }
 
@@ -79,9 +94,11 @@ struct ViewportPreviewSheet: View {
                                 Label(loading ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
                             }
                             .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
-                            .disabled(loading)
+                            .disabled(loading || store.isOffline)
                         }
                         .card(padding: 12)
+                        .opacity(store.isOffline ? 0.45 : 1)
+                        .disabled(store.isOffline)
                     }
                     .padding(16)
                 }
@@ -106,7 +123,7 @@ struct ViewportPreviewSheet: View {
     }
 
     private func capture() async {
-        guard !loading else { return }
+        guard !loading, !store.isOffline else { return }
         loading = true
         defer { loading = false }
         do {

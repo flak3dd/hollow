@@ -18,6 +18,8 @@ struct CompanionPairingSheet: View {
     @State private var deviceName = "My iPhone"
     @State private var companionBaseUrl = ""
     @State private var hostName = Host.current().localizedName ?? "Hollow Mac"
+    @State private var scopePreset = "full"
+    @State private var includeMailboxGrant = true
     @State private var pairingResult: APIClient.CompanionPairResponse?
     @State private var errorMessage: String?
     @State private var isMinting = false
@@ -66,6 +68,12 @@ struct CompanionPairingSheet: View {
                         .foregroundStyle(res.baseUrl.hasPrefix("https://") ? Palette.live : Palette.textDim)
                         .textSelection(.enabled)
 
+                    if let nid = res.nodeId {
+                        Text("\(res.nodeName ?? hostName) (\(nid)) · \((res.grantedScopes ?? []).count) scope(s)")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                    }
+
                     HStack(spacing: 10) {
                         Button {
                             NSPasteboard.general.clearContents()
@@ -102,11 +110,30 @@ struct CompanionPairingSheet: View {
                     )
                     .textFieldStyle(.roundedBorder)
 
-                    Text("Host display name")
+                    Text("Node display name")
                         .font(Typo.small.weight(.medium))
                         .foregroundStyle(Palette.textDim)
                     TextField("Hollow Mac", text: $hostName)
                         .textFieldStyle(.roundedBorder)
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Node permissions")
+                                .font(Typo.small.weight(.medium))
+                                .foregroundStyle(Palette.textDim)
+                            Picker("Node permissions", selection: $scopePreset) {
+                                Text("Full Operator (Recommended)").tag("full")
+                                Text("Run Tasks & Routines Only").tag("tasks_only")
+                                Text("Read & Monitor Only").tag("readonly")
+                            }
+                            .labelsHidden()
+                        }
+                        Spacer()
+                        Toggle("Encrypted Mailbox grant", isOn: $includeMailboxGrant)
+                            .font(Typo.small)
+                            .toggleStyle(.checkbox)
+                            .help("Includes a write-only XChaCha20-Poly1305 mailbox key when Cloud Vault is configured so offline jobs can queue while this Mac sleeps.")
+                    }
 
                     if let errorMessage {
                         Text(errorMessage)
@@ -267,7 +294,9 @@ struct CompanionPairingSheet: View {
             pairingResult = try await model.server.pairCompanionDevice(
                 deviceName: deviceName.trimmingCharacters(in: .whitespacesAndNewlines),
                 baseUrl: trimmedUrl.isEmpty ? nil : trimmedUrl,
-                hostName: hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+                hostName: hostName.trimmingCharacters(in: .whitespacesAndNewlines),
+                scopes: [scopePreset],
+                includeMailboxGrant: includeMailboxGrant
             )
             await model.loadAgentsStudioData()
             errorMessage = nil

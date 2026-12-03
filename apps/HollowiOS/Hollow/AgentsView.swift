@@ -13,6 +13,7 @@ struct AgentsView: View {
     @State private var fillError: String?
     @State private var fillNotice: String?
     @State private var prefillTaskPrompt: String? = nil
+    @State private var path = NavigationPath()
 
     enum HubTab: String, CaseIterable, Identifiable {
         case activity = "Activity"
@@ -35,7 +36,7 @@ struct AgentsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     SampleBanner()
@@ -120,6 +121,15 @@ struct AgentsView: View {
             }
             .navigationDestination(for: TaskRoute.self) { TaskDetailView(taskId: $0.id) }
             .navigationDestination(for: ProfileRoute.self) { ProfileDetailView(profileId: $0.id) }
+            .navigationDestination(for: UsageRoute.self) { _ in UsageDashboardView() }
+            .onChange(of: store.openTaskRequest, initial: true) { _, request in
+                guard let request else { return }
+                store.openTaskRequest = nil
+                hubTab = .activity
+                var next = NavigationPath()
+                if !request.isEmpty { next.append(TaskRoute(id: request)) }
+                path = next
+            }
             .sheet(isPresented: $showNew) {
                 NewTaskSheet(profileId: nil, initialPrompt: prefillTaskPrompt)
             }
@@ -135,6 +145,10 @@ struct AgentsView: View {
     @ViewBuilder
     private var activityTabContent: some View {
         header
+
+        NavigationLink(value: UsageRoute()) { UsageSummaryRow() }
+            .buttonStyle(PressableStyle())
+            .accessibilityHint("Opens spend and token usage")
 
         ForEach(store.pendingFillApprovals) { approval in
             pendingFillCard(approval)
@@ -398,6 +412,8 @@ struct AgentsView: View {
                         ))
                         .labelsHidden()
                         .tint(Palette.live)
+                        .disabled(!store.can(.toggleSchedule))
+                        .accessibilityHint(store.refusalReason(.toggleSchedule) ?? "")
 
                         Button(role: .destructive) {
                             Task { try? await store.deleteSchedule(id: sch.id) }
@@ -774,12 +790,17 @@ struct TaskCard: View {
                     Text(profile.name).font(Typo.caption).foregroundStyle(Palette.textSecondary)
                 }
                 Spacer()
+                if task.isNearStepLimit {
+                    Label("Near limit", systemImage: "exclamationmark.triangle.fill")
+                        .font(Typo.monoSmall.weight(.semibold)).foregroundStyle(Palette.starting)
+                        .labelStyle(.titleAndIcon)
+                }
                 Text(task.isLive ? "Step \(task.steps.count)/\(task.maxSteps)" : "\(task.steps.count) step\(task.steps.count == 1 ? "" : "s")")
-                    .font(Typo.monoSmall).foregroundStyle(Palette.textTertiary)
+                    .font(Typo.monoSmall).foregroundStyle(task.isNearStepLimit ? Palette.starting : Palette.textTertiary)
             }
             if task.isLive {
                 ProgressView(value: min(Double(task.steps.count) / Double(max(task.maxSteps, 1)), 0.96))
-                    .tint(tint)
+                    .tint(task.isNearStepLimit ? Palette.starting : tint)
                     .animation(.smooth, value: task.steps.count)
             }
         }
@@ -839,8 +860,11 @@ struct TaskDetailView: View {
                                 Text(p.name).font(Typo.small.weight(.medium)).foregroundStyle(Palette.textSecondary)
                                 Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Palette.textTertiary)
                             }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityHint("Opens the profile")
                     }
                     FactRow(label: "Started", value: WorkspaceStore.relative(task.createdAt))
                     FactRow(label: "Step Limit", value: "\(task.steps.count) / \(task.maxSteps) steps")
@@ -857,6 +881,10 @@ struct TaskDetailView: View {
                 }
                 if let err = task.errorMessage ?? task.error {
                     outcome(title: "Error", text: err, icon: "xmark.octagon.fill", tint: Palette.failed)
+                }
+
+                if task.isNearStepLimit {
+                    stepLimitWarning(task)
                 }
 
                 // Live Auto-Approve & Co-Pilot Steer Bar
@@ -1149,6 +1177,34 @@ struct TaskDetailView: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(tint.opacity(0.3)))
     }
 
+    private func stepLimitWarning(_ task: AgentTaskView) -> some View {
+        let remaining = max(task.maxSteps - task.steps.count, 0)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Palette.starting)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("CLOSE TO THE STEP LIMIT").font(Typo.label).tracking(1).foregroundStyle(Palette.starting)
+                    Text(remaining == 0
+                         ? "The agent has used all \(task.maxSteps) steps and will stop."
+                         : "Step \(task.steps.count) of \(task.maxSteps). The agent stops after \(remaining) more step\(remaining == 1 ? "" : "s").")
+                        .font(Typo.body).foregroundStyle(Palette.text)
+                }
+                Spacer(minLength: 0)
+            }
+            Button {
+                act { try await store.addTaskSteps(id: task.id, extra: AgentCommands.extraSteps) }
+            } label: {
+                Label("+\(AgentCommands.extraSteps) steps (to \(min(200, task.maxSteps + AgentCommands.extraSteps)))", systemImage: "plus.circle.fill")
+            }
+            .buttonStyle(SlabButtonStyle(tint: Palette.starting, filled: true, fullWidth: true))
+            .disabled(working || task.maxSteps >= 200)
+        }
+        .padding(14)
+        .background(Palette.starting.opacity(0.08), in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Palette.starting.opacity(0.4)))
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
     private func act(_ op: @escaping () async throws -> Void) {
         working = true
         Task {
@@ -1156,6 +1212,13 @@ struct TaskDetailView: View {
             catch { self.error = (error as? HollowAPIError)?.errorDescription ?? error.localizedDescription }
             working = false
         }
+    }
+}
+
+extension AgentTaskView {
+    /// Live and at 80% or more of its step limit.
+    var isNearStepLimit: Bool {
+        isLive && maxSteps > 0 && Double(steps.count) >= Double(maxSteps) * 0.8
     }
 }
 
@@ -1258,9 +1321,11 @@ struct ProfileAgentPane: View {
                     }
                     .font(Typo.monoSmall.weight(.semibold))
                     .foregroundStyle(Palette.accent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                     .background(Capsule().fill(Palette.accent.opacity(0.14)))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
             }
 
@@ -1362,15 +1427,42 @@ struct NewTaskSheet: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach([12, 24, 40, 75, 120, 200], id: \.self) { preset in
-                                Button("\(preset) steps") { maxSteps = preset }
-                                    .font(Typo.monoSmall.weight(maxSteps == preset ? .semibold : .regular))
-                                    .foregroundStyle(maxSteps == preset ? Palette.accent : Palette.textSecondary)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 5)
-                                    .background(Capsule().fill(maxSteps == preset ? Palette.accent.opacity(0.18) : Palette.raised))
-                                    .buttonStyle(.plain)
+                                Button { maxSteps = preset } label: {
+                                    Text("\(preset) steps")
+                                        .font(Typo.monoSmall.weight(maxSteps == preset ? .semibold : .regular))
+                                        .foregroundStyle(maxSteps == preset ? Palette.accent : Palette.textSecondary)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 7)
+                                        .background(Capsule().fill(maxSteps == preset ? Palette.accent.opacity(0.18) : Palette.raised))
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
+                    }
+                    if let suggestion = store.suggestedMaxSteps(profileId: selectedProfile) {
+                        Button {
+                            withAnimation(.snappy) { maxSteps = suggestion.steps }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: maxSteps == suggestion.steps ? "checkmark.circle.fill" : "wand.and.stars")
+                                    .foregroundStyle(Palette.live)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Suggested: \(suggestion.steps) steps")
+                                        .font(Typo.small.weight(.semibold)).foregroundStyle(Palette.text)
+                                    Text("Based on \(suggestion.runs) finished runs on this profile")
+                                        .font(Typo.caption).foregroundStyle(Palette.textSecondary)
+                                }
+                                Spacer()
+                                if maxSteps != suggestion.steps {
+                                    Text("Use").font(Typo.small.weight(.semibold)).foregroundStyle(Palette.accent)
+                                }
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 } header: {
                     Text("Execution")
@@ -1381,6 +1473,9 @@ struct NewTaskSheet: View {
                 }
                 if let error {
                     Section { ErrorBanner(message: error) }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                }
+                if !store.can(.startTask) {
+                    Section { ScopeLockNote(kind: .startTask) }
                 }
             }
             .scrollContentBackground(.hidden)
@@ -1393,7 +1488,7 @@ struct NewTaskSheet: View {
                     if working { ProgressView() } else {
                         Button("Start") { start() }
                             .fontWeight(.semibold)
-                            .disabled(task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedProfile.isEmpty)
+                            .disabled(task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedProfile.isEmpty || !store.can(.startTask))
                     }
                 }
             }
@@ -1428,6 +1523,11 @@ struct NewTaskSheet: View {
             do {
                 try await store.startTask(profileId: selectedProfile, spec: spec)
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
+                dismiss()
+                if AgentAlerts.shared.isEnabled { _ = await AgentAlerts.shared.requestPermissionIfNeeded() }
+            } catch is ActionQueuedError {
+                // Queued for when the Mac is back; the toast says so.
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
                 dismiss()
             } catch {
                 self.error = (error as? HollowAPIError)?.errorDescription ?? error.localizedDescription

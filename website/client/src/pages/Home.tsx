@@ -35,7 +35,7 @@ import {
 } from "@/components/EarlyAccessForm";
 
 const logo = "/manus-storage/hollow-icon-128.webp";
-const hero = "/manus-storage/hollow-promo-hero.webp";
+const hero = "/manus-storage/hollow-hero-stack.webp?v=2";
 const emblemBg = "/manus-storage/hollow-emblem-bg.webp";
 const midpageOrbit = "/hollow-midpage-orbit.webp";
 
@@ -2099,12 +2099,14 @@ function Home() {
       </a>
       <Header onSelectTourMode={setTourMode} onSelectStudioTab={setStudioTab} />
       <main id="main">
-        <section
-          className="hero"
-          style={{
-            backgroundImage: `linear-gradient(90deg, color-mix(in srgb, var(--night) 34%, transparent), color-mix(in srgb, var(--night) 6%, transparent)), url(${hero})`,
-          }}
-        >
+        <section className="hero">
+          <div
+            className="hero-backdrop"
+            aria-hidden="true"
+            style={{
+              backgroundImage: `linear-gradient(90deg, color-mix(in srgb, var(--night) 78%, transparent) 0%, color-mix(in srgb, var(--night) 44%, transparent) 34%, transparent 50%), linear-gradient(180deg, color-mix(in srgb, var(--night) 54%, transparent) 0%, transparent 12%, transparent 86%, var(--night) 100%), url(${hero})`,
+            }}
+          />
           <div className="hero-inner section-wrap">
             <div className="hero-copy">
               <span className="eyebrow">

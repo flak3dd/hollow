@@ -1,0 +1,25 @@
+services:
+  hollow-node:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: hollow-node
+    restart: unless-stopped
+    # Chromium requires adequate /dev/shm to avoid renderer crashes on heavy pages.
+    shm_size: "2gb"
+    environment:
+      HOLLOW_DATA_DIR: /data
+      HOLLOW_API_PORT: "8787"
+      HOLLOW_NODE_NAME: "${HOLLOW_NODE_NAME:-Home Hollow Node}"
+      HOLLOW_COMPANION_HOSTS: "${HOLLOW_COMPANION_HOSTS:-}"
+      HOLLOW_TUNNEL: "${HOLLOW_TUNNEL:-}"
+      HOLLOW_TUNNEL_URL: "${HOLLOW_TUNNEL_URL:-}"
+      HOLLOW_TUNNEL_TOKEN: "${HOLLOW_TUNNEL_TOKEN:-}"
+      RUST_LOG: "${RUST_LOG:-info}"
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - hollow_node_data:/data
+
+volumes:
+  hollow_node_data:

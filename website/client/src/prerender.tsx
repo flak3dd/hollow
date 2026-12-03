@@ -156,7 +156,7 @@ function upsertPreloadImage(html: string, path: string): string {
   if (path !== "/") return without;
   return without.replace(
     "</head>",
-    `    <link rel="preload" as="image" href="/manus-storage/hollow-promo-hero.webp" />\n  </head>`
+    `    <link rel="preload" as="image" href="/manus-storage/hollow-hero-stack.webp?v=2" />\n  </head>`
   );
 }
 

@@ -107,7 +107,7 @@ pub struct ProfileSpec {
 ///
 /// Note what is absent: no password, and no generic "extra fields" escape hatch
 /// through which one could arrive later.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct ProxyView {
     pub id: ProxyId,
     pub name: String,

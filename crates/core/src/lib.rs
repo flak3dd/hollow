@@ -4,6 +4,7 @@ pub mod browser;
 pub mod browser_theme;
 pub mod cookie;
 pub mod design_tokens;
+pub mod display;
 pub mod geo_locale;
 pub mod identity;
 pub mod profile;
@@ -17,6 +18,10 @@ pub use browser::{
 };
 pub use browser_theme::{theme_manifest, Rgb, ThemeColors};
 pub use cookie::{Cookie, CookieFormat, CookieParse, SameSite};
+pub use display::{
+    fit_mobile_emulation_viewport, fit_window_to_work_area, primary_host_work_area,
+    FittedWindowRect, HostWorkArea, CHROME_TOP_UI_HEIGHT,
+};
 pub use geo_locale::{
     apply_proxy_geo_hint_to_settings, apply_proxy_geo_to_settings,
     infer_iana_timezone_from_city_region, is_valid_iana_timezone, locale_for_country,

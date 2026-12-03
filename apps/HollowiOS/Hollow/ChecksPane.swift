@@ -63,9 +63,11 @@ struct ChecksPane: View {
                         if purging { ProgressView().controlSize(.small) } else { Text("Purge") }
                     }
                     .buttonStyle(SlabButtonStyle(tint: Palette.starting, compact: true))
-                    .disabled(purging)
+                    .disabled(purging || !store.can(.purgeWaf))
+                    .opacity(store.can(.purgeWaf) ? 1 : 0.45)
                 }
                 .card(padding: 14)
+                ScopeLockNote(kind: .purgeWaf)
             }
         }
         .animation(.snappy, value: report)
@@ -116,9 +118,12 @@ struct ChecksPane: View {
                             if fixing { ProgressView().controlSize(.small) } else { Label("Fix \(r.autoFixableCount)", systemImage: "wand.and.stars") }
                         }
                         .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+                        .disabled(!store.can(.fixCoherence))
+                        .opacity(store.can(.fixCoherence) ? 1 : 0.45)
                     }
                 }
                 .disabled(loading || fixing)
+                if r.autoFixableCount > 0 { ScopeLockNote(kind: .fixCoherence) }
             }
             Spacer(minLength: 0)
         }
@@ -205,6 +210,8 @@ struct ChecksPane: View {
                 let afterPct = CoherenceReport.normalizePercent(result.afterScore)
                 notice = "Applied \(result.appliedFixes.count) fix\(result.appliedFixes.count == 1 ? "" : "es"): score \(beforePct) → \(afterPct)."
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } catch let queued as ActionQueuedError {
+                notice = queued.message
             } catch { self.error = message(error) }
             fixing = false
         }
@@ -217,6 +224,8 @@ struct ChecksPane: View {
                 let r = try await store.purgeWaf(profileId: profileId)
                 notice = "Purged \(r.purged.count) WAF token\(r.purged.count == 1 ? "" : "s"), kept \(r.preservedCookieCount) other cookies."
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } catch let queued as ActionQueuedError {
+                notice = queued.message
             } catch { self.error = message(error) }
             purging = false
         }

@@ -150,6 +150,10 @@ struct APIClient: Sendable {
         let deviceName: String
         let baseUrl: String
         let hostName: String
+        let nodeId: String?
+        let nodeName: String?
+        let role: String?
+        let grantedScopes: [String]?
         let certSha256: String?
         let pairingUri: String
         let expiresAt: String?
@@ -182,17 +186,31 @@ struct APIClient: Sendable {
     func pairCompanionDevice(
         deviceName: String,
         baseUrl: String? = nil,
-        hostName: String? = nil
+        hostName: String? = nil,
+        scopes: [String]? = nil,
+        includeMailboxGrant: Bool = false
     ) async throws -> CompanionPairResponse {
         struct PairBody: Encodable {
             let deviceName: String
             let baseUrl: String?
             let hostName: String?
+            let nodeName: String?
+            let scopes: [String]?
+            let includeMailboxGrant: Bool
         }
         return try await send(
             path: "/companion/pair",
             method: "POST",
-            body: try encoder.encode(PairBody(deviceName: deviceName, baseUrl: baseUrl, hostName: hostName))
+            body: try encoder.encode(
+                PairBody(
+                    deviceName: deviceName,
+                    baseUrl: baseUrl,
+                    hostName: hostName,
+                    nodeName: hostName,
+                    scopes: scopes,
+                    includeMailboxGrant: includeMailboxGrant
+                )
+            )
         )
     }
 

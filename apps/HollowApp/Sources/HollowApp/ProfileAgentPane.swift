@@ -186,8 +186,8 @@ struct ProfileAgentPane: View {
         GeometryReader { geo in
             let horizontalPad: CGFloat = isSettingsOpen ? 24 : min(36, max(24, geo.size.width * 0.04))
             let viewportHeight: CGFloat = {
-                let reserved: CGFloat = displayedTask != nil ? 300 : 250
-                return min(440, max(310, geo.size.height - reserved))
+                let reserved: CGFloat = displayedTask != nil ? 290 : 240
+                return min(480, max(240, geo.size.height - reserved))
             }()
 
             ScrollView(.vertical, showsIndicators: false) {
@@ -669,22 +669,29 @@ struct ProfileAgentPane: View {
 
                 HairlineDivider()
 
-                // Pure unobstructed live mirrored viewport
+                // Pure unobstructed live mirrored viewport (aspect-fitted so the entire
+                // desktop or mobile browser screen is visible without horizontal/vertical clipping)
                 GeometryReader { geo in
                     let stageSize = geo.size
-                    let vw = max(mirrorFrame?.viewportWidth ?? 1280, 320)
-                    let vh = max(mirrorFrame?.viewportHeight ?? 800, 240)
-                    let scale = max(stageSize.width / CGFloat(vw), stageSize.height / CGFloat(vh))
+                    let fallbackW = max(Double(nsImg.size.width), 320)
+                    let fallbackH = max(Double(nsImg.size.height), 240)
+                    let vw = max(mirrorFrame?.viewportWidth ?? fallbackW, 320)
+                    let vh = max(mirrorFrame?.viewportHeight ?? fallbackH, 240)
+                    let scale = min(
+                        max(stageSize.width, 1) / CGFloat(vw),
+                        max(stageSize.height, 1) / CGFloat(vh)
+                    )
                     let drawnW = CGFloat(vw) * scale
                     let drawnH = CGFloat(vh) * scale
                     let offsetX = (stageSize.width - drawnW) * 0.5
+                    let offsetY = (stageSize.height - drawnH) * 0.5
 
                     ZStack(alignment: .topLeading) {
                         Image(nsImage: nsImg)
                             .resizable()
                             .interpolation(.high)
                             .frame(width: drawnW, height: drawnH)
-                            .offset(x: offsetX, y: 0)
+                            .offset(x: offsetX, y: offsetY)
 
                         // Subtle target outline ONLY while agent is actively executing an action
                         if isAgentRunning, let r = mirrorFrame?.focusReticle {
@@ -693,7 +700,7 @@ struct ProfileAgentPane: View {
                             let boxW = max(CGFloat(r.width) * sx, 32)
                             let boxH = max(CGFloat(r.height) * sy, 22)
                             let cx = offsetX + CGFloat(r.x + r.width * 0.5) * sx
-                            let cy = CGFloat(r.y + r.height * 0.5) * sy
+                            let cy = offsetY + CGFloat(r.y + r.height * 0.5) * sy
 
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(Palette.live.opacity(0.08))

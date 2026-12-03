@@ -26,17 +26,20 @@ if [[ -d "$ROOT/vendor" ]]; then
 	CARGO_OFFLINE=(--offline)
 fi
 if [[ "$CONFIG" == "release" ]]; then
-	cargo build "${CARGO_OFFLINE[@]}" -p hollow-api --bin hollow-api --bin hollow-mcp --release
+	cargo build "${CARGO_OFFLINE[@]}" -p hollow-api --bin hollow-api --bin hollow-mcp --bin hollow-node --release
 	API_BIN="$ROOT/target/release/hollow-api"
 	MCP_BIN="$ROOT/target/release/hollow-mcp"
+	NODE_BIN="$ROOT/target/release/hollow-node"
 else
-	cargo build "${CARGO_OFFLINE[@]}" -p hollow-api --bin hollow-api --bin hollow-mcp
+	cargo build "${CARGO_OFFLINE[@]}" -p hollow-api --bin hollow-api --bin hollow-mcp --bin hollow-node
 	API_BIN="$ROOT/target/debug/hollow-api"
 	MCP_BIN="$ROOT/target/debug/hollow-mcp"
+	NODE_BIN="$ROOT/target/debug/hollow-node"
 fi
 
 [[ -x "$API_BIN" ]] || { echo "error: $API_BIN was not built" >&2; exit 1; }
 [[ -x "$MCP_BIN" ]] || { echo "error: $MCP_BIN was not built" >&2; exit 1; }
+[[ -x "$NODE_BIN" ]] || { echo "error: $NODE_BIN was not built" >&2; exit 1; }
 
 echo "==> Building HollowApp ($CONFIG)"
 cd "$APP_DIR"
@@ -56,6 +59,7 @@ if [[ -f "$APP_DIR/Resources/AppIcon.icns" ]]; then
 fi
 install -m 0755 "$API_BIN" "$OUT/Contents/Resources/hollow-api"
 install -m 0755 "$MCP_BIN" "$OUT/Contents/Resources/hollow-mcp"
+install -m 0755 "$NODE_BIN" "$OUT/Contents/Resources/hollow-node"
 printf 'APPL????' > "$OUT/Contents/PkgInfo"
 
 # Entitlements are read from the source tree and deliberately *not* copied into
@@ -104,6 +108,7 @@ sign_launcher() {
 
 if ! (sign_helper "dev.hollow.app.api" "$OUT/Contents/Resources/hollow-api" 2>>"$SIGN_ERR" \
 	&& sign_helper "dev.hollow.app.mcp" "$OUT/Contents/Resources/hollow-mcp" 2>>"$SIGN_ERR" \
+	&& sign_helper "dev.hollow.app.node" "$OUT/Contents/Resources/hollow-node" 2>>"$SIGN_ERR" \
 	&& sign_launcher "$OUT/Contents/MacOS/Hollow" 2>>"$SIGN_ERR" \
 	&& sign_launcher "$OUT" 2>>"$SIGN_ERR"); then
 	echo "error: codesign failed for identity '${SIGN_IDENTITY}':" >&2

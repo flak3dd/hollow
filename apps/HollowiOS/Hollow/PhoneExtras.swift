@@ -2,6 +2,7 @@ import SwiftUI
 import LocalAuthentication
 import Network
 import UniformTypeIdentifiers
+import WidgetKit
 
 // MARK: - App lock (Face ID / passcode)
 
@@ -448,16 +449,28 @@ nonisolated struct WidgetSnapshot: Codable, Sendable {
     var profileCount: Int
     var liveCount: Int
     var updatedAt: Date
+    var taskLiveCount: Int? = nil
+    var waitingCount: Int? = nil
 }
 
 nonisolated enum WidgetPublisher {
     static let appGroup = "group.com.hollowbrowser.ios"
     static let snapshotKey = "hollow.widget.snapshot"
 
-    static func publish(statusKind: WidgetSnapshot.StatusKind, host: String, profileCount: Int, liveCount: Int) {
+    static func publish(statusKind: WidgetSnapshot.StatusKind, host: String, profileCount: Int, liveCount: Int,
+                        taskLiveCount: Int = 0, waitingCount: Int = 0) {
+        let defaults = UserDefaults(suiteName: appGroup)
+        let previous = defaults?.data(forKey: snapshotKey).flatMap { try? JSONDecoder().decode(WidgetSnapshot.self, from: $0) }
         let snapshot = WidgetSnapshot(statusKind: statusKind, host: host, profileCount: profileCount,
-                                      liveCount: liveCount, updatedAt: .now)
+                                      liveCount: liveCount, updatedAt: .now,
+                                      taskLiveCount: taskLiveCount, waitingCount: waitingCount)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        UserDefaults(suiteName: appGroup)?.set(data, forKey: snapshotKey)
+        defaults?.set(data, forKey: snapshotKey)
+        // Only wake the widgets when something they show actually changed.
+        let changed = previous.map {
+            $0.statusKind != statusKind || $0.host != host || $0.profileCount != profileCount
+                || $0.liveCount != liveCount || $0.taskLiveCount != taskLiveCount || $0.waitingCount != waitingCount
+        } ?? true
+        if changed { WidgetCenter.shared.reloadAllTimelines() }
     }
 }

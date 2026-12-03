@@ -121,7 +121,14 @@ struct CreateProfileSheet: View {
                 composerFooter
             }
         }
-        .frame(minWidth: 480, idealWidth: 600, maxWidth: 660, minHeight: 500, idealHeight: 650, maxHeight: 740)
+        .frame(
+            minWidth: 480,
+            idealWidth: 600,
+            maxWidth: 660,
+            minHeight: 480,
+            idealHeight: min(650, max(500, (NSScreen.main?.visibleFrame.height ?? 860) - 80)),
+            maxHeight: max(520, (NSScreen.main?.visibleFrame.height ?? 860) - 64)
+        )
         .background(Palette.panel)
         .environment(\.colorScheme, lightColorScheme ? .light : .dark)
         .onAppear {

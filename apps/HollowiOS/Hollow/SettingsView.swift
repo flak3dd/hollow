@@ -6,6 +6,9 @@ struct SettingsView: View {
     @Binding var showTour: Bool
     @State private var showConnect = false
     @State private var confirmForget = false
+    @State private var alertsDenied = false
+    @AppStorage(AgentAlerts.enabledKey) private var alertsEnabled = true
+    @AppStorage(LiveActivities.enabledKey) private var liveActivityEnabled = true
 
     private var version: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -28,6 +31,17 @@ struct SettingsView: View {
                             Label("Connect to your server", systemImage: "server.rack")
                         }
                     } else {
+                        NavigationLink { MachinesView() } label: {
+                            HStack {
+                                Label("Machines", systemImage: "desktopcomputer")
+                                Spacer()
+                                Text(store.activeMachine?.name ?? store.serverHost)
+                                    .font(Typo.caption).foregroundStyle(Palette.textSecondary).lineLimit(1)
+                                if store.machines.machines.count > 1 {
+                                    Text("\(store.machines.machines.count)").font(Typo.monoSmall).foregroundStyle(Palette.textTertiary)
+                                }
+                            }
+                        }
                         LabeledContent("Host") { Text(store.serverHost).font(Typo.body.weight(.medium)) }
                         LabeledContent("Transport") {
                             Text(store.transportKind.label)
@@ -48,11 +62,22 @@ struct SettingsView: View {
                                 Text(last, style: .relative).foregroundStyle(Palette.textSecondary)
                             }
                         }
+                        NavigationLink { PendingActionsView() } label: {
+                            HStack {
+                                Label("Pending actions", systemImage: "tray.and.arrow.up")
+                                Spacer()
+                                if store.attentionCount > 0 {
+                                    PillBadge(text: "\(store.attentionCount) need you", tint: Palette.failed)
+                                } else {
+                                    Text("\(store.pendingCount)").font(Typo.monoSmall).foregroundStyle(Palette.textTertiary)
+                                }
+                            }
+                        }
                         Button { Task { await store.refresh() } } label: {
                             Label("Refresh now", systemImage: "arrow.clockwise")
                         }
                         Button { showConnect = true } label: {
-                            Label("Change server", systemImage: "arrow.left.arrow.right")
+                            Label("Add machine", systemImage: "plus.circle")
                         }
                     }
                 }
@@ -86,6 +111,41 @@ struct SettingsView: View {
                          : "Ask for Face ID or your passcode whenever Hollow reopens.")
                 }
 
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { alertsEnabled },
+                        set: { on in
+                            alertsEnabled = on
+                            if on { Task { alertsDenied = !(await AgentAlerts.shared.requestPermissionIfNeeded()) } }
+                        }
+                    )) {
+                        Label("Agent alerts", systemImage: "bell.badge.fill")
+                    }
+                    Toggle(isOn: Binding(
+                        get: { liveActivityEnabled },
+                        set: { on in
+                            liveActivityEnabled = on
+                            if !on { LiveActivities.shared.endAll() }
+                        }
+                    )) {
+                        Label("Progress on Lock Screen", systemImage: "platter.filled.bottom.iphone")
+                    }
+                    NavigationLink { UsageDashboardView() } label: {
+                        Label("Usage & cost", systemImage: "chart.bar.fill")
+                    }
+                    if alertsDenied {
+                        Button {
+                            if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        } label: {
+                            Label("Turn on notifications in Settings", systemImage: "gear")
+                        }
+                    }
+                } header: { Text("Agents") } footer: {
+                    Text("Alerts when an agent needs your OK, nears its step limit or finishes, with Approve, Skip and +15 steps right on the alert. They come while Hollow is open or for about 30 seconds after you leave it. Running agents also show on the Lock Screen and Dynamic Island.")
+                }
+
                 Section("Activity") {
                     NavigationLink { LogView() } label: {
                         HStack {
@@ -117,7 +177,7 @@ struct SettingsView: View {
                         ConnectForm().padding(18)
                     }
                     .background(Palette.base)
-                    .navigationTitle("Server")
+                    .navigationTitle("Add machine")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("Close") { showConnect = false } }
@@ -130,7 +190,7 @@ struct SettingsView: View {
             .confirmationDialog("Forget the saved token?", isPresented: $confirmForget, titleVisibility: .visible) {
                 Button("Disconnect and forget", role: .destructive) { store.disconnect(forgetToken: true) }
             } message: {
-                Text("You'll need to paste the API token again to reconnect.")
+                Text("This removes \(store.activeMachine?.name ?? "this machine") from the iPhone. You'll need to pair it or paste the API token again to reconnect.")
             }
         }
     }
@@ -141,7 +201,9 @@ struct SettingsView: View {
             switch store.connection {
             case .online: return (Palette.live, "Connected")
             case .checking: return (Palette.starting, "Checking…")
-            case .failed: return (Palette.failed, "Can't reach server")
+            case .failed: return (Palette.failed, "Can't sign in")
+            case .offline: return (Palette.failed, "Offline · saved copy")
+            case .degraded: return (Palette.starting, "Server having trouble")
             case .idle: return (Palette.textTertiary, "Not connected")
             }
         }()

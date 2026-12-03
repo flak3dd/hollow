@@ -1086,6 +1086,7 @@ impl Launcher {
                 || l.contains("ipod")
                 || l.contains("mobile")
         });
+        let user_data_dir = self.user_data_dir(&profile.id);
         let mut window = (profile.geometry.max_width > 0 && profile.geometry.max_height > 0)
             .then_some((profile.geometry.max_width, profile.geometry.max_height));
         if let (Some(sw), Some(sh)) = (
@@ -1104,6 +1105,20 @@ impl Launcher {
                     }
                     _ => {}
                 }
+            }
+        }
+        if !settings.headless {
+            if let Some((w, h)) = window {
+                let outer_h = if is_mobile {
+                    h.saturating_add(hollow_core::CHROME_TOP_UI_HEIGHT)
+                } else {
+                    h
+                };
+                window = Some(hollow_profile::fit_profile_window_size(
+                    &user_data_dir,
+                    w,
+                    outer_h,
+                ));
             }
         }
         // Resolve effective proxy-geo hints & overrides BEFORE spawn so the
@@ -1142,7 +1157,7 @@ impl Launcher {
         let req = LaunchRequest {
             profile_id: profile.id,
             engine: engine.clone(),
-            user_data_dir: self.user_data_dir(&profile.id),
+            user_data_dir,
             debug_port: port,
             initial_url,
             window,
@@ -1453,17 +1468,10 @@ impl Launcher {
             let _ = hollow_profile::apply_homepage_prefs(&req.user_data_dir, "about:blank");
         }
         if let Some((w, h)) = req.window {
-            let is_mobile = req.settings.user_agent.as_deref().is_some_and(|ua| {
-                let l = ua.to_ascii_lowercase();
-                l.contains("android")
-                    || l.contains("iphone")
-                    || l.contains("ipad")
-                    || l.contains("ipod")
-                    || l.contains("mobile")
-            });
-            let outer_h = if is_mobile { h.saturating_add(86) } else { h };
-            if let Err(e) = hollow_profile::apply_window_prefs(&req.user_data_dir, w, outer_h) {
-                tracing::warn!(%e, "could not write window_placement Preferences");
+            if !req.settings.headless {
+                if let Err(e) = hollow_profile::apply_window_prefs(&req.user_data_dir, w, h) {
+                    tracing::warn!(%e, "could not write window_placement Preferences");
+                }
             }
         }
         self.supervisor
@@ -1784,6 +1792,33 @@ impl Launcher {
             }
         }
         ports
+    }
+
+    /// Clamps any currently running (including cross-process leased) non-headless
+    /// browser windows so they fit cleanly within the host display's work area.
+    pub async fn fit_running_windows_to_screen(&self) {
+        let ports = self.running_ports().await;
+        for (id, port) in ports {
+            hollow_gateway::fit_browser_windows_to_host_screen(port).await;
+            let udd = self.user_data_dir(&id);
+            let work = hollow_profile::resolve_profile_work_area(&udd);
+            let prefs_path = udd.join("Default").join("Preferences");
+            if let Ok(bytes) = std::fs::read(&prefs_path) {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    if let Some(wp) = val.pointer("/browser/window_placement") {
+                        let l = wp.get("left").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                        let t = wp.get("top").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                        let r = wp.get("right").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                        let b = wp.get("bottom").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                        let cw = (r - l).max(320) as u32;
+                        let ch = (b - t).max(480) as u32;
+                        if work.overflows(l, t, cw, ch) {
+                            let _ = hollow_profile::apply_window_prefs(&udd, cw, ch);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The CDP port of a live instance, or `None` if the profile is not

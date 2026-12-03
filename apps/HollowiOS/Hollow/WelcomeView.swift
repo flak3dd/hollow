@@ -45,7 +45,14 @@ struct WelcomeView: View {
         }
         .fullScreenCover(isPresented: $showScanner) { PairingScannerSheet() }
         .sheet(isPresented: $showHelp) {
-            NavigationStack { HelpView() }
+            NavigationStack {
+                HelpView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showHelp = false }
+                        }
+                    }
+            }
                 .presentationDetents([.large])
         }
     }
@@ -123,6 +130,8 @@ struct ConnectForm: View {
                     SecureField(store.hasToken ? "Saved token (leave empty to keep)" : "Companion token (hlw_tok_... or embedded in pair URI)", text: $token)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        // Not a password: keep iOS from offering to save it in Passwords.
+                        .textContentType(.oneTimeCode)
                         .focused($focus, equals: .token)
                         .submitLabel(.go)
                         .onSubmit { connect() }

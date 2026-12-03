@@ -221,6 +221,83 @@ pub struct GeneratedVaultKeyView {
     pub secret_key: String,
 }
 
+/// Write-only command-sealing grant minted during QR pairing when Cloud Vault is
+/// configured (`include_mailbox_grant = true`). Uses a domain-separated key
+/// (`HMAC-SHA256(lease_mac_key, "hollow-mailbox-v1|<tenant_id>")`) that can
+/// ONLY seal/open `hollow-mailbox-v1` command & receipt envelopes and can NEVER
+/// decrypt `snapshot.hlwenc` `@vault` secrets or session cookies.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CompanionMailboxGrant {
+    pub format: String,
+    pub provider: CloudSyncProvider,
+    pub tenant_id: String,
+    pub endpoint_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s3_bucket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s3_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_folder_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_token: Option<String>,
+    pub target_node_id: String,
+    pub mailbox_key_hex: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EncryptedMailboxEnvelope {
+    pub format: String,
+    pub tenant_id: String,
+    pub target_node: String,
+    pub action_id: String,
+    pub created_at: String,
+    pub expires_at: String,
+    pub sender_device: String,
+    pub payload_sha256: String,
+    pub ciphertext: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EncryptedMailboxIndex {
+    pub format: String,
+    pub tenant_id: String,
+    pub target_node: String,
+    pub updated_at: String,
+    pub ciphertext: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EncryptedMailboxReceipt {
+    pub format: String,
+    pub tenant_id: String,
+    pub action_id: String,
+    pub recorded_at: String,
+    pub ciphertext: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MailboxEnqueueRequest {
+    /// Target `node_id` (e.g. `"node_a1b2c3d4e5f6"`) or `"any"` for whichever
+    /// paired node wakes up first.
+    #[serde(default)]
+    pub target_node: Option<String>,
+    #[serde(default)]
+    pub sender_device: Option<String>,
+    /// Message lifetime in seconds (default 7 days, clamped `60..=2_592_000`).
+    #[serde(default)]
+    pub ttl_seconds: Option<i64>,
+    pub action: crate::companion_sync::QueuedActionEnvelope,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MailboxEnqueueResult {
+    pub tenant_id: String,
+    pub target_node: String,
+    pub action_id: String,
+    pub expires_at: String,
+    pub encrypted_bytes: usize,
+}
+
 /// Write-only configuration input for `PUT /cloud-sync/config`.
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct CloudSyncConfigInput {
@@ -956,6 +1033,420 @@ impl CloudSyncCoordinator {
     }
 
     // -----------------------------------------------------------------------
+    // Zero-Knowledge `XChaCha20-Poly1305` Encrypted Node Mailbox (Phase 2)
+    // -----------------------------------------------------------------------
+
+    /// Returns `(enabled_and_ready, tenant_id)` for `/node/info` reporting.
+    pub fn mailbox_summary(&self) -> (bool, Option<String>) {
+        let cfg = self.load_stored();
+        let ready = cfg.enabled
+            && !cfg.tenant_id.is_empty()
+            && cfg.sealed_master_key_hex.is_some()
+            && cfg.sealed_lease_mac_hex.is_some();
+        let tenant = (!cfg.tenant_id.is_empty()).then_some(cfg.tenant_id);
+        (ready, tenant)
+    }
+
+    fn unlock_mailbox_box(&self, cfg: &StoredCloudSyncFile) -> Result<SecretBox, ApiError> {
+        let (_, mut lease_mac_key) = self.unlock_keys(cfg)?;
+        let derived = derive_mailbox_key_bytes(&lease_mac_key, &cfg.tenant_id);
+        lease_mac_key.zeroize();
+        Ok(SecretBox::new(&MasterKey::from_bytes(derived)))
+    }
+
+    /// Mints a domain-separated `CompanionMailboxGrant` so a paired companion can
+    /// seal queued actions into `mailbox/<node_id>/` when every node is asleep,
+    /// without ever receiving the vault master key that protects `@vault` secrets.
+    pub fn mint_mailbox_grant(
+        &self,
+        target_node_id: &str,
+    ) -> Result<Option<CompanionMailboxGrant>, ApiError> {
+        let cfg = self.load_stored();
+        if !cfg.enabled || cfg.tenant_id.is_empty() || cfg.sealed_lease_mac_hex.is_none() {
+            return Ok(None);
+        }
+        let (_, mut lease_mac_key) = self.unlock_keys(&cfg)?;
+        let mut derived = derive_mailbox_key_bytes(&lease_mac_key, &cfg.tenant_id);
+        lease_mac_key.zeroize();
+        let key_hex = hex_bytes(&derived);
+        derived.zeroize();
+
+        let account_token = if cfg.provider == CloudSyncProvider::HollowCloud {
+            self.hollow_cloud_token(&cfg).ok().flatten()
+        } else {
+            None
+        };
+
+        Ok(Some(CompanionMailboxGrant {
+            format: "hollow-mailbox-v1".into(),
+            provider: cfg.provider,
+            tenant_id: cfg.tenant_id,
+            endpoint_url: cfg.endpoint_url,
+            s3_bucket: cfg.s3_bucket,
+            s3_region: cfg.s3_region,
+            local_folder_path: cfg.local_folder_path,
+            account_token,
+            target_node_id: target_node_id.to_string(),
+            mailbox_key_hex: key_hex,
+        }))
+    }
+
+    /// Seals a queued action with `XChaCha20-Poly1305` and appends it to the
+    /// target node's encrypted mailbox (`mailbox/<target_node>/`).
+    pub async fn enqueue_mailbox_action(
+        &self,
+        req: MailboxEnqueueRequest,
+    ) -> Result<MailboxEnqueueResult, ApiError> {
+        let _g = self.lock.lock().await;
+        let cfg = self.load_stored();
+        if !cfg.enabled || cfg.tenant_id.is_empty() {
+            return Err(ApiError::BadRequest(
+                "Enable and configure Cloud Vault before using the Encrypted Node Mailbox.".into(),
+            ));
+        }
+        let mbx_box = self.unlock_mailbox_box(&cfg)?;
+        let target_node = sanitize_mailbox_bucket(req.target_node.as_deref().unwrap_or("any"))?;
+        let action_id = sanitize_mailbox_id(&req.action.action_id)?;
+        let ttl = req.ttl_seconds.unwrap_or(86_400 * 7).clamp(60, 86_400 * 30);
+        let now = OffsetDateTime::now_utc();
+        let fmt = &time::format_description::well_known::Rfc3339;
+        let created_at = now.format(fmt).unwrap_or_else(|_| now_rfc3339());
+        let expires_at = (now + time::Duration::seconds(ttl))
+            .format(fmt)
+            .unwrap_or_else(|_| now_rfc3339());
+
+        let mut plaintext = serde_json::to_string(&req.action)
+            .map_err(|e| ApiError::BadRequest(format!("serialize mailbox action: {e}")))?;
+        let payload_sha256 = sha256_hex(plaintext.as_bytes());
+        let aad = mailbox_cmd_aad(&cfg.tenant_id, &target_node, &action_id);
+        let ciphertext = mbx_box
+            .seal(&aad, &plaintext)
+            .map_err(|e| ApiError::Internal(format!("seal mailbox action: {e}")))?;
+        plaintext.zeroize();
+
+        let env = EncryptedMailboxEnvelope {
+            format: "hollow-mailbox-v1".into(),
+            tenant_id: cfg.tenant_id.clone(),
+            target_node: target_node.clone(),
+            action_id: action_id.clone(),
+            created_at,
+            expires_at: expires_at.clone(),
+            sender_device: req
+                .sender_device
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cfg.device_name.clone()),
+            payload_sha256,
+            ciphertext,
+        };
+        let env_bytes = serde_json::to_vec_pretty(&env)
+            .map_err(|e| ApiError::Internal(format!("encode mailbox envelope: {e}")))?;
+        let encrypted_bytes = env_bytes.len();
+        let msg_key = format!("mailbox/{target_node}/msg_{action_id}.json");
+        self.write_remote_object(&cfg, &msg_key, &env_bytes).await?;
+
+        let mut ids = self
+            .read_mailbox_index(&cfg, &mbx_box, &target_node)
+            .await
+            .unwrap_or_default();
+        if !ids.iter().any(|x| x == &action_id) {
+            ids.push(action_id.clone());
+            if ids.len() > 128 {
+                let excess = ids.len() - 128;
+                ids.drain(0..excess);
+            }
+            self.write_mailbox_index(&cfg, &mbx_box, &target_node, &ids)
+                .await?;
+        }
+
+        Ok(MailboxEnqueueResult {
+            tenant_id: cfg.tenant_id,
+            target_node,
+            action_id,
+            expires_at,
+            encrypted_bytes,
+        })
+    }
+
+    /// Polls, decrypts, verifies AEAD AAD + SHA-256 + TTL, executes queued
+    /// commands for both `mailbox/<node_id>/` and `mailbox/any/`, writes
+    /// encrypted receipts, and deletes processed envelopes.
+    pub async fn drain_mailbox_for_node(
+        &self,
+        node_id: &str,
+        node_name: &str,
+        sync_coord: &crate::companion_sync::CompanionSyncCoordinator,
+        launcher: &Arc<crate::launch::Launcher>,
+        agents: &Arc<crate::agent::AgentRunner>,
+    ) -> Result<crate::companion_sync::DrainQueueResponse, ApiError> {
+        let cfg = {
+            let _g = self.lock.lock().await;
+            self.load_stored()
+        };
+        if !cfg.enabled || cfg.tenant_id.is_empty() || cfg.sealed_lease_mac_hex.is_none() {
+            return Ok(crate::companion_sync::DrainQueueResponse {
+                node_id: node_id.to_string(),
+                node_name: node_name.to_string(),
+                outcomes: Vec::new(),
+                applied_count: 0,
+                deduped_count: 0,
+                failed_count: 0,
+            });
+        }
+        let mbx_box = self.unlock_mailbox_box(&cfg)?;
+        let clean_node = sanitize_mailbox_bucket(node_id)?;
+        let mut buckets = vec![clean_node.clone()];
+        if clean_node != "any" {
+            buckets.push("any".to_string());
+        }
+
+        let mut all_outcomes = Vec::new();
+        let mut applied_count = 0usize;
+        let mut deduped_count = 0usize;
+        let mut failed_count = 0usize;
+
+        for bucket in buckets {
+            let ids = match self.read_mailbox_index(&cfg, &mbx_box, &bucket).await {
+                Ok(v) if !v.is_empty() => v,
+                _ => continue,
+            };
+            let mut remaining_ids = Vec::new();
+            for action_id in ids {
+                let Ok(clean_id) = sanitize_mailbox_id(&action_id) else {
+                    continue;
+                };
+                let msg_key = format!("mailbox/{bucket}/msg_{clean_id}.json");
+                let raw = match self.read_remote_object(&cfg, &msg_key).await {
+                    Ok(Some(b)) => b,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        remaining_ids.push(clean_id);
+                        continue;
+                    }
+                };
+                let Ok(env) = serde_json::from_slice::<EncryptedMailboxEnvelope>(&raw) else {
+                    let _ = self.delete_remote_object(&cfg, &msg_key).await;
+                    continue;
+                };
+                if env.format != "hollow-mailbox-v1"
+                    || env.tenant_id != cfg.tenant_id
+                    || env.target_node != bucket
+                    || env.action_id != clean_id
+                    || is_rfc3339_expired(&env.expires_at)
+                {
+                    let _ = self.delete_remote_object(&cfg, &msg_key).await;
+                    continue;
+                }
+                let aad = mailbox_cmd_aad(&cfg.tenant_id, &bucket, &clean_id);
+                let Ok(mut plaintext) = mbx_box.open(&aad, &env.ciphertext) else {
+                    let _ = self.delete_remote_object(&cfg, &msg_key).await;
+                    continue;
+                };
+                if sha256_hex(plaintext.as_bytes()) != env.payload_sha256 {
+                    plaintext.zeroize();
+                    let _ = self.delete_remote_object(&cfg, &msg_key).await;
+                    continue;
+                }
+                let parsed = serde_json::from_str::<crate::companion_sync::QueuedActionEnvelope>(
+                    &plaintext,
+                );
+                plaintext.zeroize();
+                let Ok(action_env) = parsed else {
+                    let _ = self.delete_remote_object(&cfg, &msg_key).await;
+                    continue;
+                };
+
+                let batch_res = sync_coord
+                    .drain_actions(
+                        node_id,
+                        node_name,
+                        vec![action_env],
+                        &self.service,
+                        launcher,
+                        agents,
+                        None,
+                    )
+                    .await;
+
+                applied_count += batch_res.applied_count;
+                deduped_count += batch_res.deduped_count;
+                failed_count += batch_res.failed_count;
+
+                if let Some(outcome) = batch_res.outcomes.into_iter().next() {
+                    let _ = self.write_mailbox_receipt(&cfg, &mbx_box, &outcome).await;
+                    all_outcomes.push(outcome);
+                }
+                let _ = self.delete_remote_object(&cfg, &msg_key).await;
+            }
+
+            let _ = self
+                .write_mailbox_index(&cfg, &mbx_box, &bucket, &remaining_ids)
+                .await;
+        }
+
+        Ok(crate::companion_sync::DrainQueueResponse {
+            node_id: node_id.to_string(),
+            node_name: node_name.to_string(),
+            outcomes: all_outcomes,
+            applied_count,
+            deduped_count,
+            failed_count,
+        })
+    }
+
+    /// Reads and decrypts a previously written Encrypted Mailbox receipt.
+    pub async fn read_mailbox_receipt(
+        &self,
+        action_id: &str,
+    ) -> Result<Option<crate::companion_sync::ActionDrainOutcome>, ApiError> {
+        let cfg = self.load_stored();
+        if !cfg.enabled || cfg.tenant_id.is_empty() || cfg.sealed_lease_mac_hex.is_none() {
+            return Ok(None);
+        }
+        let mbx_box = self.unlock_mailbox_box(&cfg)?;
+        let clean_id = sanitize_mailbox_id(action_id)?;
+        let key = format!("mailbox/receipts/{clean_id}.json");
+        let Some(raw) = self.read_remote_object(&cfg, &key).await? else {
+            return Ok(None);
+        };
+        let rcpt: EncryptedMailboxReceipt = serde_json::from_slice(&raw)
+            .map_err(|e| ApiError::BadRequest(format!("malformed mailbox receipt: {e}")))?;
+        if rcpt.format != "hollow-mailbox-v1" || rcpt.tenant_id != cfg.tenant_id {
+            return Ok(None);
+        }
+        let aad = mailbox_rcpt_aad(&cfg.tenant_id, &clean_id);
+        let mut pt = mbx_box
+            .open(&aad, &rcpt.ciphertext)
+            .map_err(|_| ApiError::BadRequest("mailbox receipt decryption failed".into()))?;
+        let parsed = serde_json::from_str(&pt)
+            .map_err(|e| ApiError::BadRequest(format!("invalid mailbox receipt payload: {e}")))?;
+        pt.zeroize();
+        Ok(Some(parsed))
+    }
+
+    /// Spawns a lightweight background loop that drains encrypted mailbox messages
+    /// addressed to `node_id` or `"any"` while Cloud Vault is enabled.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_mailbox_poller(
+        self: &Arc<Self>,
+        node_id: String,
+        node_name: String,
+        sync_coord: Arc<crate::companion_sync::CompanionSyncCoordinator>,
+        launcher: Arc<crate::launch::Launcher>,
+        agents: Arc<crate::agent::AgentRunner>,
+        interval_secs: u64,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) {
+        let me = self.clone();
+        let period = Duration::from_secs(interval_secs.max(5));
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(period) => {
+                        let (ready, _) = me.mailbox_summary();
+                        if ready {
+                            if let Err(e) = me.drain_mailbox_for_node(&node_id, &node_name, &sync_coord, &launcher, &agents).await {
+                                tracing::debug!(error = %e.sentence(), "background encrypted mailbox poll skipped");
+                            }
+                        }
+                    }
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    async fn read_mailbox_index(
+        &self,
+        cfg: &StoredCloudSyncFile,
+        mbx_box: &SecretBox,
+        bucket: &str,
+    ) -> Result<Vec<String>, ApiError> {
+        let idx_key = format!("mailbox/{bucket}/index.json");
+        let Some(raw) = self.read_remote_object(cfg, &idx_key).await? else {
+            return Ok(Vec::new());
+        };
+        let Ok(idx) = serde_json::from_slice::<EncryptedMailboxIndex>(&raw) else {
+            return Ok(Vec::new());
+        };
+        if idx.format != "hollow-mailbox-v1"
+            || idx.tenant_id != cfg.tenant_id
+            || idx.target_node != bucket
+        {
+            return Ok(Vec::new());
+        }
+        let aad = mailbox_idx_aad(&cfg.tenant_id, bucket);
+        let Ok(mut pt) = mbx_box.open(&aad, &idx.ciphertext) else {
+            return Ok(Vec::new());
+        };
+        let list = serde_json::from_str::<Vec<String>>(&pt).unwrap_or_default();
+        pt.zeroize();
+        Ok(list)
+    }
+
+    async fn write_mailbox_index(
+        &self,
+        cfg: &StoredCloudSyncFile,
+        mbx_box: &SecretBox,
+        bucket: &str,
+        ids: &[String],
+    ) -> Result<(), ApiError> {
+        let idx_key = format!("mailbox/{bucket}/index.json");
+        if ids.is_empty() {
+            let _ = self.delete_remote_object(cfg, &idx_key).await;
+            return Ok(());
+        }
+        let mut pt = serde_json::to_string(ids)
+            .map_err(|e| ApiError::Internal(format!("serialize mailbox index: {e}")))?;
+        let aad = mailbox_idx_aad(&cfg.tenant_id, bucket);
+        let ciphertext = mbx_box
+            .seal(&aad, &pt)
+            .map_err(|e| ApiError::Internal(format!("seal mailbox index: {e}")))?;
+        pt.zeroize();
+        let idx = EncryptedMailboxIndex {
+            format: "hollow-mailbox-v1".into(),
+            tenant_id: cfg.tenant_id.clone(),
+            target_node: bucket.to_string(),
+            updated_at: now_rfc3339(),
+            ciphertext,
+        };
+        let wire = serde_json::to_vec_pretty(&idx)
+            .map_err(|e| ApiError::Internal(format!("encode mailbox index: {e}")))?;
+        self.write_remote_object(cfg, &idx_key, &wire).await
+    }
+
+    async fn write_mailbox_receipt(
+        &self,
+        cfg: &StoredCloudSyncFile,
+        mbx_box: &SecretBox,
+        outcome: &crate::companion_sync::ActionDrainOutcome,
+    ) -> Result<(), ApiError> {
+        let clean_id = sanitize_mailbox_id(&outcome.action_id)?;
+        let mut pt = serde_json::to_string(outcome)
+            .map_err(|e| ApiError::Internal(format!("serialize mailbox receipt: {e}")))?;
+        let aad = mailbox_rcpt_aad(&cfg.tenant_id, &clean_id);
+        let ciphertext = mbx_box
+            .seal(&aad, &pt)
+            .map_err(|e| ApiError::Internal(format!("seal mailbox receipt: {e}")))?;
+        pt.zeroize();
+        let rcpt = EncryptedMailboxReceipt {
+            format: "hollow-mailbox-v1".into(),
+            tenant_id: cfg.tenant_id.clone(),
+            action_id: clean_id.clone(),
+            recorded_at: now_rfc3339(),
+            ciphertext,
+        };
+        let wire = serde_json::to_vec_pretty(&rcpt)
+            .map_err(|e| ApiError::Internal(format!("encode mailbox receipt: {e}")))?;
+        let key = format!("mailbox/receipts/{clean_id}.json");
+        self.write_remote_object(cfg, &key, &wire).await
+    }
+
+    // -----------------------------------------------------------------------
     // Pluggable Storage Drivers (Hollow Cloud REST · S3/R2 SigV4 · Local Folder)
     // -----------------------------------------------------------------------
 
@@ -1347,6 +1838,55 @@ fn lease_name_aad(tenant_id: &str, profile_id: &str) -> String {
     format!("hollow-cloud-v1|{tenant_id}|lease_device|{profile_id}")
 }
 
+fn derive_mailbox_key_bytes(lease_mac_key: &[u8; 32], tenant_id: &str) -> [u8; 32] {
+    hmac_sha256(
+        lease_mac_key,
+        format!("hollow-mailbox-v1|{tenant_id}").as_bytes(),
+    )
+}
+
+fn mailbox_cmd_aad(tenant_id: &str, target_node: &str, action_id: &str) -> String {
+    format!("hollow-mailbox-v1|{tenant_id}|cmd|{target_node}|{action_id}")
+}
+
+fn mailbox_idx_aad(tenant_id: &str, target_node: &str) -> String {
+    format!("hollow-mailbox-v1|{tenant_id}|idx|{target_node}")
+}
+
+fn mailbox_rcpt_aad(tenant_id: &str, action_id: &str) -> String {
+    format!("hollow-mailbox-v1|{tenant_id}|rcpt|{action_id}")
+}
+
+fn sanitize_mailbox_bucket(raw: &str) -> Result<String, ApiError> {
+    let s = raw.trim();
+    if s.is_empty()
+        || s.len() > 64
+        || !s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(ApiError::BadRequest(
+            "target_node must be 'any' or a valid node_id (letters, digits, '-', '_')".into(),
+        ));
+    }
+    Ok(s.to_string())
+}
+
+fn sanitize_mailbox_id(raw: &str) -> Result<String, ApiError> {
+    let s = raw.trim();
+    if s.is_empty()
+        || s.len() > 96
+        || !s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(ApiError::BadRequest(
+            "action_id may only contain letters, digits, '-', and '_' (1..=96 chars)".into(),
+        ));
+    }
+    Ok(s.to_string())
+}
+
 fn compute_lease_mac(
     mac_key: &[u8; 32],
     tenant_id: &str,
@@ -1655,5 +2195,124 @@ mod tests {
             "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261129/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature="
         ));
         assert_eq!(hdr.split("Signature=").nth(1).unwrap().len(), 64);
+    }
+
+    #[tokio::test]
+    async fn zero_knowledge_encrypted_mailbox_queues_while_node_asleep_and_drains_with_receipt() {
+        let shared_vault =
+             std::env::temp_dir().join(format!("hollow-mbx-vault-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&shared_vault).unwrap();
+
+        let (svc_sender, root_sender) = make_service(0x33);
+        let sync_sender =
+            CloudSyncCoordinator::new_for_test(svc_sender.clone(), root_sender.clone());
+        let generated = sync_sender.generate_secret_key();
+
+        sync_sender
+            .update_config(CloudSyncConfigInput {
+                enabled: true,
+                provider: CloudSyncProvider::LocalFolder,
+                tenant_id: "carry-team-01".into(),
+                device_name: Some("Road iPhone Relay".into()),
+                local_folder_path: Some(shared_vault.to_string_lossy().into_owned()),
+                vault_secret_key: Some(generated.secret_key.clone()),
+                passphrase: Some("carry-passphrase-88".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        // Grant is domain-separated from vault master key:
+        let grant = sync_sender
+            .mint_mailbox_grant("node_home_mini")
+            .unwrap()
+            .expect("grant");
+        assert_eq!(grant.format, "hollow-mailbox-v1");
+        assert_eq!(grant.mailbox_key_hex.len(), 64);
+
+        // Enqueue a CreateProfile command addressed to `node_home_mini` while Node B is offline.
+        let enq = sync_sender
+            .enqueue_mailbox_action(MailboxEnqueueRequest {
+                target_node: Some("node_home_mini".into()),
+                sender_device: Some("Hayden iPhone".into()),
+                ttl_seconds: Some(3600),
+                action: crate::companion_sync::QueuedActionEnvelope {
+                    action_id: "act_offline_001".into(),
+                    created_at: None,
+                    payload: crate::companion_sync::QueuedActionPayload::CreateProfile {
+                        spec: crate::service::ProfileSpec {
+                            name: "Sleeping Mac Queued Profile".into(),
+                            ..Default::default()
+                        },
+                    },
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(enq.action_id, "act_offline_001");
+
+        // Verify stored envelope on disk contains ZERO plaintext profile names!
+        let msg_file = shared_vault
+            .join("carry-team-01")
+            .join("mailbox")
+            .join("node_home_mini")
+            .join("msg_act_offline_001.json");
+        let raw_on_disk = std::fs::read_to_string(&msg_file).unwrap();
+        assert!(!raw_on_disk.contains("Sleeping Mac Queued Profile"));
+        assert!(raw_on_disk.contains("hollow-mailbox-v1"));
+
+        // Node B (`node_home_mini`, distinct Keychain master key `[0x77; 32]`) wakes up and drains!
+        let (svc_node, root_node) = make_service(0x77);
+        let sync_node = CloudSyncCoordinator::new_for_test(svc_node.clone(), root_node.clone());
+        sync_node
+            .update_config(CloudSyncConfigInput {
+                enabled: true,
+                provider: CloudSyncProvider::LocalFolder,
+                tenant_id: "carry-team-01".into(),
+                device_name: Some("Home Mini-PC".into()),
+                local_folder_path: Some(shared_vault.to_string_lossy().into_owned()),
+                vault_secret_key: Some(generated.secret_key.clone()),
+                passphrase: Some("carry-passphrase-88".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let launcher = Arc::new(crate::launch::Launcher::new(&root_node));
+        let agents = Arc::new(crate::agent::AgentRunner::new(
+            launcher.clone(),
+            svc_node.clone(),
+            &root_node,
+        ));
+        let sync_coord = crate::companion_sync::CompanionSyncCoordinator::new(&root_node);
+
+        let drained = sync_node
+            .drain_mailbox_for_node(
+                "node_home_mini",
+                "Home Mini-PC",
+                &sync_coord,
+                &launcher,
+                &agents,
+            )
+            .await
+            .unwrap();
+        assert_eq!(drained.applied_count, 1);
+        assert!(!msg_file.exists(), "processed mailbox envelope must be deleted");
+
+        let profiles = svc_node.list_profiles().await.unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].name, "Sleeping Mac Queued Profile");
+
+        // Sender can read and decrypt the execution receipt!
+        let receipt = sync_sender
+            .read_mailbox_receipt("act_offline_001")
+            .await
+            .unwrap()
+            .expect("encrypted receipt exists");
+        assert_eq!(receipt.status, "applied");
+
+        let _ = std::fs::remove_dir_all(&shared_vault);
+        let _ = std::fs::remove_dir_all(&root_sender);
+        let _ = std::fs::remove_dir_all(&root_node);
     }
 }

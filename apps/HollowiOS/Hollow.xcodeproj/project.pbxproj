@@ -500,6 +500,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Hollow;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Hollow uses the camera to scan the pairing QR code shown on your Mac, so it can connect and use the same proxies.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Hollow uses Face ID to lock your workspace behind biometrics or your passcode.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Hollow connects to your Hollow server on your network to manage and launch browser profiles.";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -539,6 +540,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Hollow;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Hollow uses the camera to scan the pairing QR code shown on your Mac, so it can connect and use the same proxies.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Hollow uses Face ID to lock your workspace behind biometrics or your passcode.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Hollow connects to your Hollow server on your network to manage and launch browser profiles.";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

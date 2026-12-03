@@ -80,10 +80,10 @@ struct ProfilesView: View {
                         .listRowBackground(Palette.raised)
                         .listRowSeparatorTint(Palette.stroke)
                         .swipeActions(edge: .leading) {
-                            if store.isLive(p.id) {
+                            if store.isLive(p.id), store.can(.stop) {
                                 Button { act { try await store.stop(id: p.id) } } label: { Label("Stop", systemImage: "stop.fill") }
                                     .tint(Palette.failed)
-                            } else {
+                            } else if !store.isLive(p.id), store.can(.launch) {
                                 Button { act { try await store.launch(id: p.id) } } label: { Label("Launch", systemImage: "play.fill") }
                                     .tint(Palette.live)
                             }
@@ -95,20 +95,27 @@ struct ProfilesView: View {
                             .tint(Palette.starting)
                         }
                         .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) { pendingDelete = p } label: { Label("Delete", systemImage: "trash") }
+                            if store.can(.deleteProfile) {
+                                Button(role: .destructive) { pendingDelete = p } label: { Label("Delete", systemImage: "trash") }
+                            }
                         }
                         .contextMenu {
                             if store.isLive(p.id) {
                                 Button { act { try await store.stop(id: p.id) } } label: { Label("Stop", systemImage: "stop.fill") }
+                                    .disabled(!store.can(.stop))
                             } else {
                                 Button { act { try await store.launch(id: p.id) } } label: { Label("Launch", systemImage: "play.fill") }
+                                    .disabled(!store.can(.launch))
                             }
                             Button { phoneProfile = p } label: { Label("Open on this iPhone", systemImage: "iphone") }
                             Button { togglePin(p) } label: {
                                 Label(pinned.contains(p.id) ? "Unpin" : "Pin to top", systemImage: pinned.contains(p.id) ? "pin.slash" : "pin")
                             }
                             Button { UIPasteboard.general.string = p.id } label: { Label("Copy ID", systemImage: "doc.on.doc") }
-                            Button(role: .destructive) { pendingDelete = p } label: { Label("Delete", systemImage: "trash") }
+                            Button(role: .destructive) { pendingDelete = p } label: {
+                                Label(store.can(.deleteProfile) ? "Delete" : "Delete (token can't)", systemImage: "trash")
+                            }
+                            .disabled(!store.can(.deleteProfile))
                         }
                     }
                 } header: {

@@ -273,4 +273,124 @@ struct HollowTests {
         #expect(run.isLive)
         #expect(run.iterationsUsed == 2)
     }
+
+    @Test("XChaCha20-Poly1305 matches RFC HChaCha20 vector and seals/opens mailbox envelopes")
+    func xchacha20Poly1305VectorAndMailboxRoundTrip() throws {
+        // draft-irtf-cfrg-xchacha §2.2.1 HChaCha20 test vector
+        let key = Array(UInt8(0x00)...UInt8(0x1f))
+        let nonce16: [UInt8] = [
+            0x00, 0x00, 0x00, 0x09,
+            0x00, 0x00, 0x00, 0x4a,
+            0x00, 0x00, 0x00, 0x00,
+            0x31, 0x41, 0x59, 0x27,
+        ]
+        let derived = XChaCha20Poly1305Box.hchacha20(key: key, nonce16: nonce16)
+        #expect(
+            XChaCha20Poly1305Box.hexEncode(derived)
+                == "82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc"
+        )
+
+        let box = try XChaCha20Poly1305Box(keyBytes: key)
+        let aad = EncryptedMailboxClient.cmdAAD(
+            tenantId: "t_demo",
+            targetNode: "node_mini01",
+            actionId: "6F1C2A4E-9B0D-4C55-8E1F-2D7A3B9C0E11"
+        )
+        let sealed = try box.seal(aad: aad, plaintext: #"{"kind":"launch_profile","profile_id":"p1"}"#)
+        #expect(sealed.hasPrefix("v1:"))
+        let opened = try box.open(aad: aad, sealed: sealed)
+        #expect(opened == #"{"kind":"launch_profile","profile_id":"p1"}"#)
+        #expect(throws: MailboxCryptoError.self) {
+            _ = try box.open(aad: aad + "|tampered", sealed: sealed)
+        }
+    }
+
+    @Test("OnDeviceCoherenceValidator detects silicon/RAM contradictions and auto-fixes offline")
+    func onDeviceCoherenceDetectsAndFixesContradictions() {
+        var settings = BrowserSettings()
+        settings.hideAutomation = false
+        settings.deviceMemory = 32
+        settings.webglVendor = "Google Inc. (Apple)"
+        settings.webglRenderer = "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)"
+        let profile = Profile(
+            id: "prof-win",
+            name: "Win Account",
+            identityId: "id-win",
+            proxyId: nil,
+            proxyRequired: false,
+            color: "#7496FF",
+            settings: settings,
+            createdAt: "2026-12-03T00:00:00Z",
+            updatedAt: "2026-12-03T00:00:00Z"
+        )
+        let winIdentity = GeoIdentity(
+            id: "id-win",
+            input: IdentityInput(
+                timezone: "America/New_York",
+                timezoneOffsetMinutes: -300,
+                language: "en-US",
+                languages: ["en-US", "en"],
+                latitude: 40.71,
+                longitude: -74.00,
+                accuracyMetres: 50,
+                claimedOs: .windows
+            )
+        )
+
+        let before = OnDeviceCoherenceValidator.evaluate(
+            profile: profile,
+            proxy: nil,
+            identity: winIdentity,
+            siblings: [profile]
+        )
+        #expect(before.band == "veto")
+        #expect(before.autoFixableCount >= 3)
+
+        let (repaired, applied) = OnDeviceCoherenceValidator.applyAutoFixes(
+            profile: profile,
+            proxy: nil,
+            identity: winIdentity
+        )
+        #expect(!applied.isEmpty)
+        #expect(repaired.settings.hideAutomation == true)
+        #expect(repaired.settings.deviceMemory == 8)
+        #expect(repaired.settings.webglRenderer?.contains("Direct3D11") == true)
+
+        let after = OnDeviceCoherenceValidator.evaluate(
+            profile: repaired,
+            proxy: nil,
+            identity: winIdentity,
+            siblings: [repaired]
+        )
+        #expect(after.band == "ready")
+    }
+
+    @Test("NodeInfoView and multi-node hollow://pair link decode role, scopes, and node_name")
+    func decodesNodeInfoAndMultiNodePairingLink() throws {
+        let uri = "hollow://pair?v=1&url=https%3A%2F%2Fmini.trycloudflare.com&token=hlw_tok_abc&host=Mini%20Node&node_name=Mini%20Node&node_id=node_99aa11bb&role=headless&scopes=observe,run_tasks"
+        let parsed = try #require(HollowPairing.parse(uri))
+        #expect(parsed.label == "Mini Node")
+        #expect(parsed.link.nodeId == "node_99aa11bb")
+        #expect(parsed.link.role == "headless")
+        #expect(parsed.link.scopes == [.observe, .runTasks])
+
+        let infoJSON = """
+        {
+          "node_id": "node_99aa11bb",
+          "node_name": "Mini Node",
+          "role": "headless",
+          "os": "linux",
+          "arch": "aarch64",
+          "version": "0.1.0",
+          "running_profiles": 2,
+          "active_tasks": 1,
+          "cloud_mailbox_enabled": true,
+          "granted_scopes": ["observe", "run_tasks", "session_act"]
+        }
+        """
+        let info = try decoder.decode(NodeInfoView.self, from: Data(infoJSON.utf8))
+        #expect(info.role == "headless")
+        #expect(info.cloudMailboxEnabled == true)
+        #expect(info.grantedScopes.count == 3)
+    }
 }

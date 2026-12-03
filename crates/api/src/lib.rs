@@ -13,6 +13,7 @@ pub mod autofill;
 pub mod batches;
 pub mod cloud_sync;
 pub mod cognitive;
+pub mod companion_sync;
 pub mod cookies;
 pub mod fingerprint;
 pub mod http;
@@ -20,6 +21,7 @@ pub mod launch;
 pub mod mcp;
 pub mod mcp_clients;
 pub mod mcp_forward;
+pub mod node;
 pub mod orchestrator;
 pub mod panel;
 pub mod playbooks;
@@ -57,7 +59,12 @@ pub use batches::{
 };
 pub use cloud_sync::{
     CloudLeaseView, CloudSyncConfigInput, CloudSyncCoordinator, CloudSyncCounts, CloudSyncProvider,
-    CloudSyncRunResult, CloudSyncScopes, CloudSyncStatusView, GeneratedVaultKeyView,
+    CloudSyncRunResult, CloudSyncScopes, CloudSyncStatusView, CompanionMailboxGrant,
+    EncryptedMailboxEnvelope, GeneratedVaultKeyView, MailboxEnqueueRequest, MailboxEnqueueResult,
+};
+pub use companion_sync::{
+    ActionDrainOutcome, CompanionSyncCoordinator, DrainQueueRequest, DrainQueueResponse,
+    QueuedActionEnvelope, QueuedActionPayload, WorkspaceSnapshotView,
 };
 pub use cognitive::{
     CognitiveOverviewView, ProactiveCoordinator, ProactiveEventFireResult, ProactiveEventPayload,
@@ -65,6 +72,11 @@ pub use cognitive::{
 };
 pub use cookies::{CookieImportResult, CookieOpError};
 pub use fingerprint::{FingerprintError, FingerprintReport};
+pub use node::{
+    all_root_scopes, capabilities_to_scope_list, default_companion_capabilities,
+    encode_qr_matrix, parse_companion_scopes, render_terminal_qr, NodeInfoView, NodeMetadata,
+    NodeRole,
+};
 pub use orchestrator::{MultiAgentCoordinator, OrchestrateRequest, OrchestrationDetailView};
 pub use playbooks::{
     LocatorMissPolicy, PendingHealView, PlaybookInput, PlaybookParameter, PlaybookRunResult,
@@ -89,7 +101,7 @@ pub use vault::{
     ScopedTokenView, VaultSecretInput, VaultSecretView,
 };
 
-pub use http::{serve, ServerHandle};
+pub use http::{serve, serve_with_role, ServerHandle};
 pub use launch::OpenWindowView;
 pub use schedule::ScheduleCoordinator;
 pub use service::{ApiError, IdentityInput, ProxyInput, ProxyView, Service};

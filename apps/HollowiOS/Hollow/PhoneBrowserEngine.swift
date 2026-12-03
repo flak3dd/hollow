@@ -230,7 +230,7 @@ struct ProxyCredential {
 }
 
 nonisolated enum ProxyCredentialStore {
-    private static let service = "app.rork.hollow.proxy-credential"
+    private static let service = "com.hollowbrowser.ios.proxy-credential"
 
     private static func account(_ proxyId: String, scope: String) -> String { "\(scope)|\(proxyId)" }
 

@@ -721,12 +721,30 @@ nonisolated struct ServerErrorBody: Decodable, Sendable {
     let subjectName: String?
 }
 
+// MARK: - Node Identity & Capability Discovery (`GET /node/info`)
+
+nonisolated struct NodeInfoView: Codable, Equatable, Sendable {
+    let nodeId: String
+    let nodeName: String
+    let role: String
+    let os: String
+    let arch: String
+    let version: String
+    let runningProfiles: Int
+    let activeTasks: Int
+    let cloudMailboxEnabled: Bool
+    var tenantId: String? = nil
+    var wakeMacAddress: String? = nil
+    var grantedScopes: [String] = []
+}
+
 // MARK: - Companion Pairing URI (`hollow://pair`)
 
 nonisolated struct PairingPayload: Equatable, Sendable {
     let baseURL: String
     let token: String
     let hostName: String?
+    var link: MachineLinkInfo = .none
 
     static func parse(_ raw: String) -> PairingPayload? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -743,7 +761,8 @@ nonisolated struct PairingPayload: Equatable, Sendable {
               let token = map["token"], !token.isEmpty else {
             return nil
         }
-        return PairingPayload(baseURL: url, token: token, hostName: map["host"])
+        return PairingPayload(baseURL: url, token: token, hostName: map["node_name"] ?? map["host"],
+                              link: MachineLinkInfo.parse(items, token: token))
     }
 }
 

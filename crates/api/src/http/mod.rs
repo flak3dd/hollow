@@ -22,6 +22,8 @@
 //! The MCP server has no equivalent exemption, because it has no equivalent
 //! problem - see `mcp.rs`.
 
+pub mod idempotency;
+
 use crate::agent::{
     AgentConfigInput, AgentError, AgentRunner, NudgeTaskRequest, ResumeTaskRequest, TaskId,
     TaskSpec, YieldTaskRequest,
@@ -76,6 +78,12 @@ struct AppState {
     proactive: Arc<crate::cognitive::ProactiveCoordinator>,
     /// Multi-agent role-specialized orchestrator with lease-fenced blackboard & arbiter.
     orchestrator: Arc<crate::orchestrator::MultiAgentCoordinator>,
+    /// Persistent node identity & role metadata (`node.json`).
+    node_meta: Arc<std::sync::Mutex<crate::node::NodeMetadata>>,
+    /// Hollow Carry workspace snapshot & idempotent offline action queue coordinator.
+    companion_sync: Arc<crate::companion_sync::CompanionSyncCoordinator>,
+    /// Persistent HTTP `Idempotency-Key` replay cache for offline companion replays.
+    idempotency: idempotency::IdempotencyStore,
 }
 
 pub fn router(
@@ -98,9 +106,27 @@ pub fn router(
         local_port,
         auth.clone(),
     ));
-    router_with_schedules(service, auth, launcher, agents, schedules, tunnel)
+    let node_meta = Arc::new(std::sync::Mutex::new(
+        crate::node::NodeMetadata::load_or_init(
+            launcher.data_root(),
+            crate::node::NodeRole::Desktop,
+        ),
+    ));
+    let companion_sync =
+        crate::companion_sync::CompanionSyncCoordinator::new(launcher.data_root());
+    router_with_schedules(
+        service,
+        auth,
+        launcher,
+        agents,
+        schedules,
+        tunnel,
+        node_meta,
+        companion_sync,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn router_with_schedules(
     service: Arc<Service>,
     auth: Arc<Auth>,
@@ -108,12 +134,15 @@ fn router_with_schedules(
     agents: Arc<AgentRunner>,
     schedule_coordinator: Arc<crate::schedule::ScheduleCoordinator>,
     tunnel: Arc<crate::tunnel::TunnelCoordinator>,
+    node_meta: Arc<std::sync::Mutex<crate::node::NodeMetadata>>,
+    companion_sync: Arc<crate::companion_sync::CompanionSyncCoordinator>,
 ) -> Router {
     let cloud_sync = agents.cloud_sync().clone();
     let autofill = agents.autofill().clone();
     let proactive = crate::cognitive::ProactiveCoordinator::new(service.clone(), agents.clone());
     let orchestrator =
         crate::orchestrator::MultiAgentCoordinator::new(service.clone(), agents.clone());
+    let idempotency = idempotency::IdempotencyStore::new(launcher.data_root());
     let state = AppState {
         rate_windows: Arc::new(std::sync::Mutex::new(HashMap::new())),
         service,
@@ -126,13 +155,24 @@ fn router_with_schedules(
         tunnel,
         proactive,
         orchestrator,
+        node_meta,
+        companion_sync,
+        idempotency,
     };
     // Annotated so the middleware layer can see which state it will extract
     // from; inference cannot work backwards through `with_state`.
     let api = Router::<AppState>::new()
         .route("/healthz", get(healthz))
+        .route("/node/info", get(get_node_info).put(put_node_info))
         .route("/panel/bootstrap", post(panel_bootstrap))
         .route("/companion/pair", post(pair_companion_device))
+        .route("/companion/snapshot", get(get_companion_snapshot))
+        .route("/companion/queue/drain", post(drain_companion_queue))
+        .route(
+            "/diagnostics/coherence/evaluate",
+            post(evaluate_stateless_coherence_http),
+        )
+        .route("/diagnostics/proxy/probe", post(test_proxy_draft))
         .route("/tunnel/status", get(get_tunnel_status))
         .route("/tunnel/start", post(start_tunnel))
         .route("/tunnel/stop", post(stop_tunnel))
@@ -251,6 +291,12 @@ fn router_with_schedules(
         .route(
             "/cloud-sync/leases/{profile_id}",
             delete(release_cloud_sync_lease),
+        )
+        .route("/cloud-sync/mailbox/enqueue", post(enqueue_cloud_mailbox))
+        .route("/cloud-sync/mailbox/drain", post(drain_cloud_mailbox))
+        .route(
+            "/cloud-sync/mailbox/receipts/{action_id}",
+            get(get_cloud_mailbox_receipt),
         )
         // Tier 1: Stateful imperative browser sessions
         .route("/profiles/{id}/sessions", post(open_session))
@@ -381,7 +427,10 @@ fn router_with_schedules(
         .route("/agent/schedules", get(list_schedules))
         .route("/agent/schedules", post(upsert_schedule))
         .route("/agent/schedules/{id}", get(get_schedule))
-        .route("/agent/schedules/{id}/active", put(set_schedule_active))
+        .route(
+            "/agent/schedules/{id}/active",
+            put(set_schedule_active).post(set_schedule_active),
+        )
         .route("/agent/schedules/{id}/runs", get(list_schedule_runs))
         .route("/agent/schedules/{id}", delete(delete_schedule))
         .route("/agent/budget", get(budget_snapshot))
@@ -424,7 +473,7 @@ async fn admit(
     next: axum::middleware::Next,
 ) -> Response {
     match state.auth.authorize_headers(&headers) {
-        Ok(()) => next.run(req).await,
+        Ok(()) => state.idempotency.execute("root", req, next).await,
         Err(e) => {
             if let Ok(Some(scoped_raw)) = state.auth.presented_scoped_bearer(&headers) {
                 if let Ok(Some(rec)) = state.service.verify_scoped_token(scoped_raw).await {
@@ -440,7 +489,8 @@ async fn admit(
                     if authorize_scoped_request(&rec, req.method(), req.uri().path(), &state.agents)
                         .await
                     {
-                        return next.run(req).await;
+                        let principal = format!("tok:{}", rec.id);
+                        return state.idempotency.execute(&principal, req, next).await;
                     }
                     tracing::warn!(
                         token_id = %rec.id,
@@ -488,13 +538,36 @@ async fn authorize_scoped_request(
     // Scoped tokens can NEVER mint/revoke tokens, pair new devices, control the HTTPS tunnel, unlock panel bootstrap, or reconfigure E2EE Cloud Vault.
     if path.starts_with("/auth/")
         || path.starts_with("/panel/")
-        || path.starts_with("/companion/")
+        || path == "/companion/pair"
         || path.starts_with("/tunnel/")
         || path == "/tunnel"
     {
         return false;
     }
+    if path == "/companion/snapshot" {
+        return is_read && caps.observe;
+    }
+    if path == "/companion/queue/drain" {
+        return *method == Method::POST && caps.observe;
+    }
+    if path == "/node/info" {
+        return is_read && caps.observe;
+    }
+    if path.starts_with("/companion/") || path.starts_with("/node/") {
+        return false;
+    }
+    if path == "/diagnostics/coherence/evaluate" {
+        return *method == Method::POST && (caps.fingerprint || caps.observe);
+    }
+    if path == "/diagnostics/proxy/probe" {
+        return *method == Method::POST
+            && rec.allowed_profiles.is_empty()
+            && (caps.manage_proxies || caps.fingerprint);
+    }
     if path.starts_with("/cloud-sync/") {
+        if is_read && path.starts_with("/cloud-sync/mailbox/receipts/") {
+            return caps.observe || caps.run_tasks || caps.manage_profiles;
+        }
         return is_read
             && path == "/cloud-sync/status"
             && rec.allowed_profiles.is_empty()
@@ -2963,17 +3036,26 @@ struct CompanionPairRequest {
     #[serde(default)]
     host_name: Option<String>,
     #[serde(default)]
+    node_name: Option<String>,
+    #[serde(default)]
     cert_sha256: Option<String>,
     #[serde(default)]
     ttl_seconds: Option<u64>,
     #[serde(default)]
     allowed_profiles: Vec<ProfileId>,
+    /// Optional per-node capability scopes or preset (`"full"`, `"tasks_only"`, `"readonly"`).
+    #[serde(default)]
+    scopes: Option<Vec<String>>,
+    /// When `true` and Cloud Vault is configured, includes a domain-separated
+    /// `XChaCha20-Poly1305` `mailbox_grant` so the companion can drop sealed
+    /// offline jobs when every node is asleep.
+    #[serde(default)]
+    include_mailbox_grant: Option<bool>,
 }
 
 /// Mints a least-privilege `mobile_companion` scoped token (`hlw_tok_...`) and
-/// returns a QR-ready `hollow://pair?...` URI for pairing an iPhone or iPad.
-/// Strictly admitted only with the root desktop `api.token` (never callable by
-/// scoped tokens).
+/// returns a QR-ready `hollow://pair?...` URI for pairing an iPhone or iPad to
+/// this Hollow node. Strictly admitted only with the root `api.token`.
 async fn pair_companion_device(
     State(s): State<AppState>,
     Json(body): Json<CompanionPairRequest>,
@@ -2990,25 +3072,14 @@ async fn pair_companion_device(
         .ttl_seconds
         .unwrap_or(86_400 * 30)
         .clamp(300, 86_400 * 90);
+    let capabilities = crate::node::parse_companion_scopes(body.scopes.as_deref());
+    let granted_scopes = crate::node::capabilities_to_scope_list(&capabilities);
     let token_label = format!("ios-companion:{device_name}");
     let minted = match s
         .service
         .mint_scoped_token(ScopedTokenInput {
             name: token_label,
-            capabilities: crate::vault::ScopedTokenCapabilitiesInput {
-                observe: true,
-                session_act: true,
-                run_tasks: true,
-                run_playbooks: true,
-                run_batches: true,
-                manage_profiles: true,
-                delete_profiles: false,
-                manage_proxies: true,
-                manage_cookies: false,
-                manage_vault: false,
-                fingerprint: true,
-                appearance: false,
-            },
+            capabilities,
             allowed_profiles: body.allowed_profiles,
             rate_limit_per_min: Some(180),
             ttl_seconds: Some(ttl_seconds),
@@ -3041,13 +3112,26 @@ async fn pair_companion_device(
                 format!("http://{first_loopback}")
             }
         });
-    let host_name = body
-        .host_name
+
+    let requested_label = body
+        .node_name
         .as_deref()
+        .or(body.host_name.as_deref())
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| "Hollow Desktop".to_string());
+        .map(ToOwned::to_owned);
+
+    let meta = {
+        let mut guard = s.node_meta.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref custom_name) = requested_label {
+            if &guard.node_name != custom_name {
+                guard.node_name = custom_name.clone();
+                let _ = guard.save(s.launcher.data_root());
+            }
+        }
+        guard.clone()
+    };
+    let host_name = requested_label.unwrap_or_else(|| meta.node_name.clone());
     let cert_sha256 = body
         .cert_sha256
         .as_deref()
@@ -3055,11 +3139,16 @@ async fn pair_companion_device(
         .filter(|v| !v.is_empty())
         .map(ToOwned::to_owned);
 
+    let scopes_csv = granted_scopes.join(",");
     let mut pairing_uri = format!(
-        "hollow://pair?v=1&url={}&token={}&host={}",
+        "hollow://pair?v=1&url={}&token={}&host={}&node_name={}&node_id={}&role={}&scopes={}",
         percent_encode_query(&base_url),
         percent_encode_query(&minted.token),
         percent_encode_query(&host_name),
+        percent_encode_query(&host_name),
+        percent_encode_query(&meta.node_id),
+        percent_encode_query(meta.role.as_str()),
+        percent_encode_query(&scopes_csv),
     );
     if let Some(ref pin) = cert_sha256 {
         pairing_uri.push_str("&pin=");
@@ -3068,6 +3157,28 @@ async fn pair_companion_device(
     if let Some(ref exp) = minted.record.expires_at {
         pairing_uri.push_str("&exp=");
         pairing_uri.push_str(&percent_encode_query(exp));
+    }
+    if let Some(ref mac) = meta.wake_mac_address {
+        pairing_uri.push_str("&wake_mac=");
+        pairing_uri.push_str(&percent_encode_query(mac));
+    }
+
+    let mailbox_grant = if body.include_mailbox_grant.unwrap_or(true) {
+        s.cloud_sync
+            .mint_mailbox_grant(&meta.node_id)
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    if let Some(ref grant) = mailbox_grant {
+        if let Ok(raw_json) = serde_json::to_vec(grant) {
+            let encoded = idempotency::base64url_encode(&raw_json);
+            if pairing_uri.len() + encoded.len() + 5 <= 820 {
+                pairing_uri.push_str("&mbx=");
+                pairing_uri.push_str(&encoded);
+            }
+        }
     }
 
     (
@@ -3080,13 +3191,207 @@ async fn pair_companion_device(
             "device_name": device_name,
             "base_url": base_url,
             "host_name": host_name,
+            "node_id": meta.node_id,
+            "node_name": host_name,
+            "role": meta.role,
+            "granted_scopes": granted_scopes,
             "cert_sha256": cert_sha256,
             "pairing_uri": pairing_uri,
             "expires_at": minted.record.expires_at,
             "tunnel_active": active_tunnel_url.is_some(),
+            "mailbox_grant": mailbox_grant,
         })),
     )
         .into_response()
+}
+
+async fn resolve_request_scoped_record(
+    s: &AppState,
+    headers: &HeaderMap,
+) -> Option<hollow_store::ScopedTokenRecord> {
+    let raw = s.auth.presented_scoped_bearer(headers).ok().flatten()?;
+    s.service.verify_scoped_token(raw).await.ok().flatten()
+}
+
+async fn build_node_info_view(
+    s: &AppState,
+    scoped: Option<&hollow_store::ScopedTokenRecord>,
+) -> crate::node::NodeInfoView {
+    let meta = s.node_meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let running_profiles = s.launcher.running_ports().await.len();
+    let active_tasks = s
+        .agents
+        .list()
+        .await
+        .into_iter()
+        .filter(|t| t.state.is_live())
+        .count();
+    let (mbx_ready, tenant_id) = s.cloud_sync.mailbox_summary();
+    let granted_scopes = match scoped {
+        Some(rec) => {
+            let caps_in: crate::vault::ScopedTokenCapabilitiesInput = rec.capabilities.clone().into();
+            crate::node::capabilities_to_scope_list(&caps_in)
+        }
+        None => crate::node::all_root_scopes(),
+    };
+    crate::node::NodeInfoView {
+        node_id: meta.node_id,
+        node_name: meta.node_name,
+        role: meta.role,
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        running_profiles,
+        active_tasks,
+        cloud_mailbox_enabled: mbx_ready,
+        tenant_id,
+        wake_mac_address: meta.wake_mac_address,
+        granted_scopes,
+    }
+}
+
+async fn get_node_info(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let scoped = resolve_request_scoped_record(&s, &headers).await;
+    let info = build_node_info_view(&s, scoped.as_ref()).await;
+    Json(info).into_response()
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct UpdateNodeInfoInput {
+    #[serde(default)]
+    node_name: Option<String>,
+    #[serde(default)]
+    role: Option<crate::node::NodeRole>,
+    #[serde(default)]
+    wake_mac_address: Option<Option<String>>,
+}
+
+async fn put_node_info(
+    State(s): State<AppState>,
+    Json(input): Json<UpdateNodeInfoInput>,
+) -> Response {
+    {
+        let mut guard = s.node_meta.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(name) = input.node_name.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+            guard.node_name = name;
+        }
+        if let Some(role) = input.role {
+            guard.role = role;
+        }
+        if let Some(wake) = input.wake_mac_address {
+            guard.wake_mac_address = wake.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        }
+        if let Err(e) = guard.save(s.launcher.data_root()) {
+            return ApiError::Internal(format!("could not persist node.json: {e}")).into_response();
+        }
+    }
+    let info = build_node_info_view(&s, None).await;
+    Json(info).into_response()
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct SnapshotQuery {
+    #[serde(default)]
+    since_sha256: Option<String>,
+}
+
+async fn get_companion_snapshot(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<SnapshotQuery>,
+) -> Response {
+    let scoped = resolve_request_scoped_record(&s, &headers).await;
+    let node_info = build_node_info_view(&s, scoped.as_ref()).await;
+    let snap = match s
+        .companion_sync
+        .build_snapshot(
+            node_info,
+            &s.service,
+            &s.launcher,
+            &s.agents,
+            &s.schedule_coordinator,
+            &s.autofill,
+            scoped.as_ref(),
+        )
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+
+    let if_none_match = headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().trim_matches('"'));
+    let since = q
+        .since_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .or(if_none_match);
+    let etag_val = format!("\"{}\"", snap.snapshot_sha256);
+    if since == Some(snap.snapshot_sha256.as_str()) {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [(axum::http::header::ETAG, etag_val)],
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::OK,
+        [(axum::http::header::ETAG, etag_val)],
+        Json(snap),
+    )
+        .into_response()
+}
+
+async fn drain_companion_queue(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<crate::companion_sync::DrainQueueRequest>,
+) -> Response {
+    let scoped = resolve_request_scoped_record(&s, &headers).await;
+    let meta = s.node_meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let res = s
+        .companion_sync
+        .drain_actions(
+            &meta.node_id,
+            &meta.node_name,
+            req.actions,
+            &s.service,
+            &s.launcher,
+            &s.agents,
+            scoped.as_ref(),
+        )
+        .await;
+    Json(res).into_response()
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct StatelessCoherenceBody {
+    profile: hollow_core::Profile,
+    #[serde(default)]
+    proxy: Option<crate::service::ProxyView>,
+    #[serde(default)]
+    identity: Option<hollow_core::GeoIdentity>,
+    #[serde(default)]
+    probed_egress: Option<hollow_proxy::Egress>,
+    #[serde(default)]
+    sibling_profiles: Vec<hollow_core::Profile>,
+}
+
+async fn evaluate_stateless_coherence_http(
+    Json(body): Json<StatelessCoherenceBody>,
+) -> Response {
+    let report = crate::fingerprint::evaluate_stateless_coherence(
+        &body.profile,
+        body.proxy.as_ref(),
+        body.identity.as_ref(),
+        body.probed_egress.as_ref(),
+        &body.sibling_profiles,
+    );
+    Json(report).into_response()
 }
 
 // ---- HTTPS Tunnel management (loopback root-token only) ----
@@ -3598,6 +3903,49 @@ async fn release_cloud_sync_lease(
     };
     match s.cloud_sync.force_release_lease(&pid).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn enqueue_cloud_mailbox(
+    State(s): State<AppState>,
+    Json(mut req): Json<crate::cloud_sync::MailboxEnqueueRequest>,
+) -> Response {
+    if req.target_node.is_none() {
+        let meta = s.node_meta.lock().unwrap_or_else(|e| e.into_inner());
+        req.target_node = Some(meta.node_id.clone());
+    }
+    match s.cloud_sync.enqueue_mailbox_action(req).await {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn drain_cloud_mailbox(State(s): State<AppState>) -> Response {
+    let meta = s.node_meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match s
+        .cloud_sync
+        .drain_mailbox_for_node(
+            &meta.node_id,
+            &meta.node_name,
+            &s.companion_sync,
+            &s.launcher,
+            &s.agents,
+        )
+        .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_cloud_mailbox_receipt(
+    State(s): State<AppState>,
+    Path(action_id): Path<String>,
+) -> Response {
+    match s.cloud_sync.read_mailbox_receipt(&action_id).await {
+        Ok(Some(rcpt)) => Json(rcpt).into_response(),
+        Ok(None) => ApiError::NotFound(format!("mailbox receipt {action_id}")).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -4128,6 +4476,27 @@ pub async fn serve(
     launcher: Arc<Launcher>,
     agents: Arc<AgentRunner>,
 ) -> Result<ServerHandle, ServeError> {
+    serve_with_role(
+        service,
+        data_root,
+        port,
+        launcher,
+        agents,
+        crate::node::NodeRole::Desktop,
+    )
+    .await
+}
+
+/// Binds and serves on loopback with an explicit [`crate::node::NodeRole`]
+/// (`Desktop` for `hollow-api` / `Hollow.app`, `Headless` for `hollow-node`).
+pub async fn serve_with_role(
+    service: Arc<Service>,
+    data_root: &std::path::Path,
+    port: u16,
+    launcher: Arc<Launcher>,
+    agents: Arc<AgentRunner>,
+    default_role: crate::node::NodeRole,
+) -> Result<ServerHandle, ServeError> {
     // Resolve the token before binding. A failure here should not leave a
     // half-started server for the caller to clean up.
     let token = crate::auth::load_or_create_token(data_root)?;
@@ -4157,8 +4526,20 @@ pub async fn serve(
         service.clone(),
         agents.clone(),
     ));
+    let initial_node_meta = crate::node::NodeMetadata::load_or_init(data_root, default_role);
+    let companion_sync = crate::companion_sync::CompanionSyncCoordinator::new(data_root);
     let (ticker_tx, ticker_rx) = tokio::sync::watch::channel(false);
-    schedules.spawn_ticker_with_shutdown(15, ticker_rx);
+    schedules.spawn_ticker_with_shutdown(15, ticker_rx.clone());
+    agents.cloud_sync().spawn_mailbox_poller(
+        initial_node_meta.node_id.clone(),
+        initial_node_meta.node_name.clone(),
+        companion_sync.clone(),
+        launcher.clone(),
+        agents.clone(),
+        20,
+        ticker_rx,
+    );
+    let node_meta = Arc::new(std::sync::Mutex::new(initial_node_meta));
     // Wire the launcher's overlay-run sender to a receiver and start draining it.
     let mut overlay_rx = None;
     crate::schedule::wire_overlay(&launcher, &agents, &mut overlay_rx).await;
@@ -4217,6 +4598,8 @@ pub async fn serve(
         agents,
         schedules,
         tunnel.clone(),
+        node_meta,
+        companion_sync,
     );
 
     let (tx, rx) = tokio::sync::oneshot::channel();

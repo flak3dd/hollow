@@ -400,9 +400,18 @@ impl SessionManager {
         let proxy_server = proxy_handle.as_ref().map(|h| h.proxy_server_arg());
         let proxy_arg_ref = proxy_server.as_deref();
 
-        let window = match opts.window {
-            Some(WindowSpec { width, height }) => Some((width, height)),
-            None => Some((profile.geometry.max_width, profile.geometry.max_height)),
+        let raw_window = match opts.window {
+            Some(WindowSpec { width, height }) => (width, height),
+            None => (profile.geometry.max_width, profile.geometry.max_height),
+        };
+        let window = if settings.headless {
+            Some(raw_window)
+        } else {
+            Some(hollow_profile::fit_profile_window_size(
+                &user_data_dir,
+                raw_window.0,
+                raw_window.1,
+            ))
         };
 
         let request = LaunchRequest {

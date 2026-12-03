@@ -14,6 +14,7 @@ struct WorkspaceView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     SampleBanner()
                     header
+                    if store.mode == .live { MachineSwitcher() }
                     statusBand
                     metrics
                     if !liveProfiles.isEmpty { liveSection }

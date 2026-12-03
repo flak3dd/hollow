@@ -19,9 +19,10 @@ struct HollowApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
+        let initialSize = AppDelegate.preferredInitialWindowSize()
         WindowGroup("Hollow") {
             ContentView(model: delegate.model)
-                .frame(minWidth: 980, minHeight: 600)
+                .frame(minWidth: 920, minHeight: 580)
                 .task {
                     if !delegate.model.isLicensed, delegate.model.trialRecord != nil {
                         await delegate.model.syncTrialWithServer()
@@ -37,7 +38,7 @@ struct HollowApp: App {
                     }
                 }
         }
-        .defaultSize(width: 1280, height: 780)
+        .defaultSize(width: initialSize.width, height: initialSize.height)
         // The app draws its own clean sidebar and header drag regions, so the system title bar is hidden.
         // Never set isMovableByWindowBackground, which steals mouseDown from SwiftUI controls.
         .windowStyle(.hiddenTitleBar)
@@ -91,17 +92,98 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// child process never holds the app open.
     private let shutdownGrace: Duration = .seconds(8)
 
+    private var windowObservers: [NSObjectProtocol] = []
+
+    static func preferredInitialWindowSize() -> CGSize {
+        if let visible = NSScreen.main?.visibleFrame, visible.width > 400, visible.height > 400 {
+            let w = min(1280, max(920, visible.width - 48))
+            let h = min(780, max(580, visible.height - 36))
+            return CGSize(width: w, height: h)
+        }
+        return CGSize(width: 1280, height: 780)
+    }
+
+    static func fitWindowToVisibleScreen(_ window: NSWindow) {
+        guard !window.styleMask.contains(.fullScreen) else { return }
+        guard let screen = window.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        guard visible.width >= 400, visible.height >= 400 else { return }
+
+        var frame = window.frame
+        var changed = false
+
+        if frame.width > visible.width {
+            frame.size.width = max(min(920, visible.width), visible.width - 24)
+            changed = true
+        }
+        if frame.height > visible.height {
+            frame.size.height = max(min(580, visible.height), visible.height - 16)
+            changed = true
+        }
+        if frame.minX < visible.minX {
+            frame.origin.x = visible.minX
+            changed = true
+        }
+        if frame.maxX > visible.maxX {
+            frame.origin.x = max(visible.minX, visible.maxX - frame.width)
+            changed = true
+        }
+        if frame.minY < visible.minY {
+            frame.origin.y = visible.minY
+            changed = true
+        }
+        if frame.maxY > visible.maxY {
+            frame.origin.y = max(visible.minY, visible.maxY - frame.height)
+            changed = true
+        }
+
+        if changed {
+            window.setFrame(frame, display: true, animate: false)
+        }
+    }
+
+    private func configureAndFitWindow(_ window: NSWindow) {
+        // Do NOT set isMovableByWindowBackground. With hidden titlebar +
+        // custom SlabButtonStyle / Menu labels, AppKit treats control
+        // mouseDowns as window drags, so Launch/Save/Stop/subnav/toolbar
+        // appear dead. StatusBand uses an explicit drag handle instead.
+        window.isMovableByWindowBackground = false
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = NSColor(srgbRed: 0.078, green: 0.098, blue: 0.161, alpha: 1.0)
+        Self.fitWindowToVisibleScreen(window)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         AgentNeedsYou.shared.start(observing: model)
         for window in NSApp.windows {
-            // Do NOT set isMovableByWindowBackground. With hidden titlebar +
-            // custom SlabButtonStyle / Menu labels, AppKit treats control
-            // mouseDowns as window drags, so Launch/Save/Stop/subnav/toolbar
-            // appear dead. StatusBand uses an explicit drag handle instead.
-            window.isMovableByWindowBackground = false
-            window.titlebarAppearsTransparent = true
-            window.backgroundColor = NSColor(srgbRed: 0.078, green: 0.098, blue: 0.161, alpha: 1.0)
+            configureAndFitWindow(window)
         }
+        let nc = NotificationCenter.default
+        windowObservers.append(
+            nc.addObserver(
+                forName: NSWindow.didBecomeMainNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                guard let win = note.object as? NSWindow else { return }
+                MainActor.assumeIsolated {
+                    self?.configureAndFitWindow(win)
+                }
+            }
+        )
+        windowObservers.append(
+            nc.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    for window in NSApp.windows {
+                        AppDelegate.fitWindowToVisibleScreen(window)
+                    }
+                }
+            }
+        )
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

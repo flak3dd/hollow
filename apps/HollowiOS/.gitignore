@@ -14,7 +14,6 @@ app.json
 # Xcode
 build/
 DerivedData/
-.derivedData/
 *.xcuserstate
 *.xcuserdatad/
 xcuserdata/
@@ -32,3 +31,4 @@ Package.resolved
 # Rork
 .rork/
 .env
+Config.swift
