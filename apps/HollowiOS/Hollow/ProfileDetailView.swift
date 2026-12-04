@@ -128,6 +128,20 @@ struct ProfileDetailView: View {
                 case .agent:
                     ProfileAgentPane(profileId: profileId)
                 }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Button(role: .destructive) {
+                        confirmDelete = true
+                    } label: {
+                        Label("Delete Profile", systemImage: "trash")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.failed, fullWidth: true))
+                    .disabled(!store.can(.deleteProfile) || store.isBusy(profileId))
+                    .opacity(store.can(.deleteProfile) ? 1 : 0.45)
+
+                    ScopeLockNote(kind: .deleteProfile)
+                }
+                .padding(.top, 6)
             }
             .padding(.horizontal, 18)
             .padding(.bottom, dirty ? 96 : 28)

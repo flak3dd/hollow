@@ -198,6 +198,8 @@ final class AppModel {
     var inspectorExpandedCanvas: Bool = false
     /// ContentView observes this to jump straight to the Multi-Session Fleet Operations Grid (`⌘0`).
     var pendingOpenFleetGrid: Bool = false
+    /// Profile id queued for destructive delete confirmation in `ContentView`.
+    var pendingDeleteProfileId: String? = nil
     /// Proxy id whose editor ProxiesView should open with the password field
     /// focused. Set when a launch is blocked by a stored password that no longer
     /// opens; ProxiesView consumes and clears.
@@ -997,6 +999,9 @@ final class AppModel {
             do {
                 try await api.deleteProfile(id: id)
                 noteProfileDraftDirty(profileId: id, dirty: false)
+                if pendingDeleteProfileId == id {
+                    pendingDeleteProfileId = nil
+                }
                 deleted += 1
                 _ = profile
             } catch {
@@ -1103,6 +1108,11 @@ final class AppModel {
         }
     }
 
+    func requestDeleteProfile(id: String) {
+        guard profiles.contains(where: { $0.id == id }) else { return }
+        pendingDeleteProfileId = id
+    }
+
     func deleteProfile(id: String) async {
         guard let api = server.api, let profile = profiles.first(where: { $0.id == id }) else { return }
         busy.insert(id)
@@ -1114,6 +1124,9 @@ final class AppModel {
             }
             try await api.deleteProfile(id: id)
             noteProfileDraftDirty(profileId: id, dirty: false)
+            if pendingDeleteProfileId == id {
+                pendingDeleteProfileId = nil
+            }
             await refresh()
             banner = Banner(level: .info, text: "Deleted \(profile.name).")
         } catch {
@@ -1798,6 +1811,7 @@ final class AppModel {
     var learnedSkills: [AgentSkillModel] = []
     var proactiveTriggers: [ProactiveTriggerModel] = []
     var orchestrationRuns: [OrchestrationRunModel] = []
+    var agentActivityLogs: [AgentActivityLogEntryModel] = []
     var consolidatingMemory = false
     var runningOrchestration = false
     var lastMintedScopedToken: String?
@@ -1892,6 +1906,9 @@ final class AppModel {
         }
         if let runs = try? await api.listOrchestrationRuns() {
             orchestrationRuns = runs
+        }
+        if let activity = try? await api.listAgentActivity(limit: 120) {
+            agentActivityLogs = activity
         }
         await refreshAutofillVault()
     }

@@ -253,6 +253,41 @@ extension AppModel {
         do {
             _ = try await api.cancelOrchestration(id: id)
             orchestrationRuns = (try? await api.listOrchestrationRuns()) ?? orchestrationRuns
+            agentActivityLogs = (try? await api.listAgentActivity(limit: 120)) ?? agentActivityLogs
+        } catch {
+            banner = Banner(level: .failure, text: error.localizedDescription)
+        }
+    }
+
+    func fetchOrchestrationDetail(id: String) async -> OrchestrationDetailModel? {
+        guard let api = server.api else { return nil }
+        return try? await api.getOrchestrationDetail(id: id)
+    }
+
+    func fetchScheduleRuns(id: String) async -> [ScheduleRunEntryModel] {
+        guard let api = server.api else { return [] }
+        return (try? await api.listScheduleRuns(id: id)) ?? []
+    }
+
+    func refreshAgentActivityLogs() async {
+        guard let api = server.api else { return }
+        if let activity = try? await api.listAgentActivity(limit: 120) {
+            agentActivityLogs = activity
+        }
+    }
+
+    func fireStandingWatcherNow(id: String) async {
+        guard let api = server.api else { return }
+        do {
+            let reply = try await api.fireProactiveTriggerNow(id: id)
+            proactiveTriggers = (try? await api.listProactiveTriggers()) ?? proactiveTriggers
+            cognitiveOverview = try? await api.getCognitiveOverview()
+            agentActivityLogs = (try? await api.listAgentActivity(limit: 120)) ?? agentActivityLogs
+            await syncAgentTasksFromServer()
+            banner = Banner(
+                level: reply.blockedByBudget ? .failure : .success,
+                text: reply.message
+            )
         } catch {
             banner = Banner(level: .failure, text: error.localizedDescription)
         }

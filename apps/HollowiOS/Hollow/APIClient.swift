@@ -325,11 +325,25 @@ nonisolated struct APIClient: Sendable {
     }
 
     func listOrchestrations() async throws -> [OrchestrationRun] { try await send("/agent/orchestrate", "GET") }
+    func getOrchestrationDetail(id: String) async throws -> OrchestrationDetail { try await send("/agent/orchestrate/\(id)", "GET") }
     func startOrchestration(_ req: OrchestrateRequest) async throws -> OrchestrationDetail {
         try await send("/agent/orchestrate", "POST", body: encoder.encode(req), long: true)
     }
     func cancelOrchestration(id: String) async throws -> OrchestrationDetail {
         try await send("/agent/orchestrate/\(id)/cancel", "POST")
+    }
+    func listAgentActivity(limit: Int = 120) async throws -> [AgentActivityItem] {
+        try await send("/agent/activity?limit=\(limit)", "GET")
+    }
+    func listScheduleRuns(id: String) async throws -> [ScheduleRunItem] {
+        struct RunsEnvelope: Decodable { var runs: [ScheduleRunItem] }
+        let data = try await raw("/agent/schedules/\(id)/runs", "GET")
+        if let env = try? decoder.decode(RunsEnvelope.self, from: data) { return env.runs }
+        return try decoder.decode([ScheduleRunItem].self, from: data)
+    }
+    private struct FireTriggerBody: Encodable { let triggerId: String }
+    func fireTriggerNow(id: String) async throws -> ProactiveFireResponse {
+        try await send("/agent/proactive/events", "POST", body: encoder.encode(FireTriggerBody(triggerId: id)))
     }
 
     // MARK: Transport

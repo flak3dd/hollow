@@ -62,6 +62,7 @@ struct ProfileAgentPane: View {
     var onToggleSettings: (() -> Void)? = nil
     var onOpenInspectorLens: ((InspectorLens) -> Void)? = nil
     var onLaunchProfile: (() -> Void)? = nil
+    var onDeleteProfile: (() -> Void)? = nil
 
     @State private var prompt: String = ""
     @State private var targetUrl: String = ""
@@ -98,7 +99,8 @@ struct ProfileAgentPane: View {
         isSettingsOpen: Bool = false,
         onToggleSettings: (() -> Void)? = nil,
         onOpenInspectorLens: ((InspectorLens) -> Void)? = nil,
-        onLaunchProfile: (() -> Void)? = nil
+        onLaunchProfile: (() -> Void)? = nil,
+        onDeleteProfile: (() -> Void)? = nil
     ) {
         self.model = model
         self.profileId = profileId
@@ -107,6 +109,7 @@ struct ProfileAgentPane: View {
         self.onToggleSettings = onToggleSettings
         self.onOpenInspectorLens = onOpenInspectorLens
         self.onLaunchProfile = onLaunchProfile
+        self.onDeleteProfile = onDeleteProfile
     }
 
     private var profile: Profile? {
@@ -538,7 +541,7 @@ struct ProfileAgentPane: View {
                 .contentShape(Rectangle())
                 .modifier(TitlebarDragModifier())
 
-            // Right: ONLY 2 buttons — Settings + Launch/Stop
+            // Right: Settings + Delete + Launch/Stop
             HStack(spacing: 10) {
                 if let onToggleSettings {
                     Button(action: onToggleSettings) {
@@ -564,6 +567,39 @@ struct ProfileAgentPane: View {
                     .buttonStyle(.plain)
                     .help("Profile Settings (⌘I)")
                 }
+
+                let deleteDisabled = isProfileBusy || !model.serverState.isRunning
+                Button {
+                    if let onDeleteProfile {
+                        onDeleteProfile()
+                    } else {
+                        model.requestDeleteProfile(id: profileId)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text("Delete")
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .foregroundStyle(failedInk)
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Palette.failed.opacity(colorScheme == .light ? 0.10 : 0.13))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Palette.failed.opacity(0.32), lineWidth: 1)
+                    )
+                    .opacity(deleteDisabled ? 0.45 : 1.0)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(deleteDisabled)
+                .help("Delete profile (⌘⌫)")
+                .accessibilityLabel("Delete profile")
 
                 if isBrowserRunning {
                     Button {

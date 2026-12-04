@@ -115,6 +115,7 @@ struct AgentsView: View {
     @State var copiedField: String?
     @State var replayTaskTarget: AgentTaskView? = nil
     @State var quickAskProfileId: String? = nil
+    @State var processReviewTarget: ProcessLogReviewTarget? = nil
 
     // MARK: - Routines Tab State
     @State var expandedPlaybookIds: Set<String> = []
@@ -333,6 +334,7 @@ struct AgentsView: View {
         .sheet(isPresented: $showNewWatcherSheet) {
             newWatcherSheetContent
         }
+        .modifier(ProcessLogReviewSheetModifier(model: model, target: $processReviewTarget))
         .sheet(item: Binding(
             get: { installPlan.map { IdentifiedPlan(plan: $0) } },
             set: { installPlan = $0?.plan }
@@ -474,11 +476,11 @@ struct AgentsView: View {
             runningNowSection
         }
 
-        if !model.orchestrationRuns.isEmpty {
-            multiAgentRunsSection
-        }
+        multiAgentRunsSection
 
         recentRunsSection
+
+        automationAuditSummarySection
     }
 
     private var standaloneFillApprovals: [PendingFillApprovalViewModel] {
@@ -982,55 +984,145 @@ struct AgentsView: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel(
                 text: "Multi-Agent Team Runs",
-                trailing: "\(model.orchestrationRuns.count)"
+                trailing: model.orchestrationRuns.isEmpty ? nil : "\(model.orchestrationRuns.count)"
             )
             Card {
-                VStack(spacing: 8) {
-                    ForEach(model.orchestrationRuns.prefix(8)) { run in
-                        HStack(alignment: .top, spacing: 10) {
-                            StatusDot(
-                                color: run.isLive ? Palette.live : (run.state == "done" ? Palette.live : Palette.starting),
-                                size: 7,
-                                glow: run.isLive
-                            )
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(run.goal)
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(Palette.text)
-                                        .lineLimit(1)
-                                    PillBadge(
-                                        text: run.isLive ? "Running" : (run.state == "done" ? "Converged" : run.state.replacingOccurrences(of: "_", with: " ")),
-                                        tint: run.isLive || run.state == "done" ? Palette.live : Palette.starting
-                                    )
-                                    PillBadge(
-                                        text: "Iter \(run.iterationsUsed)/\(run.maxIterations)",
-                                        tint: Palette.accent
-                                    )
-                                    if !run.arbiterNotes.isEmpty {
-                                        PillBadge(
-                                            text: "\(run.arbiterNotes.count) Arbiter fix\(run.arbiterNotes.count == 1 ? "" : "es")",
-                                            tint: Palette.starting
-                                        )
-                                    }
-                                }
-                                if let summary = run.finalResult ?? run.artifacts.last?.summary {
-                                    Text(summary.components(separatedBy: "\n").first ?? summary)
-                                        .font(Typo.small)
-                                        .foregroundStyle(Palette.textDim)
-                                        .lineLimit(2)
-                                }
-                            }
-                            Spacer()
-                            if run.isLive {
-                                Button("Stop") {
-                                    Task { await model.cancelMultiAgentRun(id: run.id) }
-                                }
-                                .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
-                            }
+                if model.orchestrationRuns.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.3.sequence")
+                            .font(.system(size: 14))
+                            .foregroundStyle(Palette.accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("No team runs yet")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(Palette.text)
+                            Text("Run Researcher, Builder, Operator, and Critic over a shared blackboard and inspect the full step-by-step audit log.")
+                                .font(Typo.small)
+                                .foregroundStyle(Palette.textDim)
                         }
-                        .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                        Spacer()
+                        Button {
+                            teamProfileId = model.selectedProfileId ?? model.profiles.first?.id
+                            showTeamRunSheet = true
+                        } label: {
+                            Label("Team Run…", systemImage: "plus")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+                        .disabled(!model.serverState.isRunning)
+                    }
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(model.orchestrationRuns.prefix(8)) { run in
+                            HStack(alignment: .top, spacing: 10) {
+                                Button {
+                                    processReviewTarget = .teamRun(run)
+                                } label: {
+                                    HStack(alignment: .top, spacing: 10) {
+                                        StatusDot(
+                                            color: run.isLive ? Palette.live : (run.state == "done" ? Palette.live : Palette.starting),
+                                            size: 7,
+                                            glow: run.isLive
+                                        )
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                Text(run.goal)
+                                                    .font(.system(size: 13.5, weight: .semibold))
+                                                    .foregroundStyle(Palette.text)
+                                                    .lineLimit(1)
+                                                PillBadge(
+                                                    text: run.isLive ? "Running" : (run.state == "done" ? "Converged" : run.state.replacingOccurrences(of: "_", with: " ")),
+                                                    tint: run.isLive || run.state == "done" ? Palette.live : Palette.starting
+                                                )
+                                                PillBadge(
+                                                    text: "Iter \(run.iterationsUsed)/\(run.maxIterations)",
+                                                    tint: Palette.accent
+                                                )
+                                                if !run.arbiterNotes.isEmpty {
+                                                    PillBadge(
+                                                        text: "\(run.arbiterNotes.count) Arbiter fix\(run.arbiterNotes.count == 1 ? "" : "es")",
+                                                        tint: Palette.starting
+                                                    )
+                                                }
+                                            }
+                                            if let summary = run.finalResult ?? run.artifacts.last?.summary {
+                                                Text(summary.components(separatedBy: "\n").first ?? summary)
+                                                    .font(Typo.small)
+                                                    .foregroundStyle(Palette.textDim)
+                                                    .lineLimit(2)
+                                            }
+                                        }
+                                        Spacer(minLength: 4)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    processReviewTarget = .teamRun(run)
+                                } label: {
+                                    Label("Review Log", systemImage: "doc.text.magnifyingglass")
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+
+                                if run.isLive {
+                                    Button("Stop") {
+                                        Task { await model.cancelMultiAgentRun(id: run.id) }
+                                    }
+                                    .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                                }
+                            }
+                            .padding(10)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var automationAuditSummarySection: some View {
+        let relevant = model.agentActivityLogs.filter {
+            ["orchestrator", "proactive", "schedule"].contains($0.source)
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                SectionLabel(
+                    text: "Automation & Process Audit Log",
+                    trailing: relevant.isEmpty ? nil : "\(relevant.count)"
+                )
+                Spacer()
+                Button {
+                    processReviewTarget = .auditStream
+                } label: {
+                    Label("Inspect Full Audit Log…", systemImage: "doc.text.magnifyingglass")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+            }
+            Card {
+                if relevant.isEmpty {
+                    Text("Structured events for Multi-Agent Team Runs, Standing Watchers, and Schedules appear here automatically.")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                } else {
+                    VStack(spacing: 6) {
+                        ForEach(relevant.prefix(6)) { ev in
+                            HStack(spacing: 8) {
+                                PillBadge(text: ev.source, tint: ev.source == "orchestrator" ? Palette.accent : (ev.source == "proactive" ? Palette.live : Palette.starting))
+                                Text(ev.action)
+                                    .font(Typo.monoSmall.weight(.semibold))
+                                    .foregroundStyle(Palette.text)
+                                Text(ev.detail ?? "")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(ev.createdAt)
+                                    .font(Typo.monoSmall)
+                                    .foregroundStyle(Palette.textFaint)
+                            }
+                            .padding(8)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
+                        }
                     }
                 }
             }

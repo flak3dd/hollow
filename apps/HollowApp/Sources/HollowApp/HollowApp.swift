@@ -69,6 +69,14 @@ struct HollowApp: App {
                 .keyboardShortcut("i", modifiers: .command)
                 .disabled(!delegate.model.canUseApp)
 
+                Button("Delete Profile…") {
+                    if let id = delegate.model.selectedProfileId {
+                        delegate.model.requestDeleteProfile(id: id)
+                    }
+                }
+                .keyboardShortcut(.delete, modifiers: .command)
+                .disabled(!delegate.model.canUseApp || !delegate.model.serverState.isRunning || delegate.model.selectedProfileId == nil)
+
                 Divider()
 
                 Button("Refresh") {

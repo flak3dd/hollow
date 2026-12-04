@@ -3744,16 +3744,132 @@ struct AgentSkillModel: Codable, Identifiable, Equatable, Hashable, Sendable {
     let updatedAt: String
 }
 
+enum JSONValueModel: Codable, Equatable, Hashable, Sendable {
+    case string(String)
+    case int(Int)
+    case double(Double)
+    case bool(Bool)
+    case array([JSONValueModel])
+    case object([String: JSONValueModel])
+    case null
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let b = try? container.decode(Bool.self) {
+            self = .bool(b)
+        } else if let i = try? container.decode(Int.self) {
+            self = .int(i)
+        } else if let d = try? container.decode(Double.self) {
+            self = .double(d)
+        } else if let s = try? container.decode(String.self) {
+            self = .string(s)
+        } else if let arr = try? container.decode([JSONValueModel].self) {
+            self = .array(arr)
+        } else if let obj = try? container.decode([String: JSONValueModel].self) {
+            self = .object(obj)
+        } else {
+            self = .null
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .string(let s): try container.encode(s)
+        case .int(let i): try container.encode(i)
+        case .double(let d): try container.encode(d)
+        case .bool(let b): try container.encode(b)
+        case .array(let arr): try container.encode(arr)
+        case .object(let obj): try container.encode(obj)
+        case .null: try container.encodeNil()
+        }
+    }
+
+    var stringValue: String? {
+        if case .string(let s) = self { return s }
+        return nil
+    }
+
+    var objectValue: [String: JSONValueModel]? {
+        if case .object(let obj) = self { return obj }
+        return nil
+    }
+
+    var compactText: String {
+        switch self {
+        case .string(let s):
+            return s
+        case .int(let i):
+            return "\(i)"
+        case .double(let d):
+            return d.rounded() == d ? "\(Int(d))" : String(format: "%.3f", d)
+        case .bool(let b):
+            return b ? "true" : "false"
+        case .null:
+            return "null"
+        case .array(let arr):
+            return "[" + arr.map(\.compactText).joined(separator: ", ") + "]"
+        case .object(let obj):
+            let pairs = obj.keys.sorted().compactMap { k -> String? in
+                guard let v = obj[k] else { return nil }
+                return "\(k): \(v.compactText)"
+            }
+            return "{ " + pairs.joined(separator: ", ") + " }"
+        }
+    }
+
+    var prettyText: String {
+        prettyFormatted(indent: 0)
+    }
+
+    private func prettyFormatted(indent: Int) -> String {
+        let pad = String(repeating: "  ", count: indent)
+        let childPad = String(repeating: "  ", count: indent + 1)
+        switch self {
+        case .string(let s):
+            if let data = try? JSONEncoder().encode(s), let quoted = String(data: data, encoding: .utf8) {
+                return quoted
+            }
+            return "\"\(s)\""
+        case .int(let i):
+            return "\(i)"
+        case .double(let d):
+            return d.rounded() == d ? "\(Int(d))" : String(d)
+        case .bool(let b):
+            return b ? "true" : "false"
+        case .null:
+            return "null"
+        case .array(let arr):
+            if arr.isEmpty { return "[]" }
+            let items = arr.map { "\(childPad)\($0.prettyFormatted(indent: indent + 1))" }
+            return "[\n" + items.joined(separator: ",\n") + "\n\(pad)]"
+        case .object(let obj):
+            if obj.isEmpty { return "{}" }
+            let entries = obj.keys.sorted().compactMap { key -> String? in
+                guard let val = obj[key] else { return nil }
+                return "\(childPad)\"\(key)\": \(val.prettyFormatted(indent: indent + 1))"
+            }
+            return "{\n" + entries.joined(separator: ",\n") + "\n\(pad)}"
+        }
+    }
+}
+
 struct ProactiveTriggerModel: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let profileId: String
     let kind: String
+    var condition: [String: JSONValueModel]? = nil
     let goalTemplate: String
     let enabled: Bool
     let cooldownSecs: Int
+    var lastObservedHash: String? = nil
     let lastFiredAt: String?
     let fireCount: Int
+    var createdAt: String? = nil
+    var updatedAt: String? = nil
 
     var kindLabel: String {
         switch kind {
@@ -3763,6 +3879,16 @@ struct ProactiveTriggerModel: Codable, Identifiable, Equatable, Sendable {
         case "schedule_wakeup": "Scheduled Check"
         default: "Standing Goal"
         }
+    }
+
+    var conditionSummary: String? {
+        guard let condition, !condition.isEmpty else { return nil }
+        for key in ["url", "path", "event"] {
+            if let val = condition[key]?.compactText, !val.isEmpty {
+                return "\(key): \(val)"
+            }
+        }
+        return JSONValueModel.object(condition).compactText
     }
 }
 
@@ -3782,14 +3908,92 @@ struct OrchestrationWorkerArtifactModel: Codable, Equatable, Sendable {
     let subtaskId: String
     let status: String
     let summary: String
+    var claims: [JSONValueModel] = []
+    var proposedActions: [JSONValueModel] = []
+    var evidenceUrls: [String] = []
     let confidence: Double
+    var blockers: [String] = []
+
+    init(
+        role: String,
+        subtaskId: String,
+        status: String,
+        summary: String,
+        claims: [JSONValueModel] = [],
+        proposedActions: [JSONValueModel] = [],
+        evidenceUrls: [String] = [],
+        confidence: Double,
+        blockers: [String] = []
+    ) {
+        self.role = role
+        self.subtaskId = subtaskId
+        self.status = status
+        self.summary = summary
+        self.claims = claims
+        self.proposedActions = proposedActions
+        self.evidenceUrls = evidenceUrls
+        self.confidence = confidence
+        self.blockers = blockers
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        role = try c.decode(String.self, forKey: .role)
+        subtaskId = try c.decode(String.self, forKey: .subtaskId)
+        status = try c.decode(String.self, forKey: .status)
+        summary = try c.decode(String.self, forKey: .summary)
+        claims = try c.decodeIfPresent([JSONValueModel].self, forKey: .claims) ?? []
+        proposedActions = try c.decodeIfPresent([JSONValueModel].self, forKey: .proposedActions) ?? []
+        evidenceUrls = try c.decodeIfPresent([String].self, forKey: .evidenceUrls) ?? []
+        confidence = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 0.0
+        blockers = try c.decodeIfPresent([String].self, forKey: .blockers) ?? []
+    }
+
+    var dispatchedBrowserTaskId: String? {
+        for claim in claims {
+            guard let obj = claim.objectValue else { continue }
+            let key = obj["key"]?.stringValue
+            if key == "browser_task_id" || key == "browserTaskId" {
+                if let val = obj["value"]?.stringValue, !val.isEmpty {
+                    return val
+                }
+            }
+        }
+        return nil
+    }
 }
 
 struct OrchestrationArbiterNoteModel: Codable, Equatable, Sendable {
     let key: String
     let contendingRoles: [String]
+    var chosenValue: JSONValueModel? = nil
     let rationale: String
     let resolvedAt: String
+}
+
+struct BlackboardEntryModel: Codable, Identifiable, Equatable, Sendable {
+    let runId: String
+    let key: String
+    let value: JSONValueModel
+    let authorRole: String
+    let confidence: Double
+    let fencingToken: Int
+    var leaseOwner: String? = nil
+    var leaseExpiresAt: String? = nil
+    let updatedAt: String
+
+    var id: String { "\(runId):\(key)" }
+}
+
+struct OrchestrationWorkerMessageModel: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    let runId: String
+    let seq: Int
+    let fromRole: String
+    let toRole: String
+    var subtaskId: String? = nil
+    let artifact: OrchestrationWorkerArtifactModel
+    let createdAt: String
 }
 
 struct OrchestrationRunModel: Codable, Identifiable, Equatable, Sendable {
@@ -3827,4 +4031,51 @@ struct OrchestrateRequestModel: Codable, Sendable {
 
 struct OrchestrationDetailModel: Codable, Equatable, Sendable {
     let run: OrchestrationRunModel
+    var blackboard: [BlackboardEntryModel] = []
+    var messages: [OrchestrationWorkerMessageModel] = []
+
+    init(
+        run: OrchestrationRunModel,
+        blackboard: [BlackboardEntryModel] = [],
+        messages: [OrchestrationWorkerMessageModel] = []
+    ) {
+        self.run = run
+        self.blackboard = blackboard
+        self.messages = messages
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        run = try c.decode(OrchestrationRunModel.self, forKey: .run)
+        blackboard = try c.decodeIfPresent([BlackboardEntryModel].self, forKey: .blackboard) ?? []
+        messages = try c.decodeIfPresent([OrchestrationWorkerMessageModel].self, forKey: .messages) ?? []
+    }
+}
+
+struct AgentActivityLogEntryModel: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    let source: String
+    var profileId: String? = nil
+    var taskId: String? = nil
+    let action: String
+    var page: String? = nil
+    var detail: String? = nil
+    let createdAt: String
+}
+
+struct ScheduleRunEntryModel: Codable, Identifiable, Equatable, Sendable {
+    let scheduleId: String
+    var taskId: String? = nil
+    let state: String
+    var detail: String? = nil
+    let firedAt: String
+
+    var id: String { "\(scheduleId):\(firedAt):\(taskId ?? state)" }
+}
+
+struct ProactiveFireResponseModel: Codable, Equatable, Sendable {
+    let firedTaskIds: [String]
+    let blockedByBudget: Bool
+    let budget: InitiativeBudgetSnapshotModel
+    let message: String
 }

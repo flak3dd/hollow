@@ -2358,4 +2358,147 @@ struct WireContractTests {
         #expect(!win.headless && win.pid == 12345)
     }
 
+    @Test("decodes full Multi-Agent OrchestrationDetail, blackboard, worker messages, watchers, and schedule runs")
+    func decodesProcessReviewContracts() throws {
+        let orchJSON = """
+        {
+          "run": {
+            "id": "orch-1",
+            "profile_id": "prof-1",
+            "goal": "Compare tiers",
+            "done_criteria": "Verified JSON",
+            "state": "done",
+            "max_iterations": 3,
+            "iterations_used": 1,
+            "max_tokens": 24000,
+            "tokens_used": 640,
+            "plan_dag": [
+              {
+                "id": "subtask_research",
+                "title": "Research pricing",
+                "depends_on": [],
+                "status": "done",
+                "assigned_role": "researcher",
+                "attempts": 1,
+                "evidence": "Found 2 tiers"
+              }
+            ],
+            "artifacts": [
+              {
+                "role": "operator",
+                "subtask_id": "subtask_operate",
+                "status": "dispatched_browser_task",
+                "summary": "Dispatched live browser task task-99",
+                "claims": [{"key": "browser_task_id", "value": "task-99"}],
+                "proposed_actions": [],
+                "evidence_urls": ["https://example.com/pricing"],
+                "confidence": 0.88,
+                "blockers": []
+              }
+            ],
+            "arbiter_notes": [
+              {
+                "key": "tier_count",
+                "contending_roles": ["researcher", "critic"],
+                "chosen_value": {"count": 3},
+                "rationale": "Verified on live pricing table",
+                "resolved_at": "2026-12-04T04:00:00Z"
+              }
+            ],
+            "final_result": "Converged=true",
+            "error": null,
+            "created_at": "2026-12-04T03:59:00Z",
+            "updated_at": "2026-12-04T04:00:01Z"
+          },
+          "blackboard": [
+            {
+              "run_id": "orch-1",
+              "key": "tier_count",
+              "value": {"count": 3},
+              "author_role": "arbiter",
+              "confidence": 0.95,
+              "fencing_token": 2,
+              "updated_at": "2026-12-04T04:00:00Z"
+            }
+          ],
+          "messages": [
+            {
+              "id": "msg-1",
+              "run_id": "orch-1",
+              "seq": 1,
+              "from_role": "operator",
+              "to_role": "coordinator",
+              "subtask_id": "subtask_operate",
+              "artifact": {
+                "role": "operator",
+                "subtask_id": "subtask_operate",
+                "status": "dispatched_browser_task",
+                "summary": "Dispatched live browser task task-99",
+                "claims": [{"key": "browser_task_id", "value": "task-99"}],
+                "confidence": 0.88
+              },
+              "created_at": "2026-12-04T03:59:30Z"
+            }
+          ]
+        }
+        """
+        let detail = try decoder.decode(OrchestrationDetailModel.self, from: Data(orchJSON.utf8))
+        #expect(detail.run.id == "orch-1")
+        #expect(detail.run.planDag.count == 1)
+        #expect(detail.blackboard.first?.fencingToken == 2)
+        #expect(detail.messages.first?.artifact.dispatchedBrowserTaskId == "task-99")
+        #expect(detail.run.arbiterNotes.first?.chosenValue?.compactText == "{ count: 3 }")
+
+        let trigJSON = """
+        {
+          "id": "trg-1",
+          "name": "Watch CSV",
+          "profile_id": "prof-1",
+          "kind": "file_changed",
+          "condition": {"path": "/tmp/watch.csv"},
+          "goal_template": "Inspect CSV",
+          "enabled": true,
+          "cooldown_secs": 300,
+          "last_observed_hash": "abc123def456",
+          "last_fired_at": "2026-12-04T04:00:00Z",
+          "fire_count": 2
+        }
+        """
+        let trig = try decoder.decode(ProactiveTriggerModel.self, from: Data(trigJSON.utf8))
+        #expect(trig.conditionSummary == "path: /tmp/watch.csv")
+        #expect(trig.lastObservedHash == "abc123def456")
+
+        let actJSON = """
+        [
+          {
+            "id": "act-1",
+            "source": "orchestrator",
+            "profile_id": "prof-1",
+            "task_id": "task-99",
+            "action": "orchestration_browser_dispatched",
+            "page": "https://example.com",
+            "detail": "[orch-1] Dispatched task",
+            "created_at": "2026-12-04T03:59:30Z"
+          }
+        ]
+        """
+        let act = try decoder.decode([AgentActivityLogEntryModel].self, from: Data(actJSON.utf8))
+        #expect(act.first?.source == "orchestrator")
+        #expect(act.first?.taskId == "task-99")
+
+        let schJSON = """
+        [
+          {
+            "schedule_id": "sch-1",
+            "task_id": "task-12",
+            "state": "started",
+            "detail": null,
+            "fired_at": "2026-12-04T04:00:00Z"
+          }
+        ]
+        """
+        let sch = try decoder.decode([ScheduleRunEntryModel].self, from: Data(schJSON.utf8))
+        #expect(sch.first?.taskId == "task-12" && sch.first?.state == "started")
+    }
+
 }

@@ -304,6 +304,9 @@ struct ProfileDetailView: View {
                         await model.launch(profileId: profileId, themed: defaultLaunchThemed)
                         await model.refreshProfileAgentMirror(profileId: profileId)
                     }
+                },
+                onDeleteProfile: {
+                    showingDeleteConfirm = true
                 }
             )
             .id(profileId)
@@ -356,6 +359,26 @@ struct ProfileDetailView: View {
                     .foregroundStyle(Palette.text)
 
                 Spacer()
+
+                let drawerDeleteDisabled = !model.serverState.isRunning || isBusy
+                Button {
+                    showingDeleteConfirm = true
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Palette.readableInk(for: Palette.failed, scheme: colorScheme))
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Palette.failed.opacity(0.12))
+                        )
+                        .opacity(drawerDeleteDisabled ? 0.45 : 1.0)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(drawerDeleteDisabled)
+                .help("Delete profile")
+                .accessibilityLabel("Delete Profile")
 
                 Button {
                     withAnimation(.easeOut(duration: 0.16)) {
@@ -774,13 +797,13 @@ struct ProfileDetailView: View {
 
                 Spacer()
 
-                Button("Delete Profile") {
+                Button {
                     showingDeleteConfirm = true
+                } label: {
+                    Label("Delete Profile", systemImage: "trash")
                 }
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(Palette.readableInk(for: Palette.failed, scheme: colorScheme))
-                .buttonStyle(.plain)
-                .disabled(isBusy)
+                .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                .disabled(!model.serverState.isRunning || isBusy)
             }
         }
     }

@@ -8,6 +8,7 @@ struct AgentsView: View {
     @State private var showNewSchedule = false
     @State private var showNewWatcher = false
     @State private var showTeamRun = false
+    @State private var processReviewTarget: ProcessLogReviewTarget? = nil
     @State private var scope: Scope = .all
     @State private var checkedFillFields: [String: Set<String>] = [:]
     @State private var fillError: String?
@@ -137,6 +138,9 @@ struct AgentsView: View {
             .sheet(isPresented: $showNewSchedule) { NewScheduleSheet() }
             .sheet(isPresented: $showNewWatcher) { NewWatcherSheet() }
             .sheet(isPresented: $showTeamRun) { NewTeamRunSheet() }
+            .sheet(item: $processReviewTarget) { target in
+                ProcessLogReviewSheet(target: target)
+            }
         }
     }
 
@@ -415,6 +419,13 @@ struct AgentsView: View {
                         .disabled(!store.can(.toggleSchedule))
                         .accessibilityHint(store.refusalReason(.toggleSchedule) ?? "")
 
+                        Button {
+                            processReviewTarget = .schedule(sch)
+                        } label: {
+                            Image(systemName: "doc.text.magnifyingglass")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+
                         Button(role: .destructive) {
                             Task { try? await store.deleteSchedule(id: sch.id) }
                         } label: {
@@ -543,6 +554,20 @@ struct AgentsView: View {
                             .lineLimit(2)
                     }
                     Spacer()
+                    Button {
+                        Task { _ = try? await store.fireTriggerNow(id: trg.id) }
+                    } label: {
+                        Image(systemName: "bolt.fill")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.live, compact: true))
+
+                    Button {
+                        processReviewTarget = .watcher(trg)
+                    } label: {
+                        Label("Log", systemImage: "doc.text.magnifyingglass")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+
                     Button(role: .destructive) {
                         Task { try? await store.deleteTrigger(id: trg.id) }
                     } label: {
@@ -601,6 +626,12 @@ struct AgentsView: View {
                 Text("Iter \(run.iterationsUsed)/\(run.maxIterations)")
                     .font(Typo.monoSmall)
                     .foregroundStyle(Palette.textTertiary)
+                Button {
+                    processReviewTarget = .teamRun(run)
+                } label: {
+                    Label("Review Log", systemImage: "doc.text.magnifyingglass")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
                 if run.isLive {
                     Button("Stop") {
                         Task { try? await store.cancelTeamRun(id: run.id) }

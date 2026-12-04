@@ -408,6 +408,35 @@ struct WorkspaceOverview: View {
 
                 Spacer(minLength: 6)
 
+                let deleteDisabled = isBusy || !model.serverState.isRunning
+                Button {
+                    model.requestDeleteProfile(id: profile.id)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("Delete")
+                            .font(.system(size: 12.5, weight: .medium))
+                    }
+                    .foregroundStyle(failedInk)
+                    .padding(.horizontal, 11)
+                    .frame(height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Palette.failed.opacity(colorScheme == .light ? 0.10 : 0.13))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Palette.failed.opacity(0.28), lineWidth: 1)
+                    )
+                    .opacity(deleteDisabled ? 0.45 : 1.0)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(deleteDisabled)
+                .help("Delete \(profile.name)")
+                .accessibilityLabel("Delete \(profile.name)")
+
                 if isRunning {
                     Text("Running")
                         .font(.system(size: 12, weight: .medium))
@@ -464,6 +493,35 @@ struct WorkspaceOverview: View {
 
                 Spacer(minLength: 6)
 
+                let deleteDisabled = isBusy || !model.serverState.isRunning
+                Button {
+                    model.requestDeleteProfile(id: profile.id)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("Delete")
+                            .font(.system(size: 12.5, weight: .medium))
+                    }
+                    .foregroundStyle(failedInk)
+                    .padding(.horizontal, 11)
+                    .frame(height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Palette.failed.opacity(colorScheme == .light ? 0.10 : 0.13))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Palette.failed.opacity(0.28), lineWidth: 1)
+                    )
+                    .opacity(deleteDisabled ? 0.45 : 1.0)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(deleteDisabled)
+                .help("Delete \(profile.name)")
+                .accessibilityLabel("Delete \(profile.name)")
+
                 if isRunning {
                     Button {
                         Task { await model.stop(profileId: profile.id) }
@@ -513,6 +571,20 @@ struct WorkspaceOverview: View {
         )
         .contextMenu {
             organiseMenus([profile.id])
+            Divider()
+            Button("Clone Profile") {
+                Task { await model.duplicateProfile(id: profile.id) }
+            }
+            .disabled(!model.serverState.isRunning || isBusy)
+            Button("Export Archive") {
+                Task { _ = await model.exportArchive(profileId: profile.id) }
+            }
+            .disabled(!model.serverState.isRunning || isRunning || isBusy)
+            Divider()
+            Button("Delete Profile…", role: .destructive) {
+                model.requestDeleteProfile(id: profile.id)
+            }
+            .disabled(!model.serverState.isRunning || isBusy)
         }
     }
 

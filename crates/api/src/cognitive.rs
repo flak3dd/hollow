@@ -696,6 +696,30 @@ impl ProactiveCoordinator {
                                 .service
                                 .record_proactive_trigger_observation(&trig.id, &cur_hash)
                                 .await;
+                            let hash_preview = &cur_hash[..12.min(cur_hash.len())];
+                            tracing::info!(
+                                trigger_id = %trig.id,
+                                name = %trig.name,
+                                path = %path_str,
+                                hash = %hash_preview,
+                                "proactive_watcher_seeded"
+                            );
+                            let _ = self
+                                .service
+                                .log_activity(&hollow_store::StoredActivity {
+                                    id: uuid::Uuid::new_v4().to_string(),
+                                    source: "proactive".into(),
+                                    profile_id: Some(trig.profile_id.to_string()),
+                                    task_id: None,
+                                    action: "proactive_watcher_seeded".into(),
+                                    page: None,
+                                    detail: Some(format!(
+                                        "[{}] {} — seeded baseline hash {} for {}",
+                                        trig.id, trig.name, hash_preview, path_str
+                                    )),
+                                    created_at: now_rfc3339(),
+                                })
+                                .await;
                         }
                         Some(prev) if prev != cur_hash => {
                             let goal = format!(
@@ -831,6 +855,13 @@ impl ProactiveCoordinator {
         let today = today_utc_date_key();
         match self.service.try_acquire_initiative(&today).await? {
             InitiativeAcquireOutcome::Exhausted { used, cap } => {
+                tracing::warn!(
+                    trigger_id = %trig.id,
+                    name = %trig.name,
+                    used,
+                    cap,
+                    "proactive_initiative_budget_blocked"
+                );
                 let _ = self
                     .service
                     .log_activity(&hollow_store::StoredActivity {
@@ -841,15 +872,15 @@ impl ProactiveCoordinator {
                         action: "initiative_budget_blocked".into(),
                         page: None,
                         detail: Some(format!(
-                            "Blocked proactive trigger {:?} ({used}/{cap} daily cap reached)",
-                            trig.name
+                            "[{}] Blocked proactive trigger {:?} ({used}/{cap} daily cap reached)",
+                            trig.id, trig.name
                         )),
                         created_at: now_rfc3339(),
                     })
                     .await;
                 Ok(None)
             }
-            InitiativeAcquireOutcome::Allowed { .. } => {
+            InitiativeAcquireOutcome::Allowed { used, cap, .. } => {
                 let spec = TaskSpec {
                     task: goal.to_string(),
                     url,
@@ -862,6 +893,15 @@ impl ProactiveCoordinator {
                             .service
                             .record_proactive_trigger_fired(&trig.id, observed_hash)
                             .await;
+                        tracing::info!(
+                            trigger_id = %trig.id,
+                            name = %trig.name,
+                            kind = trig.kind.as_str(),
+                            task_id = %view.id,
+                            used,
+                            cap,
+                            "proactive_trigger_fired"
+                        );
                         let _ = self
                             .service
                             .log_activity(&hollow_store::StoredActivity {
@@ -871,13 +911,26 @@ impl ProactiveCoordinator {
                                 task_id: Some(view.id.to_string()),
                                 action: "proactive_trigger_fired".into(),
                                 page: None,
-                                detail: Some(trig.name.clone()),
+                                detail: Some(format!(
+                                    "[{}] {} (kind={}, budget={}/{})",
+                                    trig.id,
+                                    trig.name,
+                                    trig.kind.as_str(),
+                                    used,
+                                    cap
+                                )),
                                 created_at: now_rfc3339(),
                             })
                             .await;
                         Ok(Some(view.id.to_string()))
                     }
                     Err(e) => {
+                        tracing::warn!(
+                            trigger_id = %trig.id,
+                            name = %trig.name,
+                            error = %e,
+                            "proactive_trigger_error"
+                        );
                         let _ = self
                             .service
                             .log_activity(&hollow_store::StoredActivity {
@@ -887,7 +940,7 @@ impl ProactiveCoordinator {
                                 task_id: None,
                                 action: "proactive_trigger_error".into(),
                                 page: None,
-                                detail: Some(format!("{}: {e}", trig.name)),
+                                detail: Some(format!("[{}] {}: {e}", trig.id, trig.name)),
                                 created_at: now_rfc3339(),
                             })
                             .await;
@@ -996,5 +1049,52 @@ mod tests {
         assert!(lightweight_done_self_check("TODO", false).is_some());
         assert!(lightweight_done_self_check("plain text", true).is_some());
         assert!(lightweight_done_self_check(r#"{"price":12900}"#, true).is_none());
+    }
+
+    #[tokio::test]
+    async fn proactive_watcher_baseline_seed_logs_activity_with_trigger_id() {
+        let dir = std::env::temp_dir().join(format!("hollow-cog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let watched = dir.join("watch.txt");
+        std::fs::write(&watched, b"v1").unwrap();
+
+        let secrets = Arc::new(hollow_store::SecretBox::new(
+            &hollow_store::MasterKey::from_bytes([8u8; 32]),
+        ));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        let appearance = Arc::new(crate::appearance::Appearance::load(&dir));
+        let service = Arc::new(Service::new(conn, secrets, appearance));
+        let launcher = Arc::new(crate::launch::Launcher::new(&dir));
+        let agents = Arc::new(AgentRunner::new(launcher, service.clone(), &dir));
+        let coord = ProactiveCoordinator::new(service.clone(), agents);
+
+        let prof = service.create_profile("watch-prof".into()).await.unwrap();
+        let trig = service
+            .upsert_proactive_trigger(&hollow_store::EventTriggerInput {
+                id: None,
+                name: "Watched CSV".into(),
+                profile_id: prof.id,
+                kind: ProactiveTriggerKind::FileChanged,
+                condition: serde_json::json!({ "path": watched.to_string_lossy() }),
+                goal_template: "Inspect updated CSV".into(),
+                enabled: true,
+                cooldown_secs: 60,
+            })
+            .await
+            .unwrap();
+
+        coord.evaluate_watch_triggers().await;
+        let logs = service
+            .list_activity(20, Some("proactive"), None)
+            .await
+            .unwrap();
+        let tag = format!("[{}]", trig.id);
+        assert!(
+            logs.iter()
+                .any(|row| row.action == "proactive_watcher_seeded"
+                    && row.detail.as_deref().is_some_and(|d| d.contains(&tag))),
+            "expected proactive_watcher_seeded activity row with {tag}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

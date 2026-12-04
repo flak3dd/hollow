@@ -74,6 +74,7 @@ final class WorkspaceStore {
     var skills: [LearnedSkill] = []
     var triggers: [ProactiveTrigger] = []
     var orchestrations: [OrchestrationRun] = []
+    var agentActivityLogs: [AgentActivityItem] = []
     var autofillPresets: [AutofillPreset] = []
     var pendingFillApprovals: [PendingFillApproval] = []
     var autofillReceipts: [AutofillReceipt] = []
@@ -540,6 +541,7 @@ final class WorkspaceStore {
             let fetchedSkills = (try? await client.listSkills()) ?? skills
             let fetchedTriggers = (try? await client.listTriggers()) ?? triggers
             let fetchedOrchs = (try? await client.listOrchestrations()) ?? orchestrations
+            let fetchedActivity = (try? await client.listAgentActivity(limit: 120)) ?? agentActivityLogs
             withAnimation(.snappy) {
                 self.profiles = profiles.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
                 self.running = running
@@ -557,6 +559,7 @@ final class WorkspaceStore {
                 self.skills = fetchedSkills
                 self.triggers = fetchedTriggers
                 self.orchestrations = fetchedOrchs
+                self.agentActivityLogs = fetchedActivity
             }
             connection = .online
             lastRefresh = .now
@@ -1338,6 +1341,38 @@ final class WorkspaceStore {
             _ = try await run("POST /agent/orchestrate/\(id)/cancel") { try await $0.cancelOrchestration(id: id) }
         }
         if let i = orchestrations.firstIndex(where: { $0.id == id }) { orchestrations[i].state = "cancelled" }
+    }
+
+    func fetchOrchestrationDetail(id: String) async throws -> OrchestrationDetail {
+        if mode == .sample {
+            let r = orchestrations.first(where: { $0.id == id }) ?? OrchestrationRun(id: id, goal: "Sample Team Run", state: "done")
+            return OrchestrationDetail(run: r)
+        }
+        return try await run("GET /agent/orchestrate/\(id)") { try await $0.getOrchestrationDetail(id: id) }
+    }
+
+    func fetchScheduleRuns(id: String) async -> [ScheduleRunItem] {
+        guard mode == .live else { return [] }
+        return (try? await run("GET /agent/schedules/\(id)/runs") { try await $0.listScheduleRuns(id: id) }) ?? []
+    }
+
+    func refreshAgentActivity() async {
+        guard mode == .live else { return }
+        if let rows = try? await run("GET /agent/activity", { try await $0.listAgentActivity(limit: 120) }) {
+            withAnimation(.snappy) { self.agentActivityLogs = rows }
+        }
+    }
+
+    func fireTriggerNow(id: String) async throws -> ProactiveFireResponse {
+        if mode == .sample {
+            toast = "Sample mode: simulated watcher run."
+            let snap = cognitiveOverview?.initiativeBudget ?? InitiativeBudgetSnapshot()
+            return ProactiveFireResponse(firedTaskIds: [], blockedByBudget: false, budget: snap, message: "Sample mode simulated trigger.")
+        }
+        let res = try await run("POST /agent/proactive/events") { try await $0.fireTriggerNow(id: id) }
+        await refresh()
+        toast = res.message
+        return res
     }
 
     func viewportFrame(profileId: String) async throws -> ViewportFrame {

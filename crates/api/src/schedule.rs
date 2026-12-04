@@ -593,21 +593,66 @@ impl ScheduleCoordinator {
                     },
                 )
                 .await;
+            let page_url = schedule.spec.positions.first().map(|p| p.url.clone());
             let row = match outcome {
-                Ok(view) => ScheduleRunRow {
-                    schedule_id: schedule.id.clone(),
-                    task_id: Some(view.id.to_string()),
-                    state: "started".into(),
-                    detail: None,
-                    fired_at: now_rfc3339(),
-                },
-                Err(e) => ScheduleRunRow {
-                    schedule_id: schedule.id.clone(),
-                    task_id: None,
-                    state: "refused".into(),
-                    detail: Some(e.to_string()),
-                    fired_at: now_rfc3339(),
-                },
+                Ok(view) => {
+                    tracing::info!(
+                        schedule_id = %schedule.id,
+                        name = %schedule.name,
+                        profile_id = %profile_id,
+                        task_id = %view.id,
+                        "schedule_fired"
+                    );
+                    let _ = self
+                        .service
+                        .log_activity(&hollow_store::StoredActivity {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            source: "schedule".into(),
+                            profile_id: Some(profile_id.to_string()),
+                            task_id: Some(view.id.to_string()),
+                            action: "schedule_fired".into(),
+                            page: page_url.clone(),
+                            detail: Some(format!("[{}] {}", schedule.id, schedule.name)),
+                            created_at: now_rfc3339(),
+                        })
+                        .await;
+                    ScheduleRunRow {
+                        schedule_id: schedule.id.clone(),
+                        task_id: Some(view.id.to_string()),
+                        state: "started".into(),
+                        detail: None,
+                        fired_at: now_rfc3339(),
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        schedule_id = %schedule.id,
+                        name = %schedule.name,
+                        profile_id = %profile_id,
+                        error = %e,
+                        "schedule_refused"
+                    );
+                    let _ = self
+                        .service
+                        .log_activity(&hollow_store::StoredActivity {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            source: "schedule".into(),
+                            profile_id: Some(profile_id.to_string()),
+                            task_id: None,
+                            action: "schedule_refused".into(),
+                            page: page_url,
+                            detail: Some(format!("[{}] {}: {e}", schedule.id, schedule.name)),
+                            created_at: now_rfc3339(),
+                        })
+                        .await;
+                    ScheduleRunRow {
+                        schedule_id: schedule.id.clone(),
+                        task_id: None,
+                        state: "refused".into(),
+                        detail: Some(e.to_string()),
+                        fired_at: now_rfc3339(),
+                    }
+                }
             };
             self.record_run(row).await;
         }

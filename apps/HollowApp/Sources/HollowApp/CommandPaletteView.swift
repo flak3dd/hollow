@@ -117,6 +117,21 @@ struct CommandPaletteView: View {
                         }
                     )
                 )
+
+                entries.append(
+                    CommandPaletteEntry(
+                        id: "active-delete-\(profile.id)",
+                        scope: .profiles,
+                        groupTitle: "Current Profile",
+                        title: "Delete \(profile.name)…",
+                        subtitle: "Stop browser and permanently remove profile",
+                        keywords: "delete remove trash destroy profile \(profile.name)",
+                        icon: "trash",
+                        iconTint: Palette.failed,
+                        shortcut: "⌘⌫",
+                        action: { model.requestDeleteProfile(id: profile.id) }
+                    )
+                )
             }
 
             entries.append(

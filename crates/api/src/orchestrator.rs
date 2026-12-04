@@ -197,6 +197,29 @@ impl MultiAgentCoordinator {
         let agent_cfg = self.agents.raw_config();
         let has_llm = !agent_cfg.base_url.trim().is_empty() && !agent_cfg.model.trim().is_empty();
 
+        tracing::info!(
+            run_id = %run_id,
+            profile_id = ?run.profile_id,
+            max_iterations = run.max_iterations,
+            max_tokens = run.max_tokens,
+            execute_browser = req.execute_browser,
+            goal = %run.goal,
+            "orchestration_started"
+        );
+        let _ = self
+            .service
+            .log_activity(&hollow_store::StoredActivity {
+                id: Uuid::new_v4().to_string(),
+                source: "orchestrator".into(),
+                profile_id: run.profile_id.map(|p| p.to_string()),
+                task_id: None,
+                action: "orchestration_started".into(),
+                page: req.url.clone(),
+                detail: Some(format!("[{run_id}] {}", run.goal)),
+                created_at: now_rfc3339(),
+            })
+            .await;
+
         // Seed blackboard with goal, done_criteria, recalled semantic memories & matched skills!
         let origin = req
             .url
@@ -256,6 +279,12 @@ impl MultiAgentCoordinator {
             }
         }
 
+        tracing::info!(
+            run_id = %run_id,
+            matched_skills = skills.len(),
+            "orchestration_context_seeded"
+        );
+
         // Role-specialized iteration loop bounded strictly by `max_iterations` and `max_tokens`!
         let specialist_sequence = [
             (WorkerRole::Researcher, "subtask_research"),
@@ -270,6 +299,28 @@ impl MultiAgentCoordinator {
                 run.state = "cancelled".into();
                 run.error = Some("cancelled by operator".into());
                 self.service.upsert_orchestration_run(&run).await?;
+                tracing::warn!(
+                    run_id = %run_id,
+                    iterations_used = run.iterations_used,
+                    tokens_used = run.tokens_used,
+                    "orchestration_cancelled"
+                );
+                let _ = self
+                    .service
+                    .log_activity(&hollow_store::StoredActivity {
+                        id: Uuid::new_v4().to_string(),
+                        source: "orchestrator".into(),
+                        profile_id: run.profile_id.map(|p| p.to_string()),
+                        task_id: None,
+                        action: "orchestration_cancelled".into(),
+                        page: req.url.clone(),
+                        detail: Some(format!(
+                            "[{run_id}] state=cancelled, iter={}/{}, tokens={}/{}",
+                            run.iterations_used, run.max_iterations, run.tokens_used, run.max_tokens
+                        )),
+                        created_at: now_rfc3339(),
+                    })
+                    .await;
                 return Ok(());
             }
             if run.tokens_used >= run.max_tokens {
@@ -279,6 +330,29 @@ impl MultiAgentCoordinator {
                     run.tokens_used, run.max_tokens
                 ));
                 self.service.upsert_orchestration_run(&run).await?;
+                tracing::warn!(
+                    run_id = %run_id,
+                    iterations_used = run.iterations_used,
+                    tokens_used = run.tokens_used,
+                    max_tokens = run.max_tokens,
+                    "orchestration_budget_exhausted"
+                );
+                let _ = self
+                    .service
+                    .log_activity(&hollow_store::StoredActivity {
+                        id: Uuid::new_v4().to_string(),
+                        source: "orchestrator".into(),
+                        profile_id: run.profile_id.map(|p| p.to_string()),
+                        task_id: None,
+                        action: "orchestration_budget_exhausted".into(),
+                        page: req.url.clone(),
+                        detail: Some(format!(
+                            "[{run_id}] state=budget_exhausted, iter={}/{}, tokens={}/{}",
+                            run.iterations_used, run.max_iterations, run.tokens_used, run.max_tokens
+                        )),
+                        created_at: now_rfc3339(),
+                    })
+                    .await;
                 return Ok(());
             }
 
@@ -314,6 +388,20 @@ impl MultiAgentCoordinator {
                     .await;
 
                 run.tokens_used = run.tokens_used.saturating_add(used_tokens);
+                tracing::info!(
+                    run_id = %run_id,
+                    iteration = run.iterations_used,
+                    role = role.as_str(),
+                    subtask_id = %artifact.subtask_id,
+                    status = %artifact.status,
+                    confidence = artifact.confidence,
+                    claims = artifact.claims.len(),
+                    blockers = artifact.blockers.len(),
+                    used_tokens,
+                    total_tokens = run.tokens_used,
+                    summary = %artifact.summary,
+                    "orchestration_worker_completed"
+                );
                 self.service
                     .append_orchestration_message(
                         run_id,
@@ -369,6 +457,32 @@ impl MultiAgentCoordinator {
                                     0.95,
                                     None,
                                 )
+                                .await;
+                            tracing::warn!(
+                                run_id = %run_id,
+                                key = %key,
+                                contending_role = contending_role.as_str(),
+                                author_role = role.as_str(),
+                                rationale = %resolution.rationale,
+                                "orchestration_arbiter_resolved"
+                            );
+                            let _ = self
+                                .service
+                                .log_activity(&hollow_store::StoredActivity {
+                                    id: Uuid::new_v4().to_string(),
+                                    source: "orchestrator".into(),
+                                    profile_id: run.profile_id.map(|p| p.to_string()),
+                                    task_id: None,
+                                    action: "orchestration_arbiter_resolved".into(),
+                                    page: None,
+                                    detail: Some(format!(
+                                        "[{run_id}] key={key} ({} vs {}): {}",
+                                        contending_role.as_str(),
+                                        role.as_str(),
+                                        resolution.rationale
+                                    )),
+                                    created_at: now_rfc3339(),
+                                })
                                 .await;
                             run.arbiter_notes.push(resolution);
                         }
@@ -434,6 +548,36 @@ impl MultiAgentCoordinator {
         run.final_result = Some(final_text);
         run.updated_at = now_rfc3339();
         self.service.upsert_orchestration_run(&run).await?;
+        tracing::info!(
+            run_id = %run_id,
+            state = %run.state,
+            converged,
+            iterations_used = run.iterations_used,
+            tokens_used = run.tokens_used,
+            arbiter_fixes = run.arbiter_notes.len(),
+            "orchestration_finished"
+        );
+        let _ = self
+            .service
+            .log_activity(&hollow_store::StoredActivity {
+                id: Uuid::new_v4().to_string(),
+                source: "orchestrator".into(),
+                profile_id: run.profile_id.map(|p| p.to_string()),
+                task_id: None,
+                action: format!("orchestration_{}", run.state),
+                page: req.url.clone(),
+                detail: Some(format!(
+                    "[{run_id}] state={}, iter={}/{}, tokens={}/{}, arbiter_fixes={}",
+                    run.state,
+                    run.iterations_used,
+                    run.max_iterations,
+                    run.tokens_used,
+                    run.max_tokens,
+                    run.arbiter_notes.len()
+                )),
+                created_at: now_rfc3339(),
+            })
+            .await;
         Ok(())
     }
 
@@ -463,6 +607,27 @@ impl MultiAgentCoordinator {
                     ..Default::default()
                 };
                 if let Ok(started) = self.agents.start(pid, spec).await {
+                    tracing::info!(
+                        profile_id = %pid,
+                        browser_task_id = %started.id,
+                        "orchestration_operator_dispatched_browser"
+                    );
+                    let _ = self
+                        .service
+                        .log_activity(&hollow_store::StoredActivity {
+                            id: Uuid::new_v4().to_string(),
+                            source: "orchestrator".into(),
+                            profile_id: Some(pid.to_string()),
+                            task_id: Some(started.id.to_string()),
+                            action: "orchestration_browser_dispatched".into(),
+                            page: url.map(str::to_string),
+                            detail: Some(format!(
+                                "Operator dispatched browser task {} for: {goal}",
+                                started.id
+                            )),
+                            created_at: now_rfc3339(),
+                        })
+                        .await;
                     return (
                         TypedWorkerArtifact {
                             role,
@@ -746,4 +911,65 @@ fn parse_worker_artifact(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn orchestration_logs_activity_and_populates_blackboard_and_messages() {
+        let dir = std::env::temp_dir().join(format!("hollow-orch-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = Arc::new(hollow_store::SecretBox::new(
+            &hollow_store::MasterKey::from_bytes([9u8; 32]),
+        ));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        let appearance = Arc::new(crate::appearance::Appearance::load(&dir));
+        let service = Arc::new(Service::new(conn, secrets, appearance));
+        let launcher = Arc::new(crate::launch::Launcher::new(&dir));
+        let agents = Arc::new(AgentRunner::new(launcher, service.clone(), &dir));
+        let coordinator = MultiAgentCoordinator::new(service.clone(), agents);
+
+        let profile = service.create_profile("team-prof".into()).await.unwrap();
+        let detail = coordinator
+            .start(OrchestrateRequest {
+                profile_id: Some(profile.id),
+                goal: "Verify multi-agent blackboard logging".into(),
+                url: Some("https://example.com".into()),
+                done_criteria: Some("Structured blackboard and audit logs populated".into()),
+                max_iterations: Some(1),
+                max_steps: None,
+                max_tokens: Some(8000),
+                execute_browser: false,
+                background: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(detail.run.state, "done");
+        assert!(!detail.blackboard.is_empty());
+        assert!(!detail.messages.is_empty());
+
+        let activity = service
+            .list_activity(50, Some("orchestrator"), None)
+            .await
+            .unwrap();
+        let tag = format!("[{}]", detail.run.id);
+        assert!(
+            activity
+                .iter()
+                .any(|a| a.action == "orchestration_started"
+                    && a.detail.as_deref().is_some_and(|d| d.contains(&tag))),
+            "expected orchestration_started audit row"
+        );
+        assert!(
+            activity
+                .iter()
+                .any(|a| a.action == "orchestration_done"
+                    && a.detail.as_deref().is_some_and(|d| d.contains(&tag))),
+            "expected orchestration_done audit row"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

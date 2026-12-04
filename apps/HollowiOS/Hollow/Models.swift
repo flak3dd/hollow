@@ -423,12 +423,23 @@ nonisolated struct PlanSubtaskNode: Codable, Identifiable, Hashable, Sendable {
     var title: String
     var status: String
     var dependsOn: [String] = []
+    var assignedRole: String? = nil
+    var evidence: String? = nil
 
-    init(id: String, title: String, status: String, dependsOn: [String] = []) {
+    init(
+        id: String,
+        title: String,
+        status: String,
+        dependsOn: [String] = [],
+        assignedRole: String? = nil,
+        evidence: String? = nil
+    ) {
         self.id = id
         self.title = title
         self.status = status
         self.dependsOn = dependsOn
+        self.assignedRole = assignedRole
+        self.evidence = evidence
     }
 
     init(from decoder: Decoder) throws {
@@ -437,6 +448,8 @@ nonisolated struct PlanSubtaskNode: Codable, Identifiable, Hashable, Sendable {
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "pending"
         dependsOn = (try? c.decodeIfPresent([String].self, forKey: .dependsOn)) ?? []
+        assignedRole = try? c.decodeIfPresent(String.self, forKey: .assignedRole)
+        evidence = try? c.decodeIfPresent(String.self, forKey: .evidence)
     }
 }
 
@@ -1122,22 +1135,154 @@ nonisolated struct LearnedSkill: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+nonisolated enum JSONValue: Codable, Hashable, Sendable {
+    case string(String)
+    case int(Int)
+    case double(Double)
+    case bool(Bool)
+    case array([JSONValue])
+    case object([String: JSONValue])
+    case null
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() {
+            self = .null
+        } else if let b = try? c.decode(Bool.self) {
+            self = .bool(b)
+        } else if let i = try? c.decode(Int.self) {
+            self = .int(i)
+        } else if let d = try? c.decode(Double.self) {
+            self = .double(d)
+        } else if let s = try? c.decode(String.self) {
+            self = .string(s)
+        } else if let arr = try? c.decode([JSONValue].self) {
+            self = .array(arr)
+        } else if let obj = try? c.decode([String: JSONValue].self) {
+            self = .object(obj)
+        } else {
+            self = .null
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .string(let s): try c.encode(s)
+        case .int(let i): try c.encode(i)
+        case .double(let d): try c.encode(d)
+        case .bool(let b): try c.encode(b)
+        case .array(let a): try c.encode(a)
+        case .object(let o): try c.encode(o)
+        case .null: try c.encodeNil()
+        }
+    }
+
+    var stringValue: String? {
+        if case .string(let s) = self { return s }
+        return nil
+    }
+
+    var objectValue: [String: JSONValue]? {
+        if case .object(let o) = self { return o }
+        return nil
+    }
+
+    var compactText: String {
+        switch self {
+        case .string(let s): return s
+        case .int(let i): return "\(i)"
+        case .double(let d): return d.rounded() == d ? "\(Int(d))" : String(format: "%.3f", d)
+        case .bool(let b): return b ? "true" : "false"
+        case .null: return "null"
+        case .array(let a): return "[" + a.map(\.compactText).joined(separator: ", ") + "]"
+        case .object(let o):
+            return "{ " + o.keys.sorted().compactMap { k in o[k].map { "\(k): \($0.compactText)" } }.joined(separator: ", ") + " }"
+        }
+    }
+
+    var prettyText: String {
+        prettyFormatted(indent: 0)
+    }
+
+    private func prettyFormatted(indent: Int) -> String {
+        let pad = String(repeating: "  ", count: indent)
+        let child = String(repeating: "  ", count: indent + 1)
+        switch self {
+        case .string(let s):
+            if let data = try? JSONEncoder().encode(s), let q = String(data: data, encoding: .utf8) {
+                return q
+            }
+            return "\"\(s)\""
+        case .int(let i): return "\(i)"
+        case .double(let d): return d.rounded() == d ? "\(Int(d))" : String(d)
+        case .bool(let b): return b ? "true" : "false"
+        case .null: return "null"
+        case .array(let a):
+            if a.isEmpty { return "[]" }
+            return "[\n" + a.map { "\(child)\($0.prettyFormatted(indent: indent + 1))" }.joined(separator: ",\n") + "\n\(pad)]"
+        case .object(let o):
+            if o.isEmpty { return "{}" }
+            let rows = o.keys.sorted().compactMap { k in o[k].map { "\(child)\"\(k)\": \($0.prettyFormatted(indent: indent + 1))" } }
+            return "{\n" + rows.joined(separator: ",\n") + "\n\(pad)}"
+        }
+    }
+}
+
 nonisolated struct ProactiveTrigger: Codable, Identifiable, Hashable, Sendable {
     var id: String
     var name: String
     var profileId: String
     var kind: String
+    var condition: [String: JSONValue] = [:]
     var goalTemplate: String
     var enabled: Bool = true
+    var cooldownSecs: Int = 900
+    var lastObservedHash: String? = nil
+    var lastFiredAt: String? = nil
     var fireCount: Int = 0
 
-    init(id: String, name: String, profileId: String, kind: String, goalTemplate: String, enabled: Bool = true, fireCount: Int = 0) {
+    var kindLabel: String {
+        switch kind {
+        case "file_changed": "Watched File"
+        case "url_threshold": "Page Monitor"
+        case "webhook_event": "Event / Webhook"
+        case "schedule_wakeup": "Scheduled Check"
+        default: "Standing Goal"
+        }
+    }
+
+    var conditionSummary: String? {
+        guard !condition.isEmpty else { return nil }
+        for k in ["url", "path", "event"] {
+            if let v = condition[k]?.compactText, !v.isEmpty { return "\(k): \(v)" }
+        }
+        return JSONValue.object(condition).compactText
+    }
+
+    init(
+        id: String,
+        name: String,
+        profileId: String,
+        kind: String,
+        condition: [String: JSONValue] = [:],
+        goalTemplate: String,
+        enabled: Bool = true,
+        cooldownSecs: Int = 900,
+        lastObservedHash: String? = nil,
+        lastFiredAt: String? = nil,
+        fireCount: Int = 0
+    ) {
         self.id = id
         self.name = name
         self.profileId = profileId
         self.kind = kind
+        self.condition = condition
         self.goalTemplate = goalTemplate
         self.enabled = enabled
+        self.cooldownSecs = cooldownSecs
+        self.lastObservedHash = lastObservedHash
+        self.lastFiredAt = lastFiredAt
         self.fireCount = fireCount
     }
 
@@ -1147,8 +1292,12 @@ nonisolated struct ProactiveTrigger: Codable, Identifiable, Hashable, Sendable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Watcher"
         profileId = try c.decodeIfPresent(String.self, forKey: .profileId) ?? ""
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "standing_goal"
+        condition = try c.decodeIfPresent([String: JSONValue].self, forKey: .condition) ?? [:]
         goalTemplate = try c.decodeIfPresent(String.self, forKey: .goalTemplate) ?? ""
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        cooldownSecs = try c.decodeIfPresent(Int.self, forKey: .cooldownSecs) ?? 900
+        lastObservedHash = try c.decodeIfPresent(String.self, forKey: .lastObservedHash)
+        lastFiredAt = try c.decodeIfPresent(String.self, forKey: .lastFiredAt)
         fireCount = try c.decodeIfPresent(Int.self, forKey: .fireCount) ?? 0
     }
 }
@@ -1163,25 +1312,130 @@ nonisolated struct ProactiveTriggerInput: Codable, Sendable {
     var cooldownSecs: Int = 600
 }
 
+nonisolated struct OrchestrationWorkerArtifact: Codable, Hashable, Sendable {
+    var role: String
+    var subtaskId: String
+    var status: String
+    var summary: String
+    var claims: [JSONValue] = []
+    var proposedActions: [JSONValue] = []
+    var evidenceUrls: [String] = []
+    var confidence: Double = 0
+    var blockers: [String] = []
+
+    var dispatchedBrowserTaskId: String? {
+        for claim in claims {
+            guard let obj = claim.objectValue else { continue }
+            let key = obj["key"]?.stringValue
+            if key == "browser_task_id" || key == "browserTaskId" {
+                if let val = obj["value"]?.stringValue, !val.isEmpty { return val }
+            }
+        }
+        return nil
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "worker"
+        subtaskId = try c.decodeIfPresent(String.self, forKey: .subtaskId) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "completed"
+        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        claims = try c.decodeIfPresent([JSONValue].self, forKey: .claims) ?? []
+        proposedActions = try c.decodeIfPresent([JSONValue].self, forKey: .proposedActions) ?? []
+        evidenceUrls = try c.decodeIfPresent([String].self, forKey: .evidenceUrls) ?? []
+        confidence = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 0
+        blockers = try c.decodeIfPresent([String].self, forKey: .blockers) ?? []
+    }
+}
+
+nonisolated struct OrchestrationArbiterNote: Codable, Hashable, Sendable {
+    var key: String
+    var contendingRoles: [String] = []
+    var chosenValue: JSONValue? = nil
+    var rationale: String
+    var resolvedAt: String
+}
+
+nonisolated struct BlackboardEntry: Codable, Identifiable, Hashable, Sendable {
+    var runId: String
+    var key: String
+    var value: JSONValue
+    var authorRole: String
+    var confidence: Double = 0
+    var fencingToken: Int = 0
+    var updatedAt: String = ""
+
+    var id: String { "\(runId):\(key)" }
+}
+
+nonisolated struct OrchestrationWorkerMessage: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var runId: String
+    var seq: Int
+    var fromRole: String
+    var toRole: String
+    var subtaskId: String? = nil
+    var artifact: OrchestrationWorkerArtifact
+    var createdAt: String = ""
+}
+
 nonisolated struct OrchestrationRun: Codable, Identifiable, Hashable, Sendable {
     var id: String
     var profileId: String?
     var goal: String
+    var doneCriteria: String = ""
     var state: String
     var iterationsUsed: Int = 0
     var maxIterations: Int = 3
+    var tokensUsed: Int = 0
+    var maxTokens: Int = 32000
+    var planDag: [PlanSubtaskNode] = []
+    var artifacts: [OrchestrationWorkerArtifact] = []
+    var arbiterNotes: [OrchestrationArbiterNote] = []
+    var finalResult: String? = nil
     var finalArtifactJson: String? = nil
+    var error: String? = nil
+    var createdAt: String = ""
+    var updatedAt: String = ""
 
     var isLive: Bool { state == "running" || state == "queued" }
 
-    init(id: String, profileId: String? = nil, goal: String, state: String, iterationsUsed: Int = 0, maxIterations: Int = 3, finalArtifactJson: String? = nil) {
+    init(
+        id: String,
+        profileId: String? = nil,
+        goal: String,
+        doneCriteria: String = "",
+        state: String,
+        iterationsUsed: Int = 0,
+        maxIterations: Int = 3,
+        tokensUsed: Int = 0,
+        maxTokens: Int = 32000,
+        planDag: [PlanSubtaskNode] = [],
+        artifacts: [OrchestrationWorkerArtifact] = [],
+        arbiterNotes: [OrchestrationArbiterNote] = [],
+        finalResult: String? = nil,
+        finalArtifactJson: String? = nil,
+        error: String? = nil,
+        createdAt: String = "",
+        updatedAt: String = ""
+    ) {
         self.id = id
         self.profileId = profileId
         self.goal = goal
+        self.doneCriteria = doneCriteria
         self.state = state
         self.iterationsUsed = iterationsUsed
         self.maxIterations = maxIterations
+        self.tokensUsed = tokensUsed
+        self.maxTokens = maxTokens
+        self.planDag = planDag
+        self.artifacts = artifacts
+        self.arbiterNotes = arbiterNotes
+        self.finalResult = finalResult
         self.finalArtifactJson = finalArtifactJson
+        self.error = error
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -1189,15 +1443,68 @@ nonisolated struct OrchestrationRun: Codable, Identifiable, Hashable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         profileId = try c.decodeIfPresent(String.self, forKey: .profileId)
         goal = try c.decodeIfPresent(String.self, forKey: .goal) ?? ""
+        doneCriteria = try c.decodeIfPresent(String.self, forKey: .doneCriteria) ?? ""
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "running"
         iterationsUsed = try c.decodeIfPresent(Int.self, forKey: .iterationsUsed) ?? 0
         maxIterations = try c.decodeIfPresent(Int.self, forKey: .maxIterations) ?? 3
+        tokensUsed = try c.decodeIfPresent(Int.self, forKey: .tokensUsed) ?? 0
+        maxTokens = try c.decodeIfPresent(Int.self, forKey: .maxTokens) ?? 32000
+        planDag = try c.decodeIfPresent([PlanSubtaskNode].self, forKey: .planDag) ?? []
+        artifacts = try c.decodeIfPresent([OrchestrationWorkerArtifact].self, forKey: .artifacts) ?? []
+        arbiterNotes = try c.decodeIfPresent([OrchestrationArbiterNote].self, forKey: .arbiterNotes) ?? []
+        finalResult = try c.decodeIfPresent(String.self, forKey: .finalResult)
         finalArtifactJson = try c.decodeIfPresent(String.self, forKey: .finalArtifactJson)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
     }
 }
 
 nonisolated struct OrchestrationDetail: Codable, Sendable {
     var run: OrchestrationRun
+    var blackboard: [BlackboardEntry] = []
+    var messages: [OrchestrationWorkerMessage] = []
+
+    init(run: OrchestrationRun, blackboard: [BlackboardEntry] = [], messages: [OrchestrationWorkerMessage] = []) {
+        self.run = run
+        self.blackboard = blackboard
+        self.messages = messages
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        run = try c.decode(OrchestrationRun.self, forKey: .run)
+        blackboard = try c.decodeIfPresent([BlackboardEntry].self, forKey: .blackboard) ?? []
+        messages = try c.decodeIfPresent([OrchestrationWorkerMessage].self, forKey: .messages) ?? []
+    }
+}
+
+nonisolated struct AgentActivityItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var source: String
+    var profileId: String? = nil
+    var taskId: String? = nil
+    var action: String
+    var page: String? = nil
+    var detail: String? = nil
+    var createdAt: String = ""
+}
+
+nonisolated struct ScheduleRunItem: Codable, Identifiable, Hashable, Sendable {
+    var scheduleId: String
+    var taskId: String? = nil
+    var state: String
+    var detail: String? = nil
+    var firedAt: String = ""
+
+    var id: String { "\(scheduleId):\(firedAt):\(taskId ?? state)" }
+}
+
+nonisolated struct ProactiveFireResponse: Codable, Sendable {
+    var firedTaskIds: [String] = []
+    var blockedByBudget: Bool = false
+    var budget: InitiativeBudgetSnapshot
+    var message: String
 }
 
 nonisolated struct OrchestrateRequest: Codable, Sendable {

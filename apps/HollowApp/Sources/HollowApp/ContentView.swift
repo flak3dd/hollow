@@ -127,6 +127,35 @@ struct ContentView: View {
         .background(Palette.base.allowsHitTesting(false))
         .environment(\.colorScheme, lightColorScheme ? .light : .dark)
         .preferredColorScheme(lightColorScheme ? .light : .dark)
+        .confirmationDialog(
+            "Delete \(pendingDeleteProfile?.name ?? "profile")?",
+            isPresented: Binding(
+                get: { model.pendingDeleteProfileId != nil },
+                set: { if !$0 { model.pendingDeleteProfileId = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Profile", role: .destructive) {
+                if let id = model.pendingDeleteProfileId {
+                    model.pendingDeleteProfileId = nil
+                    Task { await model.deleteProfile(id: id) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                model.pendingDeleteProfileId = nil
+            }
+        } message: {
+            if let id = model.pendingDeleteProfileId, model.running[id] != nil {
+                Text("Stops the running browser first and permanently removes this profile and its local browser data.")
+            } else {
+                Text("Permanently removes this profile and its local browser data. This cannot be undone.")
+            }
+        }
+    }
+
+    private var pendingDeleteProfile: Profile? {
+        guard let id = model.pendingDeleteProfileId else { return nil }
+        return model.profiles.first(where: { $0.id == id })
     }
 
     private var workspaceShell: some View {
@@ -814,6 +843,9 @@ struct CalmProfileSidebar: View {
                                         },
                                         onExport: {
                                             Task { _ = await model.exportArchive(profileId: profile.id) }
+                                        },
+                                        onDelete: {
+                                            model.requestDeleteProfile(id: profile.id)
                                         }
                                     )
                                 }
@@ -976,8 +1008,10 @@ private struct CalmSidebarProfileRow: View {
     let onNewTag: () -> Void
     let onDuplicate: () -> Void
     let onExport: () -> Void
+    let onDelete: () -> Void
 
     @State private var hovering = false
+    @State private var hoveringTrash = false
     @Environment(\.colorScheme) private var colorScheme
 
     private var dotColor: Color {
@@ -998,41 +1032,62 @@ private struct CalmSidebarProfileRow: View {
     }
 
     var body: some View {
-        Button(action: onSelect) {
-            HStack(spacing: 9) {
-                StatusDot(color: dotColor, size: 7, glow: isRunning)
+        HStack(spacing: 4) {
+            Button(action: onSelect) {
+                HStack(spacing: 9) {
+                    StatusDot(color: dotColor, size: 7, glow: isRunning)
 
-                Text(profile.name)
-                    .font(.system(size: 13.5, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    Text(profile.name)
+                        .font(.system(size: 13.5, weight: isSelected ? .medium : .regular))
+                        .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
 
-                Spacer(minLength: 4)
+                    Spacer(minLength: 4)
 
-                if let status = statusWord {
-                    Text(status.text)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(status.color)
+                    if let status = statusWord, !(hovering && serverRunning && !isBusy) {
+                        Text(status.text)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(status.color)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 10)
-            .frame(height: 36)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(
-                        isSelected
-                            ? Palette.surface
-                            : (hovering ? Palette.surface.opacity(0.45) : Color.clear)
-                    )
-            )
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(profile.name), \(isRunning ? "running" : (coherence?.band == .veto ? "needs fix" : "idle"))")
+            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+
+            if hovering && serverRunning && !isBusy {
+                Button(action: onDelete) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(
+                            hoveringTrash
+                                ? Palette.readableInk(for: Palette.failed, scheme: colorScheme)
+                                : Palette.textFaint
+                        )
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hoveringTrash = $0 }
+                .help("Delete \(profile.name)")
+                .accessibilityLabel("Delete \(profile.name)")
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .frame(height: 36)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(
+                    isSelected
+                        ? Palette.surface
+                        : (hovering ? Palette.surface.opacity(0.45) : Color.clear)
+                )
+        )
         .onHover { hovering = $0 }
-        .accessibilityLabel("\(profile.name), \(isRunning ? "running" : (coherence?.band == .veto ? "needs fix" : "idle"))")
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .contextMenu {
             Button(isRunning ? "Stop Browser" : "Launch Browser", action: onLaunchOrStop)
                 .disabled(!serverRunning || isBusy)
@@ -1068,6 +1123,9 @@ private struct CalmSidebarProfileRow: View {
                 .disabled(!serverRunning || isBusy)
             Button("Export Archive", action: onExport)
                 .disabled(!serverRunning || isRunning || isBusy)
+            Divider()
+            Button("Delete Profile…", role: .destructive, action: onDelete)
+                .disabled(!serverRunning || isBusy)
         }
     }
 }

@@ -3145,6 +3145,7 @@
               </svg>
               <span>Settings</span>
             </button>
+            <button type="button" class="danger" id="header-delete-profile-btn" title="Delete profile">Delete</button>
             <button type="button" class="live-btn" id="primary-launch-btn">Launch</button>
           </div>
         </header>
@@ -5203,6 +5204,7 @@
       const p = getActiveProfile();
       const launchBtn = document.getElementById("primary-launch-btn");
       const settingsBtn = document.getElementById("settings-toggle-btn");
+      const headerDeleteBtn = document.getElementById("header-delete-profile-btn");
       if (!p) {
         document.getElementById("profile-title").textContent = "No profiles yet";
         document.getElementById("sub-status-dot").className = "dot";
@@ -5213,12 +5215,14 @@
         document.getElementById("sub-autofix-btn").classList.add("is-hidden");
         launchBtn.disabled = true;
         settingsBtn.disabled = true;
+        headerDeleteBtn.disabled = true;
         return;
       }
 
       selectedProfileId = p.id;
       launchBtn.disabled = false;
       settingsBtn.disabled = false;
+      headerDeleteBtn.disabled = false;
       document.getElementById("pipeline-delete-btn").disabled = false;
 
       const s = p.settings || {};
@@ -6443,6 +6447,10 @@
 
         footChildren.push(el("span", { class: "profile-card-spacer" }));
 
+        const delBtn = el("button", { type: "button", class: "danger sm" }, ["Delete"]);
+        delBtn.addEventListener("click", () => deleteProfileWithConfirm(p, delBtn));
+        footChildren.push(delBtn);
+
         const gated = isProfileLaunchGated(p);
         const launchBtn = el("button", {
           type: "button",
@@ -7133,6 +7141,11 @@
     // Settings Drawer — Route, Device, Health, Agent Actions
     document.getElementById("stage1-save-only-btn").addEventListener("click", saveActiveProfile);
     document.getElementById("hw-apply-btn").addEventListener("click", saveActiveProfile);
+    document.getElementById("header-delete-profile-btn").addEventListener("click", () => {
+      const p = getActiveProfile();
+      if (p) deleteProfileWithConfirm(p, document.getElementById("header-delete-profile-btn"));
+    });
+
     document.getElementById("pipeline-delete-btn").addEventListener("click", () => {
       const p = getActiveProfile();
       if (p) deleteProfileWithConfirm(p, document.getElementById("pipeline-delete-btn"));

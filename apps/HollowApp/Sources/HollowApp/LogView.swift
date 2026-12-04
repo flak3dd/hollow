@@ -8,10 +8,21 @@
 import SwiftUI
 
 struct LogView: View {
+    enum SubsystemFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case teamRuns = "Team Runs"
+        case watchers = "Watchers"
+        case schedules = "Schedules"
+        case browser = "Browser"
+        case warnings = "Warnings"
+        var id: String { rawValue }
+    }
+
     @Bindable var model: AppModel
     @State private var lines: [String]
     @State private var autoScroll = true
     @State private var filter = ""
+    @State private var subsystemFilter: SubsystemFilter = .all
     @State private var confirmClear = false
 
     init(model: AppModel, initialLines: [String] = []) {
@@ -36,12 +47,32 @@ struct LogView: View {
 
     private var filteredLines: [String] {
         let q = filter.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return lines }
-        return lines.filter { $0.localizedCaseInsensitiveContains(q) }
+        return lines.filter { line in
+            let matchesSubsystem: Bool = {
+                switch subsystemFilter {
+                case .all:
+                    return true
+                case .teamRuns:
+                    return line.contains("orchestration_") || line.contains("orchestrator")
+                case .watchers:
+                    return line.contains("proactive_") || line.contains("cognitive")
+                case .schedules:
+                    return line.contains("schedule_")
+                case .browser:
+                    return line.contains("hollow_api::agent") || line.contains("hollow_api::launch") || line.contains("hollow_cdp")
+                case .warnings:
+                    let up = line.uppercased()
+                    return up.contains("WARN") || up.contains("ERROR") || up.contains("FATAL")
+                }
+            }()
+            guard matchesSubsystem else { return false }
+            guard !q.isEmpty else { return true }
+            return line.localizedCaseInsensitiveContains(q)
+        }
     }
 
     private var hasFilter: Bool {
-        !filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        subsystemFilter != .all || !filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var header: some View {
@@ -71,6 +102,32 @@ struct LogView: View {
             SearchField(placeholder: "Filter log lines", text: $filter)
                 .accessibilityLabel("Filter log lines")
                 .accessibilityHint("Shows lines containing the entered text")
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(SubsystemFilter.allCases) { f in
+                        let selected = subsystemFilter == f
+                        Button {
+                            subsystemFilter = f
+                        } label: {
+                            Text(f.rawValue)
+                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? Palette.text : Palette.textDim)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(selected ? Palette.raised : Palette.inset)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(selected ? Palette.accent.opacity(0.45) : Palette.stroke, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 8) {
                 Button {
@@ -179,6 +236,9 @@ struct LogView: View {
         let upper = line.uppercased()
         if upper.contains("ERROR") || upper.contains("FATAL") || upper.contains(" WARN") {
             return Palette.failed
+        }
+        if upper.contains("ORCHESTRATION_") || upper.contains("PROACTIVE_") || upper.contains("SCHEDULE_") {
+            return Palette.accent
         }
         if upper.contains("READY") || upper.contains("PANEL") {
             return Palette.live

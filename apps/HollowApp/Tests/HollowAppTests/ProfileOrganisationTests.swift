@@ -105,4 +105,19 @@ struct ProfileOrganisationTests {
         #expect(k.keys.contains("folder"))
         #expect(k["folder"] is NSNull)
     }
+
+    @MainActor
+    @Test("requestDeleteProfile sets pendingDeleteProfileId only for existing profiles")
+    func requestDeleteProfileState() {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hollow-delete-test-\(UUID().uuidString)")
+        let model = AppModel(server: ServerController(dataRoot: root), useSystemKeychain: false)
+        model.seedPreviewState(profiles: [profile("p1")])
+
+        model.requestDeleteProfile(id: "missing-id")
+        #expect(model.pendingDeleteProfileId == nil)
+
+        model.requestDeleteProfile(id: "p1")
+        #expect(model.pendingDeleteProfileId == "p1")
+    }
 }

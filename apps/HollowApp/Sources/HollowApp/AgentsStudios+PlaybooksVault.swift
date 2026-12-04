@@ -75,6 +75,13 @@ extension AgentsView {
                         }
 
                         Button {
+                            processReviewTarget = .auditStream
+                        } label: {
+                            Label("Audit Log", systemImage: "doc.text.magnifyingglass")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
+                        Button {
                             watcherProfileId = model.selectedProfileId ?? model.profiles.first?.id
                             showNewWatcherSheet = true
                         } label: {
@@ -106,6 +113,21 @@ extension AgentsView {
                                             .lineLimit(1)
                                     }
                                     Spacer()
+                                    Button {
+                                        Task { await model.fireStandingWatcherNow(id: trig.id) }
+                                    } label: {
+                                        Label("Run Now", systemImage: "bolt.fill")
+                                    }
+                                    .buttonStyle(SlabButtonStyle(tint: Palette.live, compact: true))
+                                    .disabled(!model.serverState.isRunning)
+
+                                    Button {
+                                        processReviewTarget = .watcher(trig)
+                                    } label: {
+                                        Label("Review Log", systemImage: "doc.text.magnifyingglass")
+                                    }
+                                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+
                                     Button {
                                         Task { await model.deleteStandingWatcher(id: trig.id) }
                                     } label: {
@@ -214,6 +236,13 @@ extension AgentsView {
                                     .lineLimit(1)
                             }
                             Spacer()
+                            Button {
+                                processReviewTarget = .schedule(sc)
+                            } label: {
+                                Label("Review Log", systemImage: "doc.text.magnifyingglass")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+
                             Button(sc.active ? "Pause" : "Resume") {
                                 Task { await model.toggleAgentSchedule(id: sc.id, active: !sc.active) }
                             }

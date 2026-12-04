@@ -1116,6 +1116,10 @@ struct APIClient: Sendable {
         try await send(path: "/agent/orchestrate", method: "GET", body: Optional<Data>.none)
     }
 
+    func getOrchestrationDetail(id: String) async throws -> OrchestrationDetailModel {
+        try await send(path: "/agent/orchestrate/\(id)", method: "GET", body: Optional<Data>.none)
+    }
+
     func startOrchestration(_ req: OrchestrateRequestModel) async throws -> OrchestrationDetailModel {
         try await send(
             path: "/agent/orchestrate",
@@ -1130,6 +1134,47 @@ struct APIClient: Sendable {
             path: "/agent/orchestrate/\(id)/cancel",
             method: "POST",
             body: Optional<Data>.none
+        )
+    }
+
+    func listAgentActivity(
+        limit: Int = 120,
+        source: String? = nil,
+        profileId: String? = nil
+    ) async throws -> [AgentActivityLogEntryModel] {
+        var params = ["limit=\(limit)"]
+        if let source, !source.isEmpty {
+            params.append("source=\(source)")
+        }
+        if let profileId, !profileId.isEmpty {
+            params.append("profile_id=\(profileId)")
+        }
+        return try await send(
+            path: "/agent/activity?\(params.joined(separator: "&"))",
+            method: "GET",
+            body: Optional<Data>.none
+        )
+    }
+
+    func listScheduleRuns(id: String) async throws -> [ScheduleRunEntryModel] {
+        struct RunsEnvelope: Decodable {
+            let runs: [ScheduleRunEntryModel]
+        }
+        let body = try await raw(path: "/agent/schedules/\(id)/runs", method: "GET", body: nil)
+        if let env = try? decoder.decode(RunsEnvelope.self, from: body) {
+            return env.runs
+        }
+        return try decoder.decode([ScheduleRunEntryModel].self, from: body)
+    }
+
+    func fireProactiveTriggerNow(id: String) async throws -> ProactiveFireResponseModel {
+        struct FireBody: Encodable {
+            let triggerId: String
+        }
+        return try await send(
+            path: "/agent/proactive/events",
+            method: "POST",
+            body: try encoder.encode(FireBody(triggerId: id))
         )
     }
 
